@@ -1486,26 +1486,35 @@ done
             }
         }
 
-        /// An `Xvfb` that makes its socket, as the real one does, and stays up.
+        /// An `Xvfb` that claims the first free number with an exclusive lock file holding its PID
+        /// (as the real server's `/tmp/.X<n>-lock` does), makes its socket, reports the number and
+        /// stays up. The numbers are kept in `dir` rather than in `/tmp/.X11-unix`, so tests running
+        /// at once in other processes can't take one, and on `TERM` it removes only a lock that is
+        /// still its own.
         #[cfg(target_os = "linux")]
-        const FAKE_XVFB: &str = r#"d=/tmp/.X11-unix
-mkdir -p $d
+        fn fake_xvfb(dir: &Path) -> String {
+            format!(
+                r#"d='{}'
+mkdir -p "$d"
 n=300
-until mkdir "$d/lock$n" 2>/dev/null; do n=$((n+1)); done
-trap 'rm -rf "$d/X$n" "$d/lock$n"' TERM
+until (set -C; echo $$ > "$d/lock$n") 2>/dev/null; do n=$((n+1)); done
+trap 'rm -f "$d/X$n"; [ "$(cat "$d/lock$n" 2>/dev/null)" = "$$" ] && rm -f "$d/lock$n"; exit 0' TERM
 : > "$d/X$n"
 echo "$*" > "$(dirname "$0")/xvfb.argv"
 echo "$n"
 exec 1>/dev/null
-while :; do sleep 1; done
-"#;
+while :; do sleep 1 & wait $!; done
+"#,
+                dir.display()
+            )
+        }
 
         #[cfg(target_os = "linux")]
         #[test]
         fn a_headless_start_runs_the_dhu_on_a_private_xvfb_and_stop_ends_it() {
             let (root, adb, program, dir, _) = fixture("xvfb", "env > \"$(dirname \"$0\")/dhu.env\"\nsleep 60\n");
             let xvfb = program.with_file_name("Xvfb");
-            write_script(&xvfb, FAKE_XVFB);
+            write_script(&xvfb, &fake_xvfb(&root.join("displays")));
             let options = Options { headless: true, xserver: Xserver::Program(xvfb.clone()), ..quick() };
             let p = start(&program, &adb, &dir, &options).expect("start");
             let x = Xvfb::parse(&std::fs::read_to_string(xvfb_path(&dir)).expect("xvfb record")).expect("parse");
@@ -1794,12 +1803,15 @@ while :; do sleep 1; done
         #[cfg(target_os = "linux")]
         #[test]
         fn concurrent_headless_starts_of_two_phones_get_two_displays() {
+            // One number space for both fakes, private to this test.
+            let displays = PathBuf::from("/tmp").join(format!("sa-dhu-displays-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&displays);
             let phones: Vec<_> = ["racea", "raceb"]
                 .iter()
                 .map(|tag| {
                     let (root, adb, program, dir, _) = fixture(tag, "sleep 60\n");
                     let xvfb = program.with_file_name("Xvfb");
-                    write_script(&xvfb, FAKE_XVFB);
+                    write_script(&xvfb, &fake_xvfb(&displays));
                     (root, adb, program, dir, Options { headless: true, xserver: Xserver::Program(xvfb), ..quick() })
                 })
                 .collect();
@@ -1832,6 +1844,7 @@ while :; do sleep 1; done
             for (root, ..) in phones {
                 std::fs::remove_dir_all(root).ok();
             }
+            std::fs::remove_dir_all(displays).ok();
         }
 
         #[cfg(target_os = "linux")]
