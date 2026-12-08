@@ -23,8 +23,8 @@ version=$(key version)
 tools=$(key android_tools)
 asset=$(key asset)
 [[ -n $version && -n $tools && -n $asset ]] || {
-	echo "adb-build: $pin lacks version, android_tools or asset" >&2
-	exit 1
+  echo "adb-build: $pin lacks version, android_tools or asset" >&2
+  exit 1
 }
 [[ $(uname -s)-$(uname -m) == Linux-aarch64 ]] || echo "adb-build: warning: this is not arm64 Linux; the archive won't run there" >&2
 
@@ -35,7 +35,7 @@ mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 src=$work/android-tools
 git clone --quiet --depth 1 --branch "$tools" --recurse-submodules --shallow-submodules \
-	https://github.com/nmeum/android-tools.git "$src"
+  https://github.com/nmeum/android-tools.git "$src"
 git -C "$src" rev-parse HEAD | sed 's/^/android-tools commit /'
 
 # The sources' patches apply with `git am`, which wants an identity.
@@ -44,16 +44,16 @@ export GIT_AUTHOR_NAME=simee GIT_AUTHOR_EMAIL=noreply@localhost GIT_COMMITTER_NA
 # Reproducible: no build paths or timestamps in the binaries.
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$src" log -1 --format=%ct)}
 cmake -S "$src" -B "$work/build" -G Ninja \
-	-DCMAKE_BUILD_TYPE=Release \
-	-DCMAKE_EXE_LINKER_FLAGS=-static \
-	-DCMAKE_C_FLAGS="-ffile-prefix-map=$work=." \
-	-DCMAKE_CXX_FLAGS="-ffile-prefix-map=$work=." \
-	-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON \
-	-DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
-	-DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
-	-DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
-	-DCMAKE_CXX_STANDARD_LIBRARIES="-lbrotlicommon" \
-	-DBUILD_SHARED_LIBS=OFF
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXE_LINKER_FLAGS=-static \
+  -DCMAKE_C_FLAGS="-ffile-prefix-map=$work=." \
+  -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$work=." \
+  -DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON \
+  -DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
+  -DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
+  -DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
+  -DCMAKE_CXX_STANDARD_LIBRARIES="-lbrotlicommon" \
+  -DBUILD_SHARED_LIBS=OFF
 # CMake finds protobuf, brotli, lz4, pcre2 and zstd as shared objects by absolute path, which a
 # static link refuses: name their archives (the -dev packages ship both) instead. An archive is
 # read once, so libbrotlicommon.a, which libbrotlidec.a needs, is also named last (above).
@@ -63,29 +63,29 @@ cmake --build "$work/build" --target adb fastboot
 pkg=$work/pkg/platform-tools
 mkdir -p "$pkg"
 for bin in adb fastboot; do
-	install -m 0755 "$(find "$work/build" -type f -name "$bin" -perm -u+x | head -n1)" "$pkg/$bin"
-	strip "$pkg/$bin"
+  install -m 0755 "$(find "$work/build" -type f -name "$bin" -perm -u+x | head -n1)" "$pkg/$bin"
+  strip "$pkg/$bin"
 done
 printf 'Pkg.Path=platform-tools\nPkg.Revision=%s\nPkg.Desc=Android SDK Platform-Tools, built by simee from AOSP sources (android-tools %s)\n' \
-	"$version" "$tools" >"$pkg/source.properties"
+  "$version" "$tools" >"$pkg/source.properties"
 cp "$src/LICENSE" "$pkg/LICENSE" 2>/dev/null || true
 cp "$src/NOTICE" "$pkg/NOTICE.txt" 2>/dev/null || true
 # Every third_party license that ships in the sources, beside the binaries.
 mkdir -p "$pkg/licenses"
 find "$src/vendor" "$src/vendor/libusb" -maxdepth 3 -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) 2>/dev/null |
-	while read -r f; do cp "$f" "$pkg/licenses/$(echo "${f#"$src"/}" | tr / _)"; done
+  while read -r f; do cp "$f" "$pkg/licenses/$(echo "${f#"$src"/}" | tr / _)"; done
 
 # A binary that isn't static, or isn't this version, is not published.
 for bin in adb fastboot; do
-	if ldd "$pkg/$bin" 2>&1 | grep -qv 'not a dynamic executable'; then
-		echo "adb-build: $bin is dynamically linked" >&2
-		exit 1
-	fi
+  if ldd "$pkg/$bin" 2>&1 | grep -qv 'not a dynamic executable'; then
+    echo "adb-build: $bin is dynamically linked" >&2
+    exit 1
+  fi
 done
 "$pkg/adb" version | tee "$work/adb-version"
 grep -q "Version $version-" "$work/adb-version" || {
-	echo "adb-build: adb reports a version other than $version" >&2
-	exit 1
+  echo "adb-build: adb reports a version other than $version" >&2
+  exit 1
 }
 
 mkdir -p "$out"
