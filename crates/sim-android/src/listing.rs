@@ -343,20 +343,26 @@ mod tests {
         let host = Arc::new(FakeHost::default());
         host.qemu(900_001, 7, "ro", Some(5556));
         let stock = Arc::new(cache(&host));
-        // One `Android` a connection, as a server makes them.
-        let first = crate::Android::with_stock(env.clone(), stock.clone());
+        // One `Android` a connection, as a server makes them. Each reads advertisements from the
+        // test's own directory, never the host's (a real emulator there would show up).
+        let connect = |env: Env| {
+            let mut android = crate::Android::with_stock(env.clone(), stock.clone());
+            android.running_dir = Some(env.avd_home.join("running"));
+            android
+        };
+        let first = connect(env.clone());
         let found = first.running();
         assert!(found.iter().any(|r| r.avd_name == "ro" && r.pid == 900_001), "{found:?}");
         assert_eq!(host.scans.load(Ordering::SeqCst), 1);
         for _ in 0..3 {
-            let next = crate::Android::with_stock(env.clone(), stock.clone());
+            let next = connect(env.clone());
             assert_eq!(next.running(), found);
         }
         assert_eq!(host.scans.load(Ordering::SeqCst), 1, "later connections reuse the scan");
         // A new emulator's lock is seen by the next call at once; a stopped one is gone.
         host.qemu(900_002, 8, "ro", Some(5558));
         host.procs.lock().expect("procs").remove(&900_001);
-        assert!(crate::Android::with_stock(env, stock).running().is_empty());
+        assert!(connect(env).running().is_empty());
     }
 
     #[test]

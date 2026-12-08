@@ -90,7 +90,7 @@ impl Chain {
                 let Some(p) = part.as_mut() else { return Ok(total) };
                 let n = room.min(p.len());
                 mem.write(addr, &p[..n]).map_err(|_| QueueError::BadAddress(addr))?;
-                (addr, room, total) = (addr + n as u64, room - n, total + n as u32);
+                (addr, room, total) = (addr.wrapping_add(n as u64), room - n, total + n as u32);
                 *p = &p[n..];
                 if p.is_empty() {
                     part = parts.next();
@@ -162,7 +162,7 @@ impl Queue {
     }
 
     fn read_desc(&self, mem: &GuestRam, table: u64, idx: u16) -> Result<(u64, u32, u16, u16), QueueError> {
-        let base = table + u64::from(idx) * 16;
+        let base = table.checked_add(u64::from(idx) * 16).ok_or(QueueError::BadAddress(table))?;
         let mut b = [0u8; 16];
         mem.read(base, &mut b).map_err(|_| QueueError::BadAddress(base))?;
         let addr = u64::from_le_bytes(b[0..8].try_into().unwrap_or_default());
@@ -193,14 +193,14 @@ impl Queue {
         if size == 0 {
             return Ok(false);
         }
-        let avail_idx = mem.read_u16(self.cfg.avail + 2).map_err(|_| QueueError::BadAddress(self.cfg.avail))?;
+        let avail_idx = self.cfg.avail.checked_add(2).and_then(|at| mem.read_u16(at).ok()).ok_or(QueueError::BadAddress(self.cfg.avail))?;
         if avail_idx == self.next_avail {
             return Ok(false);
         }
         // Read ring entries and descriptors only after observing the index (pairs with the
         // driver's write barrier before it bumps avail.idx).
         fence(Ordering::Acquire);
-        let slot = self.cfg.avail + 4 + u64::from(self.next_avail % size) * 2;
+        let slot = self.cfg.avail.checked_add(4 + u64::from(self.next_avail % size) * 2).ok_or(QueueError::BadAddress(self.cfg.avail))?;
         let head = mem.read_u16(slot).map_err(|_| QueueError::BadAddress(slot))?;
         self.next_avail = self.next_avail.wrapping_add(1);
         if head >= size {
@@ -234,8 +234,9 @@ impl Queue {
             // that store before the next pop reads avail.idx (pairs with the driver's barrier
             // between bumping avail.idx and reading avail_event): otherwise both sides can miss
             // the other's store and the driver never kicks for work the device never sees.
-            let avail_event = self.cfg.used + 4 + u64::from(size) * 8;
-            let _ = mem.write_u16(avail_event, self.next_avail);
+            if let Some(avail_event) = self.cfg.used.checked_add(4 + u64::from(size) * 8) {
+                let _ = mem.write_u16(avail_event, self.next_avail);
+            }
             fence(Ordering::SeqCst);
         }
         Ok(true)
@@ -290,14 +291,16 @@ impl Queue {
     pub fn enable_notify(&mut self, mem: &GuestRam) -> bool {
         self.quiet = false;
         if self.event_idx {
-            let _ = mem.write_u16(self.cfg.used + 4 + u64::from(self.cfg.size) * 8, self.next_avail);
+            if let Some(at) = self.cfg.used.checked_add(4 + u64::from(self.cfg.size) * 8) {
+                let _ = mem.write_u16(at, self.next_avail);
+            }
         } else {
             let _ = mem.write_u16(self.cfg.used, 0);
         }
         // Publish the request for a kick before looking for work (pairs with the driver's
         // barrier between bumping avail.idx and reading avail_event / used.flags).
         fence(Ordering::SeqCst);
-        self.cfg.size != 0 && mem.read_u16(self.cfg.avail + 2).is_ok_and(|i| i != self.next_avail)
+        self.cfg.size != 0 && self.cfg.avail.checked_add(2).and_then(|at| mem.read_u16(at).ok()).is_some_and(|i| i != self.next_avail)
     }
 
     /// [`Queue::pop_into`] for a device that serves a kick by draining the ring, as blk's worker
@@ -331,7 +334,7 @@ impl Queue {
     /// Returns a chain to the driver with `len` bytes written into its buffers.
     pub fn add_used(&mut self, mem: &GuestRam, head: u16, len: u32) -> Result<(), QueueError> {
         let size = self.cfg.size;
-        let elem = self.cfg.used + 4 + u64::from(self.next_used % size) * 8;
+        let elem = self.cfg.used.checked_add(4 + u64::from(self.next_used % size) * 8).ok_or(QueueError::BadAddress(self.cfg.used))?;
         let mut b = [0u8; 8];
         b[..4].copy_from_slice(&u32::from(head).to_le_bytes());
         b[4..].copy_from_slice(&len.to_le_bytes());
@@ -339,7 +342,7 @@ impl Queue {
         self.next_used = self.next_used.wrapping_add(1);
         // The element must be visible before the index that publishes it.
         fence(Ordering::Release);
-        mem.write_u16(self.cfg.used + 2, self.next_used).map_err(|_| QueueError::BadAddress(self.cfg.used))?;
+        self.cfg.used.checked_add(2).and_then(|at| mem.write_u16(at, self.next_used).ok()).ok_or(QueueError::BadAddress(self.cfg.used))?;
         Ok(())
     }
 
@@ -352,8 +355,7 @@ impl Queue {
             let flags = mem.read_u16(self.cfg.avail).unwrap_or(0);
             return flags & 1 == 0; // VIRTQ_AVAIL_F_NO_INTERRUPT
         }
-        let used_event_addr = self.cfg.avail + 4 + u64::from(self.cfg.size) * 2;
-        let used_event = mem.read_u16(used_event_addr).unwrap_or(0);
+        let used_event = self.cfg.avail.checked_add(4 + u64::from(self.cfg.size) * 2).and_then(|at| mem.read_u16(at).ok()).unwrap_or(0);
         let old = self.signaled_used.replace(new);
         match old {
             None => true,
@@ -834,5 +836,18 @@ pub(crate) mod tests {
         let c = q.pop(&mem).expect("pop").expect("chain");
         q.add_used(&mem, c.head, 1).expect("used");
         assert!(q.should_notify(&mem), "used.idx=3 passes used_event=2");
+    }
+
+    /// Ring addresses at the top of the address space (a hostile driver) are bad addresses, not
+    /// an overflow panic.
+    #[test]
+    fn ring_addresses_that_overflow_are_bad_addresses() {
+        let mem = GuestRam::new(RAM_BASE, 1 << 20).expect("ram");
+        let cfg = QueueConfig { size: 8, desc: u64::MAX - 7, avail: u64::MAX - 1, used: u64::MAX - 3 };
+        let mut q = Queue::new(cfg, true);
+        assert!(matches!(q.pop(&mem), Err(QueueError::BadAddress(a)) if a == cfg.avail));
+        assert_eq!(q.add_used(&mem, 0, 0), Err(QueueError::BadAddress(cfg.used)));
+        assert!(!q.enable_notify(&mem));
+        assert!(q.should_notify(&mem));
     }
 }

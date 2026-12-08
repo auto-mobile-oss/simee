@@ -93,16 +93,26 @@ port); a borderless window with simee's own caption buttons (Snap Layouts only a
 - `settings_window.rs`: the Settings window gets the titlebar and its own band (`window_band`,
   the title at the left, draggable), sized 48 pt taller on Windows (`window_size`).
 - Linux keeps its native frame; macOS's frame is unchanged (`macos_keeps_its_frame`).
+- Scenes that emulate Windows draw its 48-pt band on any build (`panes::title_h`,
+  `the_windows_main_scene_draws_the_windows_band`).
+- The admission and New device sheets' bands drag and zoom on macOS and Windows
+  (`the_window_still_drags_and_zooms_under_the_sheet`, `the_window_drags_under_the_sheet`).
+- An inactive window dims its caption glyphs (`Cx::caption_color`) and a pop-out its title to
+  `TextFillColorTertiary`, a contrast theme to its disabled text (`window_frame::inactive_ink`).
+  The menu bar's titles keep their ink, as Win32 menu bars do. The Settings window dims its title
+  and caption glyphs the same way (`an_inactive_settings_window_dims_its_title_on_windows`).
+- The main window's and a pop-out's bands show simee's icon at their left, 16 pt square and 16 in
+  (`window_frame::app_icon`), in color whatever the window's focus; the first control or title
+  starts 16 pt past it (`window_frame::app_icon_room_on`), and a press on it moves the window.
+- A maximized window keeps its 48-pt band (`a_maximized_windows_band_keeps_its_height`); Rune
+  starts its client area below the 8-px border Windows hangs off the display (`fit_maximized` in
+  `rune/src/platform/win32/frame.rs`), so nothing in the band is clipped.
 
 **Remains** (#2017).
 
-- `panes::TITLE_H` is `title_h_on(HOST)`, a constant of the build, so a scene that emulates Windows
-  on a Mac draws a 40-pt band; the 48-pt band shows only in Windows renders.
-- The main window's band has no app icon at the left, and a pop-out's band no icon or menu.
-- Inactive windows don't dim the band's text (`Cx::caption_color`); maximized windows aren't
-  checked against the 8-px off-screen border.
-- The admission and New device sheets' band tests (`admission.rs`, `new_device.rs`) are still
-  macOS-only.
+- A pop-out's band has no menu (#2018).
+- A click on the app icon doesn't open the window menu, nor a double click close the window, as
+  a native title bar's icon does: it moves the window like the band's blank part.
 
 Guidance: [Title bar](https://learn.microsoft.com/en-us/windows/apps/design/basics/titlebar-design).
 
@@ -437,9 +447,9 @@ where the labels and words still follow macOS ([How the look is chosen](#how-the
 
 | Scene | Shows | Gaps it shows |
 |---|---|---|
-| `windows-main` ![](desktop-windows/windows-main.png) | Dark, the rail layout: toggles, File/View/Device/Help, the toolbar, stand-in caption buttons; list on the base, stage and inspector on the layer; Fluent icons, Selawik | ⌘ in labels; no app icon |
+| `windows-main` ![](desktop-windows/windows-main.png) | Dark, the rail layout: toggles, File/View/Device/Help, the toolbar, stand-in caption buttons; list on the base, stage and inspector on the layer; Fluent icons, Selawik | ⌘ in labels |
 | `windows-main-light` ![](desktop-windows/windows-main-light.png) | The same in light, the default accent on the selection and the Tools tab | |
-| `windows-popout` ![](desktop-windows/windows-popout.png) | A Pixel popped out: device name, toolbar ending before the caption buttons | macOS theme; no icon or View menu |
+| `windows-popout` ![](desktop-windows/windows-popout.png) | A Pixel popped out: device name, toolbar ending before the caption buttons | macOS theme; no View menu |
 | `windows-settings` ![](desktop-windows/windows-settings.png) | Settings' General page with the Fluent ramp, over the main window (headless Settings draws inline); the narrow stage's menu button | ⌘ in hints; the native window's band shows only on Windows |
 | `windows-menu-open` ![](desktop-windows/windows-menu-open.png) | View opened from the keyboard: access keys underlined, F11 for Full Screen | ⌘⌥ in shortcuts; title case |
 | `windows-context-menu` ![](desktop-windows/windows-context-menu.png) | A device row's menu (right click, Shift+F10, Menu key) | "Show in Finder"; simee's card, not a native menu |
@@ -466,9 +476,8 @@ By owning issue; each item is in its section above.
 
 - **#2015:** labels follow the look in emulated scenes; F1, Ctrl+Tab.
 - **#2016:** words follow the look in emulated scenes; sentence case; the jump list.
-- **#2017:** the band's height in emulated scenes; app icon in the main and pop-out bands; inactive
-  dimming; maximized clipping; port the sheets' band tests; a Windows 11 check of Snap Layouts,
-  double click, Alt+Space and resizing.
+- **#2017:** a Windows 11 check of Snap Layouts, double click, Alt+Space, resizing, inactive
+  dimming (main, pop-out and Settings), the app icon and a maximized band.
 - **#2018:** the pop-out's View menu; a bar in the grid layout.
 - **#2019 follow-up:** Mica, live light/dark and idle CPU checked on a Windows 11 machine.
 - **#2020:** the ramp everywhere (37 files on `type_`); fold `type_ramp::windows_look` into

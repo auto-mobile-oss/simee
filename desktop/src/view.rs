@@ -73,7 +73,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // theme's ground).
     let root = if host.windows() { root.fill(host.window_fill()) } else { root };
     // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
-    let root = root.children(crate::window_frame::stand_in_caption(t.text));
+    // An inactive window dims its caption glyphs on Windows, as Windows dims its own (#2017).
+    let inactive = crate::window_frame::inactive_ink(crate::window_frame::host(), s.focused, host.dark, host.contrast);
+    if let Some(ink) = inactive {
+        cx.caption_color(ink);
+    }
+    let root = root.children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)));
+    // Windows' app icon at the band's left (#2017).
+    let root = root.children(crate::window_frame::app_icon());
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,

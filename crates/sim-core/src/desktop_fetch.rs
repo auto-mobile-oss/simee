@@ -26,7 +26,8 @@ pub const RELEASES: &str = "https://github.com/kaeawc/simee/releases/download";
 pub const DIR: &str = "desktop";
 
 /// The release targets a desktop is built for.
-pub const TARGETS: &[&str] = &["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"];
+pub const TARGETS: &[&str] =
+    &["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"];
 
 /// The release target for `os` and `arch` (`std::env::consts`' spelling), `None` where no desktop
 /// is published.
@@ -35,6 +36,7 @@ pub fn target_for(os: &str, arch: &str) -> Option<&'static str> {
         ("macos", "aarch64") => Some("aarch64-apple-darwin"),
         ("macos", "x86_64") => Some("x86_64-apple-darwin"),
         ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
         ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
         _ => None,
     }
@@ -307,7 +309,7 @@ mod tests {
         assert_eq!(target_for("macos", "x86_64"), Some("x86_64-apple-darwin"));
         assert_eq!(target_for("linux", "x86_64"), Some("x86_64-unknown-linux-gnu"));
         assert_eq!(target_for("windows", "x86_64"), Some("x86_64-pc-windows-msvc"));
-        assert_eq!(target_for("linux", "aarch64"), None);
+        assert_eq!(target_for("linux", "aarch64"), Some("aarch64-unknown-linux-gnu"));
         assert_eq!(target_for("windows", "aarch64"), None);
         for t in TARGETS {
             assert!(["macos", "linux", "windows"].iter().any(|os| ["aarch64", "x86_64"].iter().any(|a| target_for(os, a) == Some(t))));
@@ -318,6 +320,7 @@ mod tests {
     fn assets_follow_the_release_naming() {
         assert_eq!(asset_name("0.4.0", "aarch64-apple-darwin"), "simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz");
         assert_eq!(asset_name("0.4.0", "x86_64-unknown-linux-gnu"), "simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(asset_name("0.4.0", "aarch64-unknown-linux-gnu"), "simee-desktop-v0.4.0-aarch64-unknown-linux-gnu.tar.gz");
         assert_eq!(asset_name("0.4.0", "x86_64-pc-windows-msvc"), "simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip");
         assert_eq!(
             asset_url("0.4.0", "simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip"),
@@ -325,6 +328,7 @@ mod tests {
         );
         assert_eq!(archive_entry("x86_64-apple-darwin"), "simee.app");
         assert_eq!(archive_entry("x86_64-unknown-linux-gnu"), "simee-desktop");
+        assert_eq!(archive_entry("aarch64-unknown-linux-gnu"), "simee-desktop");
         assert_eq!(archive_entry("x86_64-pc-windows-msvc"), "simee-desktop.exe");
     }
 

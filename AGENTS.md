@@ -48,6 +48,17 @@ for both is to match the stock tools exactly and then exceed them.
   Callers gate their use the same way (`sim-api`'s `ios.rs` vs `ios_unavailable.rs`).
 - The CLI is a thin front over `sim-api`'s method table: a new device command is an API method
   first, then a CLI subcommand that calls it.
+- Two backends per device capability (owner decision, milestone 21). Every method that does platform
+  work has both:
+  - a stock-tool path: `adb` on Android, `xcrun simctl` on iOS simulators, `devicectl` on physical
+    iOS. It stays working through yearly platform releases.
+  - a native path that needs none of them: emu's console and guest channels, CoreSimulator
+    directly, HID and the framebuffer, simee's own on-device helpers. It gives control and speed.
+
+  Both sit behind one method with `backend: auto|native|stock`. `auto` prefers native and falls
+  back to stock where native is unavailable on that device or OS version. The result says which
+  path ran. A test runs the method both ways and checks they agree. A method missing one path says
+  so in its `help` and has an issue for the other.
 - The MCP server (`crates/sim-mcp`) is another thin front over the method table: a new API method
   is a tool with no code in `sim-mcp`. Give a new parameter name its type in `sim-api`'s
   `schema.rs` (a test names the ones missing), put a method that can run for many seconds in
