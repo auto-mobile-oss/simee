@@ -190,6 +190,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // settings (#2444): an Android user id or `current` (a number is taken too).
+        "user" if method == "settings" => Str,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,
@@ -945,8 +947,7 @@ mod tests {
             (Platform::Ios, "unpark") => text(crate::ios::unpark_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
-            #[cfg(target_os = "macos")]
-            (Platform::Ios, "wait_idle") => text(crate::ios::wait_idle_options(p)),
+            (_, "wait_idle") => text(crate::idle::options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history") => text(Ok(crate::ios::mem_deadline(p))),
             _ => None,

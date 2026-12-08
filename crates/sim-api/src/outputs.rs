@@ -492,7 +492,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{device: string, platform: string, refreshed: boolean, running: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
          height?: number, png?: string, path?: string, refresh_error?: string}",
     ),
-    ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
+    (
+        "wait_idle",
+        r#"{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+    ),
     (
         "frames",
         "{device: string, platform: string, source: string, fps: number, frames: number, window_s: number, interval_p50_ms: number|null, \
@@ -613,6 +617,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "display_density",
         "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
          physical_resolution: string|null, override_resolution: string|null, commands: [string]}",
+    ),
+    (
+        "settings",
+        r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
+            count?: number, settings?: {*: string|null}}"#,
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),

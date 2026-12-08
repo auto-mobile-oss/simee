@@ -21,10 +21,16 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
+    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Missing, Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // one path (the display's frame callback) and refuses `backend`.
+    ("wait_idle", Platform::Android, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -114,6 +120,9 @@ pub fn run<C, N, S>(
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
         "screenshot" => &["png", "jpeg", "raw", "path"],
+        // How long each waited and how many changes it saw: the paths poll at different rates and
+        // count different frames (every window vs the app's). Which app stock counted is its own.
+        "wait_idle" => &["waited_ms", "frames", "bundle_id"],
         _ => &[],
     }
 }
@@ -142,9 +151,9 @@ mod tests {
         }
     }
 
-    /// Each declared method's platform backend calls [`run`] in its dispatcher: Android's is also
-    /// driven on a fake emulator (`android.rs`' tests); iOS's only builds on macOS with a real
-    /// simulator service, so its arm is read from the source.
+    /// Each declared method's platform backend calls [`run`] with its name in its dispatcher:
+    /// Android's is also driven on a fake emulator (`android.rs`' tests); iOS's only builds on
+    /// macOS with a real simulator service, so its arm is read from the source.
     #[test]
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
@@ -152,8 +161,14 @@ mod tests {
                 Platform::Ios => include_str!("ios.rs"),
                 Platform::Android => include_str!("android.rs"),
             };
+            // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");
-            assert!(source.contains(&arm), "{m} declares two backends on {} but its arm doesn't call backend::run", platform.as_str());
+            let call = format!("crate::backend::run(\n                \"{m}\",\n");
+            assert!(
+                source.contains(&arm) || source.contains(&call),
+                "{m} declares two backends on {} but its arm doesn't call backend::run",
+                platform.as_str()
+            );
         }
     }
 
