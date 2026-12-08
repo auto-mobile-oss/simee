@@ -164,6 +164,7 @@ pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
+pub mod vendor_fix;
 pub mod vhal;
 pub mod vision;
 pub mod wav;
