@@ -344,15 +344,10 @@ impl RecordingStore {
         if !device_dir.is_dir() {
             return Ok(report);
         }
-        let owner = private_file().write(true).create(true).truncate(false).open(device_dir.join(OWNER_LOCK))?;
-        match owner.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                report.owner_live = true;
-                return Ok(report);
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
-        }
+        let Some(_owner) = OwnerLock::try_take(&device_dir)? else {
+            report.owner_live = true;
+            return Ok(report);
+        };
         for (_, id, dir) in self.entries(Some(device))? {
             let _lock = open_lock(&dir, true)?;
             let _ = fs::remove_file(dir.join(format!(".{MANIFEST}.tmp")));
@@ -373,7 +368,6 @@ impl RecordingStore {
                 Err(e) => return Err(e),
             }
         }
-        drop(owner);
         Ok(report)
     }
 
@@ -418,6 +412,31 @@ impl RecordingStore {
 /// Opens `manifest.lock` and takes it exclusively, waiting for its holder. `create` is for the
 /// code that makes the directory or repairs it; a writer of an existing recording never creates
 /// it, so a deleted recording stays deleted.
+/// A device's `owner.lock`, held while `recover` rewrites its recordings; released on drop.
+struct OwnerLock(File);
+
+impl OwnerLock {
+    /// Takes the lock, or `None` while a live owner (or another recover) holds it.
+    fn try_take(device_dir: &Path) -> io::Result<Option<Self>> {
+        let file = private_file().write(true).create(true).truncate(false).open(device_dir.join(OWNER_LOCK))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // The lock belongs to the open file, not to this descriptor: a child that another thread
+        // forked holds a copy until it execs, so closing ours alone would leave the lock taken for
+        // that long and a recover right after would see a live owner (#2681, as #1596). Unlocking
+        // releases it for every copy.
+        let _ = self.0.unlock();
+    }
+}
+
 fn open_lock(dir: &Path, create: bool) -> io::Result<File> {
     let f = private_file().read(true).write(true).create(create).truncate(false).open(dir.join(LOCK))?;
     f.lock()?;
@@ -918,6 +937,20 @@ mod tests {
         assert_eq!(store.recover("nobody").unwrap(), Recovery::default());
     }
 
+    /// #2681: dropping the owner lock frees it even while a copy of its descriptor lives on, as
+    /// one does in a child another thread forked, until that child execs.
+    #[test]
+    fn dropping_the_owner_lock_frees_it_while_a_forked_copy_of_its_descriptor_lives() {
+        let tmp = Tmp::new("owner-fork");
+        fs::create_dir_all(&tmp.0).unwrap();
+        let lock = OwnerLock::try_take(&tmp.0).unwrap().expect("free");
+        let forked = lock.0.try_clone().unwrap();
+        assert!(OwnerLock::try_take(&tmp.0).unwrap().is_none(), "held");
+        drop(lock);
+        assert!(OwnerLock::try_take(&tmp.0).unwrap().is_some(), "still taken through the forked copy");
+        drop(forked);
+    }
+
     #[test]
     fn recover_leaves_a_live_owners_recordings_alone() {
         let tmp = Tmp::new("recover-owner");
@@ -928,7 +961,7 @@ mod tests {
         let rec = store.recover("d").unwrap();
         assert!(rec.owner_live && rec.partial.is_empty());
         assert_eq!(store.open("d", &live.manifest.id).unwrap().manifest.state, State::Recording);
-        drop(owner);
+        owner.unlock().unwrap(); // not drop: a forked copy of the descriptor would keep the lock (#2681)
         assert_eq!(store.recover("d").unwrap().partial.len(), 1);
     }
 
