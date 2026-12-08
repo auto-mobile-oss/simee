@@ -624,6 +624,58 @@ different toolchain or `Cargo.lock` is safe: cargo rebuilds what no longer match
 it isn't wired into CI or `scripts/check.sh` yet. Timings are smoke runs only, listed under
 [not yet measured](benchmarks.md#not-yet-measured).
 
+## Shared sccache
+
+One local-disk [sccache](https://github.com/mozilla/sccache) can serve every worktree on a Mac
+(#2595). It is opt-in: nothing in the repository or in `~/.cargo/config.toml` turns it on.
+
+```bash
+brew install sccache                                  # or: cargo install sccache --locked
+eval "$(scripts/sccache-env.sh)"                      # this shell: dependencies shared, incremental kept
+eval "$(scripts/sccache-env.sh --lane)"               # also CARGO_INCREMENTAL=0: the workspace's crates shared too
+scripts/sccache-env.sh --lane run -- scripts/check.sh # one command
+scripts/sccache-env.sh status                         # cache location, size, hits and misses
+```
+
+The script sets `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR` (`~/Library/Caches/simee-sccache`; sccache's
+default 10 GiB cap) and `SCCACHE_BASEDIRS` (the checkout's root), each only when unset; `--lane`
+adds `CARGO_INCREMENTAL=0`. The test is `scripts/test-sccache-env.sh` (any host with bash).
+
+- **`SCCACHE_BASEDIRS` is what makes it shared.** Without it every absolute path is part of a
+  unit's key, so a new worktree, whose `target/` is under a new path too, missed on 28 of 169
+  units (the workspace's crates and the dependencies whose build scripts write to `OUT_DIR`) and
+  took 24.3 s; with it all 168 cacheable units hit and the build took 5.2 s.
+- **Incremental crates are never cached.** The `dev` profile builds the workspace's own crates
+  (18 units for `sim-core` and `sim-api`) incrementally, and sccache refuses those
+  (`SCCACHE_ALLOW_INCREMENTAL=1` did not change that in sccache 0.21.0). Without `--lane` only
+  registry dependencies hit, and those are what the seeding below already reuses. With `--lane`
+  everything but build scripts, proc macros and binaries hits, but an edit's rebuild is no longer
+  incremental: appending a comment to `sim-core`'s `lib.rs` rebuilt `sim-core` and `sim-api` in
+  20.2 s instead of 4.0 s.
+- **With the seeded `target/`** (`scripts/worktree-init.sh`): `RUSTC_WRAPPER` and
+  `CARGO_INCREMENTAL` don't dirty the cloned dependency fingerprints (no dependency recompiled).
+  The workspace's units, which the seed strips, hit from the cache under `--lane` once a build
+  seeded from the same donor has stored them; the first build after the donor changes misses.
+
+Measured 2026-12-08 on the shared lane Mac under load from other lanes (an internal measurement,
+not quiet-gated; [benchmarks.md](benchmarks.md#shared-sccache-across-worktrees-internal) has the
+table): `cargo build -p simee-core -p simee-api` into an empty target took about 31 s without
+sccache, 25 to 26 s with a cold cache, 22.8 s warm with incremental kept and 3.7 s warm with
+`--lane`; seeded, 22.4 s without sccache and 2.0 s with `--lane` and a warm cache. One build of
+that set stores 113 MiB (incremental kept) or 179 MiB (`--lane`).
+
+**When to use it.** `--lane` for checkouts that build and check without an edit loop: review,
+validation and post-merge smoke lanes, and `scripts/check.sh` runs. Not for an edit loop, where
+the lost incremental rebuilds cost more than the first build saves (about 16 s more per edit
+against about 20 s saved once). Without `--lane` it saves nothing measurable in a seeded worktree
+(21.4 s against 22.4 s) and about a quarter of an unseeded first build.
+
+**Not in CI.** GitHub-hosted runners would need sccache's Actions backend, which stores each unit
+as its own entry in the 10 GB cache rust-cache already fills ([build.md](build.md#ci-linker));
+rust-cache restores the dependencies, and the workspace crates a pull request changes would miss
+either way. The self-hosted Mac runners could share a local cache, but nothing here measures CI
+jobs; revisit only if a job's log shows dependency rebuilds that rust-cache misses.
+
 ## Cloud and Hive workers
 
 Hive and Claude cloud workers run on 4-vCPU x86_64 VMs with 3.8 GiB of RAM and about 10 GB of disk
