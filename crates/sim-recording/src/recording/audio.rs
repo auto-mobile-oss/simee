@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::SEGMENT_NS;
-use crate::perf::{private_dir, private_file};
+use sim_core::perf::{private_dir, private_file};
 
 /// The directory of a recording's live audio.
 pub const DIR: &str = "audio";

@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use sim_core::clock::Timebase;
 use sim_core::logline::{self, Clocks, Joiner, LogLine, LogcatFormat, STAGING_BYTES, Staging};
-use sim_core::recording::LogTrack;
-use sim_core::recording::track::TrackSink;
+use sim_recording::recording::LogTrack;
+use sim_recording::recording::track::TrackSink;
 
 use sim_core::platform::Platform;
 
@@ -249,7 +249,7 @@ mod tests {
     use std::io::Cursor;
 
     use sim_core::clock::{ClockMap, GuestClock, MonotonicPair, Snapshot};
-    use sim_core::recording::track::RingSink;
+    use sim_recording::recording::track::RingSink;
 
     use super::*;
 

@@ -11,9 +11,9 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{ClockMap, GuestClock, Snapshot};
-use crate::form_factor::FormFactor;
-use crate::platform::{Platform, SubPlatform};
+use sim_core::clock::{ClockMap, GuestClock, Snapshot};
+use sim_core::form_factor::FormFactor;
+use sim_core::platform::{Platform, SubPlatform};
 
 /// The manifest layout this simee writes. A reader refuses a higher one.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -109,7 +109,7 @@ pub struct Span {
     pub t1_ns: u64,
 }
 
-/// The recording clock ([`crate::clock`]) as the manifest keeps it.
+/// The recording clock ([`sim_core::clock`]) as the manifest keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clock {
     /// Always `host-monotonic`.

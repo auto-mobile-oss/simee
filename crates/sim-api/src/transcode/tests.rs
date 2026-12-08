@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use sim_core::hostfs::CommandExt;
 use sim_core::platform::Platform;
-use sim_core::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
+use sim_recording::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
 use std::sync::atomic::AtomicBool;
 
 use super::*;
@@ -222,7 +222,7 @@ fn the_audio_is_a_raw_pcm_input_of_the_last_pass_only() {
 /// video's first frame (`offset_ns`) with its gap silent, and the commit replaces `audio/` too.
 #[test]
 fn a_recordings_audio_segments_go_into_the_webm_by_their_time() {
-    use sim_core::recording::audio::{self as pcm_track, Writer};
+    use sim_recording::recording::audio::{self as pcm_track, Writer};
     let rig = Rig::new();
     let id = rig.recording("dev", VideoState::Segments);
     let dir = rig.store.dir("dev", &id).unwrap();
@@ -978,7 +978,7 @@ fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
 /// A recording with `n` 10 ms buffers of audio at `rate` from 1 s, its manifest's audio as a
 /// crash's recovery leaves it (no rate).
 fn with_audio(rig: &Rig, rate: u32, n: u64) -> (String, PathBuf) {
-    use sim_core::recording::audio::Writer;
+    use sim_recording::recording::audio::Writer;
     let id = rig.recording("dev", VideoState::Segments);
     let dir = rig.store.dir("dev", &id).unwrap();
     let origin = rig.manifest("dev", &id).clock.origin_mono_ns;
@@ -1012,7 +1012,7 @@ fn the_rate_comes_from_the_index_not_the_manifest() {
 fn a_missing_audio_segment_is_a_gap_and_the_video_still_commits() {
     let rig = Rig::new();
     let (id, dir) = with_audio(&rig, 48_000, 2);
-    fs::remove_file(dir.join("audio").join(sim_core::recording::audio::segment_file(0))).unwrap();
+    fs::remove_file(dir.join("audio").join(sim_recording::recording::audio::segment_file(0))).unwrap();
     assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
     let m = rig.manifest("dev", &id);
     assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Webm));
@@ -1029,8 +1029,8 @@ fn audio_that_cannot_be_read_is_kept_and_the_video_commits() {
         let rig = Rig::new();
         let (id, dir) = with_audio(&rig, 48_000, 1);
         let path = match what {
-            "index" => dir.join(sim_core::recording::audio::INDEX),
-            _ => dir.join("audio").join(sim_core::recording::audio::segment_file(0)),
+            "index" => dir.join(sim_recording::recording::audio::INDEX),
+            _ => dir.join("audio").join(sim_recording::recording::audio::segment_file(0)),
         };
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
@@ -1052,7 +1052,7 @@ fn gone_or_empty_audio_is_dropped_and_the_video_commits() {
     // Every segment lost: nothing to mux, said once.
     let rig = Rig::new();
     let (id, dir) = with_audio(&rig, 48_000, 1);
-    fs::remove_file(dir.join("audio").join(sim_core::recording::audio::segment_file(0))).unwrap();
+    fs::remove_file(dir.join("audio").join(sim_recording::recording::audio::segment_file(0))).unwrap();
     assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
     let m = rig.manifest("dev", &id);
     assert_eq!(m.audio, None);
@@ -1073,7 +1073,7 @@ fn gone_or_empty_audio_is_dropped_and_the_video_commits() {
 /// Returns the id, its directory and the repair.
 fn kept_take(rig: &Rig) -> (String, PathBuf, impl FnOnce()) {
     let (id, dir) = with_audio(rig, 48_000, 1);
-    let index = dir.join(sim_core::recording::audio::INDEX);
+    let index = dir.join(sim_recording::recording::audio::INDEX);
     let saved = fs::read(&index).unwrap();
     fs::remove_file(&index).unwrap();
     fs::create_dir(&index).unwrap();

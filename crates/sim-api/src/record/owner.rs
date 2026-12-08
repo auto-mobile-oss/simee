@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sim_core::perf::private_file;
-use sim_core::recording::RecordingStore;
+use sim_recording::recording::RecordingStore;
 
 const LOCK: &str = "owner.lock";
 const INFO: &str = "owner.json";

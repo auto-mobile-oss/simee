@@ -3,7 +3,7 @@
 //! transcoding, WebM, failed). You can open one, keep it (pin it against the quota's pruning),
 //! rename it, export it (`recording_export`) or attach a file (`recording_attach`), and delete it. The same `recordings`, `recording` and `recording_delete` methods the
 //! CLI and MCP use, on the debug panel's API worker ([`crate::debug`]); the pure part (order,
-//! words, sizes) is [`sim_core::recording::listing`].
+//! words, sizes) is [`sim_recording::recording::listing`].
 //!
 //! - **Host-wide:** a recording belongs to a device but the list is the host's, so the pane needs
 //!   no device on the stage and names none in its calls.
@@ -19,7 +19,7 @@
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, row, text};
 use serde_json::{Value, json};
-use sim_core::recording::listing::{self, ExportFormat, Row};
+use sim_recording::recording::listing::{self, ExportFormat, Row};
 
 use crate::debug::{DebugAction, icon_button};
 use crate::sidebar::{PaneId, header};

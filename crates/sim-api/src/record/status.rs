@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use sim_core::recording::Manifest;
+use sim_recording::recording::Manifest;
 
 use super::take::Take;
 

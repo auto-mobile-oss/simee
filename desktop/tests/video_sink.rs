@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use sim_core::fmp4::TIMESCALE;
+use sim_recording::fmp4::TIMESCALE;
 
 #[test]
 fn a_scene_script_renders_to_an_mp4_with_no_ffmpeg_on_path() {
@@ -42,10 +42,10 @@ fn a_scene_script_renders_to_an_mp4_with_no_ffmpeg_on_path() {
     }
     assert!(err.contains("in process"), "auto picks the in-process encoder with no ffmpeg: {err}");
     let mp4 = std::fs::read(&out).expect("the MP4 is written");
-    let init = sim_core::fmp4_read::read_init(&mp4).expect("init");
+    let init = sim_recording::fmp4_read::read_init(&mp4).expect("init");
     assert_eq!(init.timescale, TIMESCALE);
     assert!(init.width > 0 && init.height > 0);
-    let seg = sim_core::fmp4_read::read_segment(&mp4).expect("segment");
+    let seg = sim_recording::fmp4_read::read_segment(&mp4).expect("segment");
     let ticks: Vec<u64> = seg.samples.iter().map(|s| s.ticks).collect();
     let want: Vec<u64> = (0..19).map(|k| k * u64::from(TIMESCALE) / 30).collect();
     assert_eq!(ticks, want, "one sample per frame, frame k at k/30 s");

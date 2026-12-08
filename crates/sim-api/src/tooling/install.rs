@@ -10,7 +10,7 @@ use std::path::Path;
 
 use emu_sdk::{Download, Host, Sdk};
 use serde_json::{Value, json};
-use sim_core::tooling_apply::{self, Gate};
+use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_policy::{Action, Class};
 
 use super::change::{Rules, ask_fields, result};

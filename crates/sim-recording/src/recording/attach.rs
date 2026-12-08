@@ -4,7 +4,7 @@
 //! recording clock, and how a recording's `perf/samples.jsonl` is filled where the live sampler
 //! left a gap. No file I/O.
 
-use crate::clock::ClockMap;
+use sim_core::clock::ClockMap;
 
 use super::events::Sample;
 use super::store::valid_attachment_name;
@@ -158,7 +158,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::clock::Snapshot;
+    use sim_core::clock::Snapshot;
 
     fn s(t: i64, m: &str, v: f64) -> Sample {
         Sample { t, m: m.into(), v }
