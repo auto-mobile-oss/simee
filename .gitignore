@@ -11,3 +11,16 @@ junit.xml
 /scratch
 /bench
 __pycache__/
+# The on-device projects' build output (scripts/ondevice-build.sh, ondevice/): Gradle, and xcodegen's
+# generated project and Xcode's derived data.
+/ondevice/out
+/ondevice/android/.gradle
+/ondevice/android/.kotlin
+/ondevice/android/local.properties
+/ondevice/android/build
+/ondevice/android/*/build
+/ondevice/ios/*.xcodeproj
+/ondevice/ios/DerivedData
+/ondevice/ios/build
+*.xcuserstate
+xcuserdata/

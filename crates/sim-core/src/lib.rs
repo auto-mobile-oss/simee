@@ -176,4 +176,5 @@ pub mod xcode;
 pub mod xcode_host;
 pub mod xctrace;
 pub mod xr;
+pub mod xvfb;
 pub mod yuv;
