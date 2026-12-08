@@ -73,30 +73,30 @@ jobs:
       matrix:
         include:
           # Phone, tablet and foldable: the two plain images, oldest supported level (29) to newest.
-          - { tag: google_apis, api: 29 }
-          - { tag: google_apis, api: 30 }
-          - { tag: google_apis, api: 31 }
-          - { tag: google_apis, api: 32 }
-          - { tag: google_apis, api: 33 }
-          - { tag: google_apis, api: 34 }
-          - { tag: google_apis, api: 35 }
-          - { tag: google_apis, api: 36 }
-          - { tag: default, api: 29 }
-          - { tag: default, api: 33 }
-          - { tag: default, api: 36 }
-          - { tag: google_apis_playstore, api: 30 }
-          - { tag: google_apis_playstore, api: 36 }
+          - {tag: google_apis, api: 29}
+          - {tag: google_apis, api: 30}
+          - {tag: google_apis, api: 31}
+          - {tag: google_apis, api: 32}
+          - {tag: google_apis, api: 33}
+          - {tag: google_apis, api: 34}
+          - {tag: google_apis, api: 35}
+          - {tag: google_apis, api: 36}
+          - {tag: default, api: 29}
+          - {tag: default, api: 33}
+          - {tag: default, api: 36}
+          - {tag: google_apis_playstore, api: 30}
+          - {tag: google_apis_playstore, api: 36}
           # TV, Wear, Automotive and XR, where the repository publishes an x86_64 image.
-          - { tag: android-tv, api: 30 }
-          - { tag: android-tv, api: 34 }
-          - { tag: android-wear, api: 30 }
-          - { tag: android-wear, api: 33 }
-          - { tag: android-wear, api: 34 }
-          - { tag: android-automotive, api: 33 }
-          - { tag: android-automotive, api: 34 }
-          - { tag: android-automotive, api: 35 }
-          - { tag: android-xr, api: 34 }
-          - { tag: android-xr, api: 36 }
+          - {tag: android-tv, api: 30}
+          - {tag: android-tv, api: 34}
+          - {tag: android-wear, api: 30}
+          - {tag: android-wear, api: 33}
+          - {tag: android-wear, api: 34}
+          - {tag: android-automotive, api: 33}
+          - {tag: android-automotive, api: 34}
+          - {tag: android-automotive, api: 35}
+          - {tag: android-xr, api: 34}
+          - {tag: android-xr, api: 36}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,9 +112,16 @@ jobs:
             echo "ANDROID_HOME=$RUNNER_TEMP\\sdk"
             echo "ANDROID_SDK_ROOT=$RUNNER_TEMP\\sdk"
           } >> "$GITHUB_ENV"
+      # The step's own limit is below the job's, so a hang ends the step (not the job) and the
+      # next step still records the cell as timed out.
       - name: Provision and boot the cell
+        timeout-minutes: 20
         shell: bash
         run: bash scripts/windows-matrix-cell.sh "${{ matrix.tag }}" "${{ matrix.api }}" cells bin/emu.exe bin/examples/x86_boot.exe
+      - name: Record a timed-out cell
+        if: always()
+        shell: bash
+        run: bash scripts/windows-matrix-cell.sh --timed-out "${{ matrix.tag }}" "${{ matrix.api }}" cells
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -123,7 +130,7 @@ jobs:
           if-no-files-found: ignore
 
   summary:
-    needs: cell
+    needs: [build, cell]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -136,7 +143,13 @@ jobs:
           pattern: windows-matrix-cell-*
           path: cells
           merge-multiple: true
+        # Nothing to download when the build failed and no cell ran.
+        continue-on-error: true
       - name: Summary
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
         run: |
-          bash scripts/test-windows-matrix-summary.sh
+          mkdir -p cells
           bash scripts/windows-matrix-summary.sh cells >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary script self-test
+        run: bash scripts/test-windows-matrix-summary.sh

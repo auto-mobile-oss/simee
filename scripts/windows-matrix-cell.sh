@@ -6,10 +6,27 @@
 # a cell the script can't run at all (bad arguments) exits 2.
 #
 #   scripts/windows-matrix-cell.sh <tag> <api> <out dir> [emu.exe] [x86_boot.exe]
+#   scripts/windows-matrix-cell.sh --timed-out <tag> <api> <out dir>
 #
+# The second form runs after the first in the workflow (`if: always()`): when the first was killed
+# by its step's time limit it left no row, or only the "booting" one written once the image was
+# provisioned, and this writes the cell as `timed-out` (keeping which part hung in its stage).
 # Writes <out dir>/<tag>-<api>.tsv (one line, see windows-matrix-summary.sh for its fields) and
 # <out dir>/<tag>-<api>.log (the provisioning output and the serial console).
 set -uo pipefail
+if [[ "${1:-}" == "--timed-out" ]]; then
+  tag="${2:?usage: windows-matrix-cell.sh --timed-out <tag> <api> <out dir>}"
+  api="${3:?missing API level}"
+  out="${4:?missing out dir}"
+  mkdir -p "$out"
+  f="$out/$tag-$api.tsv"
+  if [[ ! -f "$f" ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$tag" "$api" "timed-out" "provisioning" "-" "$tag-$api" >"$f"
+  elif IFS=$'\t' read -r _ _ _ stage _ <"$f" && [[ "$stage" == booting ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$tag" "$api" "timed-out" "boot (image provisioned)" "-" "$tag-$api" >"$f"
+  fi
+  exit 0
+fi
 tag="${1:?usage: windows-matrix-cell.sh <tag> <api> <out dir> [emu] [x86_boot]}"
 api="${2:?missing API level}"
 out="${3:?missing out dir}"
@@ -50,6 +67,8 @@ if [[ -z "$kernel" || ! -f "$kernel" ]]; then
   exit 0
 fi
 
+# Left behind if the step is killed while the guest runs: --timed-out reads it.
+record "ok" "booting" "$((SECONDS - start))"
 booted=$SECONDS
 "$boot" "$kernel" --timeout 120 --mem 1024 --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' >>"$log" 2>&1
 brc=$?

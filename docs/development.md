@@ -254,7 +254,7 @@ foldable boot `default`, `google_apis` or `google_apis_playstore` (the AVD profi
 and sensors, not the image), TV `android-tv`, Wear `android-wear`, Automotive `android-automotive`,
 XR `android-xr`.
 
-It reports and never fails on a cell that doesn't boot yet. What it doesn't do, and why: run Android's
+It reports and never fails on a cell that doesn't boot yet; a cell that hits its step's 20-minute limit (the job's is 30) is recorded as `timed out`, with whether provisioning or the boot hung, and a failed build says so in the summary. What it doesn't do, and why: run Android's
 userspace, the stock emulator on the same cell or the AutoMobile harness (`scripts/automobile-harness-android.sh`),
 all of which need an x86 AVD that boots to `sys.boot_completed`
 ([#2250](https://github.com/kaeawc/simee/issues/2250)); "no x86_64 image published" cells (some

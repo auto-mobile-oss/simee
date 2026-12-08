@@ -3,7 +3,8 @@
 # `<tag>-<api>.tsv` files windows-matrix-cell.sh wrote, then what each form factor maps to.
 # Fields of a cell file, tab separated: tag, API level, provisioning result (ok, no-image: the
 # SDK repository has no such x86_64 package, no-kernel, failed), furthest boot stage (or `-`),
-# seconds, cell id.
+# seconds, cell id. `timed-out` is a cell whose step hit its time limit (its stage says whether
+# provisioning or the boot hung). With no cells, BUILD_RESULT (the build job's result) says why.
 #
 #   scripts/windows-matrix-summary.sh <dir with the .tsv files>
 set -euo pipefail
@@ -29,12 +30,22 @@ for f in "$dir"/*.tsv; do
     ok) image="provisioned" ;;
     no-image) image="no x86_64 image published" ;;
     no-kernel) image="provisioned, no kernel-ranchu" ;;
+    timed-out)
+      image="timed out ($stage)"
+      stage="-"
+      ;;
     *) image="provisioning failed" ;;
   esac
   echo "| \`$tag\` | $api | $image | $stage | $secs |"
   n=$((n + 1))
 done
-((n > 0)) || echo "| (no cell reported) | | | | |"
+if ((n == 0)); then
+  if [[ "${BUILD_RESULT:-success}" != success ]]; then
+    echo "| (the build job ${BUILD_RESULT}: no cell ran) | | | | |"
+  else
+    echo "| (no cell reported) | | | | |"
+  fi
+fi
 echo
 echo "Form factors boot from these images: phone, tablet and foldable from \`default\` or"
 echo "\`google_apis\` (the AVD's profile changes the display and sensors, not the image), TV from"
