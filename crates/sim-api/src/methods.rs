@@ -6693,7 +6693,15 @@ pub(crate) mod tests {
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
-            "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
+            "drag_and_drop" => vec![
+                ("from", json!({"x": 10, "y": 10})),
+                ("to", json!({"x": 10, "y": 300})),
+                ("hold_ms", json!(0)),
+                ("duration_ms", json!(1)),
+                ("release_hold_ms", json!(0)),
+            ],
+            // A recording samples for its whole duration (5 s by default).
+            "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
             _ => Vec::new(),
