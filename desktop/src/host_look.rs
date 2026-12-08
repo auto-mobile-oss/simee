@@ -308,6 +308,13 @@ pub fn windows_controls() -> bool {
     current().windows() || crate::window_frame::host() == crate::host_terms::Host::Windows
 }
 
+/// A control's corner radius: Windows' 4 pt under the Windows controls (#2021,
+/// `docs/design/desktop-windows.md` "Dialogs, focus and controls"), Rune's small radius on macOS
+/// as ever. Dialogs and flyouts are 8 pt on both (`radius::MD`).
+pub fn control_radius() -> f32 {
+    if windows_controls() { 4.0 } else { tok::radius::SM }
+}
+
 /// Windows' focus visual for `h`, as `Cx::focus_ring` takes it: the two-stroke rectangle's 2-pt
 /// outer stroke in the primary text color, 1 pt outside the control so the gap shows the surface
 /// under it (the base color, standing in for the 1-pt inner stroke). `None` keeps Rune's default,
