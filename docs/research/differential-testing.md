@@ -247,16 +247,25 @@ fixtures; the API method only loads files and calls them.
 One JSON document (the API answer and a file), and a Markdown or HTML rendering of it:
 
 ```json
-{"run": "diff-3f2a…", "baseline": "api36-phone",
- "cells": [{"id": "api37-target", "status": "differs", "findings": [
+{"run": "diff-3f2a…", "baseline": "api36-phone", "outcome": "differs",
+ "cells": [{"id": "api37-target", "baseline": "api36-phone", "status": "differs", "findings": [
    {"engine": "traffic", "severity": "break", "step": 7,
     "summary": "POST 192.168.1.20:8080/pair failed (timeout); passed on api36-phone",
+    "place": "POST 192.168.1.20:8080/pair",
     "label": "local_network", "evidence": ["api37-target/0/7/flows.json"]},
    {"engine": "dialogs", "severity": "change", "step": 3,
     "summary": "Nearby devices permission prompt appears; absent on api36-phone"}]}],
- "noise": {"api36-phone": {"pixels_regions": 0, "tree_changes": 0}},
+ "noise": {"api37-target": {"by_engine": {"tree": 1},
+   "places": [{"engine": "tree", "step": 4, "place": "id/clock"}]}},
  "unmeasured": ["timing: host verdict hold during api37-tablet"]}
 ```
+
+`baseline` at the top is the run's primary baseline; each cell names the one it was diffed against
+(its own platform's, `Spec::baseline_for`), and a baseline names none. `noise` lists only flaky
+cells, with every unstable place (engine, step, place), so a reader and the "mask this node" action
+see what was unstable. `outcome` is `same`, `differs`, `inconclusive` (more flaky cells than
+`max_flaky_cells`) or `incomplete` (a cell did not run: nothing is claimed about it, and a run
+with a missing cell never reads `same`).
 
 Severity has three levels: `break` (a step failed, a crash, a request failed), `change` (a
 difference a person must look at), `noise` (within the A/A floor, listed but collapsed). The
