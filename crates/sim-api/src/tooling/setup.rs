@@ -1,7 +1,7 @@
 //! `tooling_setup_plan` and `tooling_setup` (#1357): guided Apple setup. The plan reads the host
 //! (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, the runtimes its SDKs are
 //! paired with, `xcode-select`) and returns the exact commands that would run, every license they
-//! accept by name, and a `plan_token` (`sim_core::apple_setup`, which holds the logic). Running it
+//! accept by name, and a `plan_token` (`sim_apple_tooling::apple_setup`, which holds the logic). Running it
 //! takes `tooling_setup` with the same options and that token: the token is the one consent for
 //! everything in the plan, Homebrew's install and the license included. A changed plan needs a new
 //! token; a plan that is a part of the reviewed one (steps done since, by a run that stopped or by
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::apple_setup::{self as setup, Plan, Probe, Request, Step};
+use sim_apple_tooling::apple_setup::{self as setup, Plan, Probe, Request, Step};
 
 use crate::params::str_param;
 use crate::progress::{call_canceled, call_step};

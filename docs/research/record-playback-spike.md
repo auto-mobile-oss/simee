@@ -99,7 +99,7 @@ cargo run -p simee-coresim --release --example vt_seek -- bench v.ivf 200 1   # 
 
 The example reads VP9 from IVF (the WebM's frames, remuxed unchanged) with a hand-written `vpcC`
 (profile 0, 8-bit 4:2:0, BT.709) in the format description, and H.264 from Annex B split on access
-unit delimiters, so it needs no demuxer. The product will read the WebM itself (`sim_core::webm`, #1046) and
+unit delimiters, so it needs no demuxer. The product will read the WebM itself (`sim_recording::webm`, #1046) and
 builds `vpcC` from its `CodecPrivate` and the stream.
 
 ## Not measured

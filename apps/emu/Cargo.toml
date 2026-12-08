@@ -49,6 +49,8 @@ sim-hostclock.workspace = true
 emu-kvm.workspace = true
 
 [dev-dependencies]
+# `tooling_apply`: the golden rebuild plan and its throwaway AVD's name prefix (args' tests).
+sim-apple-tooling.workspace = true
 emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }
 sim-android.workspace = true

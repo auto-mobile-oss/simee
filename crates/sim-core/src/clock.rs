@@ -7,6 +7,14 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+/// Unix milliseconds as ISO 8601 in UTC with milliseconds (`2026-11-29T12:00:00.123Z`).
+pub fn iso8601(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    let (y, m, d) = crate::cert::civil(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", t / 3600, t / 60 % 60, t % 60, ms % 1000)
+}
+
 /// How often the recorder adds a snapshot to a [`ClockMap`].
 pub const SNAPSHOT_EVERY_NS: u64 = 60_000_000_000;
 /// A change in `unix - mono` above this is a host sleep or a stepped wall clock.
@@ -410,6 +418,13 @@ mod tests {
     use super::*;
 
     const S: u64 = 1_000_000_000;
+
+    #[test]
+    fn iso8601_formats_utc_milliseconds() {
+        assert_eq!(iso8601(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso8601(951_782_400_123), "2000-02-29T00:00:00.123Z");
+        assert_eq!(iso8601(1_796_040_000_000), "2026-11-30T12:00:00.000Z");
+    }
     const MS: u64 = 1_000_000;
     const UNIX0: u64 = 1_795_000_000 * S;
 
