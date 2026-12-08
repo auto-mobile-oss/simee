@@ -1,14 +1,14 @@
 //! iOS goldens (#1100): `golden_ensure`, `golden_list` and `boot_many {clone_from, count}`'s
-//! clones. What a golden is, the registry file and every decision are `sim_core::ios_golden`;
+//! clones. What a golden is, the registry file and every decision are `sim_apple_tooling::ios_golden`;
 //! this module asks the simulator service and does the work.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
+use sim_apple_tooling::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_core::boot_watch::{self, Watchdog};
 use sim_core::device::{DeviceState, RuntimeInfo};
-use sim_core::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_coresim::{Context, Device};
 
 use super::{Session, boot_device, boot_plan, shutdown_device};
@@ -54,7 +54,7 @@ fn refuse_goldens_in(state: Option<&Path>, devices: &[(String, String)]) -> Resu
 
 /// The Xcode simee uses, as `27.2.0 (27B52)`, when its `version.plist` can be read.
 fn xcode_label() -> Option<String> {
-    let dir = sim_core::xcode_host::developer_dir().ok()?;
+    let dir = sim_apple_tooling::xcode_host::developer_dir().ok()?;
     let app = sim_core::support::xcode_app(&dir)?;
     let plist = std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?;
     let (v, build) = sim_core::support::xcode_version(&plist)?;

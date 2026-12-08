@@ -1816,7 +1816,7 @@ fn too_little_room_is_refused_with_the_shortfall() {
         size: 1_000_000_000,
         sha1: String::new(),
     };
-    let need = sim_core::tooling_apply::space_needed(d.size);
+    let need = sim_apple_tooling::tooling_apply::space_needed(d.size);
     let sdk = std::path::Path::new("/sdk");
     let err = check_free_space(Some(need - 1), &d, 0, sdk).expect_err("refused").to_string();
     assert!(err.contains("1 B short") || err.contains("short"), "{err}");

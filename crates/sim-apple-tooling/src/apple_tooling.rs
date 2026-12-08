@@ -3,7 +3,8 @@
 //! list -j`, `simctl list devices -j` and `xcodes list|runtimes` print, parsed, and put together
 //! as inventory items and check results. Pure: the caller runs the commands (sim-api's
 //! `tooling/apple.rs`, macOS only) and reads the Xcode apps' plists; fixtures from one Mac (Xcode
-//! 27.2, xcodes 2.2.1) in `testdata/` test it on every host.
+//! 27.2, xcodes 2.2.1) in sim-core's `testdata/` test it on every host. The runtime list itself is
+//! parsed in `sim_core::apple_runtime`, which `sim_core::runtime_why` shares.
 //!
 //! `simctl runtime match list` says which runtime build each of an Xcode's SDKs is paired with
 //! (`chosenRuntimeBuild`). A pairing to a build that isn't installed is a mismatch: on the Mac the
@@ -17,21 +18,9 @@ pub mod stage;
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-
-use crate::platform::AppleOs;
-use crate::support::Version;
-
-/// The OS a platform identifier names: a runtime's `platformIdentifier`
-/// (`com.apple.platform.iphonesimulator`) or an SDK's `platform` (`com.apple.platform.iphoneos`).
-pub fn os_of_platform(id: &str) -> Option<AppleOs> {
-    Some(match id.strip_prefix("com.apple.platform.")? {
-        "iphonesimulator" | "iphoneos" => AppleOs::Ios,
-        "appletvsimulator" | "appletvos" => AppleOs::TvOs,
-        "watchsimulator" | "watchos" => AppleOs::WatchOs,
-        "xrsimulator" | "xros" => AppleOs::VisionOs,
-        _ => return None,
-    })
-}
+use sim_core::apple_runtime::{Runtime, os_of_platform, text, unix_time, version_of};
+use sim_core::platform::AppleOs;
+use sim_core::support::Version;
 
 /// The OS xcodes names in its headings and lines (`iOS`, `tvOS`, `watchOS`, `visionOS`).
 fn os_of_label(label: &str) -> Option<AppleOs> {
@@ -44,87 +33,6 @@ fn download_name(os: AppleOs) -> &'static str {
         AppleOs::VisionOs => "visionOS",
         other => other.label(),
     }
-}
-
-/// An ISO 8601 UTC time as simctl prints it (`2026-11-29T20:32:55Z`), in Unix seconds.
-pub fn unix_time(iso: &str) -> Option<u64> {
-    let (date, time) = iso.trim().strip_suffix('Z')?.split_once('T')?;
-    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.split('.').next()?.split(':').map(|p| p.parse::<i64>().ok());
-    let (h, min, s) = (t.next()??, t.next()??, t.next()??);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || h > 23 || min > 59 || s > 60 {
-        return None;
-    }
-    // Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + min * 60 + s).ok()
-}
-
-fn text(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
-}
-
-/// A dotted version, a missing part zero: `27.2` sorts before `27.2.1`, `26.10` after `26.9`.
-fn version_of(text: &str) -> Option<Version> {
-    Version::parse(text.splitn(4, '.').take(3).collect::<Vec<_>>().join(".").as_str())
-}
-
-/// One installed simulator runtime (`simctl runtime list -j`: disk images, not runtimes bundled in
-/// an older Xcode).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Runtime {
-    /// The disk image's identifier (a UUID), what `simctl runtime delete` takes.
-    pub image_id: String,
-    /// `com.apple.CoreSimulator.SimRuntime.iOS-27-2`: what devices name.
-    pub runtime_id: String,
-    pub os: Option<AppleOs>,
-    pub version: String,
-    pub build: String,
-    /// `Ready`, or what simctl says instead (`Unusable`, ...).
-    pub state: String,
-    pub deletable: bool,
-    pub bytes: Option<u64>,
-    pub last_used_unix: Option<u64>,
-}
-
-impl Runtime {
-    /// Whether the runtime is built for one device model: its identifier carries the model after
-    /// the version (`...SimRuntime.iOS-27-2-iPhone19-4`), where a general one ends at the version.
-    pub fn device_specific(&self) -> bool {
-        let name = self.runtime_id.rsplit('.').next().unwrap_or_default();
-        name.split('-').skip(1).any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
-    }
-}
-
-/// `simctl runtime list -j`, ordered by OS, then version and build.
-pub fn parse_runtimes(json: &str) -> Result<Vec<Runtime>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("simctl runtime list -j: {e}"))?;
-    let map = v.as_object().ok_or("simctl runtime list -j: not an object")?;
-    let mut out: Vec<Runtime> = map
-        .iter()
-        .map(|(key, r)| Runtime {
-            image_id: text(r, "identifier").unwrap_or_else(|| key.clone()),
-            runtime_id: text(r, "runtimeIdentifier").unwrap_or_default(),
-            os: r.get("platformIdentifier").and_then(Value::as_str).and_then(os_of_platform),
-            version: text(r, "version").unwrap_or_default(),
-            build: text(r, "build").unwrap_or_default(),
-            state: text(r, "state").unwrap_or_default(),
-            deletable: r.get("deletable").and_then(Value::as_bool).unwrap_or(false),
-            bytes: r.get("sizeBytes").and_then(Value::as_u64),
-            last_used_unix: r.get("lastUsedAt").and_then(Value::as_str).and_then(unix_time),
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        let key = |r: &Runtime| (r.os.map(AppleOs::label), version_of(&r.version), r.build.clone());
-        key(a).cmp(&key(b))
-    });
-    Ok(out)
 }
 
 /// One SDK of an Xcode and the runtime build it is paired with (`simctl runtime match list -j`).
@@ -473,7 +381,7 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
         }
         if r.state != "Ready" {
             let os = r.os.map_or("iOS", AppleOs::label);
-            item["note"] = json!(format!("simctl says the runtime is {}: {}", r.state, crate::runtime_why::image_fix(os)));
+            item["note"] = json!(format!("simctl says the runtime is {}: {}", r.state, sim_core::runtime_why::image_fix(os)));
         }
         items.push(item);
     }
@@ -802,14 +710,17 @@ fn status<T: Ord>(installed: Option<T>, newest: Option<T>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use sim_core::apple_runtime::parse_runtimes;
+
     use super::*;
 
-    const RUNTIMES: &str = include_str!("../testdata/simctl-runtime-list-xcode27.2.json");
-    const MATCHES: &str = include_str!("../testdata/simctl-runtime-match-list-xcode27.2.json");
-    const DEVICES: &str = include_str!("../testdata/simctl-list-devices-xcode27.2.json");
-    const EMPTY_SET: &str = include_str!("../testdata/simctl-list-devices-empty-set-xcode27.2.json");
-    const XCODES_LIST: &str = include_str!("../testdata/xcodes-2.2.1-list.txt");
-    const XCODES_RUNTIMES: &str = include_str!("../testdata/xcodes-2.2.1-runtimes.txt");
+    // The fixtures stay with `sim_core::apple_runtime`'s own.
+    const RUNTIMES: &str = include_str!("../../sim-core/testdata/simctl-runtime-list-xcode27.2.json");
+    const MATCHES: &str = include_str!("../../sim-core/testdata/simctl-runtime-match-list-xcode27.2.json");
+    const DEVICES: &str = include_str!("../../sim-core/testdata/simctl-list-devices-xcode27.2.json");
+    const EMPTY_SET: &str = include_str!("../../sim-core/testdata/simctl-list-devices-empty-set-xcode27.2.json");
+    const XCODES_LIST: &str = include_str!("../../sim-core/testdata/xcodes-2.2.1-list.txt");
+    const XCODES_RUNTIMES: &str = include_str!("../../sim-core/testdata/xcodes-2.2.1-runtimes.txt");
 
     fn xcode(matches: Result<Vec<SdkMatch>, String>) -> Xcode {
         Xcode {
@@ -851,28 +762,6 @@ mod tests {
             goldens: Vec::new(),
             goldens_error: None,
         }
-    }
-
-    #[test]
-    fn iso_times_read_as_unix_seconds() {
-        assert_eq!(unix_time("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(unix_time("2026-11-29T20:32:55Z"), Some(1_795_984_375));
-        assert_eq!(unix_time("2000-02-29T12:00:00.5Z"), Some(951_825_600));
-        assert_eq!(unix_time("2026-13-01T00:00:00Z"), None);
-        assert_eq!(unix_time("2026-11-29 20:32:55"), None);
-    }
-
-    #[test]
-    fn runtimes_parse_from_this_macs_list() {
-        let r = parse_runtimes(RUNTIMES).expect("fixture");
-        assert_eq!(r.len(), 12);
-        assert_eq!(r.iter().map(|r| r.bytes.unwrap_or(0)).sum::<u64>(), 77_045_772_687);
-        let tv: Vec<(&str, &str)> =
-            r.iter().filter(|r| r.os == Some(AppleOs::TvOs)).map(|r| (r.version.as_str(), r.build.as_str())).collect();
-        assert_eq!(tv, [("26.5", "23L470"), ("27.0", "24J360"), ("27.2", "24K150")]);
-        let ios: Vec<&str> = r.iter().filter(|r| r.os == Some(AppleOs::Ios)).map(|r| r.runtime_id.as_str()).collect();
-        assert!(ios.contains(&"com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"), "{ios:?}");
-        assert!(r.iter().all(|r| r.state == "Ready" && r.deletable && r.last_used_unix.is_some()));
     }
 
     #[test]
