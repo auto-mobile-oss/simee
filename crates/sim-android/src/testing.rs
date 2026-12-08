@@ -1985,8 +1985,68 @@ impl FakeSettingsAgent {
                     rows.iter().filter(|((u, n, _), _)| *u == user && *n == ns).map(|((_, _, k), v)| format!("{k}={v}")).collect();
                 json!({"ok": true, "rows": listed})
             }
+            "intent" => Self::intent(req),
+            "links" => Self::links(req),
             other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
         }
+    }
+
+    /// An intent as the agent answers it (#2617): echoed as `Intent { act=.. cmp=.. }`; a
+    /// broadcast's result 0 (a `com.example.FAIL` action is refused as a protected broadcast); a
+    /// start's code 0 (a component whose class ends in `Gone` doesn't exist, -92); a service's
+    /// component (none for one ending in `Gone`).
+    fn intent(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let mut parts = Vec::new();
+        if let Some(a) = req["action"].as_str() {
+            parts.push(format!("act={a}"));
+        }
+        if let Some(d) = req["data"].as_str() {
+            parts.push(format!("dat={d}"));
+        }
+        let kind = req["kind"].as_str().unwrap_or_default();
+        if kind == "broadcast" {
+            parts.push("flg=0x400000".into());
+        }
+        let cmp = req["component"].as_str();
+        if let Some(c) = cmp {
+            parts.push(format!("cmp={c}"));
+        }
+        let intent = format!("Intent {{ {} }}", parts.join(" "));
+        let gone = cmp.is_some_and(|c| c.ends_with("Gone"));
+        match kind {
+            "broadcast" if req["action"] == "com.example.FAIL" => json!({"ok": false, "code": "failed",
+                "error": "broadcast: java.lang.SecurityException: Permission Denial: not allowed to send broadcast com.example.FAIL"}),
+            "broadcast" => json!({"ok": true, "intent": intent, "sent": intent, "result": 0, "resultFrom": "enqueue"}),
+            "start" => {
+                let mut r = json!({"ok": true, "intent": intent, "sent": intent, "code": if gone { -92 } else { 0 }, "cmp": cmp.map(|c| format!("{{{c}}}"))});
+                if req["wait"] == true {
+                    r["wait"] = json!({"timeout": false, "activity": cmp, "total_time": 812, "launch_state": 1});
+                }
+                r
+            }
+            _ => {
+                let component = cmp.filter(|_| !gone).and_then(|c| c.split_once('/')).map(|(p, c)| json!([p, c]));
+                json!({"ok": true, "intent": intent, "sent": intent, "component": component})
+            }
+        }
+    }
+
+    /// `com.example.app`'s app links as the agent reads them (#2617): `example.com` verified,
+    /// `none.example` declared but not autoVerify; any other package is unknown.
+    fn links(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        if req["package"] != "com.example.app" {
+            return json!({"ok": false, "code": "failed", "error": format!("unknown package {}", req["package"].as_str().unwrap_or_default())});
+        }
+        let mut r = json!({"ok": true, "id": "01234567-89ab-cdef-0123-456789abcdef", "signatures": ["1A:2B"], "system": false,
+            "info": [["example.com", 1]],
+            "user": {"user": req["user"].as_i64().unwrap_or(0), "asked": !req["user"].is_null(), "allowed": true,
+                "hosts": [["example.com", 2], ["none.example", 0]]}});
+        if req["call"] == "status" {
+            r["set"] = json!(0);
+        }
+        r
     }
 }
 
