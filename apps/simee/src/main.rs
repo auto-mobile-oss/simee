@@ -1832,7 +1832,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Runtimes { json } => {
-            let runtimes = call("runtimes", json!({}))?;
+            // A person reading the rows gets each unavailable runtime's fix (#2379); `--json`, which
+            // scripts and farms repeat, stays one in-process listing unless nothing is usable.
+            let runtimes = call("runtimes", json!({"explain": !json}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&runtimes)?)?;
             } else {

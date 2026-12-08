@@ -102,9 +102,17 @@ pub struct Hints {
     pub others: Vec<(String, Vec<Listed>)>,
 }
 
-/// The OS word of a runtime, as `simee tooling setup --runtime` takes it: `iOS` for `iOS 27.2`.
-fn os_word(r: &RuntimeInfo) -> &str {
-    r.name.split_whitespace().next().filter(|w| !w.is_empty()).unwrap_or("iOS")
+/// The OS word of a runtime, as `simee tooling setup --runtime` takes it, from its identifier
+/// (`com.apple.CoreSimulator.SimRuntime.xrOS-2-0` is `visionOS`): a name such as `Apple Vision OS`
+/// doesn't start with it.
+fn os_word(r: &RuntimeInfo) -> &'static str {
+    let os = r.identifier.rsplit_once("SimRuntime.").map_or("", |(_, rest)| rest.split('-').next().unwrap_or_default());
+    match os.to_ascii_lowercase().as_str() {
+        "watchos" => "watchOS",
+        "tvos" => "tvOS",
+        "xros" | "visionos" => "visionOS",
+        _ => "iOS",
+    }
 }
 
 /// The disk image a runtime comes from: the same identifier and build, else the same identifier.
@@ -155,6 +163,19 @@ pub fn fix(r: &RuntimeInfo, hints: &Hints) -> String {
 pub fn annotate(runtimes: &mut [RuntimeInfo], hints: &Hints) {
     for r in runtimes.iter_mut().filter(|r| !r.available) {
         r.availability_fix = Some(fix(r, hints));
+    }
+}
+
+/// Sets `availability_fix` on the unavailable `runtimes` when the caller asked for it (`detail`) or
+/// none is usable (the desktop's empty New device sheet). `hints` asks the host (simctl under every
+/// installed Xcode: several processes), so it runs at most once and never for a plain listing with a
+/// usable runtime: a stale runtime is the normal state after an Xcode upgrade, and `runtimes` is
+/// called before nearly every `create`.
+pub fn explain(runtimes: &mut [RuntimeInfo], detail: bool, hints: impl FnOnce() -> Hints) {
+    let any_off = runtimes.iter().any(|r| !r.available);
+    let none_on = !runtimes.iter().any(|r| r.available);
+    if any_off && (detail || none_on) {
+        annotate(runtimes, &hints());
     }
 }
 
@@ -317,6 +338,66 @@ mod tests {
         let quiet = rt("iOS 27.2", IOS27, "b", Some(""));
         let quiet = RuntimeInfo { availability_error: None, ..quiet };
         assert!(describe(&quiet).contains("[unavailable: CoreSimulator gives no reason; "), "{}", describe(&quiet));
+    }
+
+    fn xcode_27_runs_it() -> Hints {
+        Hints {
+            images: vec![],
+            others: vec![(
+                "/Applications/Xcode-27.2.0.app".into(),
+                vec![Listed { identifier: IOS27.into(), build: "b".into(), available: true, error: None }],
+            )],
+        }
+    }
+
+    /// The review of #2651: a plain listing with a usable runtime never asks the host, however many
+    /// are stale; asking for detail, or nothing usable, asks it once.
+    #[test]
+    fn a_plain_listing_never_asks_the_host() {
+        let calls = std::cell::Cell::new(0);
+        let hints = || {
+            calls.set(calls.get() + 1);
+            xcode_27_runs_it()
+        };
+        let stale = || rt("iOS 27.2", IOS27, "b", Some(NO_PROFILE));
+        let mut list = vec![rt("iOS 26.5", "id.26", "a", None), stale(), rt("tvOS 27.2", "id.tv", "c", Some(NO_PROFILE))];
+        explain(&mut list, false, hints);
+        assert_eq!(calls.get(), 0, "a usable runtime and no detail asked: no simctl");
+        assert!(list.iter().all(|r| r.availability_fix.is_none()));
+        assert_eq!(list[1].availability_error.as_deref(), Some(NO_PROFILE), "Apple's reason is still there");
+        let mut all_on = vec![rt("iOS 26.5", "id.26", "a", None)];
+        explain(&mut all_on, true, hints);
+        assert_eq!(calls.get(), 0, "nothing unavailable: nothing to explain");
+
+        explain(&mut list, true, hints);
+        assert_eq!(calls.get(), 1, "asked for detail: once for the whole list");
+        assert!(list[1].availability_fix.as_deref().is_some_and(|f| f.contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`")));
+        assert!(list[0].availability_fix.is_none());
+
+        let mut none = vec![stale()];
+        explain(&mut none, false, hints);
+        assert_eq!(calls.get(), 2, "nothing usable: the empty sheet's reason is worth asking for");
+        assert!(none_usable(&none, "iOS").contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`"));
+    }
+
+    /// #2379: `create` naming an unavailable runtime gets Apple's reason and the Xcode that runs it.
+    #[test]
+    fn create_says_why_and_which_xcode() {
+        let mut list =
+            vec![rt("iOS 26.5", "com.apple.CoreSimulator.SimRuntime.iOS-26-5", "a", None), rt("iOS 27.2", IOS27, "b", Some(NO_PROFILE))];
+        explain(&mut list, true, xcode_27_runs_it);
+        let m = crate::device::runtime_not_installed(&list, "iOS 27.2");
+        assert!(m.contains("is installed but unavailable"), "{m}");
+        assert!(m.contains(&format!("[unavailable: {NO_PROFILE}; /Applications/Xcode-27.2.0.app runs it")), "{m}");
+    }
+
+    #[test]
+    fn the_os_word_comes_from_the_identifier() {
+        let named = |name: &str, id: &str| os_word(&rt(name, id, "b", Some(NO_PROFILE)));
+        assert_eq!(named("Apple Vision OS 1.0", "com.apple.CoreSimulator.SimRuntime.xrOS-1-0"), "visionOS");
+        assert_eq!(named("watchOS 27.2", "com.apple.CoreSimulator.SimRuntime.watchOS-27-2"), "watchOS");
+        assert_eq!(named("tvOS 27.2", "com.apple.CoreSimulator.SimRuntime.tvOS-27-2"), "tvOS");
+        assert_eq!(named("iOS 27.2", IOS27), "iOS");
     }
 
     #[test]

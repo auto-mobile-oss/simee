@@ -4331,12 +4331,12 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
 }
 
 /// `runtimes` with the next step for each unavailable one (#2379): another installed Xcode that
-/// runs it, a service restart for an image that isn't mounted, or a download. The host is asked
-/// only when one is unavailable.
-fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>) -> Vec<sim_core::device::RuntimeInfo> {
-    if runtimes.iter().any(|r| !r.available) {
-        sim_core::runtime_why::annotate(&mut runtimes, &crate::tooling::apple::runtime_hints());
-    }
+/// runs it, a service restart for an image that isn't mounted, or a download. Apple's reason is
+/// always there (in-process); the fix asks simctl under each installed Xcode, so only when `detail`
+/// (`explain: true`, or an error naming the runtime) or nothing is usable
+/// ([`sim_core::runtime_why::explain`]).
+fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> Vec<sim_core::device::RuntimeInfo> {
+    sim_core::runtime_why::explain(&mut runtimes, detail, crate::tooling::apple::runtime_hints);
     runtimes
 }
 
@@ -4350,7 +4350,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s.ctx()?.devices().map_err(err)?.iter().map(Device::info).filter(|d| !booted || d.state == DeviceState::Booted).collect();
             serde_json::to_value(list).map_err(err)
         }
-        "runtimes" => serde_json::to_value(explained(s.ctx()?.runtimes().map_err(err)?)).map_err(err),
+        "runtimes" => {
+            let detail = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+            serde_json::to_value(explained(s.ctx()?.runtimes().map_err(err)?, detail)).map_err(err)
+        }
         "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
             let device_type = need_str(p, "device_type")?;
@@ -4375,7 +4378,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 Some(query) => {
                     let os = ios_family(ff);
                     let found = sim_core::device::resolve_runtime(&runtimes, query, os)
-                        .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone()), query))?;
+                        .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone(), true), query))?;
                     (
                         found.identifier.clone(),
                         (!found.identifier.eq_ignore_ascii_case(query) && !found.name.eq_ignore_ascii_case(query))
@@ -4393,7 +4396,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                                 &r.identifier,
                             )
                         };
-                        let off: Vec<String> = explained(runtimes.clone())
+                        let off: Vec<String> = explained(runtimes.clone(), true)
                             .iter()
                             .filter(|r| !r.available)
                             .filter(fits)
