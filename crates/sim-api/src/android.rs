@@ -1291,6 +1291,14 @@ mod tests {
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 6, "the end record, the footer and the block, by auto then stock: {:?}", adb.calls());
 
+        // An APK that isn't a readable ZIP degrades to empty signing with the reason.
+        std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("degraded");
+        assert_eq!(out["version"], "1.4.2", "{out}");
+        assert_eq!(out["signing"]["scheme"], Value::Null);
+        assert_eq!(out["signing"]["certificates"], json!([]));
+        assert!(out["signing"]["unavailable"].as_str().is_some_and(|w| w.contains("ZIP")), "{out}");
+
         let calls = adb.calls().len();
         run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no adbd in the fake");
         assert_eq!(adb.calls().len(), calls, "native never runs the adb binary: {:?}", adb.calls());
