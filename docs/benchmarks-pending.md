@@ -8,7 +8,7 @@ This file is a pure list of independent bullets and `.gitattributes` merges it w
 so a PR adds its bullet anywhere in the list (the end is fine) and two PRs adding bullets never
 conflict. Don't put tables, headings or text that depends on order here.
 
-- A new worktree's first build, seeded by `scripts/worktree-init.sh` (#1771): `cargo build --workspace` and `cd desktop && cargo build` with no seeding, clone seeding and sccache, median of 3 with `hyperfine`, on a quiet Mac. Only single smoke runs exist (root 24.7 s cold, 19.8 s seeded; `desktop/` 109 s cold, 40 s seeded, host loaded), and sccache has not been run.
+- A new worktree's first build, seeded by `scripts/worktree-init.sh` (#1771): `cargo build --workspace` and `cd desktop && cargo build` with no seeding, clone seeding and sccache, median of 3 with `hyperfine`, on a quiet Mac. Only single smoke runs exist (root 24.7 s cold, 19.8 s seeded; `desktop/` 109 s cold, 40 s seeded, host loaded), and sccache has only an internal run on a loaded host ([benchmarks.md](benchmarks.md#shared-sccache-across-worktrees-internal), #2595).
 
 - iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
 

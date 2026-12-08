@@ -28,6 +28,7 @@
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `release/` (release.yml's packaging: `make-dmg.sh`, `simee.app` in a `.dmg` with an Applications link; `macos-sign.sh`, Developer ID signing and notarization; `windows-msi.sh`, the per-user MSI with WiX (release.yml, windows-install.yml); `windows-sign.sh`, Authenticode; each signing step skipped without its secrets, docs/release-packages.md)
+- `sccache-env.sh`: opt-in shared sccache for local builds: `RUSTC_WRAPPER`, one cache dir, `SCCACHE_BASEDIRS`, and `--lane` for `CARGO_INCREMENTAL=0` (#2595)
 - `sdk-shim.sh` (SDK overlay whose `emulator` is simee)
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 
@@ -35,6 +36,7 @@
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree: which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-sccache-env.sh`: `sccache-env.sh` with a fake `sccache`: what it sets and keeps, `run`, the refusal without sccache
 - `test-windows-matrix-summary.sh`: `windows-matrix-summary.sh` on fixture cell files
 - `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
 - `test-x86-boot-stage.sh`: `x86-boot-stage.sh` on fixture logs
