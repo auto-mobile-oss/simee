@@ -246,12 +246,11 @@ done
         let mut f = fixture("whole", true);
         f.adb.android_auto(Some("14.2.640004-rc"));
         f.adb.head_unit_server(true);
-        let started =
-            run(&mut f, "car_start", json!({"input": "hybrid", "resolution": "800x480", "dpi": 200, "headless": true})).expect("start");
+        let started = run(&mut f, "car_start", json!({"input": "hybrid", "resolution": "800x480", "dpi": 200})).expect("start");
         let port = started["forward_port"].as_u64().expect("port");
         assert_eq!(
             (started["resolution"].as_str(), started["dpi"].as_u64(), started["input"].as_str(), started["headless"].as_bool()),
-            (Some("800x480"), Some(200), Some("hybrid"), Some(true))
+            (Some("800x480"), Some(200), Some("hybrid"), Some(false))
         );
         assert!(started["pid"].as_u64().is_some() && started["serial"].as_str().is_some_and(|s| s.starts_with("emulator-")), "{started}");
         assert!(f.adb.calls().iter().any(|c| *c == format!("forward --no-rebind tcp:{port} tcp:5277")), "{:?}", f.adb.calls());
