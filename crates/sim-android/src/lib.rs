@@ -224,6 +224,45 @@ impl LogTail {
     }
 }
 
+/// The readiness step a boot was still waiting on when it timed out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootStep {
+    /// emu has not advertised a console yet: no renderer, or the guest is not drawing.
+    FirstFrame,
+    /// emu is up but adb does not report `sys.boot_completed` yet.
+    Adb,
+    /// emu printed `boot completed` but the confirming check did not pass.
+    Settle,
+}
+
+/// The error for a boot that reached its deadline: what it was still waiting for, the log's path
+/// and last lines, any renderer notice or `emu: error:` line the log holds, and `--timeout`.
+fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Path, log: &str, pending: BootStep) -> String {
+    let waiting = match pending {
+        BootStep::FirstFrame => "the first frame (emu had not come up with a console)",
+        BootStep::Adb => "adb `sys.boot_completed`",
+        BootStep::Settle => "the final readiness check after `emu: boot completed`",
+    };
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = &lines[lines.len().saturating_sub(4)..];
+    let notice = lines.iter().rev().find(|l| l.starts_with("emu: error:") || (l.starts_with("emu: no ") && l.contains("renderer")));
+    let mut msg = format!("{name} did not finish booting within {}s{note}; still waiting for {waiting}", timeout.as_secs());
+    msg.push_str(&format!(" (log: {})", log_path.display()));
+    if let Some(n) = notice {
+        msg.push_str(&format!("\n  {n}"));
+    }
+    for l in tail.iter().filter(|l| Some(*l) != notice.copied().as_ref()) {
+        msg.push_str(&format!("\n  {l}"));
+    }
+    if notice.is_none() && !lines.is_empty() {
+        msg.push_str(&format!(
+            "\nthe guest was still logging: a slow first boot can need more time, try `--timeout {}`",
+            timeout.as_secs() * 2
+        ));
+    }
+    msg
+}
+
 /// The hardware a new AVD can follow, as device types in the iOS backend's shape: simee's phone
 /// and tablet (no SDK definition: its own small screens, which boot faster), the foldables
 /// ([`sim_core::fold::devices`]), and the SDK definitions emu writes for the other form factors
@@ -1622,7 +1661,15 @@ impl Device {
                     Some(Err(_)) => "; it could not be stopped",
                     None => "",
                 };
-                return Err(format!("{} did not finish booting within {}s{note}", self.info.name, timeout.as_secs()));
+                let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let pending = if printed {
+                    BootStep::Settle
+                } else if find().is_some() {
+                    BootStep::Adb
+                } else {
+                    BootStep::FirstFrame
+                };
+                return Err(boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending));
             }
             sleep(BOOT_POLL);
         }
@@ -4037,6 +4084,19 @@ esac
         assert!(out.iter().all(|o| o.result.is_ok()), "{out:?}");
         let tries: Vec<u16> = launches.into_inner().expect("launches").into_iter().filter(|(a, _)| a == "t1").map(|(_, p)| p).collect();
         assert_eq!(tries, [5600, 5604]);
+    }
+
+    #[test]
+    fn a_timeout_message_carries_the_log_the_notice_and_the_pending_step() {
+        let log = "emu: no gfxstream renderer in the SDK; run emu -provision-renderer\nemu: starting vcpus\n\nline3\nline4\nline5\n";
+        let m = boot_timeout_message("slow", Duration::from_secs(120), "; stopped it", Path::new("/a/simee/emu.log"), log, BootStep::Adb);
+        assert!(m.contains("did not finish booting within 120s; stopped it"), "{m}");
+        assert!(m.contains("/a/simee/emu.log"), "{m}");
+        assert!(m.contains("emu: no gfxstream renderer"), "{m}");
+        assert!(m.contains("adb `sys.boot_completed`") && m.contains("line5"), "{m}");
+        assert!(!m.contains("--timeout"), "a renderer failure is not a slow boot: {m}");
+        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::FirstFrame);
+        assert!(slow.contains("first frame") && slow.contains("--timeout 120"), "{slow}");
     }
 
     #[test]
