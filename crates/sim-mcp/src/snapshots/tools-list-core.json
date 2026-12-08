@@ -1261,29 +1261,7 @@
       "outputSchema": {
         "properties": {
           "backend_used": {
-            "enum": [
-              "native",
-              "stock"
-            ],
             "type": "string"
-          },
-          "existing": {
-            "type": "string"
-          },
-          "fallback_reason": {
-            "type": "string"
-          },
-          "installed": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "user": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "type": "object"

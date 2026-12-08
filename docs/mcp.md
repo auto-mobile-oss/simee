@@ -537,8 +537,9 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,000 bytes, about 8,000 tokens: the list was 29,762 bytes
-  when it was set, so a few tools fit and a dozen don't);
+- a hard ceiling, `core_budget_bytes` (32,500 bytes, about 8,100 tokens: the list was 29,762 bytes
+  when it was set at 32,000, so a few tools fit and a dozen don't; raised by 500 for `install`'s Android options (#2441), an
+  existing core tool that gained seven parameters, after its help and output schema were cut to the minimum);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

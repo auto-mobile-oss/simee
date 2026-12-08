@@ -1139,7 +1139,7 @@ fn read_baseline() -> Option<Baseline> {
 }
 
 /// The core list's hard ceiling and why it is there (docs/mcp.md "Size budget"). Edit by hand.
-const DEFAULT_BUDGET: u64 = 32_000;
+const DEFAULT_BUDGET: u64 = 32_500;
 
 fn write_baseline(core: usize, all: usize, runs: &[Run]) {
     let budget = read_baseline().map_or(DEFAULT_BUDGET, |b| b.core_budget as u64);
