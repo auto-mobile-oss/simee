@@ -29,6 +29,7 @@
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
+- `diff/` (differential runs, #2587: `spec.rs`, the matrix spec parsed from TOML with line-precise errors (cells as broker requirements, held settings, repeats, engines, masks, per-platform baselines); `report.rs`, the report model with severities, the A/A noise floor, flaky cells and the `inconclusive` outcome; tests in `spec_tests.rs` and `report_tests.rs`; design in docs/research/differential-testing.md)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
