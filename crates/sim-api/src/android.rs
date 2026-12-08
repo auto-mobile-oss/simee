@@ -916,7 +916,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             &mut (),
             |_| None,
             (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
-            (|_: &mut ()| d.adb(&android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
+            (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
         ),
         "window_mode" => crate::backend::run(
             "window_mode",
@@ -926,7 +926,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             |_| None,
             (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
             (
-                |_: &mut ()| Ok((crate::tasks::request(p)?, d.adb(&android)?)),
+                |_: &mut ()| Ok((crate::tasks::request(p)?, crate::tasks::stock_adb(&d, &android)?)),
                 |_: &mut (), (req, adb)| crate::tasks::window_mode_stock(&adb, &req, d.api_level(&android)),
             ),
         ),
@@ -1535,6 +1535,7 @@ mod tests {
         );
         assert_eq!(out["bounds"], bounds);
         assert_eq!(out["settings_before"]["enable_freeform_support"], Value::Null, "{out}");
+        assert_eq!(out["restore"][0], json!({"action": "delete", "namespace": "global", "key": "enable_freeform_support"}), "{out}");
         let log = std::fs::read_to_string(tools.join("wm.log")).expect("wm.log");
         assert!(log.contains("--windowingMode 5") && log.contains("am task resize 12 100 200 700 900"), "{log}");
         assert!(log.contains("settings put global enable_freeform_support 1"), "{log}");

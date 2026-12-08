@@ -607,7 +607,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{task: number, package: string|null, mode: "fullscreen"|"freeform"|"pip"|"split", previous_mode: string|null,
             windowing_mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null, changed: boolean,
             attempts: [{command: string, outcome: "ok"|"failed"|"not_reached", detail?: string}], method?: string,
-            settings_before?: {*: string|null}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            settings_before?: {*: string|null}, restore?: [{action: "put"|"delete", namespace: "global", key: string, value?: string}], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "app_info",

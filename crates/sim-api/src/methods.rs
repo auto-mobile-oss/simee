@@ -1099,7 +1099,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, task|bundle_id, mode(fullscreen|freeform|pip|split), bounds?, side?(top|left|bottom|right), backend?(auto|native|stock)",
         "Moves an Android task (`task`, an id from `tasks`, or `bundle_id`'s resumed or topmost task) to a windowing mode and \
          reads the dump back: fullscreen; freeform (turns on enable_freeform_support and force_resizable_activities when they \
-         aren't 1 and returns their earlier values as settings_before; bounds {left, top, right, bottom} resize \
+         aren't 1 and returns their earlier values as settings_before and, as restore, the `settings` calls that put them back (it doesn't make them); bounds {left, top, right, bottom} resize \
          it, and bounds the system clamps are an error); split (the WM Shell's moveToSideStage, API 32+; side picks the stage, \
          bottom or right by default; a freeform task is made fullscreen first); pip (brings the task forward and presses Home: \
          an app enters picture in picture only if it declares support and does so when the user leaves it). Each mode tries \

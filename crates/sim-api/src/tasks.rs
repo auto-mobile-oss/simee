@@ -22,6 +22,13 @@ pub(crate) const NATIVE_MISSING: &str =
 const SETTLE: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_millis(250);
 
+/// The device's adb for a stock path: the binary (the stock tool), never simee's own client.
+pub(crate) fn stock_adb(d: &sim_android::Device, android: &sim_android::Android) -> Result<sim_android::apps::Adb, String> {
+    let adb = d.adb(android)?;
+    adb.binary()?;
+    Ok(adb)
+}
+
 /// `tasks`' stock path: the dump, parsed.
 pub(crate) fn tasks_stock(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     Ok(read(adb)?.to_json())
@@ -57,6 +64,7 @@ pub(crate) fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api
     }
     let plan = window_mode::plan(req, task, api)?;
     let mut changed_settings = serde_json::Map::new();
+    let mut restore = Vec::new();
     if req.mode == Mode::Freeform {
         for key in FREEFORM_SETTINGS {
             let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -64,6 +72,11 @@ pub(crate) fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api
             if was.as_deref() != Some("1") {
                 adb.settings(&args(&["put", "global", key, "1"]))?;
                 changed_settings.insert(key.to_owned(), json!(was));
+                // The `settings` call that puts it back.
+                restore.push(match &was {
+                    Some(v) => json!({"action": "put", "namespace": "global", "key": key, "value": v}),
+                    None => json!({"action": "delete", "namespace": "global", "key": key}),
+                });
             }
         }
     }
@@ -113,6 +126,8 @@ pub(crate) fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api
     out["attempts"] = json!(attempts);
     if !changed_settings.is_empty() {
         out["settings_before"] = Value::Object(changed_settings);
+        // Not applied by this call: each is a `settings` call's parameters (docs/android.md "Window modes").
+        out["restore"] = json!(restore);
     }
     Ok(out)
 }

@@ -287,9 +287,10 @@ pub fn parse(dump: &str) -> Tasks {
                 resumed: resumed_task == Some(id),
             })
         })
-        // The dump's other sections name tasks with no record of their own: a task with neither
-        // activities nor a mode or intent is a reference, not a task.
-        .filter(|t| !t.activities.is_empty() || t.mode.is_some() || t.root_activity.is_some())
+        // A task with no activity of its own is a container (a root task that holds the home
+        // task, or the split screen's organizer and its stages) or a reference in another section:
+        // nothing to list, and nothing to move.
+        .filter(|t| !t.activities.is_empty())
         .collect();
     Tasks { tasks }
 }
@@ -391,6 +392,17 @@ Display #0 (activities from top to bottom):
         assert!(tasks.for_package("com.missing.app").is_none());
         tasks.tasks[0].resumed = false;
         assert_eq!(tasks.for_package("com.example.app").map(|t| t.id), Some(12));
+    }
+
+    /// A captured API 36 dump: the home root task (#1) and the split screen's organizer and
+    /// stages (#3, #4, #5) hold other tasks or none, and are no tasks to list.
+    #[test]
+    fn container_tasks_of_a_real_api_36_dump_are_skipped() {
+        let tasks = parse(include_str!("../testdata/foreground/activities-api36.txt"));
+        let ids: Vec<u32> = tasks.tasks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [10, 9, 8, 6], "{tasks:?}");
+        assert_eq!(tasks.get(6).and_then(Task::package), Some("com.google.android.apps.nexuslauncher"));
+        assert!(tasks.tasks.iter().all(|t| !t.activities.is_empty()));
     }
 
     #[test]

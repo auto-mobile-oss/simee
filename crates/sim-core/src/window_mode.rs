@@ -188,15 +188,10 @@ pub struct Plan {
     pub resize: Option<String>,
 }
 
-/// `s` as one word for the guest's shell.
-pub fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 fn launch(component: &str, windowing_mode: u32) -> String {
     format!(
         "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f {LAUNCHER_FLAGS} -n {} --windowingMode {windowing_mode}",
-        quote(component)
+        crate::intent::quote(component)
     )
 }
 
