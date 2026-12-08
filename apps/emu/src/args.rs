@@ -39,7 +39,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
-  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed)
+  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed);
+                    with -avd: skip the renderer check and boot even when there is none, a boot
+                    that stops short (refused otherwise)
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -252,7 +254,7 @@ pub struct Opts {
     pub dhu_beta: bool,
     /// `-accept-licenses`: the user accepts the SDK license of what is being installed.
     pub accept_licenses: bool,
-    /// `-no-renderer`: `-provision` without the renderer.
+    /// `-no-renderer`: `-provision` without the renderer; a boot without one, on purpose.
     pub no_renderer: bool,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,

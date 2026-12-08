@@ -97,6 +97,7 @@ pub fn boot(
     {
         anyhow::bail!(why);
     }
+    instance::refuse_without_renderer(&avd, opts)?;
     if opts.net_segment.is_some() {
         anyhow::bail!("-net-segment isn't available in software mode yet (a second NIC would need QEMU's vhost-user net; #539)");
     }

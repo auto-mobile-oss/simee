@@ -12,7 +12,7 @@
 use super::camera::{Camera, Turn};
 use super::describe::camera_of;
 use super::motion::{DURATION, Ease, Lerp, Motion};
-use super::{Edit, Scene};
+use super::{Edit, Scene, Studio};
 
 /// Most frames one take renders.
 pub const MAX_FRAMES: u64 = 36_000;
@@ -40,6 +40,8 @@ pub struct Pose {
     /// The hinge angle in degrees, once a step or the scene set one; none draws where the
     /// placement rests.
     pub hinge: Option<f32>,
+    /// The studio light partway between its settings (#2157).
+    pub studio: Studio,
 }
 
 /// The scene's motion for one device (see the module docs).
@@ -52,6 +54,7 @@ pub struct Track {
     camera: Motion<Camera>,
     flip: Motion<f32>,
     spin: Motion<f32>,
+    studio: Motion<Studio>,
     hinge: Option<Motion<f32>>,
 }
 
@@ -72,16 +75,25 @@ pub fn secs_of(scene: &Scene) -> f64 {
     scene.duration_ms.map_or(DURATION, |ms| f64::from(ms) / 1000.0)
 }
 
-/// Moves a view's camera, flip and spin to `scene` at clock `now`, with `device`'s turn (none: no
+/// Moves a view's camera, flip, spin and studio light to `scene` at clock `now`, with `device`'s turn (none: no
 /// turn): the one rule the desktop window and a take both follow, so overlapping steps land the
 /// same in both. Each motion restarts only when its target changed, over the change's own
 /// duration and ease ([`go`]).
-pub fn steer(camera: &mut Motion<Camera>, flip: &mut Motion<f32>, spin: &mut Motion<f32>, scene: &Scene, device: Option<&str>, now: f64) {
+pub fn steer(
+    camera: &mut Motion<Camera>,
+    flip: &mut Motion<f32>,
+    spin: &mut Motion<f32>,
+    studio: &mut Motion<Studio>,
+    scene: &Scene,
+    device: Option<&str>,
+    now: f64,
+) {
     let secs = secs_of(scene);
     go(camera, camera_of(scene.camera), now, secs, scene.ease);
     let turn = device.map_or_else(super::Turn::default, |d| scene.turn(d));
     go(flip, turn.flip_angle_near(flip.target()), now, secs, scene.ease);
     go(spin, turn.spin_angle_near(spin.target()), now, secs, scene.ease);
+    go(studio, scene.studio, now, secs, scene.ease);
 }
 
 impl Track {
@@ -94,6 +106,7 @@ impl Track {
             camera: Motion::still(camera_of(scene.camera)),
             flip: Motion::still(turn.flip_angle_near(0.0)),
             spin: Motion::still(turn.spin_angle_near(0.0)),
+            studio: Motion::still(scene.studio),
             hinge,
             scene,
             device: device.to_owned(),
@@ -117,7 +130,7 @@ impl Track {
         }
         let secs = secs_of(&self.scene);
         let ease = self.scene.ease;
-        steer(&mut self.camera, &mut self.flip, &mut self.spin, &self.scene, Some(&self.device), at_s);
+        steer(&mut self.camera, &mut self.flip, &mut self.spin, &mut self.studio, &self.scene, Some(&self.device), at_s);
         let want = self.scene.hinge(&self.device).or(if self.hinge.is_some() { self.rest_hinge } else { None });
         if let Some(to) = want {
             match &mut self.hinge {
@@ -139,6 +152,7 @@ impl Track {
             camera: self.camera.at(at_s),
             turn: Turn { flip: self.flip.at(at_s), spin: self.spin.at(at_s) },
             hinge: self.hinge.as_ref().map(|m| m.at(at_s)),
+            studio: self.studio.at(at_s),
         }
     }
 }
@@ -146,6 +160,7 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::StudioEdit;
 
     fn dev() -> Option<String> {
         Some("D".into())
@@ -248,21 +263,25 @@ mod tests {
             (0.0, Edit { device: dev(), flip: Some(true), duration_ms: Some(1000), ..Edit::default() }),
             (0.4, Edit { pitch: Some(30.0), duration_ms: Some(500), ..Edit::default() }),
             (0.6, Edit { yaw: Some(80.0), duration_ms: Some(400), ease: Some(Ease::Linear), ..Edit::default() }),
+            (0.7, Edit { studio: StudioEdit { key: Some(3.0), ..StudioEdit::default() }, duration_ms: Some(600), ..Edit::default() }),
         ];
         let mut track = track();
         let mut scene = Scene::default();
-        let (mut camera, mut flip, mut spin) = (Motion::still(camera_of(scene.camera)), Motion::still(0.0f32), Motion::still(0.0f32));
+        let (mut camera, mut flip, mut spin, mut studio) =
+            (Motion::still(camera_of(scene.camera)), Motion::still(0.0f32), Motion::still(0.0f32), Motion::still(scene.studio));
         for (at, e) in &steps {
             track.apply(e, *at).expect("track");
             scene.apply(e).expect("scene");
-            steer(&mut camera, &mut flip, &mut spin, &scene, Some("D"), *at);
+            steer(&mut camera, &mut flip, &mut spin, &mut studio, &scene, Some("D"), *at);
         }
         for i in 0..=30 {
             let t = f64::from(i) * 0.05;
             let p = track.pose(t);
             assert_eq!(p.camera, camera.at(t), "camera at {t}");
             assert_eq!(p.turn, Turn { flip: flip.at(t), spin: spin.at(t) }, "turn at {t}");
+            assert_eq!(p.studio, studio.at(t), "studio at {t}");
         }
+        assert!(track.pose(1.0).studio.key > 1.0 && track.pose(1.0).studio.key < 3.0, "the light is mid-ease while the flip finishes");
         assert!((flip.at(1.0).abs() - std::f32::consts::PI).abs() < 1e-4, "the flip keeps its own 1 s");
         assert!(flip.at(0.9).abs() < std::f32::consts::PI - 1e-3, "and isn't restarted to land at 0.9 s");
     }

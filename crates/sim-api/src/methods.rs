@@ -331,10 +331,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, studio?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
-         `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
+         `one_to_one` override it. `studio` (#2157) is `{key?, fill?, rim?, key_yaw?, key_pitch?}`: the studio light that lights the body, each light's strength as a multiplier (0 to 4, 1 as it always was) and the key turned (±180°) and tilted (±60°) from where it sits; it eases with the change and `reset` returns it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
@@ -350,7 +350,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
          flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
          (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \
-         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
+         `hinge`, `studio` and `reset`, plus `environment` (the `environment` method's parameters) and `finish` (a `device_finish` finish, or its parameters), called for the step's device when the step starts (a headless `--scene-script` and `scene_record` refuse them), `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
          `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: \
          `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the \
          way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, \

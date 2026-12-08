@@ -23,6 +23,7 @@ pub mod motion;
 pub mod pick;
 pub mod raster;
 pub mod record;
+pub mod studio;
 pub mod timeline;
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use serde_json::{Value, json};
 
 pub use ease::Ease;
+pub use studio::{Studio, StudioEdit};
 
 /// How far the camera may tilt above or below the body, degrees.
 pub const PITCH_LIMIT_DEG: f32 = 80.0;
@@ -203,6 +205,8 @@ pub struct Edit {
     /// The angle a foldable's hinge is drawn at, degrees ([`HINGE_LIMIT_DEG`]; the API checks the
     /// device's own range).
     pub hinge: Option<f32>,
+    /// A change of the studio light (#2157).
+    pub studio: StudioEdit,
     /// How long followers take to get there; none for their own default.
     pub duration_ms: Option<u32>,
     /// How they get there; none for their own choice.
@@ -225,6 +229,8 @@ impl Edit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub camera: CameraPose,
+    /// The studio light (#2157).
+    pub studio: Studio,
     /// By device id; a device not here is upright.
     pub turns: BTreeMap<String, Turn>,
     /// The angle each foldable's hinge is drawn at, degrees, by device id; a device not here is
@@ -245,6 +251,7 @@ pub struct Scene {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Rest {
     camera: CameraPose,
+    studio: Studio,
     turns: BTreeMap<String, Turn>,
     hinges: BTreeMap<String, f32>,
 }
@@ -258,6 +265,8 @@ pub struct Moment {
     /// The hinge's drawn angle, degrees: between the two the change went between, else the one
     /// set now.
     pub hinge: Option<f32>,
+    /// The studio light partway between its two settings.
+    pub studio: Studio,
     /// How far along the change is, eased: 0 where it started, 1 where it ends.
     pub progress: f32,
 }
@@ -309,6 +318,7 @@ impl Scene {
         pose.pan = [e.pan_x.unwrap_or(pose.pan[0]), e.pan_y.unwrap_or(pose.pan[1])];
         pose.one_to_one = e.one_to_one.unwrap_or(pose.one_to_one);
         next.camera = pose.clamped();
+        next.studio = next.studio.with(&e.studio);
         if let Some(device) = e.device.as_deref().filter(|_| e.for_device()) {
             let mut turn = next.turn(device);
             turn.flipped = e.flip.unwrap_or(turn.flipped);
@@ -334,10 +344,11 @@ impl Scene {
                 next.set_at.insert(device.to_owned(), self.revision + 1);
             }
         }
-        if next.camera != self.camera || next.turns != self.turns || next.hinges != self.hinges {
+        if next.camera != self.camera || next.studio != self.studio || next.turns != self.turns || next.hinges != self.hinges {
             next.duration_ms = e.duration_ms;
             next.ease = e.ease;
-            next.from = Some(Box::new(Rest { camera: self.camera, turns: self.turns.clone(), hinges: self.hinges.clone() }));
+            next.from =
+                Some(Box::new(Rest { camera: self.camera, studio: self.studio, turns: self.turns.clone(), hinges: self.hinges.clone() }));
             next.revision = self.revision + 1;
             *self = next;
         }
@@ -352,7 +363,7 @@ impl Scene {
         let duration = self.duration_ms.unwrap_or(DEFAULT_DURATION_MS);
         let t = if duration == 0 { 1.0 } else { at_ms as f32 / duration as f32 };
         let p = self.ease.unwrap_or_default().apply(t);
-        let now = Rest { camera: self.camera, turns: self.turns.clone(), hinges: self.hinges.clone() };
+        let now = Rest { camera: self.camera, studio: self.studio, turns: self.turns.clone(), hinges: self.hinges.clone() };
         let from = self.from.as_deref().unwrap_or(&now);
         let mix = |a: f32, b: f32| a + (b - a) * p;
         let (a, b) = (from.camera, self.camera);
@@ -373,7 +384,7 @@ impl Scene {
             (Some(h0), Some(h1)) => Some(mix(h0, h1)),
             (_, h1) => h1,
         };
-        Moment { pose, turn, hinge, progress: p }
+        Moment { pose, turn, hinge, studio: Studio::lerp(from.studio, self.studio, p), progress: p }
     }
 
     fn turn_or_upright(&self, device: Option<&str>) -> Turn {
@@ -393,7 +404,7 @@ impl Scene {
                 (d.clone(), v)
             })
             .collect();
-        json!({"revision": self.revision, "camera": self.camera.to_json(), "devices": turns, "duration_ms": self.duration_ms,
+        json!({"revision": self.revision, "camera": self.camera.to_json(), "studio": self.studio.to_json(), "devices": turns, "duration_ms": self.duration_ms,
                "ease": self.ease.map(Ease::name), "views": View::ALL.map(View::name)})
     }
 }
@@ -429,6 +440,21 @@ mod tests {
         s.apply(&Edit { yaw: Some(-10.0), ..edit() }).expect("apply");
         assert_eq!((s.camera.zoom, s.camera.pan, s.camera.yaw), (1.0, [0.0, 0.25], -10.0));
         assert_eq!(s.camera.pitch, CameraPose::default().pitch);
+    }
+
+    #[test]
+    fn the_studio_is_part_of_the_scene_and_eases_with_it() {
+        let mut s = Scene::default();
+        let e = StudioEdit { key: Some(3.0), ..StudioEdit::default() };
+        s.apply(&Edit { studio: e, duration_ms: Some(1000), ease: Some(Ease::Linear), ..edit() }).expect("apply");
+        assert_eq!((s.studio.key, s.revision), (3.0, 1));
+        assert_eq!(s.at(None, 500).studio.key, 2.0);
+        assert_eq!(s.at(None, 1000).studio.key, 3.0);
+        assert_eq!(s.to_json()["studio"]["key"], 3.0);
+        s.apply(&Edit { studio: e, ..edit() }).expect("same again");
+        assert_eq!(s.revision, 1, "nothing changed");
+        s.apply(&Edit { reset: true, ..edit() }).expect("reset");
+        assert_eq!(s.studio, Studio::default());
     }
 
     #[test]

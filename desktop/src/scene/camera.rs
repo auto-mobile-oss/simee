@@ -3,6 +3,7 @@
 //! window's. Every change of view is a [`super::motion::Motion`] of a [`Camera`], and the device's
 //! [`Turn`] moves the same way.
 
+pub use sim_core::scene::Studio;
 pub use sim_core::scene::View as Preset;
 pub use sim_core::scene::camera::*;
 
