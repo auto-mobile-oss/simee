@@ -88,6 +88,7 @@
   - with `perf/`, the modules that do file I/O),
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
+- `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
 - `scene/ease.rs` (the curves a scene change eases by, #2154: `linear`, `in_out_cubic`, `out_cubic`, `in_cubic`, by name; the desktop's motion and `Scene::at` share them)
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
 - `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time)

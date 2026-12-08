@@ -4341,6 +4341,16 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
     Ok(import_json(&udid, from, &done.manifest, &done.applied, &done.skipped, done.installed, None))
 }
 
+/// `runtimes` with the next step for each unavailable one (#2379): another installed Xcode that
+/// runs it, a service restart for an image that isn't mounted, or a download. The host is asked
+/// only when one is unavailable.
+fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>) -> Vec<sim_core::device::RuntimeInfo> {
+    if runtimes.iter().any(|r| !r.available) {
+        sim_core::runtime_why::annotate(&mut runtimes, &crate::tooling::apple::runtime_hints());
+    }
+    runtimes
+}
+
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
@@ -4351,7 +4361,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s.ctx()?.devices().map_err(err)?.iter().map(Device::info).filter(|d| !booted || d.state == DeviceState::Booted).collect();
             serde_json::to_value(list).map_err(err)
         }
-        "runtimes" => serde_json::to_value(s.ctx()?.runtimes().map_err(err)?).map_err(err),
+        "runtimes" => serde_json::to_value(explained(s.ctx()?.runtimes().map_err(err)?)).map_err(err),
         "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
             let device_type = need_str(p, "device_type")?;
@@ -4376,7 +4386,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 Some(query) => {
                     let os = ios_family(ff);
                     let found = sim_core::device::resolve_runtime(&runtimes, query, os)
-                        .ok_or_else(|| sim_core::device::runtime_not_installed(&runtimes, query))?;
+                        .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone()), query))?;
                     (
                         found.identifier.clone(),
                         (!found.identifier.eq_ignore_ascii_case(query) && !found.name.eq_ignore_ascii_case(query))
@@ -4387,11 +4397,25 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     let found = sim_core::device::default_runtime(&runtimes, ff).ok_or_else(|| {
                         let list: Vec<String> =
                             runtimes.iter().filter(|r| r.available).map(|r| format!("{} ({})", r.name, r.identifier)).collect();
+                        let fits = |r: &&sim_core::device::RuntimeInfo| {
+                            sim_core::form_factor::runtime_fits(
+                                sim_core::platform::Platform::Ios,
+                                ff.unwrap_or(sim_core::form_factor::FormFactor::Phone),
+                                &r.identifier,
+                            )
+                        };
+                        let off: Vec<String> = explained(runtimes.clone())
+                            .iter()
+                            .filter(|r| !r.available)
+                            .filter(fits)
+                            .map(sim_core::runtime_why::describe)
+                            .collect();
                         format!(
-                            "no installed {} runtime runs `{device_type}`; installed: {}. `simee runtimes` lists them; \
+                            "no installed {} runtime runs `{device_type}`; installed: {}{}. `simee runtimes` lists them; \
                              `simee tooling setup` or Xcode's Settings > Components downloads one",
                             ios_family(ff),
-                            if list.is_empty() { "none".to_owned() } else { list.join(", ") }
+                            if list.is_empty() { "none".to_owned() } else { list.join(", ") },
+                            if off.is_empty() { String::new() } else { format!("; installed but unavailable: {}", off.join(", ")) }
                         )
                     })?;
                     (found.identifier.clone(), Some(found.name.clone()))

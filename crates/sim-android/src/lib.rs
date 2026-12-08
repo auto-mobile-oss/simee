@@ -567,6 +567,8 @@ impl Android {
                         build: props.get("Pkg.Revision").cloned().unwrap_or_default(),
                         available: true,
                         platform: Platform::Android,
+                        availability_error: None,
+                        availability_fix: None,
                     });
                 }
             }

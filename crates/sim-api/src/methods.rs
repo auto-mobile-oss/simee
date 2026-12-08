@@ -50,7 +50,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
         "List devices with platform, form factor, sub-platform and links",
     ),
-    ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
+    (
+        "runtimes",
+        "platform?; iOS: set?",
+        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download)",
+    ),
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\

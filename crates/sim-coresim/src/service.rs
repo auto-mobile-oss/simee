@@ -533,15 +533,29 @@ fn matches(obj: &AnyObject, q: &str) -> bool {
 }
 
 fn runtime_info(r: &AnyObject) -> RuntimeInfo {
+    // SAFETY: `available` is a BOOL getter on SimRuntime (guarded by the responds check).
+    let available = rt::responds(r, sel!(available)) && unsafe { msg_send![r, available] };
     RuntimeInfo {
         identifier: rt::string_prop(r, sel!(identifier)),
         name: rt::string_prop(r, sel!(name)),
         version: rt::string_prop(r, sel!(versionString)),
         build: rt::string_prop(r, sel!(buildVersionString)),
-        // SAFETY: `available` is a BOOL getter on SimRuntime (guarded by the responds check).
-        available: rt::responds(r, sel!(available)) && unsafe { msg_send![r, available] },
+        available,
         platform: Platform::Ios,
+        availability_error: if available { None } else { availability_error(r) },
+        availability_fix: None,
     }
+}
+
+/// Why CoreSimulator can't use runtime `r` (`isAvailableWithError:`, what simctl prints as
+/// `availabilityError`); `None` when the selector is missing or it gives no error.
+fn availability_error(r: &AnyObject) -> Option<String> {
+    if !rt::responds(r, sel!(isAvailableWithError:)) {
+        return None;
+    }
+    // SAFETY: the method exists (checked) and takes (NSError**), returning BOOL.
+    let checked: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![r, isAvailableWithError: _] };
+    checked.err().map(|e| e.localizedDescription().to_string()).filter(|s| !s.trim().is_empty())
 }
 
 fn device_type_info(t: &AnyObject) -> DeviceTypeInfo {

@@ -452,7 +452,7 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
             let Some(form) = s.new_device.form.as_mut().filter(|f| f.platform == platform) else { return };
             form.busy = None;
             match answer.and_then(|v| catalog(&v, platform)) {
-                Ok((types, runtimes)) => {
+                Ok((types, runtimes, unavailable)) => {
                     form.types = types;
                     form.runtimes = runtimes;
                     form.loaded = true;
@@ -465,8 +465,12 @@ fn land(s: &mut State, job: Job, answer: Result<Value, String>) {
                     if form.types.is_empty() {
                         form.error = Some(format!("No {} device types are available on this host", platform.label()));
                     } else if form.runtimes.is_empty() {
-                        let what = if platform == Platform::Android { "system images are installed" } else { "runtimes are installed" };
-                        form.error = Some(format!("No {} {what}", platform.label()));
+                        form.error = Some(if platform == Platform::Android {
+                            format!("No {} system images are installed", platform.label())
+                        } else {
+                            // The ones installed but unavailable, with why and what to do (#2379).
+                            sim_core::runtime_why::none_usable(&unavailable, platform.label())
+                        });
                     }
                     choose_defaults(form, &mut s.new_device.name, &names);
                 }
@@ -504,14 +508,18 @@ fn taken(s: &State) -> Vec<String> {
     s.devices.iter().map(|d| d.udid.clone()).collect()
 }
 
+/// The runtimes a catalog answer lists as installed but unavailable.
+type Unavailable = Vec<RuntimeInfo>;
+
 /// The device types and available runtimes in a catalog answer, runtimes oldest first (the host's
-/// ABI, then the API level, then the tag: the last is the one to prefer).
-fn catalog(v: &Value, platform: Platform) -> Result<(Vec<DeviceTypeInfo>, Vec<RuntimeInfo>), String> {
+/// ABI, then the API level, then the tag: the last is the one to prefer), and the unavailable ones
+/// apart (their reasons say why none is offered).
+fn catalog(v: &Value, platform: Platform) -> Result<(Vec<DeviceTypeInfo>, Vec<RuntimeInfo>, Unavailable), String> {
     let types: Vec<DeviceTypeInfo> = serde_json::from_value(v["types"].clone()).map_err(|e| format!("device types: {e}"))?;
-    let mut runtimes: Vec<RuntimeInfo> = serde_json::from_value(v["runtimes"].clone()).map_err(|e| format!("runtimes: {e}"))?;
-    runtimes.retain(|r| r.available);
+    let all: Vec<RuntimeInfo> = serde_json::from_value(v["runtimes"].clone()).map_err(|e| format!("runtimes: {e}"))?;
+    let (mut runtimes, unavailable): (Vec<RuntimeInfo>, Unavailable) = all.into_iter().partition(|r| r.available);
     runtimes.sort_by(|a, b| runtime_order(platform, &a.identifier, &b.identifier, host_abi()));
-    Ok((types, runtimes))
+    Ok((types, runtimes, unavailable))
 }
 
 /// The form factor's first device type unless one of its own is chosen, the newest fitting
@@ -1454,6 +1462,44 @@ mod tests {
         assert_eq!(form(&rt).error.as_deref(), Some(why.as_str()));
     }
 
+    fn no_ios_runtimes(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "runtimes" && p["platform"] == "ios" {
+            return Ok(json!([]));
+        }
+        fake_call(s, method, p)
+    }
+    fn unavailable_ios_runtimes(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "runtimes" && p["platform"] == "ios" {
+            return Ok(json!([{
+                "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "name": "iOS 27.2", "version": "27.2", "build": "24C1",
+                "available": false, "platform": "ios",
+                "availability_error": "runtime profile not found using \"System\" match policy",
+                "availability_fix": "/Applications/Xcode-27.2.0.app runs it: `simee tooling xcode /Applications/Xcode-27.2.0.app` makes simee use that Xcode"
+            }]));
+        }
+        fake_call(s, method, p)
+    }
+
+    /// #2379: with no runtime to offer, the sheet says whether none is installed (and the command
+    /// that downloads one) or which are installed but unavailable, Apple's reason and the fix.
+    #[test]
+    fn no_usable_runtime_says_why_and_what_to_run() {
+        let mut rt = runtime(no_ios_runtimes);
+        open_on(&mut rt, Platform::Ios);
+        assert_eq!(form(&rt).error.as_deref(), Some("No iOS runtimes are installed: `simee tooling setup --runtime iOS` downloads one"));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("new-device-status").is_some());
+
+        let mut rt = runtime(unavailable_ios_runtimes);
+        open_on(&mut rt, Platform::Ios);
+        assert!(form(&rt).runtimes.is_empty(), "an unavailable runtime isn't offered");
+        let why = form(&rt).error.clone().expect("the line");
+        assert!(why.starts_with("1 runtime is installed but unavailable: iOS 27.2: runtime profile not found"), "{why}");
+        assert!(why.contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`"), "{why}");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("new-device-status").is_some());
+    }
+
     /// #835: step 1 has a tile per form factor with the shared icons; the host's catalog decides
     /// which are enabled, and a disabled one says why on its tooltip and when pressed.
     #[test]
@@ -1813,7 +1859,7 @@ mod tests {
             json!({"identifier": id, "name": id, "version": api, "build": "", "available": true, "platform": "android"})
         };
         let answer = json!({"types": [], "runtimes": [runtime(other, "37"), runtime(host_abi(), "9"), runtime(host_abi(), "36"), runtime(host_abi(), "35")]});
-        let (_, runtimes) = catalog(&answer, Platform::Android).expect("a catalog");
+        let (_, runtimes, _) = catalog(&answer, Platform::Android).expect("a catalog");
         let ids: Vec<&str> = runtimes.iter().map(|r| r.version.as_str()).collect();
         assert_eq!(ids, ["37", "9", "35", "36"], "the other ABI first (the last resort), then by API");
     }

@@ -53,7 +53,7 @@ pub fn setup_exec(_step: &sim_core::apple_setup::Step) -> super::setup::Exec {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, inventory, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -327,6 +327,27 @@ mod mac {
                 }
             }
         }
+    }
+
+    /// What explains an unavailable runtime (#2379): the disk images (`simctl runtime list -j`)
+    /// and, for each installed Xcode but the one simee uses, the runtimes it can run (`simctl list
+    /// runtimes -j` with its developer directory). Read-only; a listing that fails is left out.
+    pub fn runtime_hints() -> sim_core::runtime_why::Hints {
+        let images = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o)).unwrap_or_default();
+        let in_use = xcode_host::developer_dir().ok();
+        let same = |d: &str| in_use.as_deref().is_some_and(|u| u.trim_end_matches('/') == d.trim_end_matches('/'));
+        let others = xcode_host::installed_dirs()
+            .into_iter()
+            .filter(|dir| !same(dir))
+            .filter_map(|dir| {
+                let mut cmd = Command::new("/usr/bin/xcrun");
+                cmd.env("DEVELOPER_DIR", &dir).args(["simctl", "list", "runtimes", "-j"]);
+                let listed = run(cmd, SIMCTL, "simctl list runtimes -j").ok()?;
+                let listed = sim_core::runtime_why::parse_list_runtimes(&listed).ok()?;
+                Some((xcode_app(&dir).unwrap_or(&dir).to_owned(), listed))
+            })
+            .collect();
+        sim_core::runtime_why::Hints { images, others }
     }
 
     pub fn setup_probe() -> Result<setup::Probe, String> {
