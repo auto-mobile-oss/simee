@@ -117,8 +117,15 @@ fn kill_group(pgid: u32) {
 /// child. Past the deadline that group, which this created and nothing else, is killed, the
 /// child reaped, and the call fails.
 pub fn run(program: &str, args: &[String], deadline: Duration) -> Result<Output, String> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    run_command(command, program, deadline)
+}
+
+/// [`run`] for a command already built (its environment set: `xcrun` with `DEVELOPER_DIR`);
+/// `program` names it in errors.
+pub fn run_command(mut command: Command, program: &str, deadline: Duration) -> Result<Output, String> {
+    let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
