@@ -16,8 +16,10 @@
 //! restart is a new reader instance (a new `epoch`); the feed sees it and answers a reset with the
 //! whole frame from the new helper ([`IosStream`]).
 //!
-//! A helper started (or turned) asserting (`automation: "assert"`) keeps asserting until it stops;
-//! a call that doesn't ask uses it as it is. The helper is built for the device's simulator SDK on
+//! A helper started (or turned) asserting (`automation` left out or `"assert"`, #2228) keeps
+//! asserting until it stops; a call with `automation: "off"` uses it as it is. The default's assert
+//! gives way: where another simee process holds the device's assert (automation mode is on then),
+//! or the runtime can't set it, the helper reports. The helper is built for the device's simulator SDK on
 //! first use and cached (`sim_netshape::objc_tool`).
 
 use std::path::PathBuf;
@@ -34,7 +36,7 @@ use sim_core::a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
 
-use crate::observe::{Change, Conns, Reader, Stream, code, coded};
+use crate::observe::{Automation, Change, Conns, Reader, Stream, code, coded};
 
 /// One device's helper, its reader instance (`epoch`) and its read counter (`seq`), shared by the
 /// device's `observe` calls and its watch feed. A restart replaces the helper in `server` and
@@ -157,31 +159,36 @@ pub struct IosReader {
 }
 
 impl IosReader {
-    /// Starts `udid`'s helper, asserting automation mode when `assert`.
-    fn start(&self, udid: &str, assert: bool) -> Result<AxServer, String> {
+    /// Starts `udid`'s helper, asserting automation mode as `automation` asks.
+    fn start(&self, udid: &str, automation: Automation) -> Result<AxServer, String> {
         let device =
             Context::open(self.set.as_deref()).and_then(|ctx| ctx.device(udid)).map_err(|e| coded(code::NOT_BOOTED, e.to_string()))?;
         if device.state() != DeviceState::Booted {
             return Err(coded(code::NOT_BOOTED, format!("{} isn't booted; boot it first", device.info().name)));
         }
         let program = program(&device)?;
-        let mode = if assert { AutomationMode::Assert } else { AutomationMode::Report };
-        AxServer::start_with(&device, &program, mode).map_err(ios_error)
+        let mode = if automation.asserts() { AutomationMode::Assert } else { AutomationMode::Report };
+        match AxServer::start_with(&device, &program, mode) {
+            Err(e) if automation == Automation::Default && gives_way(&e) => {
+                AxServer::start_with(&device, &program, AutomationMode::Report).map_err(ios_error)
+            }
+            started => started.map_err(ios_error),
+        }
     }
 
-    /// `op` on `udid`'s helper, kept or started (asserting when `assert`): a kept helper that
-    /// fails is restarted in place ([`Helper::restart`], reporting unless `assert`), once; `op`'s
-    /// own refusals ([`Kept`]) keep it as it is.
+    /// `op` on `udid`'s helper, kept or started (asserting as `automation` asks): a kept helper
+    /// that fails is restarted in place ([`Helper::restart`], reporting unless it asserted or
+    /// `automation` asserts), once; `op`'s own refusals ([`Kept`]) keep it as it is.
     fn with<T>(
         &self,
         udid: &str,
-        assert: bool,
+        automation: Automation,
         mut op: impl FnMut(&Helper, &mut AxServer) -> Result<Kept<T>, String>,
     ) -> Result<T, String> {
         IOS_CONNS.with_renew(
             udid,
-            || self.start(udid, assert).map(|server| Helper::new(server, udid)),
-            |h| h.restart(|asserted| self.start(udid, restart_asserts(asserted, assert))),
+            || self.start(udid, automation).map(|server| Helper::new(server, udid)),
+            |h| h.restart(|asserted| self.start(udid, restart_asserts(asserted, automation))),
             |h| {
                 let mut server = h.lock();
                 op(h, &mut server)
@@ -193,29 +200,39 @@ impl IosReader {
 /// One read of `udid`'s apps on screen for `foreground` (#2447), through the device's helper (kept
 /// or started, reporting) as `observe` reads: its windows front to back ([`AppOrder`]).
 pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, String> {
-    IosReader { set }.with(udid, false, |h, server| {
+    IosReader { set }.with(udid, Automation::Off, |h, server| {
         let mut o = server.observe().map_err(ios_error)?;
         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
         Ok(Ok(o))
     })
 }
 
-/// Whether a restarted helper asserts: when the one it replaces did (a feed's assert outlives a
-/// reporting call's restart), or when the call asks to.
-fn restart_asserts(was_asserting: bool, asked: bool) -> bool {
-    was_asserting || asked
+/// How a restarted helper asserts: as the one it replaces did (a feed's assert outlives a
+/// reporting call's restart), or as the call asks.
+fn restart_asserts(was_asserting: bool, asked: Automation) -> Automation {
+    if was_asserting && asked == Automation::Off { Automation::Assert } else { asked }
 }
 
-/// Asserts on `server` when `assert`. A helper that doesn't answer is the outer error (it is
-/// restarted); a refused assert is the call's, and keeps the helper. An assert that turned a
-/// reporting helper pokes the device's watch (`method` its cause), so the feed's next diff carries
+/// Whether the default's assert gives way to reporting on `e`: another simee process holds the
+/// device's assert (`busy`), or the runtime can't set automation mode.
+fn gives_way(e: &Error) -> bool {
+    matches!(e, Error::Service { op: "automation", .. })
+}
+
+/// Asserts on `server` as `automation` asks. A helper that doesn't answer is the outer error (it
+/// is restarted); a refused assert is the call's, and keeps the helper, except the default's,
+/// which gives way ([`gives_way`]) and reads as the helper is. An assert that turned a reporting
+/// helper pokes the device's watch (`method` its cause), so the feed's next diff carries
 /// `automation: true` without waiting for the screen to change.
-fn assert_on(server: &mut AxServer, assert: bool, method: &str) -> Result<Kept<()>, String> {
-    if !assert || server.automation_mode() == AutomationMode::Assert {
+fn assert_on(server: &mut AxServer, automation: Automation, method: &str) -> Result<Kept<()>, String> {
+    if !automation.asserts() || server.automation_mode() == AutomationMode::Assert {
         return Ok(Ok(()));
     }
     server.ping().map_err(ios_error)?;
-    let asserted = server.assert_automation().map_err(ios_error);
+    let asserted = match server.assert_automation() {
+        Err(e) if automation == Automation::Default && gives_way(&e) => return Ok(Ok(())),
+        asserted => asserted.map_err(ios_error),
+    };
     if asserted.is_ok()
         && let Some(udid) = server.udid()
     {
@@ -229,9 +246,9 @@ impl Reader for IosReader {
         self.set = set;
     }
 
-    fn observe(&mut self, device: &str, assert: bool) -> Result<Value, String> {
-        self.with(device, assert, |h, server| {
-            if let Err(e) = assert_on(server, assert, "observe")? {
+    fn observe(&mut self, device: &str, automation: Automation) -> Result<Value, String> {
+        self.with(device, automation, |h, server| {
+            if let Err(e) = assert_on(server, automation, "observe")? {
                 return Ok(Err(e));
             }
             let o = server.observe().map_err(ios_error)?;
@@ -239,9 +256,9 @@ impl Reader for IosReader {
         })
     }
 
-    fn watch(&mut self, device: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
-        let helper = self.with(device, assert, |h, server| {
-            if let Err(e) = assert_on(server, assert, "watch")? {
+    fn watch(&mut self, device: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {
+        let helper = self.with(device, automation, |h, server| {
+            if let Err(e) = assert_on(server, automation, "watch")? {
                 return Ok(Err(e));
             }
             // A kept helper that stopped answering is restarted.
@@ -251,8 +268,8 @@ impl Reader for IosReader {
         Ok(Box::new(IosStream::start(helper)?))
     }
 
-    fn assert_automation(&mut self, device: &str) -> Result<(), String> {
-        self.with(device, true, |_, server| assert_on(server, true, "watch"))
+    fn assert_automation(&mut self, device: &str, automation: Automation) -> Result<(), String> {
+        self.with(device, automation, |_, server| assert_on(server, automation, "watch"))
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
@@ -356,13 +373,25 @@ impl Stream for IosStream {
 
 #[cfg(test)]
 mod tests {
-    use super::restart_asserts;
+    use super::{Automation, Error, gives_way, restart_asserts};
 
     #[test]
     fn a_restart_keeps_a_feeds_assert_and_takes_up_a_calls() {
-        assert!(restart_asserts(true, false), "a reporting observe's restart keeps the feed's assert");
-        assert!(restart_asserts(false, true));
-        assert!(restart_asserts(true, true));
-        assert!(!restart_asserts(false, false));
+        use Automation::{Assert, Default, Off};
+        assert_eq!(restart_asserts(true, Off), Assert, "an `off` observe's restart keeps the feed's assert");
+        assert_eq!(restart_asserts(false, Assert), Assert);
+        assert_eq!(restart_asserts(true, Assert), Assert);
+        assert_eq!(restart_asserts(false, Default), Default);
+        assert_eq!(restart_asserts(true, Default), Default);
+        assert_eq!(restart_asserts(false, Off), Off);
+    }
+
+    #[test]
+    fn the_default_assert_gives_way_only_to_automation_refusals() {
+        let busy = Error::Service { op: "automation", message: "busy: automation mode on X is asserted by simee process 7".into() };
+        assert!(gives_way(&busy), "another simee process holds it: automation mode is on, read it as it is");
+        assert!(gives_way(&Error::Service { op: "automation", message: "this runtime's helper can't say".into() }));
+        assert!(!gives_way(&Error::Service { op: "accessibility helper", message: "the helper exited".into() }));
+        assert!(!gives_way(&Error::NoDisplay("X".into())));
     }
 }

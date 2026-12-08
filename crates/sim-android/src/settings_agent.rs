@@ -11,6 +11,11 @@
 //! stops it. Each call is one connection to `localabstract:simee-settings`: over simee's own adb
 //! client ([`crate::adb::native::NativeAdb::exchange`]) where the device has it, else through an
 //! `adb forward`. The wire is `sim_core::settings_provider`'s `agent_*`.
+//!
+//! The same agent carries `intent` and `app_links`' native path (#2617): a typed intent sent
+//! through the binder calls `am` makes, and `DomainVerificationManager`, as shell, with no second
+//! process on the device ([`Adb::agent_request`]; the requests are `sim_core::intent`'s and
+//! `sim_core::app_links`').
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -183,9 +188,28 @@ impl Adb {
     /// restarting it when the one that serves is another version: its reply's fields.
     pub fn settings_agent_call(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, call: &Call<'_>) -> Result<Value, String> {
         let line = provider::agent_request(call.op, call.namespace, call.user, call.key, call.value, &version());
+        self.agent_line(local_dex, &line, self.deadlines.query)
+    }
+
+    /// Any other request of the agent (`intent` and `app_links`' `{"op": "intent"|"links", ..}`,
+    /// #2617): `request` (an object, without `v`) sent to this version of the agent, started or
+    /// replaced first as [`Adb::settings_agent_call`] does, with `limit` for its answer.
+    pub fn agent_request(
+        &self,
+        local_dex: &dyn Fn() -> Result<PathBuf, String>,
+        request: &Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let mut request = request.clone();
+        let fields = request.as_object_mut().ok_or("an agent request is an object")?;
+        fields.insert("v".into(), json!(version()));
+        self.agent_line(local_dex, &format!("{request}\n"), limit)
+    }
+
+    fn agent_line(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, line: &str, limit: Duration) -> Result<Value, String> {
         let mut started = false;
         loop {
-            let reply = self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), self.deadlines.query)?;
+            let reply = self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit)?;
             let Some(reply) = reply else {
                 if started {
                     return Err("the settings agent started but nothing serves its socket".into());
