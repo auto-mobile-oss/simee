@@ -97,7 +97,14 @@ impl SourceSpec {
             "device" => SourceSpec::Device(DeviceSpec::parse(rest)?),
             "feed" => {
                 // A Windows feed is a named pipe (`link::pipe_endpoint`), not a socket path.
-                if !rest.starts_with('/') && !rest.starts_with(r"\\.\pipe\") {
+                let pipe = rest.starts_with(r"\\.\pipe\");
+                if pipe && !cfg!(windows) {
+                    return Err(Error::Invalid(format!(
+                        "feed: a named pipe ({rest}) is a Windows feed; this host's feeds are socket paths, as in feed:{}",
+                        example(kind)
+                    )));
+                }
+                if !rest.starts_with('/') && !pipe {
                     return Err(Error::Invalid(format!("feed: needs a camera feed's absolute socket path, as in feed:{}", example(kind))));
                 }
                 SourceSpec::Feed(PathBuf::from(rest))
@@ -233,7 +240,6 @@ mod tests {
             "solid:#336699",
             "solid:red",
             "feed:/tmp/cam.sock",
-            r"feed:\\.\pipe\simee-camera-0-cam.sock",
         ] {
             let spec = SourceSpec::parse(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_eq!(spec.to_string(), id);
@@ -241,6 +247,20 @@ mod tests {
         }
         assert_eq!(SourceSpec::parse("qr:a:b"), Ok(SourceSpec::Qr("a:b".into())));
         assert_eq!(SourceSpec::parse("PATTERN:TestCard"), Ok(SourceSpec::Pattern(Pattern::Testcard)));
+    }
+
+    #[test]
+    fn a_pipe_feed_is_a_windows_source() {
+        let id = r"feed:\\.\pipe\simee-camera-0-cam.sock";
+        let parsed = SourceSpec::parse(id);
+        if cfg!(windows) {
+            let spec = parsed.unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(spec.to_string(), id);
+            assert_eq!(spec.to_string().parse::<SourceSpec>().ok(), Some(spec));
+        } else {
+            let err = parsed.expect_err("a pipe isn't a feed on this host").to_string();
+            assert!(err.contains("Windows feed") && err.contains("socket paths"), "{err}");
+        }
     }
 
     #[test]

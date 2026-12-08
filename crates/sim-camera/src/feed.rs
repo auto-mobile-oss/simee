@@ -459,7 +459,10 @@ struct Shared {
 
 /// A connected reader: a handle on its socket (to cut it off when the feed stops) and its thread.
 struct Reader {
-    stream: Stream,
+    /// The feed's clone of the reader's stream. A pipe's clones share one handle, which closes (and
+    /// so gives the client its end of stream) only when the last is dropped, so the reader's thread
+    /// empties this slot when it ends.
+    stream: Arc<Mutex<Option<Stream>>>,
     thread: JoinHandle<()>,
 }
 
@@ -545,11 +548,20 @@ impl Drop for Feed {
             let _ = accept.join();
         }
         let readers = std::mem::take(&mut *lock(&self.shared.readers));
-        for reader in &readers {
-            let _ = link::shutdown(&reader.stream);
-        }
+        // A pipe has no write deadline, and `shutdown` cancels only the I/O in flight: a write that
+        // starts just after it would block for good. So shut down again until the thread is done,
+        // and give up on one that never is (detached; it ends with its client) rather than hang.
+        let give_up = Instant::now() + Duration::from_secs(5);
         for reader in readers {
-            let _ = reader.thread.join();
+            while !reader.thread.is_finished() && Instant::now() < give_up {
+                if let Some(stream) = lock(&reader.stream).as_ref() {
+                    let _ = link::shutdown(stream);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            if reader.thread.is_finished() {
+                let _ = reader.thread.join();
+            }
         }
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
@@ -607,21 +619,24 @@ fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
             return;
         }
         let Ok(handle) = stream.try_clone() else { continue };
-        let run = shared.clone();
-        let spawned = thread::Builder::new().name("camera feed reader".into()).spawn(move || serve_reader(&run, stream));
+        let slot = Arc::new(Mutex::new(Some(handle)));
+        let (run, mine) = (shared.clone(), slot.clone());
+        let spawned = thread::Builder::new().name("camera feed reader".into()).spawn(move || serve_reader(&run, stream, &mine));
         if let Ok(thread) = spawned {
             let mut readers = lock(&shared.readers);
             readers.retain(|r| !r.thread.is_finished());
-            readers.push(Reader { stream: handle, thread });
+            readers.push(Reader { stream: slot, thread });
         }
     }
 }
 
 /// One reader: its hello, then frames from the linked source until it goes away or the feed stops.
 /// Then the socket is shut down, so the reader sees the end although the feed keeps a handle.
-fn serve_reader(shared: &Shared, mut stream: Stream) {
+fn serve_reader(shared: &Shared, mut stream: Stream, feed_side: &Mutex<Option<Stream>>) {
     serve(shared, &mut stream);
     let _ = link::shutdown(&stream);
+    // The feed's handle goes first, so `stream`'s drop is the last and a pipe closes.
+    drop(lock(feed_side).take());
 }
 
 fn serve(shared: &Shared, stream: &mut Stream) {
