@@ -30,6 +30,7 @@
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
+- `diff/` (differential testing's pure engines; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
@@ -45,6 +46,7 @@
 - gesture planning
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
 - `grpc/` (what a gRPC server speaks: HTTP/2 frames, HPACK with Huffman, length-prefixed messages and status trailers, the stock emulator's audio messages)
+- `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
 - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
 - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154)
@@ -57,6 +59,7 @@
 - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101)
 - `ivf.rs` (the IVF container's file and frame headers: how the player's decoder frames each unit for ffmpeg; #1054)
 - `keys.rs` (Android keycodes for `key {android_keycode}`: `KEYCODE_*` names and numbers both ways, `CTRL+C` combinations, the stock path's `input keyevent|keycombination` command, and the native path's scan codes as the guest's `qwerty2.kl` maps them; #2437)
+- `local_network.rs` (local network findings, #2590: private, link-local, multicast and `.local` endpoints classified; iOS `Info.plist` usage string and `NSBonjourServices` checks that say what a device would do; Android 17 `ACCESS_LOCAL_NETWORK` at target 37)
 - `log_stream.rs` (iOS `logs {stream: true}`'s kept `log stream`, #139: the compact lines' own timestamps, windows cut at them with continuation lines kept with their first, the ring's budget counting each line's overhead, and the one `predicate` every reader asks for that the device filters by)
 - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042)
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)
