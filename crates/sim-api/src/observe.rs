@@ -574,7 +574,8 @@ pub enum Automation {
 }
 
 impl Automation {
-    /// Whether the call asks the reader to assert.
+    /// Whether the call asks the reader to assert. Only the iOS reader asks (macOS builds).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn asserts(self) -> bool {
         self != Automation::Off
     }
