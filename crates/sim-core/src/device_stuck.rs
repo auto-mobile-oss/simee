@@ -55,7 +55,7 @@ pub fn device_arg(udid: &str, data_path: &str, home: Option<&str>) -> String {
     let default = home.map(|h| std::path::Path::new(h).join("Library/Developer/CoreSimulator/Devices"));
     match set {
         Some(set) if !set.as_os_str().is_empty() && default.as_deref() != Some(set) => {
-            format!("{udid} --set {}", crate::apple_setup::quote(&set.to_string_lossy()))
+            format!("{udid} --set {}", crate::shell::quote(&set.to_string_lossy()))
         }
         _ => udid.to_owned(),
     }

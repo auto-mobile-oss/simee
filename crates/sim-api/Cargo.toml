@@ -35,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
 sim-recording.workspace = true
+sim-apple-tooling.workspace = true
 sim-android.workspace = true
 # `tooling_inventory` (#859): AVD homes, goldens and running emulators; the SDK's installed
 # packages and simee's renderer.

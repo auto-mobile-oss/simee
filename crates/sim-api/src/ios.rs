@@ -263,7 +263,7 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
 /// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
     let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
+    let mut cmd = sim_apple_tooling::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
@@ -1838,7 +1838,7 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
     if d.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", d.info().name));
     }
-    let mut find = sim_core::xcode_host::xcrun();
+    let mut find = sim_apple_tooling::xcode_host::xcrun();
     find.args(["--find", "simctl"]);
     let found = crate::memtools::run_command(find, "xcrun", Duration::from_secs(10))?;
     if found.code != Some(0) {
@@ -1854,7 +1854,7 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
     let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
+    let mut cmd = sim_apple_tooling::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
@@ -1882,7 +1882,7 @@ fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let n = SHOTS.fetch_add(1, Ordering::Relaxed);
     let scratch = Scratch(std::env::temp_dir().join(format!("simee-simctl-shot-{}-{n}.png", std::process::id())));
     let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
+    let mut cmd = sim_apple_tooling::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
@@ -2639,7 +2639,7 @@ fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
         return Err("boot the device first: `simctl addmedia` adds to a booted device's Photos library".into());
     }
     let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
+    let mut cmd = sim_apple_tooling::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);

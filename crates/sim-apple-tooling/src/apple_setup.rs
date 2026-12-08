@@ -23,8 +23,9 @@ use std::fmt::Write;
 
 use sha2::{Digest, Sha256};
 
-use crate::platform::AppleOs;
-use crate::support::Version;
+use sim_core::platform::AppleOs;
+use sim_core::shell::quote;
+use sim_core::support::Version;
 
 /// Homebrew's official installer, from the default branch (`HEAD`) of github.com/Homebrew/install:
 /// what Homebrew's own instructions run. The plan downloads it to a file first (`curl -fsSL -o`, so
@@ -198,12 +199,6 @@ impl Step {
         parts.extend(self.argv.iter().map(|a| quote(a)));
         parts.join(" ")
     }
-}
-
-/// `text` for a POSIX shell: as is when it is plain, else in single quotes.
-pub fn quote(text: &str) -> String {
-    let plain = !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./=:@%+-,".contains(&b));
-    if plain { text.to_owned() } else { format!("'{}'", text.replace('\'', r"'\''")) }
 }
 
 /// A license the plan accepts.
@@ -520,8 +515,8 @@ pub fn parse_xcodes_version(text: &str) -> Option<String> {
 
 /// `licenseID` of an Xcode's `Contents/Resources/LicenseInfo.plist`.
 pub fn license_id(plist: &str) -> Option<String> {
-    crate::plist::parse_dict(plist)?.into_iter().find_map(|(k, v)| match (k.as_str(), v) {
-        ("licenseID", crate::plist::Scalar::String(s)) => Some(s),
+    sim_core::plist::parse_dict(plist)?.into_iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("licenseID", sim_core::plist::Scalar::String(s)) => Some(s),
         _ => None,
     })
 }
