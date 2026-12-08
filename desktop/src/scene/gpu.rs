@@ -51,7 +51,7 @@ use sim_core::environment::Quality;
 use sim_core::hinge::face_source;
 use sim_core::screen_hold::{Hold, Show};
 
-use super::camera::{self, Camera, Framing, Mat4, Turn};
+use super::camera::{self, Camera, Framing, Mat4, Studio, Turn};
 use super::layout::{self, STRIDE};
 use super::pick::{Pick, Solid, Target};
 use super::{MARK, Placement};
@@ -63,7 +63,7 @@ const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
-const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
+const FRAME_BYTES: u64 = 224 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
 /// How dark the contact shadow is at its middle (a share of the stage's color taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
@@ -89,6 +89,8 @@ struct Job {
     device: String,
     camera: Camera,
     turn: Turn,
+    /// The studio light (#2157).
+    studio: Studio,
     /// The screen shown faces away from the front once the hinge is set (a book's cover screen
     /// folded shut, any back-face screen); a flip's cover screen on its lid faces the front shut.
     back: bool,
@@ -240,6 +242,7 @@ impl Job {
             device,
             camera: view.camera_now(),
             turn: view.turn_now(),
+            studio: view.studio_now(),
             back,
             mate: super::mate(s),
             hold: s.scene.hinge.hold.clone(),
@@ -281,6 +284,7 @@ impl Job {
             device: p.device.clone(),
             camera: p.view.camera_now(),
             turn: p.view.turn_now(),
+            studio: p.view.studio_now(),
             back,
             mate: None,
             hold: Hold::default(),
@@ -492,6 +496,7 @@ fn bleed_job(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option
         device,
         camera: Camera::default(),
         turn: Turn::default(),
+        studio: Studio::default(),
         mate,
         hold: Hold::default(),
         quality: None,
@@ -1173,6 +1178,7 @@ impl Gpu {
             frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
             frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
+            frame.extend(job.studio.uniform());
             frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
@@ -1752,8 +1758,8 @@ mod tests {
 
     #[test]
     fn uniform_layouts_match_the_shader() {
-        // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
-        assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
+        // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot, studio lights, studio key (10 vec4).
+        assert_eq!(FRAME_BYTES, 64 + (10 + super::super::environment::VEC4 as u64) * 16);
         // The shader's struct holds as many vec4s as the environment packs.
         assert!(SCENE_WGSL.contains(&format!("env: array<vec4f, {}>", super::super::environment::GLASS_VEC4)));
         // model, base, params.
@@ -1835,6 +1841,7 @@ mod tests {
             placement,
             camera,
             turn,
+            studio: Studio::default(),
             mate: None,
             hold: Hold::default(),
             quality: None,
@@ -1958,6 +1965,7 @@ mod tests {
             placement,
             camera,
             turn: Turn::default(),
+            studio: Studio::default(),
             mate: None,
             hold: Hold::default(),
             quality: None,

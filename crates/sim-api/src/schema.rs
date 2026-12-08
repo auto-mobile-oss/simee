@@ -132,6 +132,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
         "hinge" => Num,
+        // scene_set's studio light (#2157): {key?, fill?, rim?, key_yaw?, key_pitch?}
+        "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)

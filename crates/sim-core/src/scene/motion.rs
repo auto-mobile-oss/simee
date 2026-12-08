@@ -72,6 +72,12 @@ impl Lerp for Turn {
     }
 }
 
+impl Lerp for super::Studio {
+    fn lerp(a: super::Studio, b: super::Studio, t: f32) -> super::Studio {
+        super::Studio::lerp(a, b, t)
+    }
+}
+
 /// `a` at `t` 0, `b` at 1.
 pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
