@@ -394,10 +394,11 @@ impl Session {
                 let span = (region.gpa, region.size, offset);
                 // A region already inside a mapped span at the same guest-to-file offset is the
                 // same memory re-sliced (the firmware's PAM changes while it boots).
-                let covered = mem
-                    .spans
-                    .iter()
-                    .any(|&(g, n, o)| region.gpa >= g && region.gpa - g + region.size <= n && offset.wrapping_sub(o) == region.gpa - g);
+                let covered = mem.spans.iter().any(|&(g, n, o)| {
+                    region.gpa >= g
+                        && (region.gpa - g).checked_add(region.size).is_some_and(|end| end <= n)
+                        && offset.wrapping_sub(o) == region.gpa - g
+                });
                 if !covered && !mem.spans.contains(&span) {
                     if self.active.is_some() {
                         return Err(protocol("guest RAM grew while the device runs"));
@@ -1176,6 +1177,29 @@ mod tests {
         fe.send(req::SET_MEM_TABLE, FLAG_NEED_REPLY, &p, &[&fd]);
         assert_eq!(fe.reply(req::SET_MEM_TABLE), 1u64.to_le_bytes(), "a nack before the connection ends");
         let err = t.join().expect("join").expect_err("refused");
+        assert!(err.to_string().contains("past the fd"), "{err}");
+    }
+
+    /// A re-sliced region whose end overflows `u64` (a frontend-supplied size near `u64::MAX`) is
+    /// refused with the bounds error, not a panic in debug or a wrap that counts it as covered.
+    #[test]
+    fn a_region_whose_end_overflows_is_refused() {
+        let (mut fe, be) = Frontend::new();
+        let t = rng_backend(be);
+        fe.u64_req(req::SET_PROTOCOL_FEATURES, proto::REPLY_ACK | proto::CONFIGURE_MEM_SLOTS);
+        let region = |gpa: u64, size: u64, off: u64| {
+            let mut p = 0u64.to_le_bytes().to_vec();
+            for v in [gpa, size, UADDR + gpa, off] {
+                p.extend_from_slice(&v.to_le_bytes());
+            }
+            p
+        };
+        let fd = fe.memfd.try_clone().expect("dup");
+        fe.send(req::ADD_MEM_REG, FLAG_NEED_REPLY, &region(0, RAM, 0), &[&fd]);
+        assert_eq!(fe.reply(req::ADD_MEM_REG), 0u64.to_le_bytes(), "RAM mapped");
+        fe.send(req::ADD_MEM_REG, FLAG_NEED_REPLY, &region(0x1000, u64::MAX - 0x800, 0x1000), &[&fd]);
+        assert_eq!(fe.reply(req::ADD_MEM_REG), 1u64.to_le_bytes(), "a nack before the connection ends");
+        let err = t.join().expect("the backend thread didn't panic").expect_err("refused");
         assert!(err.to_string().contains("past the fd"), "{err}");
     }
 
