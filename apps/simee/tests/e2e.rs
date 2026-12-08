@@ -73,7 +73,7 @@ fn input_and_app_commands_succeed() {
 }
 
 /// `foreground` (#2447): Settings launched is in front with its pid, unlocked, the screen on and
-/// the App Switcher down; home puts SpringBoard in front. iOS reads natively.
+/// the App Switcher down; home puts SpringBoard in front, natively and on the stock path.
 #[test]
 fn foreground_names_the_front_app() {
     let Some(udid) = udid() else { return };
@@ -90,7 +90,8 @@ fn foreground_names_the_front_app() {
     ok(&["button", &udid, "home"]);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(json(&["foreground", &udid, "--json"])["bundle_id"], "com.apple.springboard");
-    assert!(!sim(&["foreground", &udid, "--backend", "stock"]).status.success(), "no stock path yet");
+    let stock = json(&["foreground", &udid, "--backend", "stock", "--json"]);
+    assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
 
 #[test]
