@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSError, NSString};
-use sim_core::boot_watch::Overran;
+use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, boot_call};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
@@ -238,8 +238,10 @@ pub enum Appearance {
 /// abandoned as wedged.
 pub const CONNECT_WITHIN: Duration = Duration::from_secs(120);
 
-/// Runs `call`, a blocking service call, on a watchdog thread bounded by `within`
-/// ([`sim_core::boot_watch::within`]); `op` names it in [`Error::TimedOut`].
+/// Runs `call`, a blocking service call named `name`, on a watchdog thread bounded by `within`
+/// ([`sim_core::boot_watch::Watchdog::within`]); `op` names it in [`Error::TimedOut`]. With
+/// [`IfStuck::Refuse`] it answers [`Error::Stuck`] at once while a call abandoned earlier is still
+/// blocked in the service (#2380), instead of leaking another thread.
 ///
 /// A call still blocked in the service at the deadline is abandoned: its thread is leaked and
 /// runs on until the service answers (or the process exits). That is safe because the thread owns
@@ -248,10 +250,17 @@ pub const CONNECT_WITHIN: Duration = Duration::from_secs(120);
 /// lock or borrow of the caller's, and the frameworks it calls into are never unloaded
 /// ([`Library`] never `dlclose`s). When the service does answer, the thread drops the answer (the
 /// caller is gone), drains its own autorelease pool and releases its objects.
-fn watched<T: Send + 'static>(op: &'static str, within: Duration, call: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    match sim_core::boot_watch::within(within, move || crate::autoreleasepool(call)) {
+fn watched<T: Send + 'static>(
+    op: &'static str,
+    name: String,
+    if_stuck: IfStuck,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match WATCHDOG.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
         Ok(answer) => answer,
         Err(Overran::Deadline) => Err(Error::TimedOut { op, after: within }),
+        Err(Overran::Stuck(pending)) => Err(Error::Stuck { op, pending }),
         Err(Overran::Lost(why)) => Err(Error::Service { op, message: why }),
     }
 }
@@ -266,7 +275,7 @@ fn connect(within: Duration) -> Result<(Obj, Library)> {
     if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
         return Err(Error::Unavailable("sharedServiceContextForDeveloperDir:error:".into()));
     }
-    let context = watched("connect", within, move || {
+    let context = watched("connect", "connect".into(), IfStuck::Refuse, within, move || {
         // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
         let context: std::result::Result<Obj, Retained<NSError>> =
             unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
@@ -897,18 +906,35 @@ impl Device {
 
     /// [`Device::boot_with`], bounded by `within` (#2380): `bootWithOptions:` runs on a watchdog
     /// thread with its own retains of the device and the options, and one still blocked at the
-    /// deadline is abandoned there (see [`watched`]) and answers [`Error::TimedOut`].
+    /// deadline is abandoned there (see [`watched`]) and answers [`Error::TimedOut`]. While an
+    /// abandoned connect or boot is still blocked in the service it answers [`Error::Stuck`] at
+    /// once.
     pub fn boot_within(&self, opts: &BootOptions<'_>, within: Duration) -> Result<()> {
         rt::require(&self.obj, sel!(bootWithOptions:error:))?;
         let options = SendObj(boot_options(opts, &disabled_jobs_key()));
         let device = SendObj(self.obj.clone());
-        watched("boot", within, move || {
+        watched("boot", boot_call(&self.udid()), IfStuck::Refuse, within, move || {
             // Moved whole, so the thread owns both retains (not a capture of the fields).
             let (device, options) = (device, options);
             // SAFETY: the method exists (checked) and takes (NSDictionary, NSError**), returning
             // BOOL; both objects are retained by this thread for the call.
             let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.0, bootWithOptions: &*options.0, error: _] };
             done.map_err(|e| rt::service_error("boot", &e))
+        })
+    }
+
+    /// [`Device::shutdown`], bounded by `within` (#2380): for stopping a device whose boot call was
+    /// abandoned, so it runs even while that call is still blocked in the service; one still
+    /// blocked itself at the deadline answers [`Error::TimedOut`].
+    pub fn shutdown_within(&self, within: Duration) -> Result<()> {
+        rt::require(&self.obj, sel!(shutdownWithError:))?;
+        let device = SendObj(self.obj.clone());
+        watched("shutdown", format!("shutdown {}", self.udid()), IfStuck::Proceed, within, move || {
+            let device = device;
+            // SAFETY: the method exists (checked) and takes NSError**, returning BOOL; the device
+            // is retained by this thread for the call.
+            let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.0, shutdownWithError: _] };
+            done.map_err(|e| rt::service_error("shutdown", &e))
         })
     }
 
