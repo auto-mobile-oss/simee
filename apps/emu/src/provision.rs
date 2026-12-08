@@ -34,6 +34,15 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
 }
 
+/// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
+/// where it boots none): the image installs, but an AVD made from it fails to boot here (#2366).
+fn abi_warning(api: &str, tag: &str, abi: &str, host_abi: Option<&str>) -> Option<String> {
+    let host_abi = host_abi.filter(|h| *h != abi)?;
+    Some(format!(
+        "this host boots {host_abi} images, not {abi}: an AVD made from this image won't boot here (`emu -provision {api} -tag {tag} -abi {host_abi}` fetches one that does)"
+    ))
+}
+
 /// Whether `-provision-package name` goes through `install_platform_tools`, not Google's manifest.
 fn routes_to_platform_tools(name: &str) -> bool {
     name == emu_sdk::adb::PACKAGE
@@ -81,6 +90,9 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     let sdk = sdk(env)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
+    if let Some(warning) = abi_warning(api, tag, abi, BOOTS.then_some(DEFAULT_ABI)) {
+        eprintln!("emu: warning: {warning}");
+    }
     // Refuse before a multi-gigabyte download, not after (also under -dry-run, which says so).
     if let Some(profile) = &opts.profile {
         emu_avd::check_profile(profile, tag)?;
@@ -407,6 +419,15 @@ mod tests {
             Some("emu -provision 34 -tag default -abi x86_64")
         );
         assert_eq!(super::provision_command("/somewhere/else"), None);
+    }
+
+    #[test]
+    fn provisioning_another_hosts_abi_warns_with_the_one_that_boots() {
+        let w = super::abi_warning("36", "google_apis", "x86_64", Some("arm64-v8a")).expect("mismatch warns");
+        assert!(w.contains("boots arm64-v8a images, not x86_64"), "{w}");
+        assert!(w.contains("`emu -provision 36 -tag google_apis -abi arm64-v8a`"), "{w}");
+        assert_eq!(super::abi_warning("36", "google_apis", "arm64-v8a", Some("arm64-v8a")), None);
+        assert_eq!(super::abi_warning("36", "google_apis", "x86_64", None), None, "a host that boots nothing: no warning");
     }
 
     use super::*;

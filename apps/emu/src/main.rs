@@ -588,6 +588,9 @@ fn boot(
         eprintln!("emu: {off}");
     }
     profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
+    if let Some(why) = instance::wrong_arch(&env.load(name)?) {
+        anyhow::bail!(why);
+    }
     if !instance::allow_old_images()
         && let Some(why) = instance::unsupported(&env.load(name)?)
     {
