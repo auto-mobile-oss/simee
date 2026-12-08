@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
-use sim_core::fmp4_read::Init;
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
-use sim_core::recording::track::TrackWriter;
-use sim_core::recording::{Clock as RecordingClock, Device, LogTrack, Origin, OriginKind, State, Video, VideoState};
+use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+use sim_recording::fmp4_read::Init;
+use sim_recording::recording::track::TrackWriter;
+use sim_recording::recording::{Clock as RecordingClock, Device, LogTrack, Origin, OriginKind, State, Video, VideoState};
 
 use super::tests::CountingMedia;
 use super::*;

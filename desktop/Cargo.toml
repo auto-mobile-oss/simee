@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
+sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
 sim-api = { package = "simee-api", path = "../crates/sim-api" }
@@ -147,6 +148,8 @@ incremental = false
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-apple-tooling]
+opt-level = 0
 [profile.ci.package.simee-audio]
 opt-level = 0
 [profile.ci.package.simee-bundle]
@@ -176,6 +179,8 @@ opt-level = 0
 [profile.ci.package.simee-hostclock]
 opt-level = 0
 [profile.ci.package.simee-netshape]
+opt-level = 0
+[profile.ci.package.simee-recording]
 opt-level = 0
 [profile.ci.package.simee-rtc]
 opt-level = 0

@@ -2429,6 +2429,7 @@ dependencies = [
  "serde_json",
  "simee-android",
  "simee-api",
+ "simee-apple-tooling",
  "simee-core",
  "simee-emu-avd",
  "simee-host",
@@ -2468,6 +2469,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "simee-android",
+ "simee-apple-tooling",
  "simee-audio",
  "simee-bundle",
  "simee-camera",
@@ -2481,10 +2483,21 @@ dependencies = [
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
+ "simee-recording",
  "simee-rtc",
  "simee-trace",
  "simee-whep-tests",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-apple-tooling"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "simee-core",
 ]
 
 [[package]]
@@ -2493,6 +2506,7 @@ version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "simee-apple-tooling",
  "simee-core",
 ]
 
@@ -2564,6 +2578,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "serde_json",
+ "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
  "simee-netshape",
@@ -2586,6 +2601,7 @@ dependencies = [
  "libc",
  "rustix",
  "simee-android",
+ "simee-apple-tooling",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
@@ -2678,6 +2694,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
+ "simee-apple-tooling",
  "simee-core",
  "simee-emu-sparse",
  "thiserror 2.0.21",
@@ -2771,6 +2788,7 @@ dependencies = [
  "simee-api",
  "simee-core",
  "simee-emu-avd",
+ "simee-recording",
 ]
 
 [[package]]
@@ -2784,9 +2802,19 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
  "webpki-roots",
+]
+
+[[package]]
+name = "simee-recording"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "simee-core",
 ]
 
 [[package]]

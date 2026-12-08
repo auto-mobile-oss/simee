@@ -6,7 +6,7 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use sim_core::recording::feed::{Fed, FeedQueue};
+use sim_recording::recording::feed::{Fed, FeedQueue};
 
 /// Lines held per device and track before the oldest go.
 pub(super) const QUEUE: usize = 1024;

@@ -64,8 +64,8 @@ pub(crate) fn discard_clones(_: &mut Session, _: &[Value]) -> String {
 }
 
 /// No goldens on this host.
-pub(crate) fn golden_registry() -> sim_core::ios_golden::Registry {
-    sim_core::ios_golden::Registry::default()
+pub(crate) fn golden_registry() -> sim_apple_tooling::ios_golden::Registry {
+    sim_apple_tooling::ios_golden::Registry::default()
 }
 
 /// No simulator is ever parked here: nothing to continue before a method.

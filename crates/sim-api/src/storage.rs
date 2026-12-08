@@ -351,7 +351,7 @@ fn recordings(sizes: bool) -> Result<Vec<Item>, String> {
     if !root.is_dir() {
         return Ok(Vec::new());
     }
-    let store = sim_core::recording::RecordingStore::new(&root);
+    let store = sim_recording::recording::RecordingStore::new(&root);
     let usage = store.usage(None).map_err(|e| e.to_string())?;
     Ok(usage
         .into_iter()

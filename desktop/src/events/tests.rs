@@ -1,8 +1,8 @@
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
-use sim_core::recording::Manifest;
-use sim_core::recording::manifest::{Clock, Device, LogTrack, Origin};
-use sim_core::timeline::{Anchor, Track, row_at};
+use sim_recording::recording::Manifest;
+use sim_recording::recording::manifest::{Clock, Device, LogTrack, Origin};
+use sim_recording::timeline::{Anchor, Track, row_at};
 
 use super::*;
 use crate::registry::testing::{info, key, settle, window};
@@ -118,7 +118,7 @@ fn a_seek_from_an_events_row_moves_the_cursor_the_other_lists_and_the_timeline()
     assert_eq!(r.network.highlighted(Which::Network, &p.cursor), row_at(&r.network.times, ev.t));
     let x = p.timeline.as_ref().unwrap().view.x_of(ev.t);
     assert!(x > 0.0, "the timeline's playhead is there too ({x})");
-    assert_eq!(info(&rt, "playback-time").and_then(|e| e.text).map(|t| t.starts_with(&sim_core::playback::clock(ev.t))), Some(true));
+    assert_eq!(info(&rt, "playback-time").and_then(|e| e.text).map(|t| t.starts_with(&sim_recording::playback::clock(ev.t))), Some(true));
 }
 
 #[test]
