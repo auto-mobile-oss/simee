@@ -430,7 +430,7 @@ impl Adb {
     /// the service. A package that isn't installed prints nothing of its own.
     pub fn dump_jobs(&self, package: Option<&str>) -> Result<String, String> {
         let command = match package {
-            Some(p) => format!("dumpsys jobscheduler {}", package_name(p)?),
+            Some(p) => format!("dumpsys jobscheduler {}", sim_core::background_work::package_arg(p)?),
             None => "dumpsys jobscheduler".to_owned(),
         };
         self.shell(&command, self.deadlines.query)
@@ -444,7 +444,7 @@ impl Adb {
     /// `cmd jobscheduler run` for one of `package`'s jobs (#2513), its output whether or not it
     /// exited 0: it prints why a job didn't start and may exit 0 or not by release.
     pub fn run_job(&self, package: &str, job_id: i64, force: bool) -> Result<String, String> {
-        let command = sim_core::background_work::run_command(package_name(package)?, job_id, force);
+        let command = sim_core::background_work::run_command(sim_core::background_work::package_arg(package)?, job_id, force);
         Ok(self.run(&["shell", &command], self.deadlines.query)?.1)
     }
 

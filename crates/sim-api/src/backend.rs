@@ -21,8 +21,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
-    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
-    ("settings", Platform::Android, Support::Missing, Support::All),
+    // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
+    // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Since(30), Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.

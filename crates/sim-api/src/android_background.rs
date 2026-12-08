@@ -28,7 +28,7 @@ pub(crate) enum Jobs<'a> {
 /// The package a call names (`bundle_id`, or `package` as `app_info` takes it), checked.
 fn package(p: &Value) -> Result<Option<&str>, String> {
     let name = ["bundle_id", "package"].iter().find_map(|k| p.get(k).and_then(Value::as_str));
-    name.map(sim_core::wear::package_name).transpose()
+    name.map(sim_core::background_work::package_arg).transpose()
 }
 
 pub(crate) fn parse_jobs(p: &Value) -> Result<Jobs<'_>, String> {

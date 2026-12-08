@@ -26,6 +26,9 @@ fn re(pattern: &str) -> Regex {
 pub struct Job {
     pub job_id: i64,
     pub user_id: u32,
+    /// The calling uid as the dump prints it (`u0a123`, `1000`): what the queues name a job by.
+    #[serde(skip)]
+    pub uid: String,
     pub package: String,
     /// The job service, `package/.Class`.
     pub service: String,
@@ -136,13 +139,30 @@ fn constraint_names(text: &str) -> Vec<String> {
     out
 }
 
-fn collect_blocks(text: &str) -> Vec<Block> {
+/// A job a queue names: where, and by uid and id.
+struct Queued {
+    section: Section,
+    uid: String,
+    job_id: i64,
+}
+
+/// The registered jobs' blocks, and the jobs the pending and active queues name. Only the
+/// registered section prints `JOB #<uid>/<id>: <hash> <service>` with a body. The pending queue
+/// prints `Pending #<n>: <hash> #<uid>/<id> <name>` (a `JobStatus.toShortString`), and the active
+/// jobs `Slot #<n>(ID=<id>): ...` with the `JobStatus` on that line or the lines under it; Android
+/// 14's queues name a job by uid and id alone, so those are matched to the registered jobs.
+fn collect_blocks(text: &str) -> (Vec<Block>, Vec<Queued>) {
     static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"\bJOB #([^/\s]+)/(-?\d+):\s+\S+\s+(\S+)"));
     static HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(Registered(?: \d+)? jobs?|Pending queue|Active jobs|Ready queue)\b"));
+    static ENTRY_START: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:Pending #\d+|Slot #\d+)"));
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"#([^/\s#]+)/(-?\d+)\b"));
     let mut blocks: Vec<Block> = Vec::new();
+    let mut queued: Vec<Queued> = Vec::new();
     let mut section = Section::Other;
     // The block being filled, and the indent of its first line.
     let mut current: Option<(usize, usize)> = None;
+    // A queue entry whose job hasn't been named yet, and the indent of its first line.
+    let mut waiting: Option<usize> = None;
     for line in text.lines() {
         let at = indent(line);
         if let Some((_, base)) = current
@@ -155,11 +175,35 @@ fn collect_blocks(text: &str) -> Vec<Block> {
             blocks[i].body.push(line.to_owned());
             continue;
         }
+        if let Some(base) = waiting
+            && !line.trim().is_empty()
+            && at <= base
+            && !ENTRY_START.is_match(line)
+        {
+            waiting = None;
+        }
         if let Some(m) = JOB_LINE.captures(line) {
             let Ok(job_id) = m[2].parse() else { continue };
-            blocks.push(Block { uid: m[1].to_owned(), job_id, first_line_service: m[3].to_owned(), section, body: Vec::new() });
-            current = Some((blocks.len() - 1, at));
+            if section == Section::Registered || section == Section::Other {
+                blocks.push(Block { uid: m[1].to_owned(), job_id, first_line_service: m[3].to_owned(), section, body: Vec::new() });
+                current = Some((blocks.len() - 1, at));
+            } else {
+                queued.push(Queued { section, uid: m[1].to_owned(), job_id });
+            }
             continue;
+        }
+        if matches!(section, Section::Pending | Section::Active) {
+            if ENTRY_START.is_match(line) {
+                waiting = Some(at);
+            }
+            if waiting.is_some()
+                && let Some(m) = ENTRY.captures(line)
+                && let Ok(job_id) = m[2].parse()
+            {
+                queued.push(Queued { section, uid: m[1].to_owned(), job_id });
+                waiting = None;
+                continue;
+            }
         }
         if at <= 4
             && let Some(h) = HEADER.captures(line.trim())
@@ -172,15 +216,37 @@ fn collect_blocks(text: &str) -> Vec<Block> {
             } else {
                 Section::Active
             };
+            waiting = None;
+        } else if at <= 2 && line.trim_end().ends_with(':') && !line.trim().is_empty() {
+            // Another section (`Job history:`): its lines aren't the queues'.
+            section = Section::Other;
+            waiting = None;
         }
     }
-    blocks
+    (blocks, queued)
+}
+
+/// The network a job asks for, from the `NetworkRequest` an Android 9+ dump prints
+/// (`NetworkRequest [ NONE id=0, [ Capabilities: NOT_METERED&INTERNET&...] ]`).
+fn network_of_request(request: &str) -> &'static str {
+    if request.contains("NOT_METERED") {
+        "unmetered"
+    } else if request.contains("NOT_ROAMING") {
+        "not-roaming"
+    } else if request.contains("CELLULAR") {
+        "cellular"
+    } else if request.contains("INTERNET") {
+        "any"
+    } else {
+        "none"
+    }
 }
 
 fn build_job(b: &Block) -> Job {
     static SERVICE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Service:\s+(\S+)"));
     static SOURCE: LazyLock<Regex> = LazyLock::new(|| re(r"Source:\s+uid=\S+\s+user=\d+\s+pkg=(\S+)"));
     static NETWORK: LazyLock<Regex> = LazyLock::new(|| re(r"Network type:\s*(\d+)"));
+    static NETWORK_REQUEST: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Network:\s*(.+)$"));
     static REQUIRED: LazyLock<Regex> = LazyLock::new(|| re(r"Required constraints:(.*)"));
     static UNSATISFIED: LazyLock<Regex> = LazyLock::new(|| re(r"Unsatisfied constraints:(.*)"));
     static LEGACY: LazyLock<Regex> = LazyLock::new(|| re(r"Requires:\s+charging=(\w+)\s+batteryNotLow=(\w+)\s+deviceIdle=(\w+)"));
@@ -209,6 +275,7 @@ fn build_job(b: &Block) -> Job {
     let run = labeled(&b.body, &RUN_TIME);
     Job {
         job_id: b.job_id,
+        uid: b.uid.clone(),
         user_id: USER.captures(&b.uid).and_then(|m| m[1].parse().ok()).unwrap_or(0),
         package,
         work_manager: service.ends_with(&format!("/{WORK_MANAGER_JOB_SERVICE}")),
@@ -218,9 +285,9 @@ fn build_job(b: &Block) -> Job {
         flex_ms: periodic.as_ref().and_then(|m| duration_ms(&m[2])),
         required_constraints: required,
         unsatisfied_constraints: labeled(&b.body, &UNSATISFIED).map(|m| constraint_names(&m[1])).unwrap_or_default(),
-        network_type: labeled(&b.body, &NETWORK).and_then(|m| {
-            ["none", "any", "unmetered", "not-roaming", "cellular"].get(m[1].parse::<usize>().ok()?).map(|s| (*s).to_owned())
-        }),
+        network_type: labeled(&b.body, &NETWORK)
+            .and_then(|m| ["none", "any", "unmetered", "not-roaming", "cellular"].get(m[1].parse::<usize>().ok()?).map(|s| (*s).to_owned()))
+            .or_else(|| labeled(&b.body, &NETWORK_REQUEST).map(|m| network_of_request(&m[1]).to_owned())),
         earliest_run_in_ms: run.as_ref().and_then(|m| duration_ms(&m[1])),
         latest_run_in_ms: run.as_ref().and_then(|m| duration_ms(&m[2])),
         pending: false,
@@ -229,32 +296,29 @@ fn build_job(b: &Block) -> Job {
 }
 
 /// The jobs in a `dumpsys jobscheduler [<package>]` capture, `package`'s only when it is given.
-/// A job listed in the registered section and again in the pending or active queue is one job
-/// with its state set: the registered entry has the whole body, the queues only add state.
+/// The registered section has each job's whole body; the pending and active queues only name a job
+/// (by uid and id), and set its `pending` or `running`.
 pub fn parse_jobs(dump: &str, package: Option<&str>) -> Vec<Job> {
+    let (blocks, queued) = collect_blocks(dump);
     let mut jobs: Vec<Job> = Vec::new();
-    for block in collect_blocks(dump) {
+    for block in blocks {
         let job = build_job(&block);
         if package.is_some_and(|p| p != job.package) {
             continue;
         }
-        let at = match jobs.iter().position(|j| (j.user_id, j.job_id, &j.package) == (job.user_id, job.job_id, &job.package)) {
-            Some(at) => {
-                if block.section == Section::Registered {
-                    let (pending, running) = (jobs[at].pending, jobs[at].running);
-                    jobs[at] = Job { pending, running, ..job };
-                }
-                at
+        match jobs.iter_mut().find(|j| (&j.uid, j.job_id, &j.package) == (&job.uid, job.job_id, &job.package)) {
+            Some(known) if block.section == Section::Registered => *known = job,
+            Some(_) => {}
+            None => jobs.push(job),
+        }
+    }
+    for q in queued {
+        for job in jobs.iter_mut().filter(|j| j.uid == q.uid && j.job_id == q.job_id) {
+            match q.section {
+                Section::Pending => job.pending = true,
+                Section::Active => job.running = true,
+                Section::Registered | Section::Other => {}
             }
-            None => {
-                jobs.push(job);
-                jobs.len() - 1
-            }
-        };
-        match block.section {
-            Section::Pending => jobs[at].pending = true,
-            Section::Active => jobs[at].running = true,
-            Section::Registered | Section::Other => {}
         }
     }
     jobs
@@ -324,6 +388,15 @@ pub fn parse_alarms(dump: &str, package: Option<&str>) -> Vec<Alarm> {
     alarms.into_iter().map(|(_, a)| a).collect()
 }
 
+/// `name` if it is a package name that holds no shell metacharacter: it starts with a letter and
+/// has letters, digits, `_`, `-` and `.` (the system's own jobs are `android`, with no dot).
+pub fn package_arg(name: &str) -> Result<&str, String> {
+    let ok = name.len() <= 255
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if ok { Ok(name) } else { Err(format!("`{name}` isn't a package name (like com.example.app, or android)")) }
+}
+
 /// `cmd jobscheduler run [-f] [-u <user>] <package> <job id>`: the command, its words quoted by
 /// the caller (`package` is a checked package name, so it holds no shell metacharacter).
 pub fn run_command(package: &str, job_id: i64, force: bool) -> String {
@@ -359,8 +432,9 @@ impl RunRefusal {
 pub fn parse_run(output: &str) -> Result<bool, (RunRefusal, String)> {
     static RUNNING: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bRunning job(\s+\[FORCED\])?"));
     static DENIED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)SecurityException|Permission Denial"));
-    static NOT_READY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)not ready|constraints|-f\b|force"));
-    static MISSING: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)not found|unknown|no such|doesn't exist|does not exist|no job"));
+    static NOT_READY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)not ready|constraint|unsatisf|not satisf|-f\b|force"));
+    static MISSING: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)not found|unknown|no such|doesn't exist|does not exist|no job|can't find|cannot find|invalid"));
     let shown = output.trim();
     if let Some(m) = RUNNING.captures(output) {
         return Ok(m.get(1).is_some());
@@ -410,17 +484,24 @@ Current time: 2026-12-08 10:00:00
         Required constraints: TIMING_DELAY [0x80000000]
       Unsatisfied constraints: TIMING_DELAY
       Run time: earliest=+1h2m3s4ms, latest=none, original latest=none
+    JOB #1000/3: 77777 android/com.android.server.pm.DynamicCodeLoggingService
+      Source: uid=1000 user=0 pkg=android
+      JobInfo:
+        Service: android/com.android.server.pm.DynamicCodeLoggingService
+        Network: NetworkRequest [ NONE id=0, [ Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED] ]
     JOB #u10a55/1: 9a8b7c6 com.other.app/.Job
       Source: uid=u10a55 user=10 pkg=com.other.app
       JobInfo:
         Service: com.other.app/.Job
 
   Pending queue:
-    Pending #0: JOB #u0a123/9: 5d6e7f8 com.example.app/androidx.work.impl.background.systemjob.SystemJobService
-      Source: uid=u0a123 user=0 pkg=com.example.app
+    Pending #0: 5d6e7f8 #u0a123/9 com.example.app/androidx.work.impl.background.systemjob.SystemJobService
+    Pending #1: 77777 #1000/3 android/com.android.server.pm.DynamicCodeLoggingService
   Active jobs:
-    JOB #u0a123/7: 1a2b3c4 com.example.app/.SyncJobService
-      Source: uid=u0a123 user=0 pkg=com.example.app
+    Slot #0(ID=14): 1a2b3c4 #u0a123/7 com.example.app/.SyncJobService
+      JobStatus{1a2b3c4 #u0a123/7 com.example.app/.SyncJobService u=0 s=10123 c=u0a123 sf=0x0 ...}
+  Job history:
+    Slot #9(ID=1): 5d6e7f8 #u0a123/9 com.example.app/androidx.work.impl.background.systemjob.SystemJobService
 ";
 
     #[test]
@@ -456,12 +537,37 @@ Current time: 2026-12-08 10:00:00
     #[test]
     fn jobs_of_every_app_and_user_without_a_filter() {
         let jobs = parse_jobs(JOBS, None);
-        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs.len(), 4);
         let other = jobs.iter().find(|j| j.package == "com.other.app").expect("other");
         assert_eq!((other.user_id, other.job_id), (10, 1));
         assert!(parse_jobs(JOBS, Some("com.missing")).is_empty());
         assert!(parse_jobs("", None).is_empty());
         assert!(parse_jobs("Can't find service: jobscheduler", None).is_empty());
+    }
+
+    #[test]
+    fn the_queues_set_state_from_their_own_format_and_the_history_doesnt() {
+        let all = parse_jobs(JOBS, None);
+        let state = |id: i64, pkg: &str| {
+            let j = all.iter().find(|j| j.job_id == id && j.package == pkg).expect("job");
+            (j.pending, j.running)
+        };
+        assert_eq!(state(7, "com.example.app"), (false, true), "`Slot #0(ID=14)` names it on the JobStatus line under it");
+        assert_eq!(state(9, "com.example.app"), (true, false), "`Pending #0: <hash> #uid/id`; the job history isn't a queue");
+        assert_eq!(state(3, "android"), (true, false), "a system uid prints as a number");
+        assert_eq!(state(1, "com.other.app"), (false, false));
+    }
+
+    #[test]
+    fn the_systems_own_jobs_have_a_dotless_package() {
+        let system = parse_jobs(JOBS, Some("android"));
+        assert_eq!(system.len(), 1);
+        assert_eq!((system[0].user_id, system[0].network_type.as_deref()), (0, Some("unmetered")), "a NetworkRequest, not a number");
+        assert_eq!(package_arg("android"), Ok("android"));
+        assert_eq!(package_arg("com.example.app-1"), Ok("com.example.app-1"));
+        for bad in ["", "1abc", "a b", "a;reboot", "a$(x)", "a'b", "-f"] {
+            assert!(package_arg(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
