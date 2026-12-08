@@ -86,7 +86,10 @@ every later AVD of that image from a clone of it (#226).
   guest doesn't settle, or emu can't be stopped, `-create-avd` still creates the AVD, removes its half-settled disks (it first-boots
   fresh) and warns; the log of the build is `<avd>/simee/golden-build.log`. Hosts that can't boot
   the image (an arm64 image on x86_64 Linux, any image on a host with no emulator backend, no QEMU
-  in software mode) skip the golden and say so.
+  in software mode) skip the golden and say so, and so do hosts whose boot has no graphics: no
+  gfxstream renderer in the SDK (the message names `emu -provision-renderer` and `-no-golden`) or
+  a KVM boot (#2239). Android doesn't reach `boot completed` there (#2270), so the build refuses
+  at once instead of waiting 30 minutes. While it waits, it prints a progress line every 30 s.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.
 - **In CI (#214).** `.github/workflows/software-mode.yml`'s TCG leg caches `.simee-golden/` (about
