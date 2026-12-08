@@ -4294,6 +4294,7 @@ dependencies = [
  "qrcodegen",
  "serde",
  "simee-core",
+ "simee-winpipe",
  "thiserror 2.0.21",
  "windows",
  "zune-jpeg",
