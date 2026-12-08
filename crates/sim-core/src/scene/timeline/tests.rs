@@ -115,3 +115,39 @@ fn a_step_carries_its_ease_to_the_call() {
     assert!(bad(json!([{"yaw": 1}, {"yaw": 2, "ease": "bounce"}])).contains("step 2: unknown ease `bounce`"));
     assert!(bad(json!([{"wait_ms": 100, "ease": "linear"}])).contains("step 1: `ease` is for a change"));
 }
+
+#[test]
+fn a_step_sets_the_studio_with_the_camera() {
+    let p = plan(&script(json!([{"yaw": 30, "studio": {"key": 0.2, "rim": 3}, "duration_ms": 500}])), None).expect("plans");
+    assert_eq!(p.actions.len(), 1);
+    assert_eq!(p.actions[0].method, SCENE_SET);
+    assert_eq!(p.actions[0].params["studio"], json!({"key": 0.2, "rim": 3}));
+    assert_eq!(p.actions[0].params["duration_ms"], 500);
+}
+
+#[test]
+fn environment_and_finish_are_their_own_calls_at_the_steps_start() {
+    let s = script(json!({"device": "d", "steps": [
+        {"wait_ms": 300},
+        {"environment": {"place": "forest"}, "finish": "#336699", "duration_ms": 200},
+        {"studio": {"fill": 0}},
+    ]}));
+    let p = plan(&s, None).expect("plans");
+    let got: Vec<(&str, u64)> = p.actions.iter().map(|a| (a.method, a.at_ms)).collect();
+    assert_eq!(got, [(ENVIRONMENT, 300), (DEVICE_FINISH, 300), (SCENE_SET, 500)]);
+    assert_eq!(p.actions[0].params, json!({"place": "forest", "device": "d"}));
+    assert_eq!(p.actions[1].params, json!({"finish": "#336699", "device": "d"}));
+    assert_eq!(p.total_ms, 1500);
+}
+
+#[test]
+fn bad_light_and_look_steps_say_why() {
+    let err = |v: Value| plan(&script(json!([v])), None).expect_err("refused");
+    assert!(err(json!({"studio": {"key": 9}})).contains("step 1: `studio.key`"));
+    assert!(err(json!({"studio": {}})).contains("changes nothing"));
+    assert!(err(json!({"studio": {"glow": 1}})).contains("no `glow`"));
+    assert!(err(json!({"environment": {"place": "x"}})).contains("for a device"));
+    assert!(err(json!({"device": "d", "environment": 3})).contains("object"));
+    assert!(err(json!({"device": "d", "finish": {}})).contains("names a finish"));
+    assert!(err(json!({"wait_ms": 5, "studio": {"key": 1}})).contains("pause"));
+}

@@ -135,3 +135,19 @@ fn a_run_started_after_a_stop_is_the_one_status_and_stop_see() {
     assert_eq!(b.join().expect("b").expect("b stopped")["state"], "stopped");
     assert_eq!(status(), json!({"running": false}));
 }
+
+/// #2157: a dry run lists a step's studio, environment and finish as calls of their own methods.
+#[test]
+fn a_dry_run_lists_the_light_and_the_look_as_their_own_calls() {
+    let _g = fresh();
+    let mut s = session();
+    let script = json!({"device": "d", "steps": [
+        {"studio": {"key": 0.2}, "duration_ms": 500},
+        {"environment": {"place": "forest"}, "finish": "#336699"},
+    ]});
+    let out = dispatch(&mut s, "scene_play", &json!({"script": script, "dry_run": true})).expect("dry");
+    let methods: Vec<&str> = out["timeline"].as_array().expect("timeline").iter().map(|c| c["method"].as_str().expect("method")).collect();
+    assert_eq!(methods, ["scene_set", "environment", "device_finish"]);
+    assert_eq!(out["timeline"][1]["at_ms"], 500);
+    assert_eq!(out["timeline"][2]["set"]["finish"], "#336699");
+}

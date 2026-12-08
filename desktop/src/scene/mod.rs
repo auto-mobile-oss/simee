@@ -60,7 +60,7 @@ use sim_core::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::rotation::Rotation;
 
-pub use camera::{Camera, Preset, Turn};
+pub use camera::{Camera, Preset, Studio, Turn};
 use gpu::Mate;
 pub use gpu::Scene;
 #[cfg(test)]
@@ -377,6 +377,8 @@ pub struct View {
     /// The device's [`Turn`], a track each: turned over, and rolled about the view axis.
     pub flip: Motion<f32>,
     pub spin: Motion<f32>,
+    /// The studio light (#2157): the scene's, eased like the camera.
+    pub studio: Motion<Studio>,
     pub clock: f64,
     /// A motion was on its way at the last step, so the next one draws its end.
     moving: bool,
@@ -407,6 +409,11 @@ impl View {
     }
 
     /// The camera and the turn as of the last step.
+    /// The studio light at the view's clock.
+    pub fn studio_now(&self) -> Studio {
+        self.studio.at(self.clock)
+    }
+
     pub fn camera_now(&self) -> Camera {
         self.camera.at(self.clock)
     }

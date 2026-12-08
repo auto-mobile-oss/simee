@@ -19,7 +19,7 @@ use std::time::Duration;
 use rune::Tx;
 use serde_json::Value;
 use sim_core::scene::timeline::{self, Plan, Script};
-use sim_core::scene::{Ease, Edit, Scene, View as Named};
+use sim_core::scene::{Ease, Edit, Scene, StudioEdit, View as Named};
 
 use super::follow;
 use crate::State;
@@ -196,6 +196,13 @@ impl Run {
             if at > now + EARLY {
                 break;
             }
+            if a.method != timeline::SCENE_SET {
+                return Err(format!(
+                    "step {}: a headless script can't make `{}` calls (the backdrop and the case color are the API's: use `scene_play`)",
+                    a.step + 1,
+                    a.method
+                ));
+            }
             let e = edit_of(&a.params);
             self.scene.apply(&e).map_err(|m| format!("step {}: {m}", a.step + 1))?;
             let hinge = e.hinge.filter(|_| e.device.is_some() && e.device.as_deref() == device);
@@ -232,6 +239,7 @@ fn edit_of(p: &Value) -> Edit {
         flip: p.get("flip").and_then(Value::as_bool),
         spin: p.get("spin").and_then(Value::as_i64),
         hinge: num("hinge"),
+        studio: p.get("studio").and_then(|v| StudioEdit::parse(v).ok()).unwrap_or_default(),
         duration_ms: p.get("duration_ms").and_then(Value::as_u64).map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
         ease: p.get("ease").and_then(Value::as_str).and_then(Ease::parse),
     }
@@ -309,6 +317,23 @@ mod tests {
     /// `text` planned for `device`, starting at clock `start` from `view`'s pose.
     fn run(text: &str, device: Option<&str>, start: f64, view: &View) -> Run {
         Run::new(prepare(&script(text), device).expect("plans"), start, seed(view, device))
+    }
+
+    /// #2157: the studio light plays on the capture clock like the camera; the API's backdrop and
+    /// case color steps are refused before Rune starts.
+    #[test]
+    fn a_script_moves_the_studio_light_and_refuses_the_backdrop() {
+        let view = View::new(Preset::ThreeQuarter);
+        let mut r = run(r#"[{"studio": {"key": 3}, "duration_ms": 1000, "ease": "linear"}]"#, None, 0.0, &view);
+        let due = r.due(0.0, None).expect("due");
+        let mut v = view;
+        follow::apply(&mut v, &due[0].scene, None, due[0].at);
+        assert_eq!(v.studio.at(0.0).key, 1.0);
+        assert!((v.studio.at(0.5).key - 2.0).abs() < 1e-5);
+        assert_eq!(v.studio.at(1.0).key, 3.0);
+        let s = script(r#"[{"environment": {"place": "forest"}}]"#);
+        let e = prepare(&s, Some("dev")).expect_err("the API's");
+        assert!(e.contains("step 1") && e.contains("scene_play"), "{e}");
     }
 
     const TOUR: &str = r#"{"name": "t", "steps": [

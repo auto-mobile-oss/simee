@@ -5,6 +5,7 @@
 
 use super::motion::{Lerp, mix};
 
+pub use sim_core::scene::Studio;
 pub use sim_core::scene::View as Preset;
 pub use sim_core::scene::camera::*;
 
@@ -21,6 +22,12 @@ impl Lerp for Camera {
 
     fn near(self, from: Camera) -> Camera {
         Camera { yaw: nearest_turn(self.yaw, from.yaw), ..self }
+    }
+}
+
+impl Lerp for Studio {
+    fn lerp(a: Studio, b: Studio, t: f32) -> Studio {
+        Studio::lerp(a, b, t)
     }
 }
 

@@ -17,6 +17,12 @@
 //! - `wait_ms`: a step that changes nothing and only takes that long (a pause).
 //! - `device`: the device the step's `flip`, `spin` and `hinge` are for (else the script's, else
 //!   the call's), so several devices can take turns in one script.
+//! - `studio` (#2157): `{key?, fill?, rim?, key_yaw?, key_pitch?}`, the studio light, part of the
+//!   step's `scene_set` call: it eases over the step like the camera.
+//! - `environment` and `finish`: the backdrop and the case color, the existing `environment` and
+//!   `device_finish` methods called when the step starts (they don't ease; a finish is a color
+//!   name or `#rrggbb`, or an object of `device_finish`'s parameters). Both are for a device, like
+//!   `flip`.
 //!
 //! Steps that change the device's own state with real effects (`hinge` folds the guest through
 //! `fold`) go through `scene_set`; purely visual ones (camera, `flip`) never touch the guest.
@@ -70,16 +76,26 @@ pub struct Step {
     pub flip: Option<bool>,
     pub spin: Option<i64>,
     pub hinge: Option<f64>,
+    pub studio: Option<Value>,
+    pub environment: Option<Value>,
+    pub finish: Option<Value>,
 }
+
+/// The method a planned call makes.
+pub const SCENE_SET: &str = "scene_set";
+pub const ENVIRONMENT: &str = "environment";
+pub const DEVICE_FINISH: &str = "device_finish";
 
 /// One call the runner makes: `scene_set`'s parameters at a time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
+    /// The method to call: [`SCENE_SET`], else [`ENVIRONMENT`] or [`DEVICE_FINISH`] (#2157).
+    pub method: &'static str,
     /// Milliseconds from the script's start.
     pub at_ms: u64,
     /// The step this came from (0-based), for progress.
     pub step: usize,
-    /// `scene_set`'s parameters, `duration_ms` and the device included.
+    /// The method's parameters (`scene_set`'s carry `duration_ms` and the device).
     pub params: Value,
 }
 
@@ -135,7 +151,9 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
             (None, false) => prev_end,
         };
         let params = changes(s, default_device).map_err(at)?;
-        let ms = match (s.wait_ms, s.duration_ms, params.is_empty()) {
+        let calls = calls(s, default_device).map_err(at)?;
+        let still = params.is_empty() && calls.is_empty();
+        let ms = match (s.wait_ms, s.duration_ms, still) {
             (Some(_), Some(_), _) => return Err(at("`wait_ms` and `duration_ms` both set; give one".into())),
             (Some(w), None, true) => u64::from(w),
             (Some(_), None, false) => return Err(at("`wait_ms` is a pause: it takes no change".into())),
@@ -146,7 +164,7 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
             (None, None, _) => u64::from(DEFAULT_STEP_MS),
         };
         if let Some(e) = &s.ease {
-            if params.is_empty() {
+            if still {
                 return Err(at("`ease` is for a change; a pause takes none".into()));
             }
             Ease::parse_or_explain(e).map_err(at)?;
@@ -157,7 +175,10 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
             if let Some(e) = s.ease.as_deref().and_then(Ease::parse) {
                 p.insert("ease".into(), json!(e.name()));
             }
-            actions.push(Action { at_ms: start, step: i, params: Value::Object(p) });
+            actions.push(Action { method: SCENE_SET, at_ms: start, step: i, params: Value::Object(p) });
+        }
+        for (method, params) in calls {
+            actions.push(Action { method, at_ms: start, step: i, params });
         }
         prev_start = start;
         prev_end = start + ms;
@@ -169,6 +190,47 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
     // Stable: steps starting together keep their script order.
     actions.sort_by_key(|a| a.at_ms);
     Ok(Plan { name: script.name.clone().unwrap_or_else(|| "script".into()), actions, total_ms: total, steps: script.steps.len() })
+}
+
+/// The calls a step makes besides `scene_set`: its `environment` and its `finish`, for its device.
+fn calls(s: &Step, default_device: Option<&str>) -> Result<Vec<(&'static str, Value)>, String> {
+    let mut out = Vec::new();
+    if s.environment.is_none() && s.finish.is_none() {
+        return Ok(out);
+    }
+    let device = s
+        .device
+        .as_deref()
+        .or(default_device)
+        .ok_or("`environment` and `finish` are for a device: name `device` on the step, the script or the call")?;
+    let object = |k: &str, v: &Value| -> Result<Map<String, Value>, String> {
+        let mut m = match v {
+            Value::Object(m) => m.clone(),
+            // A finish by name: `"finish": "#336699"`.
+            Value::String(t) if k == "finish" => Map::from_iter([("finish".to_owned(), json!(t))]),
+            _ => {
+                return Err(format!(
+                    "`{k}` is an object of the `{}` method's parameters",
+                    if k == "finish" { DEVICE_FINISH } else { ENVIRONMENT }
+                ));
+            }
+        };
+        if k == "finish" && !m.contains_key("finish") {
+            return Err("`finish` names a finish: a color name or `#rrggbb`, or `{\"finish\": ...}`".into());
+        }
+        if m.is_empty() {
+            return Err(format!("`{k}` is empty"));
+        }
+        m.entry("device").or_insert_with(|| json!(device));
+        Ok(m)
+    };
+    if let Some(v) = &s.environment {
+        out.push((ENVIRONMENT, Value::Object(object("environment", v)?)));
+    }
+    if let Some(v) = &s.finish {
+        out.push((DEVICE_FINISH, Value::Object(object("finish", v)?)));
+    }
+    Ok(out)
 }
 
 /// A step's `scene_set` parameters (no duration yet); empty for a pause.
@@ -210,6 +272,13 @@ fn changes(s: &Step, default_device: Option<&str>) -> Result<Map<String, Value>,
     }
     if let Some(n) = s.spin {
         m.insert("spin".into(), json!(n));
+    }
+    if let Some(v) = &s.studio {
+        let e = super::StudioEdit::parse(v)?;
+        if e.is_empty() {
+            return Err("`studio` changes nothing: give `key`, `fill`, `rim`, `key_yaw` or `key_pitch`".into());
+        }
+        m.insert("studio".into(), v.clone());
     }
     let for_device = s.flip.is_some() || s.spin.is_some() || s.hinge.is_some();
     if for_device {

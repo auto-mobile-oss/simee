@@ -42,6 +42,7 @@ fn go<T: super::motion::Lerp>(m: &mut Motion<T>, to: T, now: f64, secs: f64, eas
 pub fn apply(view: &mut View, scene: &Scene, device: Option<&str>, now: f64) {
     let secs = scene.duration_ms.map_or(DURATION, |ms| f64::from(ms) / 1000.0);
     go(&mut view.camera, camera_of(scene.camera), now, secs, scene.ease);
+    go(&mut view.studio, scene.studio, now, secs, scene.ease);
     let turn = device.map_or_else(Posed::default, |d| scene.turn(d));
     let (flip, spin) = (turn.flip_angle_near(view.flip.target()), turn.spin_angle_near(view.spin.target()));
     go(&mut view.flip, flip, now, secs, scene.ease);

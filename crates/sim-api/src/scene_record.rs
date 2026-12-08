@@ -294,6 +294,12 @@ impl Take {
         let mut elsewhere = std::collections::BTreeSet::new();
         for a in &plan.actions {
             let at = |m: String| format!("step {}: {m}", a.step + 1);
+            if a.method != timeline::SCENE_SET {
+                return Err(at(format!(
+                    "`{}` isn't drawn by the software renderer: it renders the studio light with no environment or case color",
+                    a.method
+                )));
+            }
             let mut e = crate::scene::edit(&a.params).map_err(at)?;
             e.device = a.params["device"].as_str().and_then(|d| resolved.get(d)).cloned();
             let drawn = e.device.as_deref() == Some(device);
