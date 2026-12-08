@@ -133,6 +133,8 @@ if stub_tests; then
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).
   step "crate maps test" bash scripts/test-check-map.sh
+  # The sim-core module coupling scan (#2634), on a fixture tree.
+  step "sim-core modules test" bash scripts/test-sim-core-modules.sh
   # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
   step "qemu-build test" bash scripts/test-qemu-build.sh
   # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.

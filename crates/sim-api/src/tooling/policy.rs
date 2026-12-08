@@ -300,7 +300,7 @@ pub fn pin(state_dir: &Path, installed: &Installed, item: Option<&str>, unpin: b
         let state = read_state(state_dir)?;
         return Ok(json!({"pins": state.pins}));
     };
-    let ios = sim_core::apple_tooling::stage::parse_item(item).ok().map(|i| i.id());
+    let ios = sim_apple_tooling::apple_tooling::stage::parse_item(item).ok().map(|i| i.id());
     let item = ios.as_deref().unwrap_or(item.trim());
     let changed = update(state_dir, |state| {
         if unpin {

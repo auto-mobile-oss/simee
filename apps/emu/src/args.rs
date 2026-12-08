@@ -519,14 +519,14 @@ mod tests {
     #[test]
     fn the_golden_rebuild_command_is_two_emu_invocations_that_parse() {
         // `tooling_apply` hands this command to a farm: its `emu` arguments must be ones emu accepts.
-        let plan = sim_core::tooling_apply::GoldenPlan::new(
+        let plan = sim_apple_tooling::tooling_apply::GoldenPlan::new(
             "system-images;android-36;google_apis;arm64-v8a",
             "3",
             &[("g".into(), Some("2".into()))],
             0,
         )
         .expect("plan");
-        let name = format!("{}-ab12", sim_core::tooling_apply::REBUILD_AVD);
+        let name = format!("{}-ab12", sim_apple_tooling::tooling_apply::REBUILD_AVD);
         let command = plan.command("/avd", "/sdk", &name).expect("rebuild");
         // The delete runs whether or not the create succeeded, and the create's status is kept.
         let [create, status, delete, exit] = command.split("; ").collect::<Vec<_>>()[..] else { panic!("four parts: {command}") };

@@ -21,8 +21,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
-    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
-    ("settings", Platform::Android, Support::Missing, Support::All),
+    // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
+    // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Since(30), Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
@@ -32,9 +33,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // states through CoreSimulator; stock (`simctl spawn`) isn't built yet.
     ("foreground", Platform::Android, Support::Missing, Support::All),
     ("foreground", Platform::Ios, Support::All, Support::Missing),
-    // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
-    // Native, the APK read over emu's guest channel, is missing.
-    ("app_info", Platform::Android, Support::Missing, Support::All),
+    // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
+    // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
+    // `pm path` and the base APK's signing block (three small `exec-out` ranges).
+    ("app_info", Platform::Android, Support::All, Support::All),
     // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
     // get_app_container`. Both read the same bundle.
     ("app_info", Platform::Ios, Support::All, Support::All),

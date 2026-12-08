@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sim_core::device::DeviceInfo;
 use sim_core::inspector::{self, Kind};
 use sim_core::platform::Platform;
-use sim_core::timeline::Track;
+use sim_recording::timeline::Track;
 
 use crate::State;
 use crate::debug::Debug as Data;
