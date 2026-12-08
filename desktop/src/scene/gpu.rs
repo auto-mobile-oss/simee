@@ -44,12 +44,12 @@ use std::sync::Arc;
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use rune::wgpu;
-#[cfg(test)]
-use sim_core::screen_spec::Face;
 use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
 use sim_core::environment::Quality;
 use sim_core::hinge::face_source;
 use sim_core::screen_hold::{Hold, Show};
+#[cfg(test)]
+use sim_core::screen_spec::Face;
 
 use super::camera::{self, Camera, Framing, Mat4, Studio, Turn};
 use super::layout::{self, STRIDE};
@@ -1753,7 +1753,10 @@ mod tests {
         assert_eq!((shut.display, shut.hinge), (sim_core::screen_spec::Display::Outer, 0.0));
         assert!(!facing_back(&flip, &shut));
         let phone = sim_core::body::get("iPhone-17").unwrap();
-        assert!(!facing_back(&phone, &Placement { display: sim_core::screen_spec::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }));
+        assert!(!facing_back(
+            &phone,
+            &Placement { display: sim_core::screen_spec::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }
+        ));
     }
 
     #[test]
@@ -1978,8 +1981,10 @@ mod tests {
     fn zoomed_in_and_orbited_the_eye_stays_outside_the_body() {
         use sim_core::rotation::Rotation;
         let fold = sim_core::body::get("pixel_fold").unwrap();
-        let (inner, outer) =
-            (fold.screen(sim_core::screen_spec::Display::Inner).unwrap().px, fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px);
+        let (inner, outer) = (
+            fold.screen(sim_core::screen_spec::Display::Inner).unwrap().px,
+            fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px,
+        );
         // A landscape iPhone in a window refitted to it (the flat screen height-limited, 1404 of
         // 1500 px), and a foldable open and folded shut.
         let cases = [
