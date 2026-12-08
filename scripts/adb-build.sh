@@ -49,8 +49,10 @@ cmake -S "$src" -B "$work/build" -G Ninja \
 	-DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
 	-DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
 	-DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
-	-DCMAKE_FIND_LIBRARY_SUFFIXES=.a \
 	-DBUILD_SHARED_LIBS=OFF
+# CMake finds protobuf, brotli, lz4, pcre2 and zstd as shared objects by absolute path, which a
+# static link refuses: name their archives (the -dev packages ship both) instead.
+sed -E -i 's#(/usr/lib/[a-z0-9_-]+/lib[A-Za-z0-9_+.-]+)\.so( |$)#\1.a\2#g' "$work/build/build.ninja"
 cmake --build "$work/build" --target adb fastboot
 
 pkg=$work/pkg/platform-tools
