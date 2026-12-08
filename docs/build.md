@@ -175,3 +175,92 @@ change to CI's build:
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
    runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
    change smaller than that needs more runs before it is called a win.
+
+# sim-core split baseline (#2634, epic #2633)
+
+Status: **not published**. The quiet-host gate refused for 30 minutes (other lanes' `rustc` and a
+1-minute load of 12 to 60 on 16 CPUs), so the rows below come from `--no-quiet-gate`: load 13 at
+the start and 32 at the end, 3 rounds, `summarize.py check` says not publishable (gate disabled;
+the clean-build wall times and the unit-duration sums are also over their noise budgets). Read the
+CPU-seconds rows and the crate counts, which load doesn't inflate; read the wall and unit times as
+upper bounds. Every later step of the split compares against these rows, so rerun them on a quiet
+host before the first extraction merges and replace the "unpublished" label (the host records
+beside the results, and the timings HTML, are kept outside the checkout).
+
+Measured 2026-12-08 on a MacBook Pro (`Mac15,9`, Apple M3 Max, 16 CPUs, 128 GB, macOS 26.6.2),
+`main` at 3877368c, medians of 3 with the three rounds in brackets. Reproduce:
+
+```sh
+BUILD_TIMES_TIMINGS_DIR=<dir outside the checkout> scripts/bench/build-times.sh \
+  --only "ci ci4 inc-a11y inc-body inc-recording inc-form_factor" --rounds 3
+```
+
+`ci` is `cargo test --workspace --no-run --profile ci --timings` into an empty target directory
+(CI's test build); `ci4` is the same with `-j 4`, the CPU count of CI's runner. The incremental
+rows warm a target directory with `cargo test --workspace --no-run` (dev test profile), append one
+comment line to the file named, and time the same command again; "crates compiled" counts cargo's
+`Compiling` lines.
+
+| Measure | All CPUs | `-j 4` |
+|---|---|---|
+| Clean test build, wall | 79 s [61, 87, 79] | 116 s [116, 88, 130] |
+| Clean test build, CPU (user + system) | 377 s [371-384] | 359 s [342-372] |
+| Critical path, sum of unit durations | 76 s [67-107] | 87 s [74-108] |
+| `simee-core` lib | 22.7 s [15.5-24.1] | 15.2 s [15.1-21.8] |
+| `simee-core` lib test (its largest unit) | 42.2 s [30.7-44.2] | 40.9 s [30.1-54.1] |
+| `simee-core` 7 other targets (examples, `frame_trace_*` tests) | 0.4-1.1 s each | 0.3-0.6 s each |
+
+The critical path (`scripts/bench/cargo-timings.py`: from the unit that ends last, back through
+the unit that unblocked each) is not stable between rounds. Round 1 at all CPUs: `proc-macro2`,
+`quote`, `syn`, `serde_derive`, `serde`, **`simee-core` lib (15.5 s)**, `simee-bundle`,
+`simee-coresim`, `simee-host`, `simee-android` (5.4 s), `simee-encode`, `simee-api` lib (12.6 s),
+`simee-api` lib test (22.7 s). Round 3 and every `-j 4` round: `aws-lc-sys` build script run
+(21-31 s), `aws-lc-sys`, `aws-lc-rs`, `rustls-webpki`, `rustls`, `simee-netshape`, `simee-api` lib
+(11-15 s), `simee-api` lib test (26-34 s). So `simee-core` is on the critical path when `aws-lc-sys`
+isn't the longer chain, and its test unit (30-44 s) runs beside the `simee-api` chain either way:
+a split shortens the wall time only until the `aws-lc-sys` and `simee-api` chains take over, and
+lowers CPU-seconds wherever a change stops recompiling dependents.
+
+| One-line change in | Wall | CPU | Crates compiled |
+|---|---|---|---|
+| `a11y/` (`wire.rs`) | 24 s [21-32] | 83 s [81-84] | 18 [18, 18, 18] |
+| `body/` (`mod.rs`) | 25 s [21-38] | 80 s [74-84] | 18 [18, 18, 18] |
+| `recording/` (`mod.rs`) | 18 s [17-31] | 83 s [82-83] | 18 [18, 18, 18] |
+| `form_factor.rs` | 30 s [20-39] | 83 s [83-84] | 18 [18, 18, 18] |
+
+Every change recompiles 18 crates (`simee-core` and the 17 that depend on it, as the epic says),
+whichever module it is in; that is the number the split lowers. Wall time varied with the other
+lanes' load (17 to 39 s for the same change); CPU did not (74-84 s).
+
+## The module coupling scan
+
+`python3 -I scripts/sim-core-modules.py` (`--json`, `--detail`, `--with-tests`) lists, per
+top-level module, its lines, what it uses in `sim-core`, what uses it, the crates outside that use
+it, its cycle, and the leaves; `scripts/test-sim-core-modules.sh` checks it on a fixture tree. At
+`main` 3877368c: 174 modules, 126,175 lines (the epic's 166 and 121k were taken earlier).
+
+- **Leaves:** 86 modules, 47,133 lines use nothing else in `sim-core`; 108 modules, 58,527 lines
+  are used by no other module (several are both: `a11y` 6.3k lines is used only by `diff`).
+  `vhal` (1.3k) and `grpc` (1.2k) use nothing and nothing in `sim-core` uses them.
+- **Cycles, library code only** (`#[cfg(test)]` blocks and `tests.rs` files left out, because a
+  test's use doesn't stop the library from being split): `duo`, `fold`, `form_factor`, `hid`,
+  `rotation` (4.3k lines, used by 23 modules and 10 outside crates) and `body`, `ios_display`,
+  `overlay`, `safe_area` (11.6k lines; `body` alone is 9.9k). The edges between them are
+  `ios_display`, `overlay` and `safe_area` using `body`'s screen types, and `body` using
+  `ios_display`.
+- **With tests counted** (`--with-tests`): one set of 11 modules, 17.4k lines: `body`, `device`,
+  `duo`, `fold`, `form_factor`, `hid`, `ios_display`, `overlay`, `rotation`, `safe_area`,
+  `window`. The epic's 12-module, 17.8k-line set also names `logcat` and `carplay`; `carplay` uses
+  the set and `logcat` uses nothing, and nothing in the set uses either, so the scan puts neither
+  in the cycle (the epic's count may include test-only or doc-comment paths).
+- The emulator side's modules (`vhal`, `grpc`, `guest_time`, `segment`, `frame_trace`,
+  `audio_tee`, `memory`, `stream`, `dns`, `profile`, `frames`, `rotation`, `fold`, `hid`, `clock`,
+  `cert`, `form_factor`) total 14.0k lines.
+- `body` (used by `desktop`, `sim-api`, `sim-android`) uses `device`, `duo`, `fold`,
+  `form_factor`, `ios_display`, `platform`; `scene` (4.4k) uses `body`, `frame`, `hinge`,
+  `rotation`; `recording` (7.8k) is used by `app_info`, `playback` and `timeline`, and by `desktop`
+  and `sim-api` outside.
+
+The scan reads `crate::x`, `crate::{x, ...}` and a top-level file's `super::x`, with comments and
+strings blanked. It does not follow `#[cfg(test)] use` lines outside a `mod` block (they count as
+library edges) or macro-generated paths.
