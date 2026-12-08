@@ -1,6 +1,7 @@
 //! Android `install` options (#2441): the arguments of both paths, built without touching a
 //! device. Stock is `adb install` / `adb install-multiple` / `pm install-existing`; native is
-//! `pm install-create`, `install-write` and `install-commit` over simee's own adb client.
+//! `pm install -r` with the same flags for one file, `pm install-create`, `install-write` and
+//! `install-commit` for splits, over simee's own adb client.
 //! Also the error mapping: `pm`'s `Failure [CODE]` into what to do about it.
 
 use serde_json::Value;
@@ -87,6 +88,15 @@ pub fn existing_command(package: &str, user: Option<&str>) -> String {
         Some(u) => format!("pm install-existing --user {u} {package}"),
         None => format!("pm install-existing {package}"),
     }
+}
+
+/// `pm install -r [-d] [-g] [-t] [--user u] <remote path>`: one file already on the device, the
+/// form `adb install` itself falls back to and the one a plain install has always used.
+pub fn install_command(options: &Options, remote: &str) -> String {
+    let mut parts = vec!["pm install -r".to_owned()];
+    parts.extend(options.flags());
+    parts.push(remote.to_owned());
+    parts.join(" ")
 }
 
 /// `pm install-create -r [-d] [-g] [-t] [--user u] -S <total bytes>`.
@@ -193,6 +203,8 @@ mod tests {
     fn every_option_is_its_flag_in_a_fixed_order() {
         let o = Options::from_params(&json!({"downgrade": true, "grant_all": true, "test": true, "user": 10})).expect("options");
         assert_eq!(adb_args(&o, &s(&["a.apk"])), s(&["install", "-r", "-d", "-g", "-t", "--user", "10", "a.apk"]));
+        assert_eq!(install_command(&o, "'/data/local/tmp/a.apk'"), "pm install -r -d -g -t --user 10 '/data/local/tmp/a.apk'");
+        assert_eq!(install_command(&Options::default(), "/x.apk"), "pm install -r /x.apk");
         assert_eq!(create_command(&o, 99), "pm install-create -r -d -g -t --user 10 -S 99");
     }
 

@@ -246,7 +246,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `app_info` | missing (the APK over emu's guest channel) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host | `xcrun simctl get_app_container` (a booted device) |
 | `settings` | missing | `adb shell settings` | n/a | n/a |
-| `install` (Android) | files pushed over simee's own adb client, one `pm install-create`/`install-write`/`install-commit` session (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
+| `install` (Android) | files pushed over simee's own adb client, `pm install -r` with the flags (one file) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
 
 `key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
 
