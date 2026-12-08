@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use crate::device::DeviceState;
+use crate::park::{self, Proc, Row};
 
 /// How long `boot` waits for a `Shutting Down` device to reach `Shutdown` before it gives up.
 pub const BOOT_WAITS_FOR_SHUTDOWN: Duration = Duration::from_secs(20);
@@ -39,7 +40,44 @@ pub fn boot_start(name: &str, udid: &str, state: DeviceState) -> BootStart {
 /// `boot`'s refusal when a `Shutting Down` device is still not shut down after `waited`; `now` is
 /// its state then.
 pub fn boot_gave_up(name: &str, udid: &str, waited: Duration, now: DeviceState) -> String {
-    format!("{name} can't boot: it was still shutting down after {} s; {}", waited.as_secs(), stuck(udid, now))
+    format!("{name} can't boot: it was still shutting down after {:.1} s; {}", waited.as_secs_f32(), stuck(udid, now))
+}
+
+/// How a command names device `udid` whose data directory is `data_path` (`<set>/<UDID>/data`):
+/// the UDID alone in the default set (`<home>/Library/Developer/CoreSimulator/Devices`), else the
+/// UDID and `--set <set>`, so advice to run a command finds the device in a custom set.
+pub fn device_arg(udid: &str, data_path: &str, home: Option<&str>) -> String {
+    let set = std::path::Path::new(data_path).parent().and_then(std::path::Path::parent);
+    let default = home.map(|h| std::path::Path::new(h).join("Library/Developer/CoreSimulator/Devices"));
+    match set {
+        Some(set) if !set.as_os_str().is_empty() && default.as_deref() != Some(set) => {
+            format!("{udid} --set {}", crate::apple_setup::quote(&set.to_string_lossy()))
+        }
+        _ => udid.to_owned(),
+    }
+}
+
+/// How long `shutdown --force` gives a device's `launchd_sim` to exit after SIGTERM before every
+/// process recorded from its tree that still runs gets SIGKILL.
+pub const FORCE_TERM_GRACE: Duration = Duration::from_secs(2);
+
+/// What `shutdown --force` records before it signals the device's `launchd_sim` (`root`): the
+/// root and each of its descendants in `table`, root first, by pid and start time, so the kill
+/// after the grace period reaches the processes SIGKILL on the root alone would leave running
+/// (re-parented to the host's launchd), and only them. Empty when `root` isn't in `table` (it
+/// has exited) or is pid 1 or below. Never by name.
+pub fn force_kill_record(table: &[Row], root: i32) -> Vec<Proc> {
+    let Some(r) = table.iter().find(|r| r.pid == root).filter(|_| root > 1) else {
+        return Vec::new();
+    };
+    std::iter::once(Proc::from(r)).chain(park::descendants(table, root).iter().filter(|d| d.pid > 1).map(Proc::from)).collect()
+}
+
+/// Of the processes `recorded` ([`force_kill_record`]), the pids to SIGKILL after the grace
+/// period: each one a fresh read (`now`) shows still running with the same start time. A pid that
+/// exited, or was reused by a process started since, is left alone.
+pub fn force_kill_survivors(recorded: &[Proc], mut now: impl FnMut(i32) -> Option<Row>) -> Vec<i32> {
+    recorded.iter().filter(|p| p.pid > 1 && now(p.pid).is_some_and(|r| r.start == p.start)).map(|p| p.pid).collect()
 }
 
 /// Why `delete` refuses device `name` (`udid`) in `state`; `None` once it is shut down.
@@ -111,8 +149,63 @@ mod tests {
     #[test]
     fn a_boot_that_waited_says_how_long_and_the_way_out() {
         let why = boot_gave_up("P", UDID, BOOT_WAITS_FOR_SHUTDOWN, DeviceState::ShuttingDown);
-        assert!(why.starts_with("P can't boot: it was still shutting down after 20 s; it is in state Shutting Down;"), "{why}");
+        assert!(why.starts_with("P can't boot: it was still shutting down after 20.0 s; it is in state Shutting Down;"), "{why}");
         assert!(why.contains("`simee shutdown 5F0D --force`"), "{why}");
+        // Less than a second of the boot's budget left reads as what was waited, not "0 s".
+        let why = boot_gave_up("P", UDID, Duration::from_millis(400), DeviceState::ShuttingDown);
+        assert!(why.contains("after 0.4 s;"), "{why}");
+    }
+
+    #[test]
+    fn device_arg_adds_set_only_outside_the_default_set() {
+        let home = Some("/Users/me");
+        assert_eq!(device_arg(UDID, "/Users/me/Library/Developer/CoreSimulator/Devices/5F0D/data", home), "5F0D");
+        assert_eq!(device_arg(UDID, "/farm/sets/a/5F0D/data", home), "5F0D --set /farm/sets/a");
+        assert_eq!(device_arg(UDID, "/farm/my sets/5F0D/data", home), "5F0D --set '/farm/my sets'");
+        // No HOME: every set is named, the default one too.
+        assert_eq!(
+            device_arg(UDID, "/Users/me/Library/Developer/CoreSimulator/Devices/5F0D/data", None),
+            "5F0D --set /Users/me/Library/Developer/CoreSimulator/Devices"
+        );
+        assert_eq!(device_arg(UDID, "", home), "5F0D");
+        // The advice built from it carries the set into every command it names.
+        let why = shutdown_advice(&device_arg(UDID, "/farm/a/5F0D/data", home), DeviceState::Unknown).expect("advice");
+        assert!(why.contains("`simee shutdown 5F0D --set /farm/a --force`") && why.contains("`simee delete 5F0D --set /farm/a`"), "{why}");
+    }
+
+    fn row(pid: i32, ppid: i32, s: u64) -> Row {
+        Row { pid, ppid, start: park::Start { s, us: 0 }, stopped: false }
+    }
+
+    /// Two devices' trees under the host's launchd (1): device A's launchd_sim 100 with
+    /// SpringBoard 110 and an app 120 under it, device B's launchd_sim 200 with its SpringBoard
+    /// 210, and an unrelated host process 300.
+    fn table() -> Vec<Row> {
+        vec![row(1, 0, 1), row(100, 1, 10), row(110, 100, 11), row(120, 110, 12), row(200, 1, 20), row(210, 200, 21), row(300, 1, 30)]
+    }
+
+    #[test]
+    fn force_kill_records_the_root_and_its_descendants_only() {
+        let pids: Vec<i32> = force_kill_record(&table(), 100).iter().map(|p| p.pid).collect();
+        assert_eq!(pids, [100, 110, 120], "device B's tree and host processes are left out");
+        let b: Vec<i32> = force_kill_record(&table(), 200).iter().map(|p| p.pid).collect();
+        assert_eq!(b, [200, 210]);
+        assert_eq!(force_kill_record(&table(), 999), [], "a root that has exited records nothing");
+        assert_eq!(force_kill_record(&table(), 1), [], "never the host's launchd");
+    }
+
+    #[test]
+    fn force_kill_survivors_skip_exited_and_reused_pids() {
+        let recorded = force_kill_record(&table(), 100);
+        // After the grace: the root exited, SpringBoard 110 re-parented to launchd and still
+        // runs, and pid 120 now names a process started later (reused).
+        let after = [row(1, 0, 1), row(110, 1, 11), row(120, 1, 99), row(200, 1, 20), row(210, 200, 21)];
+        let now = |pid: i32| after.iter().find(|r| r.pid == pid).copied();
+        assert_eq!(force_kill_survivors(&recorded, now), [110]);
+        // Everything still running as recorded: all of it, root first.
+        let same = table();
+        assert_eq!(force_kill_survivors(&recorded, |pid| same.iter().find(|r| r.pid == pid).copied()), [100, 110, 120]);
+        assert_eq!(force_kill_survivors(&recorded, |_| None), [] as [i32; 0]);
     }
 
     #[test]

@@ -2719,10 +2719,16 @@ pub fn shutdown_device(device: &Device) -> Result<(), String> {
     device.shutdown().map_err(err)
 }
 
+/// How advice names `device` in a command: its UDID, plus `--set <set>` when it isn't in the
+/// default set (#2381).
+fn device_arg(device: &Device) -> String {
+    sim_core::device_stuck::device_arg(&device.udid(), &device.data_path(), std::env::var("HOME").ok().as_deref())
+}
+
 /// A failed plain `shutdown`'s error, with the way out when the device is stuck in a state only
 /// `--force` gets it out of (#2381).
 fn with_way_out(device: &Device, e: String) -> String {
-    match sim_core::device_stuck::shutdown_advice(&device.udid(), device.state()) {
+    match sim_core::device_stuck::shutdown_advice(&device_arg(device), device.state()) {
         Some(advice) => format!("{e}; {advice}"),
         None => e,
     }
@@ -2737,9 +2743,10 @@ const FORCE_SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 /// `shutdown --force` (#2381): for a device stuck in Creating, Shutting Down or Unknown, where a
 /// plain shutdown only gets the service's "current state" error. Asks the service to shut it
 /// down (bounded, whatever its state), and if it is still not shut down, stops this device's own
-/// `launchd_sim` (found by its UDID; no other device's process is touched), which the service
-/// sees as the device going down. Still stuck after both: the error names the service restart,
-/// which simee never does itself (it stops every simulator on the host).
+/// `launchd_sim` (found by its UDID; no other device's process is touched) and its process tree
+/// ([`stop_device_tree`]), which the service sees as the device going down. Still stuck after
+/// both: the error names the service restart, which simee never does itself (it stops every
+/// simulator on the host).
 fn force_shutdown(device: &Device) -> Result<(), String> {
     let info = device.info();
     if device.state() == DeviceState::Shutdown {
@@ -2749,20 +2756,65 @@ fn force_shutdown(device: &Device) -> Result<(), String> {
         carplay_before_shutdown(device);
     }
     let asked = device.shutdown_within(FORCE_SHUTDOWN_CALL).err();
+    let abandoned = matches!(asked, Some(sim_coresim::Error::TimedOut { .. }));
     if reached_shutdown(device, FORCE_SHUTDOWN_SETTLE) {
         return Ok(());
     }
-    if let Some(pid) = sim_coresim::procs::launchd_sim(&info.udid).and_then(rustix::process::Pid::from_raw) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        if reached_shutdown(device, FORCE_SHUTDOWN_SETTLE) {
-            return Ok(());
-        }
+    if let Some(root) = sim_coresim::procs::launchd_sim(&info.udid)
+        && let Some((recorded, killed)) = stop_device_tree(root)
+        && reached_shutdown(device, FORCE_SHUTDOWN_SETTLE)
+    {
+        // A farm's log shows the forced stop happened, and how much of the tree it took.
+        eprintln!(
+            "simee: forced shutdown of {} ({}): SIGTERM to its launchd_sim (pid {root}), then SIGKILL to {killed} of the {recorded} \
+             processes of its tree still running after {} s",
+            info.name,
+            info.udid,
+            sim_core::device_stuck::FORCE_TERM_GRACE.as_secs()
+        );
+        return Ok(());
     }
-    let mut e = sim_core::device_stuck::force_failed(&info.name, &info.udid, device.state());
+    let mut e = sim_core::device_stuck::force_failed(&info.name, &device_arg(device), device.state());
     if let Some(asked) = asked {
         e.push_str(&format!(" (the service's shutdown: {asked})"));
     }
+    if abandoned {
+        // A service call still running when its bound passed is held as abandoned host-wide.
+        e.push_str(
+            "; while that call stays unanswered, other devices' boots on this host can report the service as stuck until it returns",
+        );
+    }
     Err(e)
+}
+
+/// Stops a device's `launchd_sim` (`root`) and its process tree: records the tree by pid and start
+/// time from one read of the host's process table, sends SIGTERM to the root, waits up to
+/// [`FORCE_TERM_GRACE`] for the tree to exit, then sends SIGKILL to each recorded process still
+/// running with the same start time (SIGKILL on the root alone leaves its SpringBoard and apps
+/// running, re-parented to the host's launchd; a pid reused meanwhile is left alone). Returns
+/// how many processes were recorded and how many got SIGKILL; `None` when the root had already
+/// exited.
+///
+/// [`FORCE_TERM_GRACE`]: sim_core::device_stuck::FORCE_TERM_GRACE
+fn stop_device_tree(root: i32) -> Option<(usize, usize)> {
+    use rustix::process::{Pid, Signal, kill_process};
+    use sim_core::device_stuck::{FORCE_TERM_GRACE, force_kill_record, force_kill_survivors};
+    let recorded = force_kill_record(&sim_coresim::procs::park_table(), root);
+    let (first, pid) = (recorded.first()?, Pid::from_raw(root)?);
+    // The record's root is the pid the lookup found, still the same process: signal it.
+    if sim_coresim::procs::park_row(root).is_none_or(|r| r.start != first.start) {
+        return None;
+    }
+    let _ = kill_process(pid, Signal::TERM);
+    let deadline = Instant::now() + FORCE_TERM_GRACE;
+    while Instant::now() < deadline && !force_kill_survivors(&recorded, sim_coresim::procs::park_row).is_empty() {
+        sleep(Duration::from_millis(100));
+    }
+    let survivors = force_kill_survivors(&recorded, sim_coresim::procs::park_row);
+    for pid in survivors.iter().filter_map(|&p| Pid::from_raw(p)) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    Some((recorded.len(), survivors.len()))
 }
 
 /// Whether `device` reaches Shutdown within `within`, looking every 100 ms.
@@ -3321,12 +3373,12 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) -> Result<(), String> {
     let udid = device.udid();
     // A device stuck between states gets a way out, not the service's "current state" error (#2381).
-    match sim_core::device_stuck::boot_start(&device.info().name, &udid, device.state()) {
+    match sim_core::device_stuck::boot_start(&device.info().name, &device_arg(device), device.state()) {
         BootStart::Refuse(why) => return Err(why),
         BootStart::WaitForShutdown => {
             let waited = sim_core::device_stuck::BOOT_WAITS_FOR_SHUTDOWN.min(budget.left());
             if !reached_shutdown(device, waited) {
-                return Err(sim_core::device_stuck::boot_gave_up(&device.info().name, &udid, waited, device.state()));
+                return Err(sim_core::device_stuck::boot_gave_up(&device.info().name, &device_arg(device), waited, device.state()));
             }
         }
         BootStart::Booted | BootStart::Boot => {}
@@ -4482,7 +4534,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             // It must be shut down first, as Android's `delete` demands; a stuck state names a way out (#2381).
             let info = d.info();
-            if let Some(why) = sim_core::device_stuck::delete_refusal(&info.name, &info.udid, d.state()) {
+            if let Some(why) = sim_core::device_stuck::delete_refusal(&info.name, &device_arg(&d), d.state()) {
                 return Err(why);
             }
             let udid = info.udid;

@@ -488,7 +488,7 @@ enum Cmd {
     Shutdown {
         device: String,
         /// iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
-        /// the state, then stop the device's own launchd_sim (no other device's).
+        /// the state, then stop the device's own launchd_sim and its process tree (no other device's).
         #[arg(long)]
         force: bool,
     },
