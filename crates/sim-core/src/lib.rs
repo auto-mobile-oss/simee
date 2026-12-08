@@ -9,6 +9,7 @@ pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;
 pub mod androidmem;
+pub mod app_links;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
 pub mod apk_sign;
 #[cfg(not(target_family = "wasm"))]
@@ -48,6 +49,7 @@ pub mod device;
 pub mod device_getenv;
 pub mod device_groups;
 pub mod device_icons;
+pub mod device_stuck;
 pub mod diff;
 pub mod dns;
 pub mod dropbox;
@@ -92,6 +94,7 @@ pub mod idle;
 pub mod image_features;
 pub mod indigo;
 pub mod inspector;
+pub mod intent;
 pub mod ios_display;
 pub mod ios_memory;
 pub mod ivf;

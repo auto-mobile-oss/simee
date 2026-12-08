@@ -456,7 +456,10 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let blocked = udids
         .iter()
         .map(|u| {
-            let d = s.backend().device(u).ok().filter(|_| s.checks_guest())?;
+            if !s.checks_guest() {
+                return None;
+            }
+            let d = s.backend().device(u).ok()?;
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
@@ -922,6 +925,31 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
+        // Intents and app links (#2440): adb's `am` and `pm`; the native path is missing.
+        "intent" => crate::backend::run(
+            "intent",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            crate::android_intent::native("intent"),
+            (
+                |_: &mut ()| crate::android_intent::intent_check(&d, &android, p),
+                |_: &mut (), (i, adb)| crate::android_intent::send(&adb, &i),
+            ),
+        ),
+        "app_links" => crate::backend::run(
+            "app_links",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            crate::android_intent::native("app_links"),
+            (
+                |_: &mut ()| crate::android_intent::links_check(&d, &android, p),
+                |_: &mut (), (call, adb)| crate::android_intent::links(&adb, d.api_level(&android), &call),
+            ),
+        ),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
         m if crate::android_media::METHODS.contains(&m) => crate::android_media::call(&android, &d, m, p),
@@ -941,7 +969,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 &mut picked,
                 |_| None,
                 (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
-                (|_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p), crate::idle::stock_pick),
+                (
+                    |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
+                    |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
+                ),
             )?;
             let mut result = crate::idle::android_wait(picked, stamp, p)?;
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
@@ -1142,6 +1173,8 @@ mod tests {
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" => json!({}),
+            "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
+            "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1207,6 +1240,115 @@ mod tests {
         assert_eq!(e, "`wifi` must be true or false, not \"on\"");
         let e = run(&mut s, "connectivity", json!({"backend": "fast"})).expect_err("not a backend");
         assert!(e.contains("auto|native|stock") || e.contains("backend"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `intent` (#2440): each kind's `am` command line reaches adb with every value quoted, the
+    /// answer reads what `am` printed, an `am` error is an error, and only the stock path exists.
+    #[test]
+    fn intent_sends_start_broadcast_and_service_over_adb() {
+        let (mut s, root, adb, _emulator) = session("intent");
+        let sent = |needle: &str| adb.calls().into_iter().filter(|c| c.contains(needle)).collect::<Vec<_>>();
+        let b = run(
+            &mut s,
+            "intent",
+            json!({"kind": "broadcast", "action": "com.example.PING", "bundle_id": "com.example.app", "flags": ["RECEIVER_FOREGROUND"], "user": "all",
+                "extras": {"s": "it's", "i": 3, "l": 5000000000i64, "b": true, "n": null, "f": 1.5, "u": {"type": "uri", "value": "content://x/1"},
+                    "a": [1, 2], "sa": ["x,y", "z"]}}),
+        )
+        .expect("broadcast");
+        assert_eq!(
+            (b["kind"].as_str(), b["result"].as_i64(), b["backend_used"].as_str()),
+            (Some("broadcast"), Some(0), Some("stock")),
+            "{b}"
+        );
+        let call = &sent("am broadcast")[0];
+        for part in [
+            "-a 'com.example.PING'",
+            "-p 'com.example.app'",
+            "--es 's' 'it'\\''s'",
+            "--ei 'i' '3'",
+            "--el 'l' '5000000000'",
+            "--ez 'b' 'true'",
+            "--esn 'n'",
+            "--ef 'f' '1.5'",
+            "--eu 'u' 'content://x/1'",
+            "--eia 'a' '1,2'",
+            "--esa 'sa' 'x\\,y,z'",
+            "-f '268435456'",
+            "--user 'all'",
+        ] {
+            assert!(call.contains(part), "{part} missing from {call}");
+        }
+        let start = run(&mut s, "intent", json!({"action": "android.intent.action.VIEW", "data": "https://example.com/"})).expect("start");
+        assert_eq!(
+            (start["kind"].as_str(), start["intent"].as_str().is_some_and(|i| i.contains("dat=https://example.com/"))),
+            (Some("start"), true)
+        );
+        let wait = run(&mut s, "intent", json!({"component": "com.example.app/.MainActivity", "wait": true})).expect("wait");
+        assert_eq!((wait["status"].as_str(), wait["total_time_ms"].as_u64()), (Some("ok"), Some(812)), "{wait}");
+        let svc = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Sync"})).expect("service");
+        assert_eq!(svc["intent"], "Intent { cmp=com.example.app/.Sync }");
+
+        let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
+        assert!(gone.contains("no service started"), "{gone}");
+        let denied = run(&mut s, "intent", json!({"kind": "broadcast", "action": "x.FAIL"})).expect_err("protected");
+        assert!(denied.contains("Permission Denial"), "{denied}");
+        let n = adb.calls().len();
+        let e = run(&mut s, "intent", json!({"kind": "start"})).expect_err("names nothing");
+        assert!(e.contains("names nothing"), "{e}");
+        let e = run(&mut s, "intent", json!({"action": "a.B", "backend": "native"})).expect_err("no native path");
+        assert!(e.contains("no native path"), "{e}");
+        assert_eq!(adb.calls().len(), n, "a refused call reached no device");
+        let auto = run(&mut s, "intent", json!({"kind": "broadcast", "action": "a.B", "backend": "auto"})).expect("auto");
+        assert_eq!(auto["backend_used"], "stock");
+        assert!(auto["fallback_reason"].is_string() || auto.get("fallback_reason").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_links` (#2440): get reads the report; set, verify and reset run their `pm` command and
+    /// answer the links as they read afterwards; a package `pm` doesn't know is an error.
+    #[test]
+    fn app_links_get_set_verify_and_reset_over_pm() {
+        let (mut s, root, adb, _emulator) = session("applinks");
+        let links = |out: &Value| out["links"].clone();
+        let got = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get"})).expect("get");
+        assert_eq!(links(&got)["domains"], json!([{"domain": "example.com", "state": "none"}]), "{got}");
+        assert_eq!(links(&got)["users"][0]["link_handling_allowed"], json!(true));
+        assert_eq!(got["backend_used"], "stock");
+
+        let set = run(
+            &mut s,
+            "app_links",
+            json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "approved"}),
+        )
+        .expect("set");
+        assert_eq!(links(&set)["domains"][0]["state"], "2", "{set}");
+        assert!(
+            adb.calls().iter().any(|c| c.contains("pm set-app-links --package 'com.example.app' 2 'example.com'")),
+            "{:?}",
+            adb.calls()
+        );
+        let sel = run(
+            &mut s,
+            "app_links",
+            json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}),
+        )
+        .expect("select");
+        assert_eq!(links(&sel)["users"][0]["enabled"], json!(["example.com"]), "{sel}");
+        let verify = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "verify"})).expect("verify");
+        assert_eq!(links(&verify)["domains"][0]["state"], "verified", "{verify}");
+        let reset = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "reset"})).expect("reset");
+        assert_eq!(links(&reset)["domains"][0]["state"], "none", "{reset}");
+        assert_eq!(links(&reset)["users"][0]["enabled"], json!(["none.example"]));
+
+        let e = run(&mut s, "app_links", json!({"bundle_id": "com.nope", "action": "get"})).expect_err("unknown package");
+        assert!(e.contains("unknown package"), "{e}");
+        let e = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set"})).expect_err("state missing");
+        assert!(e.contains("needs a `state`"), "{e}");
+        let e =
+            run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "backend": "native"})).expect_err("no native");
+        assert!(e.contains("no native path"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1278,6 +1420,14 @@ mod tests {
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 3, "the end record, the footer and the block: {:?}", adb.calls());
+
+        // An APK that isn't a readable ZIP degrades to empty signing with the reason.
+        std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("degraded");
+        assert_eq!(out["version"], "1.4.2", "{out}");
+        assert_eq!(out["signing"]["scheme"], Value::Null);
+        assert_eq!(out["signing"]["certificates"], json!([]));
+        assert!(out["signing"]["unavailable"].as_str().is_some_and(|w| w.contains("ZIP")), "{out}");
 
         let e = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no native");
         assert!(e.contains("native"), "{e}");
@@ -1856,9 +2006,10 @@ mod tests {
         assert_eq!((&stock["backend_used"], &stock["bundle_id"]), (&json!("stock"), &json!("com.example.app")), "{stock}");
         let calls = adb.calls();
         assert!(calls.iter().any(|c| c.contains("dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'")), "{calls:?}");
-        let e =
-            run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.gone"})).expect_err("no report");
-        assert!(e.contains("com.example.gone has no frame report"), "{e}");
+        // A report that never comes is waited for to the timeout, then named.
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "timeout_ms": 200, "backend": "stock", "bundle_id": "com.example.gone"}))
+            .expect_err("no report");
+        assert!(e.contains("com.example.gone has no frame report after 200 ms"), "{e}");
         assert!(
             run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
         );
@@ -1880,6 +2031,47 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
+    /// `launch`) instead of failing, and follows another app coming to the front when no
+    /// `bundle_id` is given. The fake changes with the number of questions asked, not the clock.
+    #[test]
+    fn wait_idle_stock_waits_for_a_first_frame_and_follows_the_front_app() {
+        let (mut s, root, adb, _emulator) = session("idlelate");
+        // `late` has no report for two reads: the wait sees it appear, then reads it again.
+        let late = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}))
+            .expect("waits for the first frame");
+        assert_eq!(late["bundle_id"], "com.example.late", "{late}");
+        assert!(late["frames"].as_u64().is_some_and(|f| f >= 1), "{late}");
+        let asked = adb.calls().iter().filter(|c| c.contains("dumpsys gfxinfo com.example.late")).count();
+        assert!(asked >= 4, "two reads with a report: {asked}");
+
+        // The front app changes after the third question: followed, and counted as activity.
+        adb.put("foreground.switch", b"3 com.example.other");
+        let front = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("follows the front app");
+        assert_eq!(front["bundle_id"], "com.example.other", "{front}");
+        assert!(front["frames"].as_u64().is_some_and(|f| f >= 1), "{front}");
+        // Pinned to a `bundle_id`, a change in front is not followed.
+        let pinned = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.app"})).expect("pinned");
+        assert_eq!(pinned["bundle_id"], "com.example.app", "{pinned}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `screenshot: true` answers with the still screen, as `screenshot` does, on both paths, and
+    /// the result keeps the wait's own backend stamp.
+    #[test]
+    fn wait_idle_with_a_screenshot_answers_the_still_screen_on_android() {
+        let (mut s, root, _adb, _emulator) = session("idleshot");
+        for backend in ["native", "stock"] {
+            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "screenshot": true, "backend": backend})).expect(backend);
+            assert_eq!(r["backend_used"], backend, "{r}");
+            assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(2), Some(1)), "{backend}: {r}");
+            assert!(r["waited_ms"].as_u64().is_some(), "{backend}: {r}");
+        }
+        let plain = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("plain");
+        assert!(plain.get("width").is_none(), "{plain}");
         std::fs::remove_dir_all(root).ok();
     }
 
