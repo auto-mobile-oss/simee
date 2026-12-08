@@ -1421,6 +1421,10 @@ shell)
     # Device state (#418): settings and SystemUI's demo broadcasts succeed, com.example.app is in
     # the foreground, and a trim-memory signal reaches it.
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
+    # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
+    # no keyguard showing.
+    "dumpsys activity activities; echo @@simee-foreground:policy"*)
+      printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
@@ -1574,6 +1578,20 @@ shell)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
       root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
+    # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd activity compat`).
+    "dumpsys platform_compat")
+      printf '%s\n' 'ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)' \
+        'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=37; packageOverrides={com.example.app=true})';;
+    "am compat "*|"cmd activity compat "*)
+      set -- $2; shift 2
+      [ "$1" = compat ] && shift
+      case "$1" in
+        enable) printf 'Enabled change %s for %s.\n' "$2" "$3";;
+        disable) printf 'Disabled change %s for %s.\n' "$2" "$3";;
+        reset) printf 'Reset change %s for %s.\n' "$2" "$3";;
+        reset-all) printf 'Reset all compat changes for %s.\n' "$2";;
+        *) echo "Unknown command: $1";;
+      esac;;
     "getprop ro.build.version.sdk") if [ -e "$here/sdk" ]; then cat "$here/sdk"; elif [ -e "$here/api34" ]; then echo 34; else echo 36; fi;;
     # `cmd audio adj-mute` arrived in API 35. AOSP 13 and 14's AudioManagerShellCommand has no
     # default case: an unknown command prints nothing and exits 0.

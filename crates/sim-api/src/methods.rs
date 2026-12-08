@@ -79,6 +79,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_install",
+        "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?",
+        "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
+         google_apis; `abi` default this host's: arm64-v8a, or x86_64 on x86_64 hosts), platform-tools and simee's renderer. `items` \
+         names `system-image` (needs `api`), `platform-tools` and `simee-renderer`; default: all three with `api`, the last two without. \
+         A package the SDK already has is `have` and never fetched again or replaced (`tooling_stage` and `tooling_apply` update). \
+         Goes through the policy's `download` class like `tooling_stage` (a pin or `never` refuses; `ask` needs `confirm: true`, which \
+         the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock names) and \
+         refuses with the numbers when the SDK's volume lacks room. Creates the SDK root when there is none. Per item `status`: \
+         `installed`, `have`, `needs_confirmation`, `refused`, `skipped` (no archive for this host), `would_install` (`dry_run`), \
+         `failed`, `canceled`. A long call: progress per item, and a cancel stops the download (a partial file stays to resume). iOS \
+         runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -1572,6 +1586,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
          nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
+    // What is in front (#2447): AutoMobile reads it around most observes and actions.
+    (
+        "foreground",
+        "device, backend?(auto|native|stock); iOS: set?",
+        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app \
+         is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in \
+         front: the keyguard shows and no app shows over it), and on Android keyguard_showing, secure (unlocking needs a \
+         credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A \
+         field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path is one `adb shell` of \
+         dumpsys activity, window policy, power and window displays (native, emu's guest channel, isn't built yet, so auto \
+         runs stock); iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 \
+         s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator (stock, simctl, isn't \
+         built yet)",
+    ),
     (
         "db_list",
         "device, bundle_id; iOS: set?",
@@ -1762,6 +1790,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
          processes; an app still running afterwards is an error saying it is in the foreground) act once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+    ),
+    (
+        "app_compat",
+        "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
+        "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
+         turns on at, and, with bundle_id, the override set for that app (override: true, false or null); change filters it. enable, \
+         disable and reset set one app's override (bundle_id and change, a change id or name, are required; reset without change \
+         clears the app's every override). change `target_sdk:N` is every change that bumping the app from its own targetSdk (`dumpsys \
+         package`) T to N turns on, those with T < since <= N, not the logging-only or default-off ones, so an app can be run as \
+         if built for N without rebuilding it; N <= T is refused. In `list` without a bundle_id there is no T: it is the changes \
+         that turn on at N itself (the step from N - 1). Setting an override stops the app's process (app_killed: only when one changed; a reset with nothing to clear says already). \
+         Native: `cmd activity compat` over simee's own adb client; stock: `am compat` through adb. A release build's app can be \
+         overridden only for a debuggable one: the device's refusal is the error. Overrides persist until reset; reverting them on \
+         release as mutation-journal entries waits on the journal (#2462). iOS has no per-app equivalent",
     ),
     (
         "fault_state",
@@ -2345,6 +2387,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
+    "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -2401,6 +2445,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
@@ -2429,6 +2474,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

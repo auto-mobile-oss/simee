@@ -46,6 +46,25 @@ fn screenshot_matches_the_avd_screen() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
+/// and the device unlocked; home puts the launcher in front. auto runs stock (`adb shell dumpsys`).
+#[test]
+fn foreground_names_the_resumed_activity() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    ok(&["launch", &avd, "com.android.settings"]);
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.android.settings"), Some("stock")), "{f}");
+    assert!(f["activity"].as_str().is_some_and(|a| a.starts_with("com.android.settings.")), "{f}");
+    assert!(f["pid"].as_i64().is_some_and(|p| p > 0) && f["task_id"].is_i64(), "{f}");
+    assert_eq!((&f["screen_on"], &f["locked"], &f["user"]), (&serde_json::json!(true), &serde_json::json!(false), &serde_json::json!(0)));
+    assert!(f["rotation"].is_u64(), "{f}");
+    ok(&["button", &avd, "home"]);
+    let home = json(&["foreground", &avd, "--json"]);
+    assert_ne!(home["bundle_id"], f["bundle_id"], "the launcher is in front: {home}");
+    assert!(!sim(&["foreground", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 #[test]
 fn input_commands_succeed() {
     let Some(avd) = avd() else { return };

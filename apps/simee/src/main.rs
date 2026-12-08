@@ -982,6 +982,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: list an app's compatibility changes, or enable, disable or reset one (`--change
+    /// target_sdk:37`: every change a target of 37 turns on).
+    AppCompat {
+        device: String,
+        /// list, enable, disable or reset.
+        action: String,
+        /// The app (its package name).
+        bundle_id: Option<String>,
+        /// A change id or name, or `target_sdk:N`.
+        #[arg(long)]
+        change: Option<String>,
+        /// auto, native (simee's adb client) or stock (the adb binary).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -1210,6 +1225,17 @@ enum Cmd {
     GlobalAction(observe_cli::GlobalArgs),
     /// The node at a screen pixel, from one observe read: its window, key and fields
     HitTest(observe_cli::HitArgs),
+    /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
+    /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
+    /// App Switcher is up. Prints one `field: value` line per known field
+    Foreground {
+        device: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -2631,6 +2657,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 )?;
             }
         }
+        Cmd::AppCompat { device, action, bundle_id, change, backend } => {
+            let mut p = json!({"device": device, "action": action});
+            for (key, value) in [("bundle_id", bundle_id), ("change", change), ("backend", backend)] {
+                if let Some(value) = value {
+                    p[key] = json!(value);
+                }
+            }
+            let r = call("app_compat", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
             let r = call("repair_input", json!({"device": device}))?;
@@ -2767,6 +2803,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
         Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
+        Cmd::Foreground { device, backend, json } => {
+            let r = call("foreground", json!({"device": device, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                write_foreground(&r, out)?;
+            }
+        }
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -3339,6 +3383,35 @@ fn text(v: &Value) -> String {
 }
 
 /// A JSON number as Rust prints an `f64` (`1206`, not `1206.0`).
+/// `foreground`'s result as `field: value` lines, in the result type's order, its unknown (null)
+/// fields left out.
+fn write_foreground(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    const FIELDS: [&str; 14] = [
+        "bundle_id",
+        "pid",
+        "activity",
+        "task_id",
+        "user",
+        "screen_on",
+        "locked",
+        "keyguard_showing",
+        "secure",
+        "rotation",
+        "orientation",
+        "app_switcher",
+        "backend_used",
+        "fallback_reason",
+    ];
+    for field in FIELDS {
+        match &r[field] {
+            Value::Null => {}
+            Value::String(s) => writeln!(out, "{field}: {s}")?,
+            v => writeln!(out, "{field}: {v}")?,
+        }
+    }
+    Ok(())
+}
+
 fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
@@ -4380,6 +4453,20 @@ mod tests {
     }
 
     #[test]
+    fn foreground_prints_the_known_fields_in_order() {
+        let r = json!({"bundle_id": "com.android.settings", "pid": 1234, "activity": "com.android.settings.Settings", "task_id": 12,
+            "user": 0, "screen_on": true, "locked": false, "keyguard_showing": null, "rotation": 90, "app_switcher": null,
+            "backend_used": "stock"});
+        let mut out = Vec::new();
+        write_foreground(&r, &mut out).expect("write");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            "bundle_id: com.android.settings\npid: 1234\nactivity: com.android.settings.Settings\ntask_id: 12\nuser: 0\n\
+             screen_on: true\nlocked: false\nrotation: 90\nbackend_used: stock\n"
+        );
+    }
+
+    #[test]
     fn numbers_print_like_f64() {
         assert_eq!(format!("{}x{} @{}x", number(&json!(1206.0)), number(&json!(2622)), number(&json!(3.0))), "1206x2622 @3x");
     }
@@ -4411,8 +4498,10 @@ mod tests {
             "settings",
             "system",
             "clock",
+            "app_compat",
             "memory_warning",
             "repair_input",
+            "foreground",
             "exec",
             "rotate",
             "fold",

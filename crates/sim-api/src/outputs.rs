@@ -237,6 +237,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_install",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
+    ),
+    (
         "tooling_stage",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),
@@ -801,6 +805,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
     ("global_action", "{accepted: boolean, action: string}"),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
+    (
+        "foreground",
+        r#"{bundle_id: string|null, pid: number|null, activity: string|null, task_id: number|null, user: number|null,
+            screen_on: boolean|null, locked: boolean|null, keyguard_showing: boolean|null, secure: boolean|null,
+            rotation: number|null, orientation: string|null, app_switcher: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",
@@ -875,6 +885,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
     ("fault_state", "{...@fault_state_fields}"),
+    (
+        "app_compat",
+        "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
+         logging_only: boolean, overridable: boolean, override: boolean|null}]} | {action: string, bundle_id: string, \
+         changes: [{change: string, name: string|null, result: string, already: boolean}], app_killed: boolean}",
+    ),
     (
         "inspect_ca",
         r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,

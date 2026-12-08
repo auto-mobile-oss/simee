@@ -32,6 +32,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
+    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // states through CoreSimulator; stock (`simctl spawn`) isn't built yet.
+    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Ios, Support::All, Support::Missing),
     // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
     // Native, the APK read over emu's guest channel, is missing.
     ("app_info", Platform::Android, Support::Missing, Support::All),
@@ -42,6 +47,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
+    // client. Stock: `am compat` through the `adb` binary.
+    ("app_compat", Platform::Android, Support::Since(30), Support::Since(30)),
     // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.

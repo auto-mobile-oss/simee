@@ -758,6 +758,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
             (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
         ),
+        // What is in front (#2447). Two backends (#2428): native, emu's guest channel, is missing;
+        // stock is one `adb shell` of dumpsys.
+        "foreground" => crate::backend::run(
+            "foreground",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native foreground path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native foreground path yet".into()) },
+            ),
+            (|_: &mut ()| d.adb(&android), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
+        ),
         // The settings provider (#2444). Two backends (#2428): native, the guest channel's
         // provider call, is missing; stock is `adb shell settings`.
         "settings" => crate::backend::run(
@@ -964,6 +978,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
+        "app_compat" => crate::backend::run(
+            "app_compat",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| crate::android_compat::ready(&android, &d, sim_android::compat::Transport::Native, p),
+                |_: &mut (), (adb, plan)| crate::android_compat::native(&adb, &plan),
+            ),
+            (
+                |_: &mut ()| crate::android_compat::ready(&android, &d, sim_android::compat::Transport::Stock, p),
+                |_: &mut (), (adb, plan)| crate::android_compat::stock(&adb, &plan),
+            ),
+        ),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440): adb's `am` and `pm`; the native path is missing.
@@ -1212,13 +1242,38 @@ mod tests {
             "settings" => json!({"action": "list", "namespace": "system"}),
             "system" | "clock" => json!({}),
             "key" => json!({"android_keycode": "CTRL+C"}),
+            "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
+            "app_compat" => json!({"action": "list"}),
             "connectivity" => json!({}),
             "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
+    }
+
+    /// `app_compat` over the stock path on a fake guest (#2589): the target's changes are listed,
+    /// each is set, and the result says the app was stopped and which path ran.
+    #[test]
+    fn app_compat_expands_a_target_and_sets_each_change() {
+        let (mut s, root, _adb, _emulator) = session("compat");
+        let p = json!({"action": "enable", "bundle_id": "com.example.app", "change": "target_sdk:37", "backend": "stock"});
+        let out = run(&mut s, "app_compat", p).expect("enable");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["changes"][0]["name"], "LOCAL_NETWORK", "{out}");
+        assert_eq!(out["changes"][0]["already"], false, "{out}");
+        assert_eq!(out["changes"][0]["result"], "Enabled change 300 for com.example.app.", "{out}");
+        assert_eq!(out["app_killed"], true);
+        let listed =
+            run(&mut s, "app_compat", json!({"action": "list", "bundle_id": "com.example.app", "backend": "stock"})).expect("list");
+        assert_eq!(listed["changes"][1]["override"], true, "{listed}");
+        assert!(listed["changes"][0]["override"].is_null(), "{listed}");
+        let bad = run(&mut s, "app_compat", json!({"action": "enable", "bundle_id": "com.example.app"})).expect_err("no change");
+        assert!(bad.contains("needs `change`"), "{bad}");
+        let native = run(&mut s, "app_compat", json!({"action": "list", "backend": "native"})).expect_err("no adbd");
+        assert!(native.contains("simee's own adb client"), "{native}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Every method that declares two backends on Android answers through `backend::run`, with each
@@ -1232,10 +1287,16 @@ mod tests {
             if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
                 continue;
             }
-            let both = native.exists() && stock.exists();
-            for (backend, ran, declared) in
-                [("native", "native", native.exists()), ("stock", "stock", stock.exists()), ("auto", "native", both)]
-            {
+            // The fake emulators run no adbd, so a path that needs simee's own adb client can't run
+            // here: `auto` falls back to stock (its native path is `android_compat.rs`' tests').
+            let adbd = *method == "app_compat";
+            let both = native.exists() && stock.exists() && !adbd;
+            for (backend, ran, declared) in [
+                ("native", "native", native.exists() && !adbd),
+                ("stock", "stock", stock.exists()),
+                ("auto", "native", both),
+                ("auto", "stock", adbd),
+            ] {
                 if !declared {
                     continue;
                 }
@@ -1247,6 +1308,28 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `foreground` (#2447) has only a stock path: auto runs one `adb shell` of dumpsys and says why
+    /// it didn't run native; native is refused.
+    #[test]
+    fn foreground_reads_the_resumed_activity_and_keyguard_over_adb() {
+        let (mut s, root, adb, _emulator) = session("foreground");
+        let out = run(&mut s, "foreground", json!({})).expect("auto");
+        assert_eq!(
+            out,
+            json!({
+                "bundle_id": "com.android.settings", "pid": 1234, "activity": "com.android.settings.Settings", "task_id": 12,
+                "user": 0, "screen_on": true, "locked": false, "keyguard_showing": false, "secure": false, "rotation": null,
+                "orientation": null, "app_switcher": null, "backend_used": "stock",
+                "fallback_reason": out["fallback_reason"],
+            })
+        );
+        assert!(out["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{out}");
+        assert_eq!(adb.calls().iter().filter(|c| c.starts_with("shell dumpsys activity activities;")).count(), 1, "one shell");
+        let e = run(&mut s, "foreground", json!({"backend": "native"})).expect_err("native");
+        assert!(e.contains("backend native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
