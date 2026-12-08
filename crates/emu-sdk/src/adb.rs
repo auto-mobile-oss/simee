@@ -133,6 +133,9 @@ impl Sdk {
         // The package lock covers the fetch too: two runs resuming into one `.part` would corrupt
         // it and fail the SHA-256 check.
         let _lock = self.lock_package(&d.path)?;
+        if only_new && self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
         self.fetch_archive(d, &part)?;
         let got = std::fs::metadata(&part).map_err(io(&part))?.len();
         if got != pin.size {
