@@ -570,6 +570,39 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
     Ok(r)
 }
 
+/// `screenshot`'s check, the same for both paths: the shape is valid and `path`'s directory exists.
+fn screenshot_check(p: &Value) -> Result<(), String> {
+    shot_shape(p)?;
+    str_param(p, "path").map_or(Ok(()), shot_path_ready)
+}
+
+/// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
+/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    match str_param(p, "path") {
+        Some(path) if shot_shape(p)?.is_default() => {
+            d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
+        }
+        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+    }
+}
+
+/// `screenshot`'s stock check (#2428): the device's adb, which must be the binary (the stock
+/// tool, not simee's own client). No adb on the host is a path that can't run.
+fn screenshot_stock_check(d: &sim_android::Device, android: &Android, p: &Value) -> Result<sim_android::apps::Adb, String> {
+    screenshot_check(p)?;
+    let adb = d.adb(android)?;
+    adb.binary()?;
+    Ok(adb)
+}
+
+/// `screenshot`'s stock path (#2428): `adb exec-out screencap -p` (of the default display: the
+/// active one is all this path reaches), shaped and written as the native path's PNG is.
+fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, String> {
+    let (w, h, png) = adb.screencap_png(None)?;
+    shaped_png_result(w, h, png, p)
+}
+
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;
@@ -582,7 +615,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
     match crate::params::display(p)? {
         sim_core::duo::Display::Active => {}
         // `car` and `carplay` are one name: on an Android phone, the Android Auto head unit's screen.
-        sim_core::duo::Display::CarPlay => return crate::android_car::display(&d, method, p),
+        sim_core::duo::Display::CarPlay => {
+            // The head unit's screen has one path: a caller who named one is told, not answered by it.
+            crate::backend::refuse_on_bypass(method, p, "on display car (the head unit)")?;
+            return crate::android_car::display(&d, method, p);
+        }
         sim_core::duo::Display::Builtin(s) => {
             return Err(format!("display={} is an iPhone Duo's screen; an Android foldable shows the screen `fold` sets", s.as_str()));
         }
@@ -664,12 +701,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
         // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
-        "screenshot" => match str_param(p, "path") {
-            Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
-                d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
-            }),
-            _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
-        },
+        // Two backends (#2428): native is the emulator's console, stock `adb exec-out screencap -p`.
+        "screenshot" => crate::backend::run(
+            "screenshot",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.adb(&android).ok()?.api_level().ok(),
+            (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
+            (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -961,6 +1002,49 @@ mod tests {
         let err = call(&mut s, "boot", &json!({"platform": "android", "device": "foreign"})).expect_err("refused");
         assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{err}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The parameters a dispatch test calls a two-backend method with (beside `device`).
+    fn backend_params(method: &str) -> Value {
+        match method {
+            "screenshot" => json!({}),
+            other => panic!("{other} declares two backends: give it parameters here"),
+        }
+    }
+
+    /// Every method that declares two backends on Android answers through `backend::run`, with each
+    /// path it declares: the result says which one ran (#2428).
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran() {
+        let (mut s, root, _adb, _emulator) = session("backends");
+        for (method, platform, native, stock) in crate::backend::DECLARED {
+            if *platform != sim_core::platform::Platform::Android {
+                continue;
+            }
+            let both = native.exists() && stock.exists();
+            for (backend, ran, declared) in
+                [("native", "native", native.exists()), ("stock", "stock", stock.exists()), ("auto", "native", both)]
+            {
+                if !declared {
+                    continue;
+                }
+                let mut p = backend_params(method);
+                p["backend"] = json!(backend);
+                let out = run(&mut s, method, p).unwrap_or_else(|e| panic!("{method} backend {backend}: {e}"));
+                assert_eq!(out["backend_used"], ran, "{method} backend {backend}: {out}");
+            }
+        }
+        let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
+        assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_head_units_screen_refuses_a_backend() {
+        let (mut s, root, _adb, _emulator) = session("carbackend");
+        let e = run(&mut s, "screenshot", json!({"display": "car", "backend": "stock"})).expect_err("one path");
+        assert!(e.contains("display car") && e.contains("takes no `backend`"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

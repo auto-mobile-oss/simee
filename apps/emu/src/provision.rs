@@ -20,13 +20,44 @@ fn sdk(env: &Env) -> Result<Sdk> {
     Ok(Sdk::new(env.sdk_or_default())?)
 }
 
+/// The channels `-channel` allows: stable alone by default.
+fn channels(opts: &Opts) -> &'static [&'static str] {
+    opts.channel.as_deref().and_then(emu_sdk::channels_up_to).unwrap_or(&emu_sdk::CHANNELS[..1])
+}
+
+/// The command that installs the system image at `sysdir` (`system-images/android-36/google_apis/arm64-v8a`,
+/// absolute or relative): api, tag and abi filled in from it. `None` when `sysdir` isn't in that layout.
+pub fn provision_command(sysdir: &str) -> Option<String> {
+    let parts: Vec<&str> = sysdir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).take(4).collect();
+    let [abi, tag, platform, "system-images"] = parts.as_slice() else { return None };
+    let api = platform.strip_prefix("android-").unwrap_or(platform);
+    Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
+}
+
+/// Whether `-provision-package name` goes through `install_platform_tools`, not Google's manifest.
+fn routes_to_platform_tools(name: &str) -> bool {
+    name == emu_sdk::adb::PACKAGE
+}
+
+/// `-provision-package`: install one package from the main repository.
+pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
+    let sdk = sdk(env)?;
+    println!("SDK: {}", sdk.root().display());
+    // platform-tools has its own path: simee's pinned adb where Google ships none (arm64 Linux).
+    if routes_to_platform_tools(name) {
+        return install_platform_tools(&sdk, opts);
+    }
+    install(&sdk, opts, name, || sdk.manifest(&emu_sdk::repository_url())?.resolve(name, Host::current()))
+}
+
 pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
     let sdk = sdk(env)?;
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
     println!("{:<16} {:<28} {:>5} {:>9}  installed", "api", "tag", "rev", "size");
     let mut n = 0;
+    let channels = channels(opts);
     for m in sdk.system_image_manifests(opts.tag.as_deref())? {
-        for d in m.system_images(Host::current(), opts.tag.as_deref(), abi) {
+        for d in m.system_images_in(Host::current(), opts.tag.as_deref(), abi, channels) {
             let Some(p) = emu_sdk::SysImagePath::parse(&d.path) else { continue };
             let api = p.api();
             let have = if sdk.is_installed(&d.install_dir()) { "yes" } else { "" };
@@ -36,9 +67,11 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
     }
     if n == 0 {
         bail!(
-            "no stable {abi} system images for {}{}",
+            "no {} {abi} system images for {}{}{}",
+            channels.last().copied().unwrap_or("stable"),
             Host::current(),
-            opts.tag.as_ref().map(|t| format!(" with tag {t}")).unwrap_or_default()
+            opts.tag.as_ref().map(|t| format!(" with tag {t}")).unwrap_or_default(),
+            if opts.channel.is_none() { " (`-channel beta`, `dev` or `canary` lists preview images)" } else { "" }
         );
     }
     Ok(())
@@ -64,9 +97,11 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     if sdk.is_installed(&emu_sdk::install_dir(&image)) {
         println!("have {image}");
     } else {
-        let d = match sdk.find_system_image(api, tag, abi, Host::current()) {
-            Err(e @ (emu_sdk::Error::UnknownPackage(..) | emu_sdk::Error::Command(..))) => {
-                bail!("{e} (`emu -list-images -tag {tag}` shows what is available)")
+        let chan = if opts.channel.is_some() { format!(" -channel {}", channels(opts).last().unwrap_or(&"stable")) } else { String::new() };
+        let d = match sdk.find_system_image_in(api, tag, abi, Host::current(), channels(opts)) {
+            Err(e @ (emu_sdk::Error::UnknownPackage(..) | emu_sdk::Error::Command(..) | emu_sdk::Error::NoArchive(..))) => {
+                let more = if opts.channel.is_none() { "; `-channel beta`, `dev` or `canary` reaches preview images" } else { "" };
+                bail!("{e} (`emu -list-images -tag {tag}{chan}` shows what is available{more})")
             }
             r => r?,
         };
@@ -357,8 +392,28 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_fix_for_a_missing_image_fills_in_api_tag_and_abi() {
+        assert_eq!(
+            super::provision_command("system-images/android-36.1/google_apis_playstore/arm64-v8a").as_deref(),
+            Some("emu -provision 36.1 -tag google_apis_playstore -abi arm64-v8a")
+        );
+        assert_eq!(
+            super::provision_command("/sdk/system-images/android-34/default/x86_64/").as_deref(),
+            Some("emu -provision 34 -tag default -abi x86_64")
+        );
+        assert_eq!(super::provision_command("/somewhere/else"), None);
+    }
+
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn platform_tools_takes_the_adb_path_and_other_packages_do_not() {
+        assert!(routes_to_platform_tools("platform-tools"));
+        assert!(!routes_to_platform_tools("build-tools;36.0.0"));
+        assert!(!routes_to_platform_tools("platforms;android-36"));
+    }
 
     #[test]
     fn a_kept_renderer_that_is_not_current_is_not_had() {

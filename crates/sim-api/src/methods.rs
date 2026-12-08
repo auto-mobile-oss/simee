@@ -673,14 +673,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?; iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), for a local client that wants pixels, and over a binary reply the bytes follow the line; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
          `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
          (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
-         0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched",
+         0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched. backend: native \
+         (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
     ),
     (
         "thumbnail",
@@ -2430,6 +2431,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
+    // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
+    crate::backend::check_param(method, p)?;
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
     let searched = set.clone().ok().flatten();
@@ -3806,7 +3809,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             .iter()
             .map(|(m, params, doc)| {
                 let platforms: Vec<&str> = platforms(m).iter().map(|p| p.as_str()).collect();
-                json!({"method": m, "params": params, "doc": doc, "platforms": platforms})
+                let mut entry = json!({"method": m, "params": params, "doc": doc, "platforms": platforms});
+                // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
+                if let Some(backends) = crate::backend::help(m) {
+                    entry["backends"] = backends;
+                }
+                entry
             })
             .collect()),
         "identity" => Ok(crate::identity().clone()),
