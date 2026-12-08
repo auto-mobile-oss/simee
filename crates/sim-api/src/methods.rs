@@ -1087,6 +1087,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          exactly; native keeps each row whole). Not on iOS",
     ),
     (
+        "connectivity",
+        "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
+        "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
+         (`svc bluetooth`), NFC (`svc nfc`), airplane mode (`cmd connectivity airplane-mode`) and location services (`cmd \
+         location set-location-enabled`) to true or false, and every one of the six is read back: {wifi, data, bluetooth, nfc, \
+         airplane, location: boolean|null (null: no such radio), commands, backend_used}. Airplane mode is applied first, so a \
+         radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
+         asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
+         devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -2338,6 +2349,7 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    "connectivity",
     "phone_call",
     "sms",
     "sensor",
@@ -6746,6 +6758,10 @@ pub(crate) mod tests {
             "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
         ),
         ("accessibility_reset", "it takes no parameters: android_settings.rs runs it on a fake guest"),
+        (
+            "connectivity",
+            "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
         (
             "crash_reports",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",

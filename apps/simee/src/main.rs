@@ -833,6 +833,29 @@ enum Cmd {
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
+    /// Android: set any of Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location services
+    /// (each true or false), then print all six as read back; with none given, only read them.
+    Connectivity {
+        device: String,
+        #[arg(long)]
+        wifi: Option<bool>,
+        /// Mobile data.
+        #[arg(long)]
+        data: Option<bool>,
+        #[arg(long)]
+        bluetooth: Option<bool>,
+        #[arg(long)]
+        nfc: Option<bool>,
+        /// Airplane mode, which `network_state` reads as offline.
+        #[arg(long)]
+        airplane: Option<bool>,
+        /// Location services.
+        #[arg(long)]
+        location: Option<bool>,
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -2418,6 +2441,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
         }
+        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend } => {
+            let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
+        }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
@@ -3424,6 +3451,20 @@ fn pinch_line(r: &Value) -> String {
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
 /// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
 /// flags given are sent.
+/// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
+fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (radio, on) in sim_core::connectivity::ALL.iter().zip(toggles) {
+        if let Some(on) = on {
+            params[radio.name()] = json!(on);
+        }
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 fn key_params(
     device: &str,
     key: &str,
@@ -3948,6 +3989,24 @@ mod tests {
             json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
         );
         assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
+    }
+
+    /// #2445: `simee connectivity` sends only the toggles given.
+    #[test]
+    fn connectivity_sends_the_toggles_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend }) => {
+                connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["connectivity", "Pixel"]), json!({"device": "Pixel"}));
+        assert_eq!(
+            params(&["connectivity", "Pixel", "--wifi", "false", "--airplane", "true", "--backend", "stock"]),
+            json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
+        );
+        assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.

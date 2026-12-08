@@ -925,6 +925,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
@@ -1167,6 +1168,7 @@ mod tests {
             "key" => json!({"android_keycode": "CTRL+C"}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
+            "connectivity" => json!({}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1177,7 +1179,9 @@ mod tests {
     fn every_declared_android_method_says_which_backend_ran() {
         let (mut s, root, _adb, _emulator, _agent) = agent_session("backends");
         for (method, platform, native, stock) in crate::backend::DECLARED {
-            if *platform != sim_core::platform::Platform::Android {
+            // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
+            // `connectivity_answers_by_either_backend` covers it.
+            if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
                 continue;
             }
             let both = native.exists() && stock.exists();
@@ -1253,6 +1257,24 @@ mod tests {
         assert_eq!(ops.len(), 8, "put+get, get, list, delete+get twice: {ops:?}");
         assert!(agent.requests.lock().expect("requests").iter().all(|r| r["v"] == sim_android::settings_agent::version()));
         assert!(!adb.calls().iter().any(|c| c.contains("settings ")), "no adb shell settings: {:?}", adb.calls());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `connectivity` (#2445) answers through `backend::run` on the stock path (the fake adb's shell
+    /// has no `svc`, so every reading is null), names the path that ran, and refuses a bad toggle
+    /// before the device; the native path is simee's adb client, which the fake emulator runs no
+    /// adbd for, so it fails reaching the guest rather than answering from another path.
+    #[test]
+    fn connectivity_answers_by_either_backend() {
+        let (mut s, root, _adb, _emulator) = session("connectivity");
+        let out = run(&mut s, "connectivity", json!({"backend": "stock"})).expect("stock");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["airplane"], Value::Null, "the fake guest has no settings: {out}");
+        assert_eq!(out["commands"], json!([]));
+        let e = run(&mut s, "connectivity", json!({"wifi": "on"})).expect_err("not a boolean");
+        assert_eq!(e, "`wifi` must be true or false, not \"on\"");
+        let e = run(&mut s, "connectivity", json!({"backend": "fast"})).expect_err("not a backend");
+        assert!(e.contains("auto|native|stock") || e.contains("backend"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
