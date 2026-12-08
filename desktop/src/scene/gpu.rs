@@ -45,7 +45,7 @@ use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use rune::wgpu;
 #[cfg(test)]
-use sim_core::body::Face;
+use sim_core::screen_spec::Face;
 use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
 use sim_core::environment::Quality;
 use sim_core::hinge::face_source;
@@ -1695,10 +1695,10 @@ mod tests {
         assert_eq!(super::super::fixed_panel(&duo), 1);
         let at = |display, hinge| Placement { display, face: duo.screen(display).unwrap().face, quarters: 0, hinge };
         // Shut, the cover half has swung over: its back (the cover screen) faces the camera, no flip.
-        assert!(!facing_back(&duo, &at(sim_core::body::Display::Outer, 0.0)));
-        assert!(!facing_back(&duo, &at(sim_core::body::Display::Inner, 177.0)));
+        assert!(!facing_back(&duo, &at(sim_core::screen_spec::Display::Outer, 0.0)));
+        assert!(!facing_back(&duo, &at(sim_core::screen_spec::Display::Inner, 177.0)));
         let mesh = sim_core::body::cached_mesh(&duo);
-        let item = |hinge| Item { body: &duo, mesh: &mesh, placement: at(sim_core::body::Display::Inner, hinge), back: false };
+        let item = |hinge| Item { body: &duo, mesh: &mesh, placement: at(sim_core::screen_spec::Display::Inner, hinge), back: false };
         for angle in [0.0, 60.0, 120.0, 177.0] {
             let i = item(angle);
             assert_eq!(i.panel(&camera::IDENTITY, 1), camera::IDENTITY, "the camera half never moves");
@@ -1716,17 +1716,17 @@ mod tests {
         let fold = sim_core::body::get("pixel_fold").unwrap();
         assert_eq!(super::super::fixed_panel(&fold), 1);
         let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Outer, 0.0)));
     }
 
     #[test]
     fn the_camera_faces_the_screen_shown_with_the_hinge_set() {
         let fold = sim_core::body::get("pixel_fold").unwrap();
         let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Inner, 180.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Inner, 180.0)));
         // Shut, a book's cover screen (on panel 0's back) has swung over the still half: it
         // faces the camera, with no flip of the view.
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Outer, 0.0)));
         // A flip (an AVD's horizontal hinge): its cover screen is on the lid's back, which faces
         // the front once shut.
         let config: std::collections::HashMap<&str, &str> = [
@@ -1750,10 +1750,10 @@ mod tests {
         let profile = sim_core::form_factor::android_profile(get);
         let flip = sim_core::body::for_android_hinge("flip", &profile, sim_core::fold::Hinge::from_config(get).as_ref()).unwrap();
         let shut = super::super::place(&flip, (720, 748), sim_core::rotation::Rotation::Deg0).unwrap();
-        assert_eq!((shut.display, shut.hinge), (sim_core::body::Display::Outer, 0.0));
+        assert_eq!((shut.display, shut.hinge), (sim_core::screen_spec::Display::Outer, 0.0));
         assert!(!facing_back(&flip, &shut));
         let phone = sim_core::body::get("iPhone-17").unwrap();
-        assert!(!facing_back(&phone, &Placement { display: sim_core::body::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }));
+        assert!(!facing_back(&phone, &Placement { display: sim_core::screen_spec::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }));
     }
 
     #[test]
@@ -1979,7 +1979,7 @@ mod tests {
         use sim_core::rotation::Rotation;
         let fold = sim_core::body::get("pixel_fold").unwrap();
         let (inner, outer) =
-            (fold.screen(sim_core::body::Display::Inner).unwrap().px, fold.screen(sim_core::body::Display::Outer).unwrap().px);
+            (fold.screen(sim_core::screen_spec::Display::Inner).unwrap().px, fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px);
         // A landscape iPhone in a window refitted to it (the flat screen height-limited, 1404 of
         // 1500 px), and a foldable open and folded shut.
         let cases = [
@@ -2054,7 +2054,7 @@ mod tests {
         // The scenes' devices in the window the app opens at (and a wide and the smallest one),
         // the screen laid out with the 3D view's margin: a portrait iPhone 17 and Pixel 9, the
         // two turned to landscape, the Pixel Tablet in landscape and the Pixel Fold open.
-        let fold = sim_core::body::get("pixel_fold").unwrap().screen(sim_core::body::Display::Inner).unwrap().px;
+        let fold = sim_core::body::get("pixel_fold").unwrap().screen(sim_core::screen_spec::Display::Inner).unwrap().px;
         let cases = [
             ("iPhone-17", (1206, 2622), Rotation::Deg0),
             ("pixel_9", (1080, 2424), Rotation::Deg0),
@@ -2091,7 +2091,7 @@ mod tests {
         // not from the box's center, so never early. A watch's crown and a foldable's hinge
         // stand off one side only.
         let fold = sim_core::body::get("pixel_fold").unwrap();
-        let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
+        let outer = fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px;
         let ultra = sim_core::body::get("Apple-Watch-Ultra-3-49mm").unwrap().screens[0].px;
         let cases = [
             ("iPhone-17", (2622, 1206), Rotation::Deg90),

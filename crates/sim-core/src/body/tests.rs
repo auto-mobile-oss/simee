@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::device::DeviceInfo;
 use crate::fold;
 use crate::form_factor::{Kind, matrix};
+use crate::overlay::Keepout;
+use crate::rotation::Rotation;
+use crate::safe_area::Source as SafeSource;
 
 /// How closely a drawn screen matches simee's pixels (aspect and px/ppi size): 0.1%.
 const EXACT: f32 = 0.001;
@@ -1525,4 +1529,81 @@ fn an_unknown_id_names_the_nearest_bodies() {
     assert!(nearest("toaster-oven-deluxe", 3).is_empty(), "nothing close");
     assert!(nearest("", 3).is_empty());
     assert_eq!(nearest("pixel", 2).len(), 2, "at most n");
+}
+
+/// The screens of the device model against the body table: where the model's numbers must agree.
+
+#[test]
+fn every_iphone_and_ipad_in_the_body_table_has_a_measured_display() {
+    use crate::form_factor::FormFactor;
+    use crate::platform::Platform;
+    for b in all().iter().filter(|b| b.platform == Platform::Ios) {
+        if !matches!(b.form_factor, FormFactor::Phone | FormFactor::Tablet) {
+            continue;
+        }
+        let d = crate::ios_display::get(&b.id).unwrap_or_else(|| panic!("{} has no measured display", b.id));
+        let s = &b.screens[0];
+        assert_eq!(s.px, ((d.points.0 * d.scale) as u32, (d.points.1 * d.scale) as u32), "{}: the body's screen is iOS's", b.id);
+        // The body's island is the one iOS keeps out, to the pixel.
+        if let (Some(c), Some((CutoutKind::Island, r))) = (s.cutout, d.cutout_px(s.px)) {
+            let per_px = crate::screen_spec::MM_PER_INCH / s.ppi;
+            let top = (s.size()[1] / 2.0 - c.center[1] - c.size[1] / 2.0) / per_px;
+            assert!((top - r[1]).abs() < 0.05 && (c.size[0] / per_px - r[2]).abs() < 0.05, "{}: {top} vs {r:?}", b.id);
+        }
+    }
+}
+
+#[test]
+fn an_iphone_17_keeps_out_what_ios_reports_upright_and_turned() {
+    // The table's iPhone 17 body and the iPhone 17's measured display, on its full frame.
+    let body = get("iPhone-17").expect("body");
+    let d = crate::ios_display::get("iPhone-17").expect("measured");
+    let panel = (1206, 2622);
+    let k = Keepout::of(&body.screens[0], panel, Rotation::Deg0).with_display(d, panel, Rotation::Deg0);
+    let (_, r) = k.cutout.expect("island");
+    assert!(
+        (r[0] - 415.0).abs() < 0.01 && (r[1] - 42.0).abs() < 0.01 && (r[2] - 375.0).abs() < 0.01 && (r[3] - 110.0).abs() < 0.01,
+        "{r:?}"
+    );
+    // The outline starts where a full-screen app's content does: 62 pt down, 34 pt up.
+    assert_eq!(k.safe(), [0.0, 186.0, 1206.0, 2622.0 - 186.0 - 102.0]);
+    // The model alone already puts its island on the measured one (the body uses the table).
+    let model = Keepout::of(&body.screens[0], panel, Rotation::Deg0).cutout.expect("island").1;
+    assert!(model.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.05), "{model:?} vs {r:?}");
+    // Landscape, the top turned to the right: the island at the right edge, 62 pt each side.
+    let turned = Keepout::of(&body.screens[0], panel, Rotation::Deg90).with_display(d, panel, Rotation::Deg90);
+    let (_, t) = turned.cutout.expect("island");
+    assert!((t[0] - (2622.0 - 152.0)).abs() < 0.01 && (t[1] - 415.0).abs() < 0.01 && (t[2] - 110.0).abs() < 0.01, "{t:?}");
+    assert_eq!(turned.safe(), [186.0, 0.0, 2622.0 - 372.0, 1206.0 - 60.0]);
+}
+
+#[test]
+fn the_model_answers_where_no_report_can_be_read() {
+    use crate::form_factor::FormFactor;
+    use crate::platform::{AppleOs, Platform, SubPlatform};
+    let info = DeviceInfo {
+        udid: "U".into(),
+        name: "n".into(),
+        state: crate::device::DeviceState::Booted,
+        runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
+        device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".into(),
+        available: true,
+        platform: Platform::Ios,
+        form_factor: Some(FormFactor::Phone),
+        sub_platform: Some(SubPlatform::Apple(AppleOs::Ios)),
+        runner: None,
+    };
+    let m = safe_area_model(&info, (1206, 2622), Rotation::Deg0, None).expect("a body");
+    assert_eq!((m.source, m.size, m.rotation), (SafeSource::Model, (1206, 2622), Rotation::Deg0));
+    assert!(m.insets.top > 0.0 && m.insets.left == 0.0 && m.cutouts.len() == 1, "{m:?}");
+    let side = safe_area_model(&info, (1206, 2622), Rotation::Deg90, None).expect("a body");
+    assert_eq!(m.scale, Some(3.0), "the kind's reference density");
+    let own = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(crate::form_factor::Density::Dpi(480))).expect("a body");
+    assert_eq!(own.scale, Some(3.0));
+    let avd = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(crate::form_factor::Density::Dpi(320))).expect("a body");
+    assert_eq!(avd.scale, Some(2.0), "the AVD's own density wins");
+    assert_eq!(side.size, (2622, 1206));
+    assert!(side.insets.right > 0.0 && side.insets.top == 0.0, "the island's side keeps out: {side:?}");
+    let unknown = DeviceInfo { device_type_id: "com.apple.CoreSimulator.SimDeviceType.Nothing".into(), form_factor: None, ..info };
+    assert!(safe_area_model(&unknown, (100, 200), Rotation::Deg0, None).is_none_or(|m| m.source == SafeSource::Model));
 }

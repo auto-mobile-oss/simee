@@ -152,6 +152,7 @@ pub mod safe_area;
 pub mod scene;
 pub mod screen_events;
 pub mod screen_hold;
+pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;
 pub mod segment;
