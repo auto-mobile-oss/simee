@@ -368,7 +368,7 @@ impl Renderer {
 
     /// The guest process `puid` is gone: frees the GL objects it left (contexts, surfaces,
     /// images). May take a while; the renderer runs it on a cleanup thread of its own. Calls
-    /// whichever of [`CLEANUP_PROCESS`] the renderer exports.
+    /// whichever of `CLEANUP_PROCESS` the renderer exports.
     pub fn graphics_process_dead(&self, puid: u64) -> Result<()> {
         self.process_call(|a| a.cleanup_process, puid)
     }
