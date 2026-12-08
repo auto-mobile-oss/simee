@@ -43,7 +43,7 @@ fn get(sh: &impl SettingsCmd, ns: Namespace, key: &str) -> Result<Option<String>
 pub(crate) fn system(sh: &impl Guest, req: &SystemRequest) -> Result<Value, String> {
     let mut ran = Vec::new();
     if let Some(dnd) = req.dnd {
-        run(sh, &dnd.command(), &mut ran)?;
+        run(sh, &dnd.command(), &mut ran).map_err(|e| format!("{e} (`cmd notification set_dnd` needs API 30 or newer)"))?;
         let now = get(sh, Namespace::Global, sys::ZEN_KEY)?.as_deref().and_then(Dnd::from_zen);
         if now != Some(dnd) {
             return Err(format!("do not disturb reads {} after setting {}", now.map_or("unknown", Dnd::name), dnd.name()));
@@ -81,7 +81,10 @@ fn clock_state(sh: &impl Guest, host_s: i64, commands: Vec<String>) -> Result<Va
     let offset = sys::parse_utc_offset(&read(&sys::offset_args())?);
     let (zone, code) = sh.run(&["getprop".to_owned(), "persist.sys.timezone".to_owned()])?;
     let zone = if code == Some(0) { zone.trim() } else { "" };
+    // With automatic time on, the network or the host's NITZ may move a set clock back.
+    let auto = get(sh, Namespace::Global, "auto_time")?.map(|v| v.trim() == "1");
     Ok(json!({
+        "auto_time": auto,
         "epoch_s": epoch,
         "time_zone": (!zone.is_empty()).then_some(zone),
         "utc_offset": offset.map(sys::offset_text),
@@ -268,7 +271,7 @@ mod tests {
         let c = clock(&g, ClockRequest::Read, 1_800_000_000).expect("read");
         assert_eq!(
             c,
-            json!({"epoch_s": 1_800_000_030i64, "time_zone": "America/Los_Angeles", "utc_offset": "-08:00", "utc_offset_s": -28_800, "host_epoch_s": 1_800_000_000i64, "skew_s": 30, "commands": []})
+            json!({"auto_time": null, "epoch_s": 1_800_000_030i64, "time_zone": "America/Los_Angeles", "utc_offset": "-08:00", "utc_offset_s": -28_800, "host_epoch_s": 1_800_000_000i64, "skew_s": 30, "commands": []})
         );
     }
 

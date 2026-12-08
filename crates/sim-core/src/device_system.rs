@@ -4,7 +4,7 @@
 //! through `settings_provider`'s requests), the reading of the commands' output, and the
 //! guest-clock commands.
 //!
-//! - Do not disturb is `cmd notification set_dnd <on|priority|alarms|none|off>`; the filter in
+//! - Do not disturb is `cmd notification set_dnd <on|priority|alarms|none|off>` (`on` is `none`; API 30+); the filter in
 //!   force is read from `settings get global zen_mode` (0 off, 1 priority, 2 none, 3 alarms).
 //! - The animation scales are the global keys `window_animation_scale`,
 //!   `transition_animation_scale` and `animator_duration_scale`, one value for all three.
@@ -49,17 +49,17 @@ pub enum Dnd {
 impl Dnd {
     pub const CHOICES: &'static str = "off|priority|alarms|none";
 
-    /// `dnd` as given: a name, `on` (priority, as the shell command reads it) or a boolean.
+    /// `dnd` as given: a name, `on` or true (total silence, `none`: what `cmd notification set_dnd on` means) or false (off).
     pub fn parse(v: &Value) -> Result<Dnd, String> {
         let bad = || format!("dnd must be one of {} (or true/false), not {v}", Self::CHOICES);
         match v {
-            Value::Bool(true) => Ok(Dnd::Priority),
+            Value::Bool(true) => Ok(Dnd::None),
             Value::Bool(false) => Ok(Dnd::Off),
             Value::String(s) => match s.as_str() {
                 "off" | "all" => Ok(Dnd::Off),
-                "on" | "priority" => Ok(Dnd::Priority),
+                "priority" => Ok(Dnd::Priority),
+                "on" | "none" => Ok(Dnd::None),
                 "alarms" => Ok(Dnd::Alarms),
-                "none" => Ok(Dnd::None),
                 _ => Err(bad()),
             },
             _ => Err(bad()),
@@ -288,11 +288,11 @@ mod tests {
         for (v, want) in [
             (json!("off"), Dnd::Off),
             (json!("all"), Dnd::Off),
-            (json!("on"), Dnd::Priority),
+            (json!("on"), Dnd::None),
             (json!("priority"), Dnd::Priority),
             (json!("alarms"), Dnd::Alarms),
             (json!("none"), Dnd::None),
-            (json!(true), Dnd::Priority),
+            (json!(true), Dnd::None),
             (json!(false), Dnd::Off),
         ] {
             assert_eq!(Dnd::parse(&v), Ok(want), "{v}");

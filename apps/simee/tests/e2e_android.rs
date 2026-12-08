@@ -169,8 +169,16 @@ fn system_and_clock_set_and_read_back() {
     );
     let off = json(&["system", &avd, "--dnd", "off", "--json"]);
     assert_eq!(off["dnd"], "off");
-    if let Some(scale) = before["animation_scale"].as_f64() {
-        ok(&["system", &avd, "--animation-scale", &scale.to_string()]);
+    let restore = |field: &str, key: &str| {
+        if let Some(v) = before[key].as_f64() {
+            ok(&["system", &avd, field, &v.to_string()]);
+        }
+    };
+    restore("--animation-scale", "animation_scale");
+    restore("--brightness", "brightness");
+    restore("--screen-timeout-ms", "screen_timeout_ms");
+    if let Some(dnd) = before["dnd"].as_str() {
+        ok(&["system", &avd, "--dnd", dnd]);
     }
     let read = json(&["clock", &avd, "--json"]);
     let was = read["epoch_s"].as_i64().expect("epoch_s");
