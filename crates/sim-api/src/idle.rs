@@ -7,12 +7,17 @@
 //! System UI's and the launcher's included, and nothing runs in the guest. **Stock**: the app's
 //! own `Total frames rendered` from `dumpsys gfxinfo` (the foreground app, or `bundle_id`), cut
 //! to that line on the guest: one adb shell a read, and only that app's frames count, so a
-//! transition drawn by another process (the launcher's, System UI's) is not seen.
+//! transition drawn by another process (the launcher's, System UI's) is not seen. An app with no
+//! report yet (just launched, not drawn) is waited for, not a failure, and without a `bundle_id`
+//! a different app coming to the front is activity: the wait follows it
+//! ([`sim_core::idle::StockCount`], #2622).
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::idle::{COUNTED, Counted, HostClock};
+use sim_core::idle::{COUNTED, Counted, HostClock, StockCount};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -51,7 +56,10 @@ type Reader<'a> = Box<dyn FnMut() -> Result<u64, String> + 'a>;
 pub(crate) struct Picked<'a> {
     read: Option<Reader<'a>>,
     every: Duration,
-    bundle_id: Option<String>,
+    /// The stock path's app, as the wait ends: the one in front then, when it followed the front.
+    bundle_id: Option<Rc<RefCell<String>>>,
+    /// Whether the stock path's last read found no frame report.
+    missing: Option<Rc<Cell<bool>>>,
 }
 
 /// The native path's check: emu's console, held open for the wait.
@@ -63,7 +71,7 @@ pub(crate) fn native_check(d: &sim_android::Device) -> Result<sim_android::Frame
 /// a console that refuses, falls back under `auto`).
 pub(crate) fn native_pick<'a>(picked: &mut Picked<'a>, mut counter: sim_android::FrameCounter) -> Result<Value, String> {
     counter.read()?;
-    *picked = Picked { read: Some(Box::new(move || counter.read())), every: NATIVE_POLL, bundle_id: None };
+    *picked = Picked { read: Some(Box::new(move || counter.read())), every: NATIVE_POLL, bundle_id: None, missing: None };
     Ok(json!({}))
 }
 
@@ -81,10 +89,31 @@ pub(crate) fn stock_check(
     Ok((adb, package))
 }
 
-/// The stock path: the app's `dumpsys gfxinfo` count (its first read is the wait's baseline).
-pub(crate) fn stock_pick<'a>(picked: &mut Picked<'a>, (adb, package): (sim_android::apps::Adb, String)) -> Result<Value, String> {
-    let name = package.clone();
-    *picked = Picked { read: Some(Box::new(move || adb.frames_rendered(&package))), every: STOCK_POLL, bundle_id: Some(name) };
+/// The stock path: the app's `dumpsys gfxinfo` count (its first read is the wait's baseline). With
+/// no `bundle_id` given it also reads which app is in front each time and follows a change.
+pub(crate) fn stock_pick<'a>(
+    picked: &mut Picked<'a>,
+    p: &Value,
+    (adb, package): (sim_android::apps::Adb, String),
+) -> Result<Value, String> {
+    let follow = str_param(p, "bundle_id").is_none();
+    let (package, missing) = (Rc::new(RefCell::new(package)), Rc::new(Cell::new(false)));
+    let (name, seen) = (package.clone(), missing.clone());
+    let mut count = StockCount::default();
+    let read = move || {
+        if follow
+            && let Some(front) = adb.foreground_package_if_any()?
+            && *name.borrow() != front
+        {
+            *name.borrow_mut() = front;
+            count.switched();
+        }
+        let frames = adb.frames_rendered(&name.borrow())?;
+        let n = count.count(frames);
+        seen.set(count.missing());
+        Ok(n)
+    };
+    *picked = Picked { read: Some(Box::new(read)), every: STOCK_POLL, bundle_id: Some(package), missing: Some(missing) };
     Ok(json!({}))
 }
 
@@ -94,10 +123,15 @@ pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value) -> Resul
     let (quiet, timeout, _) = options(p)?;
     let read = picked.read.ok_or("wait_idle: no path was picked")?;
     let mut probe = Counted::new(read, canceled, HostClock, picked.every);
-    let still = sim_core::idle::wait_idle(&mut probe, quiet, timeout, COUNTED)?;
+    let still = sim_core::idle::wait_idle(&mut probe, quiet, timeout, COUNTED).map_err(|e| match (&picked.bundle_id, &picked.missing) {
+        (Some(package), Some(missing)) if missing.get() && e.contains("kept changing") => {
+            format!("{} has no frame report after {} ms: it isn't running or hasn't drawn yet", package.borrow(), timeout.as_millis())
+        }
+        _ => e,
+    })?;
     let mut v = json!({"waited_ms": still.waited.as_millis() as u64, "frames": still.frames});
     if let Some(b) = picked.bundle_id {
-        v["bundle_id"] = json!(b);
+        v["bundle_id"] = json!(*b.borrow());
     }
     if let (Value::Object(o), Value::Object(stamp)) = (&mut v, stamp) {
         o.extend(stamp);

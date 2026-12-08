@@ -50,7 +50,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
         "List devices with platform, form factor, sub-platform and links",
     ),
-    ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
+    (
+        "runtimes",
+        "platform?; iOS: explain?, set?",
+        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most)",
+    ),
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
@@ -3991,7 +3995,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "runtimes" => {
             let platform = opt_platform(p)?;
-            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) { Vec::new() } else { ios_list(s, method)? };
+            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
+                Vec::new()
+            } else {
+                // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
+                let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+                serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({ "explain": explain }))?).map_err(|e| e.to_string())?
+            };
             if platform != Some(Platform::Ios) {
                 list.extend(s.android.backend().runtimes());
             }
