@@ -228,7 +228,7 @@ impl LogTail {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BootStep {
     /// emu has not advertised a console yet: no renderer, or the guest is not drawing.
-    FirstFrame,
+    NoConsole,
     /// emu is up but adb does not report `sys.boot_completed` yet.
     Adb,
     /// emu printed `boot completed` but the confirming check did not pass.
@@ -236,10 +236,10 @@ enum BootStep {
 }
 
 /// The error for a boot that reached its deadline: what it was still waiting for, the log's path
-/// and last lines, any renderer notice or `emu: error:` line the log holds, and `--timeout`.
+/// and last lines, any renderer notice or `emu: error:` line the log holds, and how to raise the timeout.
 fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Path, log: &str, pending: BootStep) -> String {
     let waiting = match pending {
-        BootStep::FirstFrame => "the first frame (emu had not come up with a console)",
+        BootStep::NoConsole => "emu to advertise a console (it had not come up)",
         BootStep::Adb => "adb `sys.boot_completed`",
         BootStep::Settle => "the final readiness check after `emu: boot completed`",
     };
@@ -256,7 +256,7 @@ fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Pa
     }
     if notice.is_none() && !lines.is_empty() {
         msg.push_str(&format!(
-            "\nthe guest was still logging: a slow first boot can need more time, try `--timeout {}`",
+            "\na slow first boot can need more time: try `--timeout {0}` (CLI) or `timeout_s: {0}` (API, MCP)",
             timeout.as_secs() * 2
         ));
     }
@@ -1645,6 +1645,14 @@ impl Device {
                 }
             }
             if Instant::now() >= deadline {
+                // Decided before the stop: a reaped emu no longer counts as running.
+                let pending = if printed {
+                    BootStep::Settle
+                } else if find().is_some() {
+                    BootStep::Adb
+                } else {
+                    BootStep::NoConsole
+                };
                 // A device that failed leaves nothing behind: the emulator this call started is
                 // stopped and reaped (no zombie in a long-lived caller), its ports released.
                 let stopped = child.as_mut().map(|c| {
@@ -1662,13 +1670,6 @@ impl Device {
                     None => "",
                 };
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let pending = if printed {
-                    BootStep::Settle
-                } else if find().is_some() {
-                    BootStep::Adb
-                } else {
-                    BootStep::FirstFrame
-                };
                 return Err(boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending));
             }
             sleep(BOOT_POLL);
@@ -4095,8 +4096,21 @@ esac
         assert!(m.contains("emu: no gfxstream renderer"), "{m}");
         assert!(m.contains("adb `sys.boot_completed`") && m.contains("line5"), "{m}");
         assert!(!m.contains("--timeout"), "a renderer failure is not a slow boot: {m}");
-        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::FirstFrame);
-        assert!(slow.contains("first frame") && slow.contains("--timeout 120"), "{slow}");
+        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole);
+        assert!(slow.contains("advertise a console") && slow.contains("--timeout 120") && slow.contains("timeout_s: 120"), "{slow}");
+    }
+
+    #[test]
+    fn a_timeout_after_the_console_is_up_names_adb_not_the_console() {
+        let f = fixture("timeout-adb");
+        f.android.create("up", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("up").expect("stopped");
+        let run = f.root.join("running");
+        std::fs::create_dir_all(&run).expect("running dir");
+        let script = format!("printf 'port.serial=5600\\navd.name=up\\nemulator=simee\\n' > {}/pid_$$.ini; exec sleep 60", run.display());
+        let err = d.boot_with(&f.android, Duration::from_millis(800), sh(&script)).expect_err("never boots");
+        assert!(err.contains("adb `sys.boot_completed`"), "{err}");
+        assert!(!err.contains("advertise a console"), "{err}");
     }
 
     #[test]
