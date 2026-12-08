@@ -64,6 +64,8 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
     }
     let e = call_with(&mut s, json!({"script": [{"hinge": 90}], "output": {"path": "a.mp4"}})).expect_err("not a foldable");
     assert!(e.contains("step 1") && e.contains("foldable"), "{e}");
+    let e = call_with(&mut s, json!({"script": [{"studio": {"key": 0.2}}], "output": {"path": "a.mp4"}})).expect_err("no studio light");
+    assert!(e.contains("step 1") && e.contains("`studio`"), "{e}");
     assert_eq!(*run_lock(), None, "nothing started");
     std::fs::remove_dir_all(root).ok();
 }

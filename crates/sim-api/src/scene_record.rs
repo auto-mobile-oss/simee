@@ -296,9 +296,12 @@ impl Take {
             let at = |m: String| format!("step {}: {m}", a.step + 1);
             if a.method != timeline::SCENE_SET {
                 return Err(at(format!(
-                    "`{}` isn't drawn by the software renderer: it renders the studio light with no environment or case color",
+                    "`{}` isn't drawn by the software renderer: it has no environment, case color or studio light",
                     a.method
                 )));
+            }
+            if a.params.get("studio").is_some() {
+                return Err(at("`studio` isn't drawn by the software renderer: it has no environment, case color or studio light".into()));
             }
             let mut e = crate::scene::edit(&a.params).map_err(at)?;
             e.device = a.params["device"].as_str().and_then(|d| resolved.get(d)).cloned();

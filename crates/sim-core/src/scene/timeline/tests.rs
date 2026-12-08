@@ -129,13 +129,13 @@ fn a_step_sets_the_studio_with_the_camera() {
 fn environment_and_finish_are_their_own_calls_at_the_steps_start() {
     let s = script(json!({"device": "d", "steps": [
         {"wait_ms": 300},
-        {"environment": {"place": "forest"}, "finish": "#336699", "duration_ms": 200},
+        {"environment": {"name": "forest"}, "finish": "#336699", "duration_ms": 200},
         {"studio": {"fill": 0}},
     ]}));
     let p = plan(&s, None).expect("plans");
     let got: Vec<(&str, u64)> = p.actions.iter().map(|a| (a.method, a.at_ms)).collect();
     assert_eq!(got, [(ENVIRONMENT, 300), (DEVICE_FINISH, 300), (SCENE_SET, 500)]);
-    assert_eq!(p.actions[0].params, json!({"place": "forest", "device": "d"}));
+    assert_eq!(p.actions[0].params, json!({"name": "forest", "device": "d"}));
     assert_eq!(p.actions[1].params, json!({"finish": "#336699", "device": "d"}));
     assert_eq!(p.total_ms, 1500);
 }
@@ -146,8 +146,10 @@ fn bad_light_and_look_steps_say_why() {
     assert!(err(json!({"studio": {"key": 9}})).contains("step 1: `studio.key`"));
     assert!(err(json!({"studio": {}})).contains("changes nothing"));
     assert!(err(json!({"studio": {"glow": 1}})).contains("no `glow`"));
-    assert!(err(json!({"environment": {"place": "x"}})).contains("for a device"));
+    assert!(err(json!({"environment": {"name": "x"}})).contains("for a device"));
     assert!(err(json!({"device": "d", "environment": 3})).contains("object"));
+    assert!(err(json!({"device": "d", "environment": {"place": "forest"}})).contains("no `place`"));
+    assert!(err(json!({"device": "d", "finish": {"finish": "red", "colour": 1}})).contains("no `colour`"));
     assert!(err(json!({"device": "d", "finish": {}})).contains("names a finish"));
     assert!(err(json!({"wait_ms": 5, "studio": {"key": 1}})).contains("pause"));
 }

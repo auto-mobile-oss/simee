@@ -2693,7 +2693,7 @@ so a script plays, and records, the same way twice.
   step. Its `environment` (the `environment` method's parameters, for the step's device) and `finish`
   (a color name or `#rrggbb`, or `device_finish`'s parameters) are those methods called when the
   step starts: they don't ease, and a script that changes the light and the backdrop mid-timeline is
-  `{"studio": {"key": 0.2, "rim": 3}, "duration_ms": 1500}` then `{"environment": {"place": "forest"}}`.
+  `{"studio": {"key": 0.2, "rim": 3}, "duration_ms": 1500}` then `{"environment": {"name": "forest"}}`.
   A headless `--scene-script` and `scene_record` refuse `environment` and `finish` steps (the
   software renderer has no backdrop and does not light by `studio`).
 - A `hinge` step folds the guest through `scene_set` (so the screen reflows and the posture

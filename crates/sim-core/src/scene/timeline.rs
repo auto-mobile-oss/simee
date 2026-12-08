@@ -86,6 +86,30 @@ pub const SCENE_SET: &str = "scene_set";
 pub const ENVIRONMENT: &str = "environment";
 pub const DEVICE_FINISH: &str = "device_finish";
 
+/// The parameters of `environment` a step may name (#2157); `sim-api` tests this list against the method table.
+pub const ENVIRONMENT_KEYS: &[&str] = &[
+    "device",
+    "name",
+    "time_of_day",
+    "weather",
+    "intensity",
+    "coating",
+    "brightness",
+    "heading",
+    "cloud_cover",
+    "tilt",
+    "roll",
+    "polarized",
+    "cadence",
+    "hold",
+    "paused",
+    "motion_time",
+    "render_quality",
+    "platform",
+];
+/// The parameters of `device_finish` a step may name.
+pub const DEVICE_FINISH_KEYS: &[&str] = &["device", "finish", "body", "bodies", "platform", "form_factor", "set"];
+
 /// One call the runner makes: `scene_set`'s parameters at a time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
@@ -220,6 +244,10 @@ fn calls(s: &Step, default_device: Option<&str>) -> Result<Vec<(&'static str, Va
         }
         if m.is_empty() {
             return Err(format!("`{k}` is empty"));
+        }
+        let (method, keys) = if k == "finish" { (DEVICE_FINISH, DEVICE_FINISH_KEYS) } else { (ENVIRONMENT, ENVIRONMENT_KEYS) };
+        if let Some(bad) = m.keys().find(|n| !keys.contains(&n.as_str())) {
+            return Err(format!("`{k}` has no `{bad}`: `{method}` takes {}", keys.join(", ")));
         }
         m.entry("device").or_insert_with(|| json!(device));
         Ok(m)

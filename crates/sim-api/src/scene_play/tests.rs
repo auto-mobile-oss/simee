@@ -143,11 +143,25 @@ fn a_dry_run_lists_the_light_and_the_look_as_their_own_calls() {
     let mut s = session();
     let script = json!({"device": "d", "steps": [
         {"studio": {"key": 0.2}, "duration_ms": 500},
-        {"environment": {"place": "forest"}, "finish": "#336699"},
+        {"environment": {"name": "forest"}, "finish": "#336699"},
     ]});
     let out = dispatch(&mut s, "scene_play", &json!({"script": script, "dry_run": true})).expect("dry");
     let methods: Vec<&str> = out["timeline"].as_array().expect("timeline").iter().map(|c| c["method"].as_str().expect("method")).collect();
     assert_eq!(methods, ["scene_set", "environment", "device_finish"]);
     assert_eq!(out["timeline"][1]["at_ms"], 500);
     assert_eq!(out["timeline"][2]["set"]["finish"], "#336699");
+}
+
+/// #2157: the keys a step may give `environment` and `finish` are those methods' parameters.
+#[test]
+fn the_step_keys_are_the_methods_parameters() {
+    use sim_core::scene::timeline::{DEVICE_FINISH, DEVICE_FINISH_KEYS, ENVIRONMENT, ENVIRONMENT_KEYS};
+    for (method, keys) in [(ENVIRONMENT, ENVIRONMENT_KEYS), (DEVICE_FINISH, DEVICE_FINISH_KEYS)] {
+        let schema = crate::input_schema(method).expect("schema");
+        let mut have: Vec<&str> = schema["properties"].as_object().expect("properties").keys().map(String::as_str).collect();
+        let mut want = keys.to_vec();
+        have.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(have, want, "{method}");
+    }
 }
