@@ -192,8 +192,9 @@ cleaning, and every job restoring the `linux` entry names the same paths, which 
 version), and after checkout:
 
 - **Saving** (main, when rust-cache will save: its restore was not an exact key hit, the only case
-  it saves in): the workspace crates' artifacts are deleted (`cargo clean -p` for each member) and
-  HEAD's sha recorded, so an entry holds only what one run built from that commit. Artifacts left
+  it saves in): the workspace crates' artifacts are deleted (`cargo clean -p` for each member),
+  every tracked file is dated 2000-01-01 as a restore dates unchanged files, and HEAD's sha
+  recorded, so an entry holds only what one run built from that commit. Artifacts left
   from an older entry that the run doesn't build again (another feature set's unit, a removed test
   target) would otherwise be saved under the newer sha and later taken as fresh.
 - **Otherwise**: the cached commit is fetched (`--depth 1`, the repository is public), every
@@ -202,7 +203,8 @@ version), and after checkout:
   built: its `include_str!`/`include_bytes!` inputs are tracked files (checked 2026-12-08: none
   goes through `concat!`/`env!`), the build scripts' only `rerun-if-changed` is `build.rs` (the
   others read no file and watch only environment variables or cargo's default, their package's
-  files), and generated files live in OUT_DIR inside the cached target.
+  files: emu-vmm's, emu-gfxstream's and simee's on Linux, which is why the saving run dates its
+  files the same way), and generated files live in OUT_DIR inside the cached target.
 - **Fallback** to the old full workspace build (the artifacts deleted, not just every file
   touched): no stamp, a commit that can't be fetched or diffed, or a change since it to a
   manifest, `Cargo.lock`, `.cargo/` or `rust-toolchain.toml` (which can rename units and leave the

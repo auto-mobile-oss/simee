@@ -12,7 +12,9 @@
 #
 # - With `--save-if true` (main, when rust-cache is going to save a new entry: its restore was not
 #   an exact hit, and rust-cache never saves over an entry it restored by its exact key), the workspace crates' artifacts are deleted from each target dir (`cargo clean -p`), so
-#   the entry holds only what this run builds from HEAD, and HEAD's sha is written to
+#   the entry holds only what this run builds from HEAD, every tracked file gets the old mtime
+#   restores use (below), so a build script with no `rerun-if-changed` line (cargo then records
+#   its package's newest mtime) matches later runs, and HEAD's sha is written to
 #   `<stamp>/sha`, which the workflow caches beside the target dir (rust-cache's `cache-directories`;
 #   a file inside `target/` would not survive rust-cache's cleaning). Without the purge, artifacts
 #   restored from an older entry that this run doesn't build again (a unit another feature set
@@ -23,7 +25,9 @@
 #   names get the current time: a crate rebuilds exactly when a file it reads changed since the
 #   artifacts were built. Every compile-time input of a workspace crate is a tracked file:
 #   `include_str!`/`include_bytes!` name tracked files, the build scripts' `rerun-if-changed`
-#   names only `build.rs`, and generated files live in OUT_DIR, inside the cached target dir.
+#   names only `build.rs` (emu-vmm's, emu-gfxstream's and simee's print none on Linux, so cargo
+#   watches every file in their packages), and generated files live in OUT_DIR, inside the cached
+#   target dir.
 # - It falls back to deleting the workspace crates' artifacts (a full workspace build, what every
 #   run did before) when there is no stamp, its commit can't be fetched or diffed, or the change
 #   since it touches a manifest, `Cargo.lock`, `.cargo/` or the toolchain file (which can rename a
@@ -95,6 +99,11 @@ purge() {
 
 if [[ $save -eq 1 ]]; then
   purge "saving a new cache entry"
+  # The same old date restores give unchanged files. A build script that prints no
+  # `rerun-if-changed` line makes cargo record the newest mtime in its package; built from
+  # checkout times, that would never match a later run's 2000 dates and the package would rebuild
+  # every run.
+  git ls-files -z | TZ=UTC xargs -0 touch -h -t 200001010000.00
   mkdir -p "$stamp"
   git rev-parse HEAD >"$stamp/sha"
   echo "cache-mtimes: the entry will record $(cat "$stamp/sha")"

@@ -89,6 +89,14 @@ if [ "$rc" = 0 ] && purged && [ "$(cat "$stamp/sha")" = "$base" ] && ! grep -q m
 else
   fail "--save-if true purges the existing target dirs and records HEAD"
 fi
+# The saving run dates tracked files as a restore does, so a package whose build script prints no
+# rerun-if line (cargo records its newest mtime) matches the next run.
+old2000=$(TZ=UTC date -j -f %Y%m%d%H%M%S 20000101000000 +%s 2>/dev/null || date -u -d 2000-01-01 +%s)
+if [ "$(mtime "$repo/crates/b/src/lib.rs")" = "$old2000" ]; then
+  pass "--save-if true dates tracked files 2000-01-01"
+else
+  fail "--save-if true dates tracked files 2000-01-01"
+fi
 
 # A change to one source file: only it is new, every other tracked file is dated 2000.
 git -C "$repo" checkout -q -B t "$base"
