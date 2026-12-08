@@ -1244,7 +1244,7 @@ mod tests {
             "wait_idle" => json!({"quiet_ms": 50}),
             "app_compat" => json!({"action": "list"}),
             "connectivity" => json!({}),
-            "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
+            "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
