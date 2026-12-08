@@ -143,6 +143,7 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
 
 /// Why a boot with these graphics facts can't reach `boot completed` (Android's hwcomposer needs
 /// the renderer, #2270), so a golden build would wait out `BOOT_LIMIT` for nothing; None when it can.
+#[cfg(any(boots, test))]
 fn graphics_gap(has_renderer: bool, kvm: bool) -> Option<String> {
     if kvm {
         return Some(
