@@ -21,6 +21,7 @@
 - `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it)
 - `mediamtx.sh` (MediaMTX on free ports by hand)
 - `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT)
+- `ondevice-build.sh` (builds `ondevice/android` (Gradle, a debug APK) and `ondevice/ios` (xcodegen, `xcodebuild build-for-testing`) into one out directory and prints the artifact paths; `ci.yml`'s `ondevice-android` job and `lint-test` run it) (#2453)
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `release/` (release.yml's packaging: `make-dmg.sh`, `simee.app` in a `.dmg` with an Applications link; `macos-sign.sh`, Developer ID signing and notarization; `windows-msi.sh`, the per-user MSI with WiX (release.yml, windows-install.yml); `windows-sign.sh`, Authenticode; each signing step skipped without its secrets, docs/release-packages.md)
