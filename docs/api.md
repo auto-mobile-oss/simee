@@ -249,7 +249,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `settings` | missing | `adb shell settings` | n/a | n/a |
 | `intent` | missing ([#2617](https://github.com/kaeawc/simee/issues/2617)) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `app_links` | missing ([#2617](https://github.com/kaeawc/simee/issues/2617)) | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
-| `install` (Android) | files pushed over simee's own adb client, one `pm install-create`/`install-write`/`install-commit` session (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
+| `install` (Android) | files pushed over simee's own adb client, `pm install -r` with the flags (one file) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
 
 `key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
 

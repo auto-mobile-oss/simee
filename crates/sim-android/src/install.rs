@@ -2,7 +2,8 @@
 //! (`install-multiple`) and `install-existing`, on the two paths the API's `backend` picks.
 //! Stock runs `adb install` / `install-multiple` / `pm install-existing` through the binary.
 //! Native pushes the files over simee's own adb client and commits one `pm` install session
-//! (`install-create`, `install-write`, `install-commit`): no adb binary on the host. The argument
+//! (`install-create`, `install-write`, `install-commit`) for splits, and plain `pm install -r` with
+//! the flags for one file, as before: no adb binary on the host. The argument
 //! building and the error text are `sim_core::android_install`'s.
 
 use std::path::{Path, PathBuf};
@@ -120,6 +121,16 @@ pub fn install_session(ops: &dyn AdbOps, files: &[String], options: &Options, li
     let mut session = None;
     let result = (|| -> Result<(), String> {
         run(&format!("mkdir -p {dir}"))?;
+        if let [file] = files {
+            // One file: `pm install -r` with the flags, the route a plain install has always used.
+            let remote = format!("{dir}/{}", names[0]);
+            let pushed = ops.push(Path::new(file), &remote, limit).map_err(crate::adb::OpError::message)?;
+            if !pushed.ok {
+                return Err(format!("pushing {file} failed: {}", pushed.text.trim()));
+            }
+            let ran = ops.shell(&plan::install_command(options, &shell_quote(&remote)), limit).map_err(crate::adb::OpError::message)?;
+            return finish(ran.ok, &ran.text, "pm");
+        }
         let id = plan::session_id(&run(&plan::create_command(options, sizes.iter().sum()))?)?;
         session = Some(id);
         for ((file, name), size) in files.iter().zip(&names).zip(&sizes) {
@@ -175,6 +186,8 @@ mod tests {
                 "Success: created install session [42]\n"
             } else if command.starts_with("pm install-write") {
                 "Success: streamed 2 bytes\n"
+            } else if command.starts_with("pm install -r") {
+                "Success\n"
             } else if command.starts_with("pm install-commit") {
                 self.commit
             } else {
@@ -227,8 +240,23 @@ mod tests {
     }
 
     #[test]
+    fn one_file_is_pm_install_with_the_flags_and_not_a_session() {
+        let (root, files) = apks("single", &["a.apk"]);
+        let ops = FakeOps::new("Success\n");
+        let options = Options { downgrade: true, user: Some("10".into()), ..Options::default() };
+        assert_eq!(install_session(&ops, &files, &options, Duration::from_secs(1)), Ok(()));
+        let log = ops.log.borrow();
+        let dir = log[0].strip_prefix("shell mkdir -p ").expect("mkdir first").to_owned();
+        assert_eq!(log[1], format!("push a.apk {dir}/0-a.apk"));
+        assert_eq!(log[2], format!("shell pm install -r -d --user 10 '{dir}/0-a.apk'"));
+        assert_eq!(log[3], format!("shell rm -rf {dir}"));
+        assert_eq!(log.len(), 4, "no session: {log:?}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_refused_commit_abandons_the_session_and_explains_the_failure() {
-        let (root, files) = apks("refused", &["a.apk"]);
+        let (root, files) = apks("refused", &["a.apk", "b.apk"]);
         let ops = FakeOps::new("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n");
         let err = install_session(&ops, &files, &Options::default(), Duration::from_secs(1)).expect_err("refused");
         assert!(err.contains("downgrade refused") && err.contains("`downgrade: true`"), "{err}");
