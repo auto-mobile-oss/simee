@@ -23,8 +23,8 @@ pub struct Session {
     android: Option<Android>,
     /// Whether `create` and `boot` refuse an image this host can't run. A session over a chosen SDK
     /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
-    /// architecture on any host, so it doesn't.
-    check_guest: bool,
+    /// architecture on any host, so it doesn't. A `boot_many` worker's session copies its caller's.
+    pub(crate) check_guest: bool,
 }
 
 impl Default for Session {
@@ -421,7 +421,9 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
 }
 
 /// A [`crate::progress::BootHook`] as the Android window's hook: each outcome as its `devices` entry.
-struct Outcomes<'a>(&'a dyn crate::progress::BootHook);
+/// `blocked[i]` refuses AVD `i`'s launch with why this host can't boot it (#2366), as `boot` does;
+/// one already running is only waited on, so never asked.
+struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>);
 
 impl sim_android::BootHook for Outcomes<'_> {
     fn start(&self, i: usize) -> Result<(), String> {
@@ -429,6 +431,9 @@ impl sim_android::BootHook for Outcomes<'_> {
     }
 
     fn launching(&self, i: usize) -> Result<(), String> {
+        if let Some(why) = self.1.get(i).cloned().flatten() {
+            return Err(why);
+        }
         self.0.launching(i)
     }
 
@@ -448,7 +453,14 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let concurrency = crate::params::concurrency(p)?;
     let (timeout, first) = boot_many_options(p)?;
     let start = std::time::Instant::now();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &Outcomes(hook))?;
+    let blocked = udids
+        .iter()
+        .map(|u| {
+            let d = s.backend().device(u).ok().filter(|_| s.checks_guest())?;
+            d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
+        })
+        .collect();
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &Outcomes(hook, blocked))?;
     let devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
     Ok(json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
@@ -1095,6 +1107,15 @@ mod tests {
         android.create("foreign", &id, None).expect("made directly");
         let err = call(&mut s, "boot", &json!({"platform": "android", "device": "foreign"})).expect_err("refused");
         assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{err}");
+        // `devices` (simee list) marks it unbootable here, with the same reason.
+        let listed = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        let why = listed[0]["boot_blocker"].as_str().unwrap_or_default();
+        assert!(why.contains("emu -provision 36 -tag google_apis -abi"), "{listed}");
+        // boot_many refuses it the same way, as that device's error, without launching emu.
+        let out = call(&mut s, "boot_many", &json!({"platform": "android", "devices": ["foreign"], "settle": false})).expect("boot_many");
+        let err = out["devices"][0]["error"].as_str().unwrap_or_default();
+        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
+        assert_eq!(out["failed"], 1, "{out}");
         std::fs::remove_dir_all(root).ok();
     }
 

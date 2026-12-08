@@ -3368,16 +3368,19 @@ struct Fleet {
     android: sim_android::Android,
     /// The caller's iOS device set: a thread's own session works in it, not the default set.
     ios_set: Result<Option<String>, String>,
+    /// The caller's [`crate::android::Session::check_guest`]: a worker refuses what the caller would (#2366).
+    check_guest: bool,
 }
 
 impl Fleet {
     fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
-        std::sync::Arc::new(Fleet { android: s.android.backend().clone(), ios_set: s.ios.set() })
+        std::sync::Arc::new(Fleet { android: s.android.backend().clone(), ios_set: s.ios.set(), check_guest: s.android.check_guest })
     }
 
     fn session(&self) -> Session {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
+        s.android.check_guest = self.check_guest;
         s
     }
 }
@@ -3905,12 +3908,23 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // watcher of every MCP client polls `devices` each second or two.
             let parked = if crate::park::any_parked() { crate::ios::parked_states(&booted) } else { Default::default() };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
+            // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+            let check = s.android.checks_guest();
+            let blockers: std::collections::HashMap<String, String> = avds
+                .iter()
+                .flatten()
+                .filter(|a| check && a.running.is_none())
+                .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+                .collect();
             // Each device's links (#427), read from the files and the pairs only: no guest is asked.
             let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
             // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
             let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
             for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
                 crate::links::put_links(&links, v);
+                if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                    v["boot_blocker"] = json!(why);
+                }
                 if d.platform == Platform::Ios {
                     put_golden(v, goldens.by_udid(&d.udid));
                     put_parked(v, parked.get(&d.udid).copied());
