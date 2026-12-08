@@ -2321,3 +2321,21 @@ cargo c && cargo lint && cargo t    # check, clippy -D warnings, tests (no hyper
 make run AVD=<name>                 # boot with the console on stdout
 cd desktop && cargo test            # headless Rune view tests
 ```
+
+## Fault injection
+
+`fault` and `fault_state` (#165, #2514) put a device in a condition over adb's shell (the stock backend; the native
+path, emu's guest channel and an on-device lmk-pressure helper, is not built yet, so the method's `native` backend is
+`Missing` in `backend::DECLARED`).
+
+- `package_disable`, `package_hide` and `hibernate` (API 31+) take `bundle_id`, read the state back after the command
+  (`pm` and `cmd` exit 0 on a refusal) and are recorded in the AVD's `simee/fault.json`, so `reset` puts each back.
+- `selinux_permissive` (`setenforce`) and `readonly_data` (`mount -o remount,ro /data`) need a root adbd (a
+  `google_apis` or userdebug image). A device already permissive or read-only is left alone and a reset doesn't change it.
+- `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
+  Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
+- `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The
+  first three share an id with AutoMobile's `KillProfiles.ts` and keep only the steps `fault` can do: `samsung-sleeping`
+  (restricted standby bucket; no battery unplug), `samsung-auto-disable` (hibernation; no runtime-permission revoke),
+  `recents-swipe-kill` (`am kill`; the app isn't sent home first). `doze-restricted` is simee's own: Doze plus the
+  restricted bucket. `on: false` undoes the steps that can be undone, in reverse.

@@ -79,8 +79,9 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
-/// `fault` with `kind: kill` (an app's processes end, as `kill` does) or `kind: storage_fill`
-/// filling `/data` (the device's apps lose their free space; `on: false` only frees it).
+/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does `kill_profile` with
+/// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
+/// space; `on: false` only frees it) or `kind: readonly_data` (apps can't write).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "fault",
     "prefs_batch",
@@ -131,7 +132,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
-            "for `kind: kill` (the app's processes are killed) and `kind: storage_fill` filling `/data` (apps lose their free space)"
+            "for `kind: kill` (the app's processes are killed; also `kind: kill_profile` with `recents-swipe-kill`), `kind: storage_fill` filling `/data` (apps lose their free space) and `kind: readonly_data` (apps can't write)"
         }
         _ => "every time",
     };
@@ -860,8 +861,11 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
-        "fault" if args.get("kind").and_then(Value::as_str) == Some("kill") => {
+        "fault" if matches!(args.get("kind").and_then(Value::as_str), Some("kill" | "kill_profile")) => {
             format!("kill every process of `{}` on {on}: its unsaved state is lost", app())
+        }
+        "fault" if args.get("kind").and_then(Value::as_str) == Some("readonly_data") => {
+            format!("remount `/data` read-only on {on}: apps can no longer write, and may crash")
         }
         "fault" => format!(
             "fill `/data` on {on} until {} MiB stay free: apps can no longer save, and any earlier fill is replaced",
@@ -1103,7 +1107,11 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
 fn fault_destroys(args: &Value) -> bool {
     match args.get("kind").and_then(Value::as_str) {
         Some("kill") => true,
-        Some("storage_fill") => args.get("on") != Some(&Value::Bool(false)),
+        Some("storage_fill" | "readonly_data") => args.get("on") != Some(&Value::Bool(false)),
+        // The profile that ends the app's processes, as `kill` does.
+        Some("kill_profile") => {
+            args.get("profile").and_then(Value::as_str) == Some("recents-swipe-kill") && args.get("on") != Some(&Value::Bool(false))
+        }
         _ => false,
     }
 }

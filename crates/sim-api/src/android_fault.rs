@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb, procs::ExecLimits};
-use sim_core::fault::{self, Argv, Fault, Kind, Record, Target};
+use sim_core::fault::{self, Argv, Fault, Flag, Kind, PackageRecord, Profile, Record, Target};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -55,15 +55,51 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 #[derive(Debug, PartialEq)]
 pub(crate) enum Plan {
     Doze(bool),
-    StandbyBucket { package: String, bucket: Option<u32> },
-    Inactive { package: String, on: bool },
+    StandbyBucket {
+        package: String,
+        bucket: Option<u32>,
+    },
+    Inactive {
+        package: String,
+        on: bool,
+    },
     BatterySaver(bool),
     DataSaver(bool),
     Thermal(Option<u8>),
     AlwaysFinish(bool),
-    Trim { target: Target, level: &'static str },
-    Kill { package: String },
-    Fill { free_bytes: Option<u64> },
+    Trim {
+        target: Target,
+        level: &'static str,
+    },
+    Kill {
+        package: String,
+    },
+    Fill {
+        free_bytes: Option<u64>,
+    },
+    PackageDisable {
+        package: String,
+        on: bool,
+    },
+    PackageHide {
+        package: String,
+        on: bool,
+    },
+    Hibernate {
+        package: String,
+        on: bool,
+    },
+    Selinux(bool),
+    ReadonlyData(bool),
+    /// The MiB to hold, or `None` to release them.
+    Memory {
+        mb: Option<u32>,
+    },
+    Profile {
+        profile: &'static Profile,
+        package: String,
+        on: bool,
+    },
     Reset,
 }
 
@@ -80,6 +116,13 @@ impl Plan {
             Plan::Trim { .. } => Kind::TrimMemory,
             Plan::Kill { .. } => Kind::Kill,
             Plan::Fill { .. } => Kind::StorageFill,
+            Plan::PackageDisable { .. } => Kind::PackageDisable,
+            Plan::PackageHide { .. } => Kind::PackageHide,
+            Plan::Hibernate { .. } => Kind::Hibernate,
+            Plan::Selinux(_) => Kind::SelinuxPermissive,
+            Plan::ReadonlyData(_) => Kind::ReadonlyData,
+            Plan::Memory { .. } => Kind::MemoryPressure,
+            Plan::Profile { .. } => Kind::KillProfile,
             Plan::Reset => Kind::Reset,
         }
     }
@@ -133,6 +176,34 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
                 (false, Some(_)) => return Err("`fault` storage_fill with on: false takes no `free_mib`".into()),
             };
             Plan::Fill { free_bytes: free }
+        }
+        Kind::PackageDisable => Plan::PackageDisable { package: package()?, on },
+        Kind::PackageHide => Plan::PackageHide { package: package()?, on },
+        Kind::Hibernate => Plan::Hibernate { package: package()?, on },
+        Kind::SelinuxPermissive => Plan::Selinux(on),
+        Kind::ReadonlyData => Plan::ReadonlyData(on),
+        Kind::MemoryPressure => {
+            let mb = match (on, p.get("mb").filter(|v| !v.is_null())) {
+                (true, None) => return Err(format!("`fault` memory_pressure needs `mb`: the MiB to hold (1 to {})", fault::MEMORY_MAX_MB)),
+                (true, Some(v)) => {
+                    let mb = v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| format!("`mb` must be a whole number of MiB, not {v}"))?;
+                    fault::memory_start(mb)?;
+                    Some(mb)
+                }
+                (false, None) => None,
+                (false, Some(_)) => return Err("`fault` memory_pressure with on: false takes no `mb`".into()),
+            };
+            Plan::Memory { mb }
+        }
+        Kind::KillProfile => {
+            let id = need_str(p, "profile").map_err(|_| {
+                let ids: Vec<&str> = fault::PROFILES.iter().map(|p| p.id).collect();
+                format!("`fault` kill_profile needs `profile` ({})", ids.join(", "))
+            })?;
+            Plan::Profile { profile: fault::profile(id)?, package: package()?, on }
         }
         Kind::TrimMemory | Kind::Kill | Kind::Reset if !on => {
             return Err(format!("`fault` {name} acts once: there is nothing to turn off (`reset` clears every fault)"));
@@ -244,6 +315,9 @@ fn record_lock(path: &Path) -> Arc<Mutex<()>> {
 
 /// `fault`: the plan's commands, then the state they left.
 pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) -> Result<Value, String> {
+    if let Plan::Profile { profile, package, on } = plan {
+        return apply_profile(sh, record_path, profile, package, *on);
+    }
     let lock = record_path.map(record_lock);
     let _held = lock.as_ref().map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
     let mut record = read_record(record_path)?;
@@ -300,6 +374,84 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
             out["ballast_bytes"] = json!(bytes);
         }
         Plan::Fill { free_bytes: None } => run_all(sh, &Fault::Unfill, &mut ran)?,
+        Plan::PackageDisable { package, on } => {
+            run_all(sh, &Fault::PackageDisable { package: package.clone(), on: *on }, &mut ran)?;
+            confirm_flag(sh, package, *on, "disabled", |s| s.disabled)?;
+            record.note_flag(package, Flag::Disabled, *on);
+            write_record(record_path, &record)?;
+        }
+        Plan::PackageHide { package, on } => {
+            run_all(sh, &Fault::PackageHide { package: package.clone(), on: *on }, &mut ran)?;
+            confirm_flag(sh, package, *on, "hidden", |s| s.hidden)?;
+            record.note_flag(package, Flag::Hidden, *on);
+            write_record(record_path, &record)?;
+        }
+        Plan::Hibernate { package, on } => {
+            run_all(sh, &Fault::Hibernate { package: package.clone(), on: *on }, &mut ran)?;
+            confirm_flag(sh, package, *on, "hibernated", |s| s.hibernated)?;
+            record.note_flag(package, Flag::Hibernated, *on);
+            write_record(record_path, &record)?;
+        }
+        Plan::Selinux(on) => {
+            let before = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
+            // Permissive before simee touched it: nothing to set, and nothing to put back.
+            let already = *on && before.as_deref() == Some("permissive") && !record.selinux_permissive;
+            if !already {
+                run_all(sh, &Fault::SelinuxPermissive(*on), &mut ran)?;
+                let now = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
+                let want = if *on { "permissive" } else { "enforcing" };
+                if now.as_deref() != Some(want) {
+                    return Err(format!(
+                        "`setenforce` ran, but `getenforce` says {}, not {want}",
+                        now.as_deref().unwrap_or("nothing readable")
+                    ));
+                }
+                record.selinux_permissive = *on;
+                write_record(record_path, &record)?;
+            }
+            out["already"] = json!(already);
+        }
+        Plan::ReadonlyData(on) => {
+            let readonly = |sh: &dyn Shell, ran: &mut Vec<String>| -> Result<Option<bool>, String> {
+                let argv = fault::data_mount();
+                let (text, _) = sh.run(&argv)?;
+                ran.push(argv.join(" "));
+                Ok(fault::parse_data_readonly(&text))
+            };
+            let before = readonly(sh, &mut ran)?;
+            let already = *on && before == Some(true) && !record.readonly_data;
+            if !already {
+                run_all(sh, &Fault::ReadonlyData(*on), &mut ran)?;
+                let now = readonly(sh, &mut ran)?;
+                if now != Some(*on) {
+                    return Err(format!(
+                        "the remount ran, but /data reads as {}",
+                        match now {
+                            Some(true) => "read-only",
+                            Some(false) => "read-write",
+                            None => "unreadable",
+                        }
+                    ));
+                }
+                record.readonly_data = *on;
+                write_record(record_path, &record)?;
+            }
+            out["already"] = json!(already);
+        }
+        Plan::Memory { mb: Some(mb) } => {
+            // Recorded before the holder is waited for, so a holder that never reports is still stopped by a reset.
+            record.memory_pressure = true;
+            write_record(record_path, &record)?;
+            run_all(sh, &Fault::MemoryPressure { mb: *mb }, &mut ran)?;
+            memory_ready(sh, &mut ran)?;
+            out["memory_mb"] = json!(mb);
+        }
+        Plan::Memory { mb: None } => {
+            run_all(sh, &Fault::MemoryRelease, &mut ran)?;
+            record.memory_pressure = false;
+            write_record(record_path, &record)?;
+        }
+        Plan::Profile { .. } => unreachable!("handled before the lock"),
     }
     let mut st = read_state(sh, &record)?;
     // The device back on its own battery once neither Doze nor battery saver needs it unplugged.
@@ -312,6 +464,74 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     out["commands"] = json!(ran);
     out["state"] = serde_json::to_value(st).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// How long the memory holder gets to read its memory: random bytes from `/dev/urandom` at a few
+/// hundred MB/s.
+const MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Polls the holder's progress file until it says `READY`; a holder that doesn't in time is
+/// stopped, and that is the error.
+fn memory_ready(sh: &impl Shell, ran: &mut Vec<String>) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let poll = fault::memory_poll();
+    loop {
+        let (out, _) = sh.run(&poll)?;
+        ran.push(poll.join(" "));
+        if fault::memory_ready(&out) {
+            return Ok(());
+        }
+        if started.elapsed() > MEMORY_WAIT {
+            let _ = sh.run(&fault::memory_stop());
+            return Err(format!("the memory holder didn't report READY within {} s; it was stopped", MEMORY_WAIT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Reads one app's flag from the device after a command that exited 0 (`pm hide` prints the state
+/// it ended in, `cmd` can exit 0 on a refusal): a flag the device reports against `want` is an
+/// error. One it can't report is trusted.
+fn confirm_flag(
+    sh: &impl Shell,
+    package: &str,
+    want: bool,
+    what: &str,
+    flag: impl Fn(&fault::PackageState) -> Option<bool>,
+) -> Result<(), String> {
+    let probe = Record { packages: vec![PackageRecord { package: package.to_owned(), ..PackageRecord::default() }], ..Record::default() };
+    let st = read_state(sh, &probe)?;
+    match st.packages.first().and_then(flag) {
+        Some(got) if got != want => {
+            Err(format!("the command ran, but the device says `{package}` is {}{what}", if got { "" } else { "not " }))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `fault {kind: kill_profile}`: each step of the profile as its own call (each takes the record
+/// lock in turn), stopping at the first that fails.
+fn apply_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile, package: &str, on: bool) -> Result<Value, String> {
+    let mut ran = Vec::new();
+    let mut steps = Vec::new();
+    for step in profile.steps_for(on) {
+        let plan = match step.kind {
+            Kind::Doze => Plan::Doze(on),
+            Kind::StandbyBucket => {
+                let bucket = step.value.filter(|_| on).map(fault::bucket).transpose()?;
+                Plan::StandbyBucket { package: package.to_owned(), bucket }
+            }
+            Kind::Hibernate => Plan::Hibernate { package: package.to_owned(), on },
+            Kind::Kill => Plan::Kill { package: package.to_owned() },
+            other => return Err(format!("profile `{}` names `{}`, which a profile can't run", profile.id, other.name())),
+        };
+        let done = apply(sh, record_path, &plan).map_err(|e| format!("kill profile `{}`, step {}: {e}", profile.id, step.kind.name()))?;
+        ran.extend(done["commands"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)));
+        steps.push(step.kind.name());
+    }
+    let record = read_record(record_path)?;
+    let state = serde_json::to_value(read_state(sh, &record)?).map_err(|e| e.to_string())?;
+    Ok(json!({"kind": "kill_profile", "profile": profile.id, "on": on, "steps": steps, "commands": ran, "state": state}))
 }
 
 /// `am kill` ends only background processes and exits 0 for a foreground one: an app still running
@@ -368,9 +588,12 @@ fn reset(sh: &impl Shell, record_path: Option<&Path>, mut record: Record) -> Res
             Ok((out, code)) => check(&line, out, code).map(drop),
             Err(e) => Err(e),
         };
-        if let Err(e) = result {
-            failures.push(e);
-            failed_apps.extend(step.package);
+        match result {
+            Err(e) => {
+                failures.push(e);
+                failed_apps.extend(step.package);
+            }
+            Ok(()) => step.system.into_iter().for_each(|s| record.clear_system(s)),
         }
     }
     record.packages.retain(|p| failed_apps.contains(&p.package));
@@ -775,5 +998,272 @@ esac"#;
         assert!(log.contains("fallocate -l 3221225472 /data/local/tmp/simee-ballast\n"), "{log}");
         assert!(log.contains("stat -c %s /data/local/tmp/simee-ballast\n"), "{log}");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_new_kinds_are_parsed_with_their_parameters() {
+        assert_eq!(
+            parse(&json!({"kind": "package_disable", "bundle_id": "com.example.app"})),
+            Ok(Plan::PackageDisable { package: "com.example.app".into(), on: true })
+        );
+        assert_eq!(
+            parse(&json!({"kind": "package_hide", "bundle_id": "com.example.app", "on": false})),
+            Ok(Plan::PackageHide { package: "com.example.app".into(), on: false })
+        );
+        assert_eq!(parse(&json!({"kind": "selinux_permissive"})), Ok(Plan::Selinux(true)));
+        assert_eq!(parse(&json!({"kind": "readonly_data", "on": false})), Ok(Plan::ReadonlyData(false)));
+        assert_eq!(parse(&json!({"kind": "memory_pressure", "mb": 256})), Ok(Plan::Memory { mb: Some(256) }));
+        assert_eq!(parse(&json!({"kind": "memory_pressure", "on": false})), Ok(Plan::Memory { mb: None }));
+        let Ok(Plan::Profile { profile, package, on }) =
+            parse(&json!({"kind": "kill_profile", "profile": "samsung-sleeping", "bundle_id": "com.example.app"}))
+        else {
+            panic!("a profile")
+        };
+        assert_eq!((profile.id, package.as_str(), on), ("samsung-sleeping", "com.example.app", true));
+        let refused = [
+            (json!({"kind": "package_hide"}), "`fault` package_hide needs `bundle_id` (or `package`)"),
+            (json!({"kind": "hibernate", "bundle_id": "a.b", "mb": 3}), "`fault` hibernate doesn't take `mb`"),
+            (json!({"kind": "selinux_permissive", "bundle_id": "a.b"}), "`fault` selinux_permissive doesn't take `bundle_id`"),
+            (json!({"kind": "memory_pressure"}), "`fault` memory_pressure needs `mb`: the MiB to hold (1 to 8192)"),
+            (json!({"kind": "memory_pressure", "mb": 0}), "`mb` must be 1 to 8192 MiB, not 0"),
+            (json!({"kind": "memory_pressure", "mb": "big"}), "`mb` must be a whole number of MiB"),
+            (json!({"kind": "memory_pressure", "on": false, "mb": 5}), "`fault` memory_pressure with on: false takes no `mb`"),
+            (json!({"kind": "kill_profile", "bundle_id": "a.b"}), "`fault` kill_profile needs `profile` (samsung-sleeping,"),
+            (json!({"kind": "kill_profile", "profile": "oem-x", "bundle_id": "a.b"}), "unknown kill profile `oem-x`"),
+            (json!({"kind": "kill_profile", "profile": "samsung-sleeping"}), "`fault` kill_profile needs `bundle_id`"),
+            (json!({"kind": "doze", "profile": "samsung-sleeping"}), "`fault` doze doesn't take `profile`"),
+        ];
+        for (p, want) in refused {
+            let got = parse(&p).expect_err(&p.to_string());
+            assert!(got.contains(want), "{p}: {got}");
+        }
+        // A package name that carries shell words never reaches adb.
+        let sh = fake(quiet);
+        let e = apply(&sh, None, &Plan::PackageHide { package: "a;reboot".into(), on: true }).expect_err("bad");
+        assert!(e.contains("isn't an Android package name") && sh.log.borrow().is_empty(), "{e}");
+    }
+
+    /// A guest that keeps the flags `pm` and `cmd` set, as the state script reads them back.
+    fn flagged() -> Fake<impl Fn(&str) -> (String, i32)> {
+        use std::cell::Cell;
+        let (disabled, hidden, hibernated) = (Cell::new(false), Cell::new(false), Cell::new(false));
+        fake(move |line| match line {
+            l if l.starts_with("pm disable-user") => {
+                disabled.set(true);
+                ("Package com.example.app new state: disabled-user\n".into(), 0)
+            }
+            l if l.starts_with("pm enable") => {
+                disabled.set(false);
+                ("Package com.example.app new state: enabled\n".into(), 0)
+            }
+            l if l.starts_with("pm hide") => {
+                hidden.set(true);
+                ("Package com.example.app new hidden state: true\n".into(), 0)
+            }
+            l if l.starts_with("pm unhide") => {
+                hidden.set(false);
+                ("Package com.example.app new hidden state: false\n".into(), 0)
+            }
+            l if l.starts_with("cmd app_hibernation set-state") => {
+                hibernated.set(l.ends_with("true"));
+                (String::new(), 0)
+            }
+            l if l.starts_with("sh -c") => (
+                format!(
+                    "@simee:pm:com.example.app\n    User 0: installed=true hidden={} enabled={}\n@simee:hibernation:com.example.app\n{}\n",
+                    hidden.get(),
+                    if disabled.get() { 3 } else { 0 },
+                    hibernated.get()
+                ),
+                0,
+            ),
+            _ => (String::new(), 0),
+        })
+    }
+
+    #[test]
+    fn package_faults_apply_read_back_record_and_reset() {
+        let path = temp("pkg");
+        let sh = flagged();
+        let pkg = || "com.example.app".to_owned();
+        let on = apply(&sh, Some(&path), &Plan::PackageDisable { package: pkg(), on: true }).expect("disable");
+        assert_eq!(on["commands"], json!(["pm disable-user --user 0 com.example.app"]));
+        apply(&sh, Some(&path), &Plan::PackageHide { package: pkg(), on: true }).expect("hide");
+        let st = apply(&sh, Some(&path), &Plan::Hibernate { package: pkg(), on: true }).expect("hibernate");
+        assert_eq!(st["state"]["active"], json!(["package_disable", "package_hide", "hibernate"]));
+        assert_eq!(st["state"]["packages"][0]["hidden"], json!(true));
+        let rec = read_record(Some(&path)).expect("record");
+        assert!(rec.packages[0].disabled && rec.packages[0].hidden && rec.packages[0].hibernated);
+        // Off for one leaves the others recorded.
+        apply(&sh, Some(&path), &Plan::PackageHide { package: pkg(), on: false }).expect("unhide");
+        assert!(!read_record(Some(&path)).expect("record").packages[0].hidden);
+        let out = reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        let ran: Vec<String> = out["commands"].as_array().expect("commands").iter().map(|c| c.as_str().expect("str").to_owned()).collect();
+        assert!(ran.contains(&"pm enable --user 0 com.example.app".to_owned()), "{ran:?}");
+        assert!(ran.contains(&"cmd app_hibernation set-state --user 0 com.example.app false".to_owned()), "{ran:?}");
+        assert!(!ran.iter().any(|c| c.starts_with("pm unhide")), "{ran:?}");
+        assert!(!path.exists(), "a reset leaves no record");
+        assert_eq!(out["state"]["active"], json!([]));
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_pm_command_that_changed_nothing_is_an_error_and_not_recorded() {
+        let path = temp("nohide");
+        // `pm hide` exits 0 and prints the state it ended in: still unhidden.
+        let sh = fake(|line| match line {
+            l if l.starts_with("pm hide") => ("Package com.example.app new hidden state: false\n".into(), 0),
+            l if l.starts_with("sh -c") => ("@simee:pm:com.example.app\n    User 0: installed=true hidden=false enabled=0\n".into(), 0),
+            _ => (String::new(), 0),
+        });
+        let e = apply(&sh, Some(&path), &Plan::PackageHide { package: "com.example.app".into(), on: true }).expect_err("unchanged");
+        assert!(e.contains("`com.example.app` is not hidden"), "{e}");
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        // An exception printed with exit 0 is a refusal.
+        let sh = fake(|line| match line {
+            l if l.starts_with("cmd app_hibernation") => ("cmd: Can't find service: app_hibernation\n".into(), 0),
+            l => quiet(l),
+        });
+        let e = apply(&sh, None, &Plan::Hibernate { package: "com.example.app".into(), on: true }).expect_err("API 30");
+        assert!(e.contains("Can't find service: app_hibernation"), "{e}");
+    }
+
+    #[test]
+    fn selinux_is_set_read_back_and_put_back_only_when_simee_set_it() {
+        use std::cell::Cell;
+        let path = temp("selinux");
+        let mode = Cell::new("Enforcing");
+        let sh = fake(|line| match line {
+            "getenforce" => (format!("{}\n", mode.get()), 0),
+            "setenforce 0" => {
+                mode.set("Permissive");
+                (String::new(), 0)
+            }
+            "setenforce 1" => {
+                mode.set("Enforcing");
+                (String::new(), 0)
+            }
+            l => quiet(l),
+        });
+        let on = apply(&sh, Some(&path), &Plan::Selinux(true)).expect("on");
+        assert_eq!((on["already"].clone(), on["commands"][1].clone()), (json!(false), json!("setenforce 0")));
+        assert!(read_record(Some(&path)).expect("record").selinux_permissive);
+        let out = reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        assert!(out["commands"].as_array().expect("c").iter().any(|c| c == "setenforce 1"));
+        assert_eq!(mode.get(), "Enforcing");
+        // Already permissive: nothing set, nothing recorded, so a reset leaves it.
+        mode.set("Permissive");
+        let on = apply(&sh, Some(&path), &Plan::Selinux(true)).expect("already");
+        assert_eq!(on["already"], json!(true));
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        // A shell without root: setenforce fails and the error says why.
+        let denied = fake(|line| match line {
+            "getenforce" => ("Enforcing\n".into(), 0),
+            "setenforce 0" => ("setenforce: Couldn't set enforcing status to '0': Permission denied\n".into(), 1),
+            l => quiet(l),
+        });
+        let e = apply(&denied, None, &Plan::Selinux(true)).expect_err("denied");
+        assert!(e.contains("Permission denied"), "{e}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn data_is_remounted_read_only_and_back() {
+        use std::cell::Cell;
+        let path = temp("ro");
+        let ro = Cell::new(false);
+        let sh = fake(|line| match line {
+            l if l.starts_with("sh -c grep") => {
+                (format!("/dev/block/dm-5 /data ext4 {},seclabel 0 0\n", if ro.get() { "ro" } else { "rw" }), 0)
+            }
+            "mount -o remount,ro /data" => {
+                ro.set(true);
+                (String::new(), 0)
+            }
+            "mount -o remount,rw /data" => {
+                ro.set(false);
+                (String::new(), 0)
+            }
+            l => quiet(l),
+        });
+        let on = apply(&sh, Some(&path), &Plan::ReadonlyData(true)).expect("on");
+        assert!(on["commands"].as_array().expect("c").iter().any(|c| c == "mount -o remount,ro /data"), "{on}");
+        assert!(read_record(Some(&path)).expect("record").readonly_data);
+        apply(&sh, Some(&path), &Plan::ReadonlyData(false)).expect("off");
+        assert!(!ro.get() && read_record(Some(&path)).expect("record").is_empty());
+        // The remount exits 0 but /data is still read-write.
+        let stuck = fake(|line| match line {
+            l if l.starts_with("sh -c grep") => ("/dev/block/dm-5 /data ext4 rw 0 0\n".into(), 0),
+            l => quiet(l),
+        });
+        let e = apply(&stuck, None, &Plan::ReadonlyData(true)).expect_err("stuck");
+        assert!(e.contains("/data reads as read-write"), "{e}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn memory_pressure_starts_a_holder_waits_for_it_and_stops_it() {
+        let path = temp("mem");
+        let sh = fake(|line| match line {
+            "cat /data/local/tmp/simee-memory-pressure.log" => ("READY\n".into(), 0),
+            l if l.starts_with("sh -c") && l.contains("kill -0") => ("@simee:memory\n256\n".into(), 0),
+            l => quiet(l),
+        });
+        let on = apply(&sh, Some(&path), &Plan::Memory { mb: Some(256) }).expect("on");
+        assert_eq!(on["memory_mb"], json!(256));
+        assert_eq!(on["state"]["memory_pressure_mb"], json!(256));
+        assert_eq!(on["state"]["active"], json!(["memory_pressure"]));
+        let log = sh.log.borrow().clone();
+        // The old holder is stopped, the new one started, and its log read.
+        assert!(log[0].contains("kill $p") && log[1].contains("head -c 201326592 /dev/urandom"), "{log:?}");
+        assert!(log[2].starts_with("cat "), "{log:?}");
+        assert!(read_record(Some(&path)).expect("record").memory_pressure);
+        drop(log);
+        apply(&sh, Some(&path), &Plan::Memory { mb: None }).expect("off");
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_profile_runs_each_step_as_its_own_fault_and_off_undoes_them() {
+        let path = temp("profile");
+        let sh = flagged();
+        let hib = parse(&json!({"kind": "kill_profile", "profile": "samsung-auto-disable", "bundle_id": "com.example.app"})).expect("plan");
+        let out = apply(&sh, Some(&path), &hib).expect("on");
+        assert_eq!(
+            (out["kind"].clone(), out["profile"].clone(), out["steps"].clone()),
+            (json!("kill_profile"), json!("samsung-auto-disable"), json!(["hibernate"]))
+        );
+        assert!(read_record(Some(&path)).expect("record").packages[0].hibernated);
+        let off = parse(&json!({"kind": "kill_profile", "profile": "samsung-auto-disable", "bundle_id": "com.example.app", "on": false}))
+            .expect("plan");
+        apply(&sh, Some(&path), &off).expect("off");
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        // Doze plus the restricted bucket: unplug, force-idle, read the bucket, set it; off in reverse.
+        let both = fake(|line| match line {
+            "am get-standby-bucket com.example.app" => ("10\n".into(), 0),
+            l => quiet(l),
+        });
+        let plan = parse(&json!({"kind": "kill_profile", "profile": "doze-restricted", "bundle_id": "com.example.app"})).expect("plan");
+        let out = apply(&both, Some(&path), &plan).expect("on");
+        assert_eq!(out["steps"], json!(["doze", "standby_bucket"]));
+        let ran = both.log.borrow().clone();
+        assert!(ran.contains(&"am set-standby-bucket com.example.app restricted".to_owned()), "{ran:?}");
+        let off = parse(&json!({"kind": "kill_profile", "profile": "doze-restricted", "bundle_id": "com.example.app", "on": false}))
+            .expect("plan");
+        let out = apply(&both, Some(&path), &off).expect("off");
+        assert_eq!(out["steps"], json!(["standby_bucket", "doze"]));
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        // A kill-only profile has nothing to undo.
+        let swipe = parse(&json!({"kind": "kill_profile", "profile": "recents-swipe-kill", "bundle_id": "com.example.app", "on": false}))
+            .expect("plan");
+        assert_eq!(apply(&both, Some(&path), &swipe).expect("off")["steps"], json!([]));
+        // A failing step names the profile and the step.
+        let broken = fake(|line| {
+            if line.starts_with("cmd app_hibernation") { ("cmd: Can't find service: app_hibernation\n".into(), 0) } else { quiet(line) }
+        });
+        let e = apply(&broken, None, &hib).expect_err("API 30");
+        assert!(e.starts_with("kill profile `samsung-auto-disable`, step hibernate:"), "{e}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
     }
 }
