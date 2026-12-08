@@ -29,6 +29,8 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const NO_ADB_DWELL: Duration = Duration::from_secs(120);
 /// The guest counts as idle below this share of its CPU time busy, twice in a row.
 const IDLE_BELOW: f64 = 0.25;
+/// How often a build that hasn't booted yet says it is still going.
+const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 /// How long the guest gets to power itself off (`reboot -p`) before the console stops emu instead.
 const POWEROFF_LIMIT: Duration = Duration::from_secs(120);
 /// How long emu may take to exit after the console's `kill`.
@@ -130,10 +132,30 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
             return Err(format!("no way to boot it here: {what}"));
         }
     }
+    if let Some(why) = graphics_gap(crate::instance::renderer(avd).is_some(), cfg!(hv_kvm)) {
+        return Err(why);
+    }
     match crate::instance::unsupported(avd).filter(|_| !crate::instance::allow_old_images()) {
         Some(why) => Err(why),
         None => Ok(()),
     }
+}
+
+/// Why a boot with these graphics facts can't reach `boot completed` (Android's hwcomposer needs
+/// the renderer, #2270), so a golden build would wait out `BOOT_LIMIT` for nothing; None when it can.
+fn graphics_gap(has_renderer: bool, kvm: bool) -> Option<String> {
+    if kvm {
+        return Some(
+            "the KVM backend boots without graphics so far (#2239) and Android doesn't finish booting without them (#2270); \
+             -no-golden skips this step"
+                .into(),
+        );
+    }
+    (!has_renderer).then(|| {
+        "no gfxstream renderer in the SDK, and Android doesn't finish booting without it (#2270): install it with \
+         emu -provision-renderer, or skip this step with -no-golden"
+            .into()
+    })
 }
 
 #[cfg(not(boots))]
@@ -194,6 +216,15 @@ fn classify(line: &str) -> Line {
         .map_or(Line::Other, Line::Port)
 }
 
+/// The progress line of a build still waiting for `boot completed`: its stage and the time spent.
+fn progress_line(port: Option<u16>, elapsed: Duration) -> String {
+    let stage = match port {
+        Some(p) => format!("booting on emulator-{p}, waiting for boot completed"),
+        None => "starting emu, waiting for its console port".to_string(),
+    };
+    format!("{stage} ({:.0} s of {} s)", elapsed.as_secs_f64(), BOOT_LIMIT.as_secs())
+}
+
 fn drive(
     child: &mut Child,
     env: &Env,
@@ -223,7 +254,12 @@ fn drive(
     };
     let (mut port, mut booted_at) = (None, None);
     let started = Instant::now();
+    let mut last_progress = started;
     while booted_at.is_none() {
+        if last_progress.elapsed() >= PROGRESS_EVERY {
+            last_progress = Instant::now();
+            say(&progress_line(port, started.elapsed()));
+        }
         if started.elapsed() > BOOT_LIMIT {
             return Err(Error::Config(format!(
                 "{} didn't reach boot completed in {} s; see {}",
@@ -455,6 +491,27 @@ pub(crate) fn console_kill_with(port: u16, token: Option<&str>) -> std::io::Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graphics_gap_refuses_no_renderer_and_kvm_and_names_the_fixes() {
+        let none = super::graphics_gap(false, false).expect("no renderer refuses");
+        assert!(none.contains("emu -provision-renderer") && none.contains("-no-golden"), "{none}");
+        let kvm = super::graphics_gap(true, true).expect("kvm refuses");
+        assert!(kvm.contains("-no-golden") && kvm.contains("graphics"), "{kvm}");
+        assert!(super::graphics_gap(false, true).is_some());
+    }
+
+    #[test]
+    fn graphics_gap_allows_a_boot_with_a_renderer() {
+        assert_eq!(super::graphics_gap(true, false), None);
+    }
+
+    #[test]
+    fn progress_line_names_the_stage_and_elapsed_time() {
+        let l = super::progress_line(Some(5554), Duration::from_secs(90));
+        assert!(l.contains("emulator-5554") && l.contains("90 s"), "{l}");
+        assert!(super::progress_line(None, Duration::from_secs(30)).contains("console port"));
+    }
+
     use super::*;
 
     const STAT_BUSY: &str = "cpu  1000 0 500 8000 100 0 0 0 0 0\ncpu  1900 0 900 8100 100 0 0 0 0 0\n";
