@@ -2407,6 +2407,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`".into());
             }
             crate::backend::refuse_on_bypass("key", p, "on iOS")?;
+            refuse_android_key_params(p)?;
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
             let keys = [KeyEvent { usage, direction: Direction::Down }, KeyEvent { usage, direction: Direction::Up }];
             null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
@@ -2414,6 +2415,17 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "repair_input" => input.repair_input(udid),
         other => Err(format!("`{other}` isn't an input method")),
     }
+}
+
+/// `key` on iOS presses a HID `usage` once: `modifiers`, `long_press` and `hold_ms` belong to
+/// Android's `android_keycode`, so they are an error here, not silently ignored.
+fn refuse_android_key_params(p: &Value) -> Result<(), String> {
+    for name in ["modifiers", "long_press", "hold_ms"] {
+        if p.get(name).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`{name}` is Android only (with `android_keycode`); on iOS `key` presses a HID `usage` once"));
+        }
+    }
+    Ok(())
 }
 
 /// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
@@ -5018,6 +5030,15 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_refuses_the_android_only_parameters_on_ios() {
+        for name in ["modifiers", "long_press", "hold_ms"] {
+            let e = super::refuse_android_key_params(&serde_json::json!({"usage": 4, name: 1})).expect_err(name);
+            assert!(e.contains(name) && e.contains("Android only"), "{e}");
+        }
+        assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
     use std::time::Duration;
 
     #[test]

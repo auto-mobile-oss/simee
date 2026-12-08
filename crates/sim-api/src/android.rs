@@ -824,6 +824,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
             crate::backend::refuse_on_bypass("key", p, "by HID usage")?;
+            if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
+                return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
+            }
             let usage = opt_u64(p, "usage").ok_or("missing parameter `usage` (a HID usage) or `android_keycode`")? as u32;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
@@ -1122,6 +1125,8 @@ mod tests {
 
         let e = run(&mut s, "key", json!({"usage": 40, "backend": "stock"})).expect_err("usage has one path");
         assert!(e.contains("by HID usage"), "{e}");
+        let e = run(&mut s, "key", json!({"usage": 40, "hold_ms": 100})).expect_err("hold_ms with usage");
+        assert!(e.contains("`hold_ms`") && e.contains("android_keycode"), "{e}");
         let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
         assert!(e.contains("not both"), "{e}");
         let _ = std::fs::remove_dir_all(root);
