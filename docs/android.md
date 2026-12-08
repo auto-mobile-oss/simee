@@ -1791,7 +1791,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   not `VulkanVirtualQueue`, stock gives `hwui.renderer=skiagl` and the `exposeN*` overrides and
   leaves RenderEngine alone. emu now passes the same per image, so on API 36 and newer apps
   draw with Skia on Vulkan and only apps' own GLES goes through ANGLE (SurfaceFlinger's
-  RenderEngine stays Skia GL, the image's default, where stock's is `skiavkthreaded`: see
+  RenderEngine is `skiavkthreaded` as stock's, except on the android-37.0 r6 build: see
   "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" below); API 35
   phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains. API
   34 images without `GuestAngle` now take the GLES encoder, as stock does, since their own ANGLE
@@ -1804,7 +1804,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   1080×2400 phone, 3 runs per boot, janky frames median 0% before and after, p90 5 ms, emu 21% →
   22% of a core. A second pair ran while other work loaded the host to 21–37; both arms were
   janky (1–20%) at different loads, so it isn't compared.
-- **Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan, so RenderEngine stays Skia GL (#1476).** With
+- **Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan on one build, so RenderEngine stays Skia GL there (#1476, #2232).** With
   stock's `skiavkthreaded`, an API 37 phone's SurfaceFlinger aborted ("Failed to create a valid
   texture. [24,24] ... format:5", in `GaneshBackendTexture` from
   `mapExternalTextureBuffer`) as soon as Glasses Core streamed to paired glasses, and again
@@ -1824,7 +1824,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   (a NativeActivity posting 24×24 format-5 `AHardwareBuffer`s, CPU- or GPU-usage, through
   `ASurfaceTransaction`) composited on the same API 37 phone under `skiavkthreaded`, client
   composition forced, with no abort (2026-12-01), so what sets Glasses Core's buffer apart is
-  not yet known. SurfaceFlinger's frame cost on GL versus Vulkan is not yet measured.
+  not yet known.
 
   Confirmed in the image, not emu (2026-12-06, release emu and stock 37.2.13, this Mac). The
   phone above was android-37.0 `google_apis` **r6**, the last 37.0 revision tagged
@@ -1848,6 +1848,31 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   gives r6 `skiavkthreaded` by itself, but in that run (headless, its host Vulkan llvmpipe) the
   Glasses app bonded and then failed "WORKER_GLASSES_CORE_CONNECTION_FAILED" (ERR_PAIRING P1001),
   so Glasses Core never streamed there; the probe, which needs no glasses, fails the same way on it.
+
+  So emu gives `skiaglthreaded` only to that build, keyed on `build.prop`'s `ro.build.id`
+  (`CE2A.260420.019`, android-37.0 `google_apis` r6), and every other image that advertises
+  `VulkanVirtualQueue` stock's `skiavkthreaded` (#2232), because Skia GL was the slower
+  SurfaceFlinger. Measured 2026-12-07 on this Mac (Mac15,9, macOS 26.6.2, release emu) on one
+  720×1280 AVD of android-37.0 `google_apis` (`CE2A.260420.051.A3`, `Pkg.Revision` 7), the arms
+  differing only in RenderEngine (the GL arm a clone of the image whose `build.prop` names r6's
+  build), alternated cold boots after one discarded first boot, 4 runs each, 60 s settle, then
+  10 s of up and down swipes in Settings. The host was not quiet (1-minute load 18–43 at each
+  start on 16 cores, one GL run rising to 99), so this decides the design and is not a
+  published row:
+
+  | median of 4 | `skiaglthreaded` | `skiavkthreaded` |
+  |---|---|---|
+  | boot to `sys.boot_completed` | 12.4 s | 8.2 s |
+  | frames posted to the host in the 10 s (`frames stats 10`) | 315 | 557 |
+  | frame interval p95 (same) | 50.0 ms | 19.3 ms |
+  | Settings frames (`dumpsys gfxinfo`) | 307 | 569 |
+  | Settings janky frames | 15.7% | 0.7% |
+  | emu CPU during the scroll | 58% | 40% |
+
+  Vulkan won each of the 4 alternated pairs on frames posted and janky frames; the GL run at the
+  lowest load (18) still posted 328 frames with 15% janky. SurfaceFlinger kept one PID through every
+  Vulkan run with nothing in the crash buffer. The glasses streaming repro can't run on r7 or
+  r8: neither carries the `ai_glasses_compatible` tag nor the Glasses apps.
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is

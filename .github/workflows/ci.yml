@@ -624,10 +624,15 @@ jobs:
 
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
+  # Also on the arm64 runner (#2243), where the release builds the arm64 desktop.
   desktop-linux:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -639,12 +644,14 @@ jobs:
       - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
         timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
-      # mold links Rune's test binaries (docs/build.md "CI linker").
-      - uses: ./.github/actions/mold
+      # mold links Rune's test binaries (docs/build.md "CI linker"). The action is x86_64 only, so
+      # the arm64 leg links with the default linker.
+      - if: runner.arch == 'X64'
+        uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          shared-key: desktop-linux
+          shared-key: desktop-linux-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci

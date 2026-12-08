@@ -93,16 +93,21 @@ port); a borderless window with simee's own caption buttons (Snap Layouts only a
 - `settings_window.rs`: the Settings window gets the titlebar and its own band (`window_band`,
   the title at the left, draggable), sized 48 pt taller on Windows (`window_size`).
 - Linux keeps its native frame; macOS's frame is unchanged (`macos_keeps_its_frame`).
+- Scenes that emulate Windows draw its 48-pt band on any build (`panes::title_h`,
+  `the_windows_main_scene_draws_the_windows_band`).
+- The admission and New device sheets' bands drag and zoom on macOS and Windows
+  (`the_window_still_drags_and_zooms_under_the_sheet`, `the_window_drags_under_the_sheet`).
+- An inactive window dims its caption glyphs (`Cx::caption_color`) and a pop-out its title to
+  `TextFillColorTertiary`, a contrast theme to its disabled text (`window_frame::inactive_ink`).
+  The menu bar's titles keep their ink, as Win32 menu bars do.
+- A maximized window keeps its 48-pt band (`a_maximized_windows_band_keeps_its_height`); Rune
+  starts its client area below the 8-px border Windows hangs off the display (`fit_maximized` in
+  `rune/src/platform/win32/frame.rs`), so nothing in the band is clipped.
 
 **Remains** (#2017).
 
-- `panes::TITLE_H` is `title_h_on(HOST)`, a constant of the build, so a scene that emulates Windows
-  on a Mac draws a 40-pt band; the 48-pt band shows only in Windows renders.
 - The main window's band has no app icon at the left, and a pop-out's band no icon or menu.
-- Inactive windows don't dim the band's text (`Cx::caption_color`); maximized windows aren't
-  checked against the 8-px off-screen border.
-- The admission and New device sheets' band tests (`admission.rs`, `new_device.rs`) are still
-  macOS-only.
+- The Settings window doesn't dim its title and caption glyphs when inactive.
 
 Guidance: [Title bar](https://learn.microsoft.com/en-us/windows/apps/design/basics/titlebar-design).
 
@@ -466,9 +471,9 @@ By owning issue; each item is in its section above.
 
 - **#2015:** labels follow the look in emulated scenes; F1, Ctrl+Tab.
 - **#2016:** words follow the look in emulated scenes; sentence case; the jump list.
-- **#2017:** the band's height in emulated scenes; app icon in the main and pop-out bands; inactive
-  dimming; maximized clipping; port the sheets' band tests; a Windows 11 check of Snap Layouts,
-  double click, Alt+Space and resizing.
+- **#2017:** app icon in the main and pop-out bands; the Settings window's inactive dimming; a
+  Windows 11 check of Snap Layouts, double click, Alt+Space, resizing, inactive dimming and a
+  maximized band.
 - **#2018:** the pop-out's View menu; a bar in the grid layout.
 - **#2019 follow-up:** Mica, live light/dark and idle CPU checked on a Windows 11 machine.
 - **#2020:** the ramp everywhere (37 files on `type_`); fold `type_ramp::windows_look` into
