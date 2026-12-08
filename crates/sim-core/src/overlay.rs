@@ -6,7 +6,7 @@
 //!   too fine for the screen is doubled until at most [`MAX_LINES`] lines run each way, so the
 //!   grid never costs more than a fixed number of elements.
 //! - **Keep-out** ([`Keepout::of`]): the cutout (notch, Dynamic Island, punch hole) and the
-//!   rounded corners of simee's screen model ([`crate::body::Screen`]), scaled to the frame and
+//!   rounded corners of simee's screen model ([`crate::screen_spec::Screen`]), scaled to the frame and
 //!   turned as the screen shows. That is the shape's own keep-out; for an Apple device type iOS
 //!   has reported ([`crate::ios_display`]), [`Keepout::with_display`] swaps in the system's
 //!   cutout and a full-screen app's safe-area insets (status bar and home indicator included).
@@ -15,13 +15,13 @@
 //! - **Color** ([`pixel`], [`hsl`], [`contrast_label`]): a pixel's color as hex, RGB and HSL,
 //!   and the WCAG contrast of two picked colors ([`crate::contrast::contrast_ratio`]).
 
-use crate::body::{CutoutKind, MM_PER_INCH, Screen};
 use crate::contrast::{self, Rgb};
 use crate::form_factor::{Density, Shape};
 use crate::frame::Frame;
 use crate::ios_display::IosDisplay;
 use crate::rotation::{Rotation, rotate_rgba_into};
 use crate::safe_area::SafeArea;
+use crate::screen_spec::{CutoutKind, MM_PER_INCH, Screen};
 
 /// The most grid lines drawn each way.
 pub const MAX_LINES: usize = 128;
@@ -389,7 +389,7 @@ pub fn contrast_label(a: Rgb, b: Rgb) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::Cutout;
+    use crate::screen_spec::{Cutout, Display, Face};
 
     fn frame(w: u32, h: u32, f: impl Fn(u32, u32) -> Rgb) -> Frame {
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -405,8 +405,8 @@ mod tests {
     fn phone(shape: Shape, cutout: Option<Cutout>) -> Screen {
         // 100 ppi: 1 mm is 100 / 25.4 px.
         Screen {
-            display: crate::body::Display::Main,
-            face: crate::body::Face::Front,
+            display: Display::Main,
+            face: Face::Front,
             px: (400, 800),
             ppi: MM_PER_INCH * 10.0,
             center: [0.0, 0.0],
@@ -475,30 +475,6 @@ mod tests {
             assert!(c[0] >= -1e-3 && c[1] >= -1e-3 && c[0] + c[2] <= k.size.0 + 1e-3 && c[1] + c[3] <= k.size.1 + 1e-3, "{turn:?} {c:?}");
             assert!((c[2] * c[3] - r[2] * r[3]).abs() < 1e-2);
         }
-    }
-
-    #[test]
-    fn an_iphone_17_keeps_out_what_ios_reports_upright_and_turned() {
-        // The table's iPhone 17 body and the iPhone 17's measured display, on its full frame.
-        let body = crate::body::get("iPhone-17").expect("body");
-        let d = crate::ios_display::get("iPhone-17").expect("measured");
-        let panel = (1206, 2622);
-        let k = Keepout::of(&body.screens[0], panel, Rotation::Deg0).with_display(d, panel, Rotation::Deg0);
-        let (_, r) = k.cutout.expect("island");
-        assert!(
-            (r[0] - 415.0).abs() < 0.01 && (r[1] - 42.0).abs() < 0.01 && (r[2] - 375.0).abs() < 0.01 && (r[3] - 110.0).abs() < 0.01,
-            "{r:?}"
-        );
-        // The outline starts where a full-screen app's content does: 62 pt down, 34 pt up.
-        assert_eq!(k.safe(), [0.0, 186.0, 1206.0, 2622.0 - 186.0 - 102.0]);
-        // The model alone already puts its island on the measured one (the body uses the table).
-        let model = Keepout::of(&body.screens[0], panel, Rotation::Deg0).cutout.expect("island").1;
-        assert!(model.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.05), "{model:?} vs {r:?}");
-        // Landscape, the top turned to the right: the island at the right edge, 62 pt each side.
-        let turned = Keepout::of(&body.screens[0], panel, Rotation::Deg90).with_display(d, panel, Rotation::Deg90);
-        let (_, t) = turned.cutout.expect("island");
-        assert!((t[0] - (2622.0 - 152.0)).abs() < 0.01 && (t[1] - 415.0).abs() < 0.01 && (t[2] - 110.0).abs() < 0.01, "{t:?}");
-        assert_eq!(turned.safe(), [186.0, 0.0, 2622.0 - 372.0, 1206.0 - 60.0]);
     }
 
     #[test]

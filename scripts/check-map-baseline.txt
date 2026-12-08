@@ -144,9 +144,6 @@ crates/sim-core/accessibility.rs
 crates/sim-core/android_image.rs
 crates/sim-core/android_settings.rs
 crates/sim-core/app_usage.rs
-crates/sim-core/apple_cleanup.rs
-crates/sim-core/apple_setup.rs
-crates/sim-core/apple_setup_tests.rs
 crates/sim-core/autostart.rs
 crates/sim-core/backoff.rs
 crates/sim-core/body/

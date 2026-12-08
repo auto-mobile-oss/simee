@@ -4,6 +4,7 @@
 
 the JSON-lines unix socket API:
 
+- `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; native through simee's settings agent (`sim_android::settings_agent`, #2603, API 30+), stock `adb shell settings`, both a `Provider`; put and delete read the key back)
 - `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; stock `adb shell settings`, native declared missing; put and delete read the key back)
 - `android_intent.rs` (`intent` and `app_links` on Android, #2440: the stock path over adb's `am` and `pm` (the native path is declared missing), reading `sim_core::intent` and `sim_core::app_links`)
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)

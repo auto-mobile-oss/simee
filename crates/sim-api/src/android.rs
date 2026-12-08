@@ -734,7 +734,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 Err(why) => {
                     let (panel, turn) = (d.screen_size()?, d.rotation()?);
                     let density = d.profile().ok().map(|p| p.density);
-                    let model = sim_core::safe_area::model(&d.info, panel, turn, density)
+                    let model = sim_core::body::safe_area_model(&d.info, panel, turn, density)
                         .ok_or_else(|| format!("{}: no safe area: {why}, and simee has no screen model for it", d.info.name))?;
                     (model, Some(why))
                 }
@@ -758,6 +758,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
             (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
         ),
+        // The settings provider (#2444). Two backends (#2428): native is simee's settings agent
+        // in the guest (#2603), a provider call over its socket, from API 30; stock is `adb shell
+        // settings`. Native's check needs only that this host has the agent's dex or can build
+        // it; neither path needs the adb binary where simee's own adb client reaches the device.
         // What is in front (#2447). Two backends (#2428): native, emu's guest channel, is missing;
         // stock is one `adb shell` of dumpsys.
         "foreground" => crate::backend::run(
@@ -779,19 +783,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
-            (
-                |_: &mut ()| -> Result<(), String> { Err("no native settings path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native settings path yet".into()) },
-            ),
+            |_| d.api_level(&android),
             (
                 |_: &mut ()| {
                     let req = crate::android_settings_provider::parse(p)?;
                     let adb = d.adb(&android)?;
-                    adb.binary()?;
+                    sim_android::settings_agent::available(&android)?;
                     Ok((req, adb))
                 },
-                |_: &mut (), (req, adb)| crate::android_settings_provider::run(&adb, &req),
+                |_: &mut (), (req, adb)| {
+                    let agent = crate::android_settings_provider::Agent { adb: &adb, android: &android };
+                    crate::android_settings_provider::run(&agent, &req)
+                },
+            ),
+            (
+                |_: &mut ()| Ok((crate::android_settings_provider::parse(p)?, d.adb(&android)?)),
+                |_: &mut (), (req, adb)| crate::android_settings_provider::run(&crate::android_settings_provider::Stock(&adb), &req),
             ),
         ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
@@ -895,19 +902,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
-        // One app's version, SDKs, signing, filters and deep links (#2443): adb's path only so far.
-        "app_info" => crate::backend::run(
-            "app_info",
-            sim_core::platform::Platform::Android,
-            p,
-            &mut (),
-            |_| d.api_level(&android),
-            (
-                |_: &mut ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
-                |_: &mut (), ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
-            ),
-            (|_: &mut ()| crate::app_info::package(p), |_: &mut (), package: &str| crate::app_info::android_stock(&android, &d, package)),
-        ),
+        // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
+        // simee's own adb client (native) or the `adb` binary (stock).
+        "app_info" => {
+            let package = crate::app_info::package(p)?;
+            crate::backend::run(
+                "app_info",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut (),
+                |_| d.api_level(&android),
+                (|_: &mut ()| d.adb_native(), |_: &mut (), adb| crate::app_info::android(&adb, package)),
+                (|_: &mut ()| d.adb_stock(&android), |_: &mut (), adb| crate::app_info::android(&adb, package)),
+            )
+        }
         "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
@@ -1144,6 +1152,14 @@ mod tests {
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
     fn session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+        session_with(tag, |_, _| {})
+    }
+
+    /// [`session`] with `setup` given the backend and the fake adb before the session takes them.
+    fn session_with(
+        tag: &str,
+        setup: impl FnOnce(&mut sim_android::Android, &FakeAdb),
+    ) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
         let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-{tag}-{}", std::process::id()));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
@@ -1154,7 +1170,21 @@ mod tests {
         android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
         let adb = fake_adb(&android);
         let emulator = fake_emulator(&android, "phone");
+        setup(&mut android, &adb);
         (Session::with_android(android), root, adb, emulator)
+    }
+
+    /// [`session`] whose device has simee's settings agent running: a [`FakeSettingsAgent`] that
+    /// adb's next forward reaches, and a dex this host would push.
+    fn agent_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
+        let agent = sim_android::testing::FakeSettingsAgent::start();
+        let (s, root, adb, emulator) = session_with(tag, |android, adb| {
+            adb.forward_to(agent.port);
+            let dex = android.env.avd_home.with_file_name("simee-settings.dex");
+            std::fs::write(&dex, b"dex").expect("dex");
+            android.settings_agent_dex = Some(dex);
+        });
+        (s, root, adb, emulator, agent)
     }
 
     fn run(s: &mut Session, method: &str, p: Value) -> Result<Value, String> {
@@ -1244,11 +1274,13 @@ mod tests {
     /// path it declares: the result says which one ran (#2428).
     #[test]
     fn every_declared_android_method_says_which_backend_ran() {
-        let (mut s, root, _adb, _emulator) = session("backends");
+        let (mut s, root, _adb, _emulator, _agent) = agent_session("backends");
         for (method, platform, native, stock) in crate::backend::DECLARED {
-            // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
-            // `connectivity_answers_by_either_backend` covers it.
-            if *platform != sim_core::platform::Platform::Android || matches!(*method, "connectivity" | "display_profile") {
+            // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
+            // for: `connectivity_answers_by_either_backend` and
+            // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
+            // `android_display_profile.rs`.
+            if *platform != sim_core::platform::Platform::Android || matches!(*method, "connectivity" | "app_info" | "display_profile") {
                 continue;
             }
             // The fake emulators run no adbd, so a path that needs simee's own adb client can't run
@@ -1275,6 +1307,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// `settings` (#2444, #2603): stock runs `adb shell settings`; auto prefers the native agent
+    /// and, on a host that can't supply it (this fake SDK has no d8), falls back to stock and says
+    /// why; native asked for there is refused before anything reaches the device; a bad namespace
+    /// is refused before adb is asked.
     /// `foreground` (#2447) has only a stock path: auto runs one `adb shell` of dumpsys and says why
     /// it didn't run native; native is refused.
     #[test]
@@ -1300,17 +1336,56 @@ mod tests {
     /// `settings` (#2444) has only a stock path: auto runs it and says why, native is refused, and
     /// a bad namespace is refused before adb is asked.
     #[test]
-    fn settings_runs_stock_until_a_native_path_exists() {
+    fn settings_runs_stock_and_auto_falls_back_when_the_agent_cant_be_built() {
         let (mut s, root, adb, _emulator) = session("settings");
-        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
+        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0, "backend": "stock"})).expect("stock");
         assert_eq!(list["backend_used"], "stock", "{list}");
-        assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{list}");
         assert_eq!((&list["count"], &list["user"], &list["settings"]["font_scale"]), (&json!(2), &json!(0), &json!("1.0")));
         assert!(adb.calls().contains(&"shell settings --user 0 list global".to_owned()), "{:?}", adb.calls());
-        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
-        assert!(e.contains("backend native"), "{e}");
+        if sim_android::settings_agent::available(&sim_android::Android::new(emu_avd::Env {
+            sdk_root: Some(root.join("sdk")),
+            avd_home: root.join("avd"),
+        }))
+        .is_err()
+        {
+            let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
+            assert_eq!(list["backend_used"], "stock", "{list}");
+            assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("settings agent")), "{list}");
+            let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
+            assert!(e.contains("settings agent"), "{e}");
+            assert!(!adb.calls().iter().any(|c| c.contains("simee-settings")), "nothing reached the device: {:?}", adb.calls());
+        }
         let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
         assert!(e.contains("system|secure|global"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `settings`' native path (#2603): each action goes to the settings agent as one request line
+    /// for the provider's user (`current` is -2), with no `adb shell settings`, and answers in the
+    /// same shape as stock; put and delete read the key back through it.
+    #[test]
+    fn settings_native_goes_through_the_agent_with_stocks_shape() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("settings-native");
+        let put =
+            run(&mut s, "settings", json!({"action": "put", "namespace": "secure", "key": "simee_t", "value": "a\nb", "user": "current"}))
+                .expect("put");
+        assert_eq!(put["backend_used"], "native", "auto prefers native: {put}");
+        assert_eq!((&put["key"], &put["value"], &put["user"]), (&json!("simee_t"), &json!("a\nb"), &json!("current")), "{put}");
+        let get =
+            run(&mut s, "settings", json!({"action": "get", "namespace": "secure", "key": "simee_t", "backend": "native"})).expect("get");
+        assert_eq!(get["value"], "a\nb", "{get}");
+        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "secure"})).expect("list");
+        assert_eq!((&list["count"], &list["settings"]["simee_t"]), (&json!(1), &json!("a\nb")), "a multi-line value stays one row: {list}");
+        let del = run(&mut s, "settings", json!({"action": "delete", "namespace": "secure", "key": "simee_t"})).expect("delete");
+        assert_eq!((&del["value"], &del["deleted"]), (&Value::Null, &json!(true)), "{del}");
+        let again = run(&mut s, "settings", json!({"action": "delete", "namespace": "secure", "key": "simee_t"})).expect("again");
+        assert_eq!(again["deleted"], false, "{again}");
+        let ops: Vec<String> =
+            agent.requests.lock().expect("requests").iter().map(|r| format!("{} {} {}", r["op"], r["ns"], r["user"])).collect();
+        assert_eq!(ops[..2], [r#""put" "secure" -2"#, r#""get" "secure" -2"#], "put, then its read-back, for the current user");
+        assert_eq!(ops.len(), 8, "put+get, get, list, delete+get twice: {ops:?}");
+        assert!(agent.requests.lock().expect("requests").iter().all(|r| r["v"] == sim_android::settings_agent::version()));
+        assert!(!adb.calls().iter().any(|c| c.contains("settings ")), "no adb shell settings: {:?}", adb.calls());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1489,7 +1564,9 @@ mod tests {
     }
 
     /// `app_info` (#2443) over adb: `dumpsys package` and the base APK's signing block, read in
-    /// three ranges; `backend: native` is refused until it exists, and auto runs stock.
+    /// three ranges. Native (#2643) is simee's own adb client, which the fake emulator runs no adbd
+    /// for: `backend: native` fails reaching the guest rather than answering from another path,
+    /// and auto falls back to stock (a read) and says why.
     #[test]
     fn app_info_reads_dumpsys_and_the_signing_block() {
         let (mut s, root, adb, _emulator) = session("appinfo");
@@ -1502,13 +1579,18 @@ mod tests {
         std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
         let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("auto");
         assert_eq!(out["backend_used"], "stock", "{out}");
+        assert!(out["fallback_reason"].is_string(), "auto tried native first: {out}");
+        let auto = out;
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("stock");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["signing"], auto["signing"]);
         assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
         assert_eq!(out["debuggable"], true);
         assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
         assert_eq!(out["signing"]["scheme"], "v3");
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
-        assert_eq!(reads, 3, "the end record, the footer and the block: {:?}", adb.calls());
+        assert_eq!(reads, 6, "the end record, the footer and the block, by auto then stock: {:?}", adb.calls());
 
         // An APK that isn't a readable ZIP degrades to empty signing with the reason.
         std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
@@ -1518,8 +1600,9 @@ mod tests {
         assert_eq!(out["signing"]["certificates"], json!([]));
         assert!(out["signing"]["unavailable"].as_str().is_some_and(|w| w.contains("ZIP")), "{out}");
 
-        let e = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
+        let calls = adb.calls().len();
+        run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no adbd in the fake");
+        assert_eq!(adb.calls().len(), calls, "native never runs the adb binary: {:?}", adb.calls());
         let e = run(&mut s, "app_info", json!({"bundle_id": "com.missing.app"})).expect_err("not installed");
         assert!(e.contains("isn't installed"), "{e}");
         let e = run(&mut s, "app_info", json!({"bundle_id": "x; reboot"})).expect_err("refused name");
