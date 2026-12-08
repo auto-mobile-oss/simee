@@ -103,16 +103,22 @@ pub fn choose(candidates: &[Candidate]) -> Option<Choice> {
             reason: format!("{} names {}{}", c.source.label(), c.dir, skipped(c)),
         });
     }
-    let best = candidates
-        .iter()
-        .filter(|c| c.source == Source::Installed && c.exists && c.simulator_kit)
-        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| is_beta(&b.dir).cmp(&is_beta(&a.dir))).then_with(|| b.dir.cmp(&a.dir)))?;
+    let best = newest_installed(candidates, true)?;
     Some(Choice {
         dir: best.dir.clone(),
         source: Source::Installed,
         version: best.version,
         reason: format!("the newest installed Xcode with SimulatorKit{}", skipped(best)),
     })
+}
+
+/// The best installed Xcode in `candidates` (with SimulatorKit, when `kit`): the newest, then the
+/// app without "beta" in its name, then the lexically smaller path.
+pub fn newest_installed(candidates: &[Candidate], kit: bool) -> Option<&Candidate> {
+    candidates
+        .iter()
+        .filter(|c| c.source == Source::Installed && c.exists && (c.simulator_kit || !kit))
+        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| is_beta(&b.dir).cmp(&is_beta(&a.dir))).then_with(|| b.dir.cmp(&a.dir)))
 }
 
 /// A beta app: "beta" in the app's name (`Xcode-beta.app`, `Xcode-28.0-Beta.app`).
@@ -130,17 +136,101 @@ pub fn not_found(candidates: &[Candidate]) -> String {
     let tried = if tried.is_empty() { "nothing was selected and no Xcode*.app is installed".to_owned() } else { tried.join("; ") };
     // `choose` found no Xcode with SimulatorKit, so the best one to name is the best installed
     // Xcode (the order `choose` uses), which lacks it.
-    let best = candidates
-        .iter()
-        .filter(|c| c.source == Source::Installed && c.exists)
-        .max_by(|a, b| a.version.cmp(&b.version).then_with(|| is_beta(&b.dir).cmp(&is_beta(&a.dir))).then_with(|| b.dir.cmp(&a.dir)));
+    let best = newest_installed(candidates, false);
     let fix = match best.and_then(|c| crate::support::xcode_app(&c.dir)) {
         Some(app) => format!(
             "run `sudo xcode-select -s {app}`; that Xcode has no SimulatorKit, so run `xcodebuild -runFirstLaunch` after it to finish its install"
         ),
         None => "run `sudo xcode-select -s /Applications/Xcode-<version>.app`".to_owned(),
     };
-    format!("no Xcode with SimulatorKit found (tried {tried}). Install Xcode, or {fix}, or set DEVELOPER_DIR")
+    format!(
+        "no Xcode with SimulatorKit found (tried {tried}). Install Xcode ({SETUP} installs and prepares one through xcodes), or {fix}, or set DEVELOPER_DIR"
+    )
+}
+
+/// The command that installs and prepares an Xcode.
+const SETUP: &str = "`simee tooling setup`";
+
+/// The Command Line Tools' developer directory.
+pub const COMMAND_LINE_TOOLS: &str = "/Library/Developer/CommandLineTools";
+
+/// The error for a developer directory whose SimulatorKit didn't load: `dir` came from `source`,
+/// `tried` are the paths tried, `installed` the installed Xcodes. A `DEVELOPER_DIR` without
+/// SimulatorKit (the Command Line Tools, usually) is named as the cause, with the installed Xcode
+/// that would work; anything else keeps the setup hint.
+pub fn no_simulator_kit(dir: &str, source: Source, tried: &[String], installed: &[Candidate]) -> String {
+    let tried = tried.join(", ");
+    if source != Source::Env {
+        return format!(
+            "cannot load SimulatorKit (tried {tried}). Check `xcode-select -p` / DEVELOPER_DIR and that Xcode is installed ({SETUP} installs and prepares one)"
+        );
+    }
+    let dir = dir.trim_end_matches('/');
+    let clt = if dir == COMMAND_LINE_TOOLS { " (the Command Line Tools have none)" } else { "" };
+    let fix = match newest_installed(installed, true) {
+        Some(c) => {
+            let app = crate::support::xcode_app(&c.dir).unwrap_or(&c.dir);
+            format!("unset it, or set it to {}; with it unset, `simee tooling xcode {app}` pins that Xcode for simee alone", c.dir)
+        }
+        None => format!("unset it, and install an Xcode: {SETUP} installs and prepares one through xcodes"),
+    };
+    format!("DEVELOPER_DIR={dir} has no SimulatorKit{clt} (tried {tried}): {fix}")
+}
+
+/// The error for a framework Xcode installs (CoreSimulator) that didn't load: a setup problem.
+pub fn framework_missing(path: &str) -> String {
+    format!(
+        "cannot load {path}. Check `xcode-select -p` / DEVELOPER_DIR and that Xcode is installed and launched once ({SETUP} installs and prepares one; `xcodebuild -runFirstLaunch` finishes an install)"
+    )
+}
+
+/// What a missing-API message says about the host: the Xcode in use and the installed ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApiHost {
+    /// The developer directory in use, when one was chosen.
+    pub developer_dir: Option<String>,
+    /// Its Xcode's version, when known.
+    pub xcode: Option<Version>,
+    /// CoreSimulator's `CFBundleShortVersionString` (`1174.21`), when it could be read.
+    pub core_simulator: Option<String>,
+    /// The installed Xcodes.
+    pub installed: Vec<Candidate>,
+}
+
+/// The advice after a missing class, method or symbol: which Xcode and CoreSimulator lack it, the
+/// Xcodes simee is tested with, and the tested ones installed here to pin. A missing API is a
+/// version simee doesn't know, not a broken selection, so it says nothing about `xcode-select`.
+pub fn api_hint(host: &ApiHost) -> String {
+    use crate::support::{XCODE_TESTED, XCODE_TESTED_NEWEST};
+    let xcode = host.xcode.map_or_else(|| "version unknown".to_owned(), |v| v.to_string());
+    let core = host.core_simulator.as_deref().unwrap_or("unknown");
+    let range = format!("Xcode {XCODE_TESTED} to {XCODE_TESTED_NEWEST}");
+    let current = host.developer_dir.as_deref().map(|d| d.trim_end_matches('/'));
+    if host.xcode.is_some_and(|v| (XCODE_TESTED..=XCODE_TESTED_NEWEST).contains(&v)) {
+        return format!(
+            "This Xcode ({xcode}, CoreSimulator {core}) lacks it, though simee is tested with {range}: update simee, or file an issue with this message"
+        );
+    }
+    let tested: Vec<String> = host
+        .installed
+        .iter()
+        .filter(|c| c.exists && c.simulator_kit && Some(c.dir.as_str()) != current)
+        .filter(|c| c.version.is_some_and(|v| (XCODE_TESTED..=XCODE_TESTED_NEWEST).contains(&v)))
+        .map(|c| crate::support::xcode_app(&c.dir).unwrap_or(&c.dir).to_owned())
+        .collect();
+    let pin = if tested.is_empty() {
+        format!("Pin a tested one with `simee tooling xcode <path>` (none is installed; {SETUP} installs one)")
+    } else {
+        format!("Pin a tested one with `simee tooling xcode <path>` (installed: {})", tested.join(", "))
+    };
+    format!("This Xcode ({xcode}, CoreSimulator {core}) lacks it; simee is tested with {range}. {pin}, or update simee")
+}
+
+/// `CFBundleShortVersionString` of a bundle's XML `Info.plist` (CoreSimulator's: `1174.21`).
+pub fn bundle_version(plist: &str) -> Option<String> {
+    let (_, rest) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let value = rest.trim_start().strip_prefix("<string>")?.split_once("</string>")?.0.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 #[cfg(test)]
@@ -291,6 +381,109 @@ mod tests {
         assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-28.0-beta.app`") && msg.contains(RUN_FIRST_LAUNCH), "{msg}");
         let msg = not_found(&[cs[0].clone(), cs[2].clone()]);
         assert!(msg.contains("sudo xcode-select -s /Applications/Xcode-27.2.0.app`") && !msg.contains("Xcode-26.6.app`"), "{msg}");
+    }
+
+    #[test]
+    fn no_xcode_names_simee_tooling_setup() {
+        let msg = not_found(&[c(CLT, Source::XcodeSelect, true, false, None)]);
+        assert!(msg.contains("`simee tooling setup` installs and prepares one through xcodes"), "{msg}");
+        assert!(not_found(&[]).contains("`simee tooling setup`"));
+    }
+
+    fn kit_paths(dir: &str) -> Vec<String> {
+        simulator_kit_paths(dir)
+    }
+
+    #[test]
+    fn developer_dir_on_the_command_line_tools_names_the_cause_and_a_working_xcode() {
+        let installed = [
+            c(X26, Source::Installed, true, true, Some((26, 6, 0))),
+            c(X27, Source::Installed, true, true, Some((27, 2, 0))),
+            c("/Applications/Xcode-28.0-beta.app/Contents/Developer", Source::Installed, true, false, Some((28, 0, 0))),
+        ];
+        let msg = no_simulator_kit(&format!("{CLT}/"), Source::Env, &kit_paths(CLT), &installed);
+        assert!(msg.starts_with(&format!("DEVELOPER_DIR={CLT} has no SimulatorKit (the Command Line Tools have none)")), "{msg}");
+        assert!(msg.contains(&format!("set it to {X27}")), "the newest with SimulatorKit: {msg}");
+        assert!(msg.contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`"), "{msg}");
+        assert!(!msg.contains("xcode-select -p"), "{msg}");
+        // Another directory without SimulatorKit isn't called the Command Line Tools.
+        let msg = no_simulator_kit("/opt/dev", Source::Env, &kit_paths("/opt/dev"), &installed);
+        assert!(msg.starts_with("DEVELOPER_DIR=/opt/dev has no SimulatorKit (tried "), "{msg}");
+    }
+
+    #[test]
+    fn developer_dir_without_any_installed_xcode_points_at_tooling_setup() {
+        let kitless = [c(X27, Source::Installed, true, false, Some((27, 2, 0)))];
+        for installed in [&[][..], &kitless[..]] {
+            let msg = no_simulator_kit(CLT, Source::Env, &kit_paths(CLT), installed);
+            assert!(msg.contains("unset it, and install an Xcode: `simee tooling setup` installs"), "{msg}");
+            assert!(!msg.contains("Xcode-27.2.0.app"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_kit_that_fails_to_load_elsewhere_keeps_the_setup_hint() {
+        let msg = no_simulator_kit(X27, Source::Installed, &kit_paths(X27), &[]);
+        assert!(msg.starts_with("cannot load SimulatorKit (tried /Applications/Xcode-27.2.0.app/Contents/SharedFrameworks/"), "{msg}");
+        assert!(msg.contains("Check `xcode-select -p` / DEVELOPER_DIR") && msg.contains("`simee tooling setup`"), "{msg}");
+    }
+
+    #[test]
+    fn a_missing_framework_keeps_the_setup_hint() {
+        let msg = framework_missing("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator");
+        assert!(msg.starts_with("cannot load /Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator."), "{msg}");
+        assert!(msg.contains("Check `xcode-select -p` / DEVELOPER_DIR") && msg.contains("`simee tooling setup`"), "{msg}");
+    }
+
+    #[test]
+    fn a_missing_api_on_an_untested_xcode_lists_the_tested_ones_installed() {
+        let x28 = "/Applications/Xcode-28.0.app/Contents/Developer";
+        let host = ApiHost {
+            developer_dir: Some(x28.into()),
+            xcode: Some(Version::new(28, 0, 0)),
+            core_simulator: Some("1200.1".into()),
+            installed: vec![
+                c(X26, Source::Installed, true, true, Some((26, 6, 0))),
+                c(X27, Source::Installed, true, true, Some((27, 2, 0))),
+                c(x28, Source::Installed, true, true, Some((28, 0, 0))),
+                c("/Applications/Xcode-25.app/Contents/Developer", Source::Installed, true, true, Some((25, 0, 0))),
+                c("/Applications/Xcode-26.0.app/Contents/Developer", Source::Installed, true, false, Some((26, 0, 0))),
+            ],
+        };
+        let hint = api_hint(&host);
+        assert_eq!(
+            hint,
+            "This Xcode (28, CoreSimulator 1200.1) lacks it; simee is tested with Xcode 26 to 27.2. Pin a tested one with \
+             `simee tooling xcode <path>` (installed: /Applications/Xcode-26.6.app, /Applications/Xcode-27.2.0.app), or update simee"
+        );
+        assert!(!hint.contains("xcode-select"), "{hint}");
+        let alone = ApiHost { installed: Vec::new(), xcode: None, core_simulator: None, ..host };
+        let hint = api_hint(&alone);
+        assert!(hint.starts_with("This Xcode (version unknown, CoreSimulator unknown) lacks it;"), "{hint}");
+        assert!(hint.contains("(none is installed; `simee tooling setup` installs one)"), "{hint}");
+    }
+
+    #[test]
+    fn a_missing_api_on_a_tested_xcode_says_update_simee() {
+        let host = ApiHost {
+            developer_dir: Some(X27.into()),
+            xcode: Some(Version::new(27, 2, 0)),
+            core_simulator: Some("1174.21".into()),
+            installed: vec![],
+        };
+        let hint = api_hint(&host);
+        assert!(
+            hint.starts_with("This Xcode (27.2, CoreSimulator 1174.21) lacks it, though simee is tested with Xcode 26 to 27.2"),
+            "{hint}"
+        );
+        assert!(hint.contains("update simee") && !hint.contains("tooling xcode"), "{hint}");
+    }
+
+    #[test]
+    fn bundle_version_reads_core_simulators_info_plist() {
+        let plist = "<plist version=\"1.0\"><dict><key>CFBundleName</key><string>CoreSimulator</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1174.21</string><key>X</key><array><string>a</string></array></dict></plist>";
+        assert_eq!(bundle_version(plist).as_deref(), Some("1174.21"));
+        assert_eq!(bundle_version("<plist><dict></dict></plist>"), None);
     }
 
     #[test]

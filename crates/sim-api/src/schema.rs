@@ -190,6 +190,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // settings (#2444): an Android user id or `current` (a number is taken too).
+        "user" if method == "settings" => Str,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,

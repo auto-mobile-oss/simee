@@ -4,6 +4,7 @@
 
 the JSON-lines unix socket API:
 
+- `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; stock `adb shell settings`, native declared missing; put and delete read the key back)
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)
 - `backend.rs` (two backends per capability, #2428: `DECLARED`, each method's native and stock paths per platform; `check_param` for `backend`; `run`, which a method calls with its two closures and which stamps `backend_used` and `fallback_reason`; `help`'s `backends`; the parity harness's per-method ignored fields)
 - `METHODS` table and dispatcher (`methods.rs`)

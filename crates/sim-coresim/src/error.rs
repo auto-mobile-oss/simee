@@ -6,9 +6,19 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// What went wrong talking to the simulator service.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A private framework, class, method or symbol is missing on this host.
-    #[error("simulator service API unavailable: {0}. Check `xcode-select -p` / DEVELOPER_DIR and that Xcode is installed")]
+    /// A private class, method or symbol is missing: this Xcode or CoreSimulator is a version simee
+    /// doesn't know. The message names both and the tested Xcodes installed to pin
+    /// ([`sim_core::xcode::api_hint`]), never `xcode-select`.
+    #[error("simulator service API unavailable: {0}. {hint}", hint = api_hint())]
     Unavailable(String),
+    /// The host isn't set up for simulators: no Xcode, a `DEVELOPER_DIR` without SimulatorKit, or
+    /// CoreSimulator missing. The message says the cause and the fix.
+    #[error("{0}")]
+    Setup(String),
+    /// Refused or unsupported on purpose: a runtime simee hasn't verified a message layout on, or a
+    /// host without a codec. Nothing to do with Xcode's selection.
+    #[error("{0}")]
+    Unsupported(String),
     /// The service reported an error for an operation.
     #[error("{op} failed: {message}")]
     Service { op: &'static str, message: String },
@@ -32,4 +42,29 @@ pub enum Error {
     /// (named in `pending`), so another would only leak one more thread.
     #[error("{op} not started: the previous attempt is still stuck in the simulator service ({})", pending.join(", "))]
     Stuck { op: &'static str, pending: Vec<String> },
+}
+
+/// [`Error::Unavailable`]'s advice, worked out once per process: the host's Xcode doesn't change
+/// under a running process in a way the advice depends on.
+fn api_hint() -> &'static str {
+    static HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HINT.get_or_init(|| sim_core::xcode::api_hint(&sim_core::xcode_host::api_host()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_variant_gives_advice_for_its_cause() {
+        let api = Error::Unavailable("method simeeNoSuchSelector".into()).to_string();
+        assert!(api.starts_with("simulator service API unavailable: method simeeNoSuchSelector. This Xcode ("), "{api}");
+        assert!(api.contains("CoreSimulator ") && api.contains("simee is tested with Xcode 26 to 27.2"), "{api}");
+        assert!(!api.contains("xcode-select"), "{api}");
+        println!("{api}");
+        let setup = Error::Setup(sim_core::xcode::framework_missing("/x/CoreSimulator")).to_string();
+        assert!(setup.starts_with("cannot load /x/CoreSimulator.") && setup.contains("xcode-select -p"), "{setup}");
+        let refused = Error::Unsupported("visionOS gaze needs a verified runtime".into()).to_string();
+        assert_eq!(refused, "visionOS gaze needs a verified runtime");
+    }
 }

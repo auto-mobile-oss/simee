@@ -77,6 +77,28 @@ fn input_commands_succeed() {
     assert!(ok(&["console", &avd, "ping"]).contains("I am alive"));
 }
 
+/// The settings provider (#2444): put, get, list and delete round-trip in each table, as the
+/// default user and as `--user 0` and `current`, through adb's `settings` (auto runs stock).
+#[test]
+fn settings_round_trip_in_each_namespace() {
+    let Some(avd) = avd() else { return };
+    let key = format!("simee_e2e_{}", std::process::id());
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for ns in ["system", "secure", "global"] {
+        let value = format!("{ns} value");
+        let put = json(&["settings", &avd, "put", ns, &key, &value, "--json"]);
+        assert_eq!((put["value"].as_str(), put["backend_used"].as_str()), (Some(value.as_str()), Some("stock")), "{put}");
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "0"]).trim_end(), value);
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "current"]).trim_end(), value);
+        let list = json(&["settings", &avd, "list", ns, "--json"]);
+        assert_eq!(list["settings"][&key].as_str(), Some(value.as_str()), "{ns} lists it");
+        let del = json(&["settings", &avd, "delete", ns, &key, "--json"]);
+        assert_eq!((&del["deleted"], &del["value"]), (&serde_json::json!(true), &serde_json::Value::Null), "{del}");
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key]).trim_end(), "null");
+    }
+    assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.

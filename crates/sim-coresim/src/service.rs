@@ -19,13 +19,13 @@ use crate::error::{Error, Result};
 use crate::hid::Hid;
 use crate::rt::{self, CGSize, Library, Obj, SendObj};
 
-const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
+use sim_core::xcode_host::CORE_SIMULATOR;
 
 /// The developer directory to use: `DEVELOPER_DIR`, else the first Xcode that has SimulatorKit
 /// (the selection link, `xcode-select -p`, an installed Xcode; `sim_core::xcode`), resolved once per
 /// process. The error names what was tried.
 pub fn developer_dir() -> Result<String> {
-    sim_core::xcode_host::developer_dir().map_err(Error::Unavailable)
+    sim_core::xcode_host::developer_dir().map_err(Error::Setup)
 }
 
 /// Where SimulatorKit may be for a developer directory, in the order to try.
@@ -34,13 +34,14 @@ fn simulator_kit_candidates(developer_dir: &str) -> Vec<String> {
 }
 
 /// Loads the first SimulatorKit of [`simulator_kit_candidates`] that opens, else
-/// [`Error::Unavailable`] naming every path tried.
+/// [`Error::Setup`] naming every path tried and the cause (a `DEVELOPER_DIR` on the Command Line
+/// Tools is named as such, with an installed Xcode that would work).
 fn open_simulator_kit(developer_dir: &str) -> Result<Library> {
     let candidates = simulator_kit_candidates(developer_dir);
     candidates
         .iter()
         .find_map(|path| Library::open(path).ok())
-        .ok_or_else(|| Error::Unavailable(format!("cannot load SimulatorKit (tried {})", candidates.join(", "))))
+        .ok_or_else(|| Error::Setup(sim_core::xcode_host::no_simulator_kit(developer_dir, &candidates)))
 }
 
 /// What a boot hands the service besides the device ([`Device::boot_with`]).
@@ -171,9 +172,9 @@ mod developer_dir_tests {
     }
 
     #[test]
-    fn a_missing_simulator_kit_is_unavailable_and_names_every_path_tried() {
-        let Err(Error::Unavailable(msg)) = open_simulator_kit("/nonexistent/Xcode.app/Contents/Developer") else {
-            panic!("expected Error::Unavailable");
+    fn a_missing_simulator_kit_is_a_setup_error_and_names_every_path_tried() {
+        let Err(Error::Setup(msg)) = open_simulator_kit("/nonexistent/Xcode.app/Contents/Developer") else {
+            panic!("expected Error::Setup");
         };
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/SharedFrameworks/"), "{msg}");
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/Developer/Library/PrivateFrameworks/"), "{msg}");
@@ -269,11 +270,11 @@ fn watched<T: Send + 'static>(
 /// service context and the SimulatorKit it loaded.
 fn connect(within: Duration) -> Result<(Obj, Library)> {
     let dir = developer_dir()?;
-    Library::open(CORE_SIMULATOR)?;
+    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_core::xcode::framework_missing(CORE_SIMULATOR)))?;
     let kit = open_simulator_kit(&dir)?;
     let cls = rt::class(c"SimServiceContext")?;
     if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
-        return Err(Error::Unavailable("sharedServiceContextForDeveloperDir:error:".into()));
+        return Err(Error::Unavailable("method +[SimServiceContext sharedServiceContextForDeveloperDir:error:]".into()));
     }
     let context = watched("connect", "connect".into(), IfStuck::Refuse, within, move || {
         // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.

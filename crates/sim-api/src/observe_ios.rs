@@ -121,7 +121,7 @@ fn new_epoch() -> u64 {
 /// process holds `busy`, a device without a display `not_booted`, anything else `extract`.
 fn ios_error(e: Error) -> String {
     match e {
-        Error::Unavailable(why) => coded(code::UNSUPPORTED, why),
+        Error::Unavailable(why) | Error::Unsupported(why) | Error::Setup(why) => coded(code::UNSUPPORTED, why),
         Error::Service { message, .. } if message.starts_with("busy: ") => message,
         e @ Error::NoDisplay(_) => coded(code::NOT_BOOTED, e.to_string()),
         e => coded(code::EXTRACT, e.to_string()),
