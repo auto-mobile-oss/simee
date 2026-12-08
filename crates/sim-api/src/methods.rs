@@ -997,6 +997,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
+    (
+        "app_info",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. \
+         Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, \
+         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's \
+         v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
+         activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
+         `*`); adb only so far (`backend: native` is refused). iOS: the bundle's Info.plist (version, build, name, \
+         executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind \
+         adhoc|certificate|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated \
+         domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, \
+         `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks \
+         `simctl get_app_container` (a booted device)",
+    ),
     ("appearance", "device, mode; iOS: set?", "Light or dark UI"),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),
     (
@@ -2204,6 +2219,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "terminate",
     "startup_time",
     "apps",
+    // One app's version, signing, filters and deep links (#2443).
+    "app_info",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
