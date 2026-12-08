@@ -15,6 +15,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The host's tools (#865): files and simctl in subprocesses, never the service.
     "tooling_inventory",
     "tooling_check",
+    // Install an Android package from nothing (#2374): the SDK repository over HTTPS.
+    "tooling_install",
     // Runtime stage and apply (#867): xcodebuild and simctl in subprocesses.
     "tooling_stage",
     "tooling_apply",

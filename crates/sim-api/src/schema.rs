@@ -337,6 +337,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
+        "api" | "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_apply {platform: ios} (#867)
@@ -905,6 +907,7 @@ mod tests {
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
+            (_, "tooling_install") => text(crate::tooling::install::options(p)),
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
