@@ -57,7 +57,17 @@ jobs:
           first=$(sha256sum "$RUNNER_TEMP"/adb/*.zip | cut -d' ' -f1)
           scripts/adb-build.sh "$RUNNER_TEMP/adb2" >/dev/null
           second=$(sha256sum "$RUNNER_TEMP"/adb2/*.zip | cut -d' ' -f1)
-          [ "$first" = "$second" ] || { echo "the build isn't reproducible: $first vs $second"; exit 1; }
+          if [ "$first" != "$second" ]; then
+            echo "the build isn't reproducible: $first vs $second"
+            for n in adb adb2; do
+              d=$RUNNER_TEMP/cmp-$n
+              mkdir -p "$d"
+              unzip -q "$RUNNER_TEMP/$n"/*.zip -d "$d"
+              (cd "$d" && find . -type f | LC_ALL=C sort | xargs sha256sum >"$RUNNER_TEMP/members-$n.txt")
+            done
+            diff "$RUNNER_TEMP/members-adb.txt" "$RUNNER_TEMP/members-adb2.txt" || true
+            exit 1
+          fi
       - name: adb starts a server and lists no devices
         run: |
           unzip -q "$RUNNER_TEMP"/adb/*.zip -d "$RUNNER_TEMP/sdk"

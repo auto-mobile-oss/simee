@@ -28,7 +28,10 @@ asset=$(key asset)
 }
 [[ $(uname -s)-$(uname -m) == Linux-aarch64 ]] || echo "adb-build: warning: this is not arm64 Linux; the archive won't run there" >&2
 
-work=$(mktemp -d)
+# A fixed path: build paths leak into binaries, so a random one is a different archive each run.
+work=${TMPDIR:-/tmp}/simee-adb-build
+rm -rf "$work"
+mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 src=$work/android-tools
 git clone --quiet --depth 1 --branch "$tools" --recurse-submodules --shallow-submodules \
