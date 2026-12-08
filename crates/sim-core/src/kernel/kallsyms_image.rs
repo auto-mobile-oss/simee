@@ -15,8 +15,12 @@
 //! 3. The addresses: `kallsyms_offsets` (`u32`s from `kallsyms_relative_base`, the 8 bytes before
 //!    `kallsyms_num_syms`) or, on older kernels, absolute `kallsyms_addresses`.
 //!
-//! Older kernels widen `num_syms` and the markers to 8 bytes; a newer one adds
-//! `kallsyms_seqs_of_names` after the markers. The search tolerates both.
+//! That is the order up to Linux 6.3. From 6.4 (`scripts/kallsyms.c`) the names, markers, token
+//! table and token index come first, and the addresses (`kallsyms_offsets`,
+//! `kallsyms_relative_base`), `kallsyms_num_syms` and `kallsyms_seqs_of_names` follow
+//! `kallsyms_token_index`, which is where android15-6.6 and later keep them. Each reader validates
+//! its candidate (the markers must match the names), so the layout needs no version check. Older
+//! kernels also widen `num_syms` and the markers to 8 bytes; the search tolerates that.
 
 use std::collections::HashMap;
 
@@ -87,6 +91,8 @@ struct Tokens {
     table: usize,
     /// Each byte value's offset in the table.
     index: [u16; 256],
+    /// Where `kallsyms_token_index` ends.
+    index_end: usize,
 }
 
 impl Tokens {
@@ -134,7 +140,7 @@ fn find_tokens(image: &[u8]) -> Option<Tokens> {
                 image.get(from..stop).is_some_and(|s| s.last() == Some(&0) && !s[..s.len() - 1].contains(&0))
             });
             if valid {
-                return Some(Tokens { table, index });
+                return Some(Tokens { table, index, index_end: q + 512 });
             }
         }
     }
@@ -159,6 +165,11 @@ fn align_up(n: usize, to: usize) -> usize {
 }
 
 fn find_names(image: &[u8], tokens: &Tokens) -> Option<Names> {
+    find_names_after(image, tokens).or_else(|| find_names_before(image, tokens))
+}
+
+/// The pre-6.4 order: `num_syms` right before the names.
+fn find_names_before(image: &[u8], tokens: &Tokens) -> Option<Names> {
     let end = tokens.table;
     let lo = end.saturating_sub(SEARCH_BACK);
     let mut p = end & !3;
@@ -173,6 +184,59 @@ fn find_names(image: &[u8], tokens: &Tokens) -> Option<Names> {
         for start in [p + 4, align_up(p + 4, 8)] {
             if walk(image, start, n, end).is_some_and(|e| markers_match(image, start, n, e, end)) {
                 return Some(Names { start, count: n, num_syms_at: p });
+            }
+        }
+    }
+    None
+}
+
+/// The 6.4+ order: `num_syms` follows the offsets, which follow `kallsyms_token_index`, and the
+/// names end at the markers just before the token table.
+fn find_names_after(image: &[u8], tokens: &Tokens) -> Option<Names> {
+    let from = tokens.index_end;
+    // The offsets (or absolute addresses) take 4n or 8n bytes, plus alignment, and then the 8-byte
+    // base on a relative kernel.
+    let mut r = from.next_multiple_of(4);
+    let stop = image.len().min(from + (32 << 20));
+    while r < stop {
+        let n = u32_at(image, r)? as usize;
+        let gap = r - from;
+        if (1000..4_000_000).contains(&n)
+            && [4 * n + 8, 8 * n].iter().any(|&w| (w..=w + 16).contains(&gap))
+            && let Some(start) = names_before_markers(image, tokens, n)
+        {
+            return Some(Names { start, count: n, num_syms_at: r });
+        }
+        r += 4;
+    }
+    None
+}
+
+/// Where `n` names start, given that their markers end at the token table (up to 7 bytes of
+/// padding between): the first one whose entries and markers all agree.
+fn names_before_markers(image: &[u8], tokens: &Tokens, n: usize) -> Option<usize> {
+    let count = n.div_ceil(256);
+    for width in [4usize, 8] {
+        for pad in 0..8 {
+            let Some(markers) = tokens.table.checked_sub(pad + count * width) else { continue };
+            let Some(last) = (if width == 4 {
+                u32_at(image, markers + (count - 1) * 4).map(|v| v as usize)
+            } else {
+                u64_at(image, markers + (count - 1) * 8).map(|v| v as usize)
+            }) else {
+                continue;
+            };
+            // The last block holds the rest of the entries, two to 64 bytes each.
+            let rest = n - (count - 1) * 256;
+            for names_end in (0..8).map(|gap| markers.saturating_sub(gap)) {
+                let (far, Some(near)) = (names_end.saturating_sub(last + 64 * rest), names_end.checked_sub(last + 2 * rest)) else {
+                    continue;
+                };
+                for start in far..=near {
+                    if walk(image, start, n, markers).is_some_and(|e| markers_match(image, start, n, e, tokens.table)) {
+                        return Some(start);
+                    }
+                }
             }
         }
     }
@@ -284,8 +348,9 @@ pub mod testing {
         pub relative: bool,
         /// 8-byte `num_syms` and markers (4.x).
         pub wide: bool,
-        /// A `kallsyms_seqs_of_names` array after the markers (6.4+).
-        pub seqs: bool,
+        /// The 6.4+ order: the addresses, `num_syms` and `kallsyms_seqs_of_names` after
+        /// `kallsyms_token_index`, not before the names.
+        pub after: bool,
     }
 
     /// Two-byte tokens the writer uses, at byte values 1..=5.
@@ -318,19 +383,24 @@ pub mod testing {
     pub fn build(syms: &[(u64, char, &str)], opts: Options, lead: usize, base: u64) -> Vec<u8> {
         let mut v = vec![0xaa; lead];
         align(&mut v, 8);
-        if opts.relative {
-            for &(a, _, _) in syms {
-                v.extend(((a - base) as u32).to_le_bytes());
-            }
-            align(&mut v, 8);
-            v.extend(base.to_le_bytes());
-        } else {
-            for &(a, _, _) in syms {
-                v.extend(a.to_le_bytes());
-            }
-        }
         let n = syms.len() as u64;
-        v.extend(if opts.wide { n.to_le_bytes().to_vec() } else { (n as u32).to_le_bytes().to_vec() });
+        let addresses = |v: &mut Vec<u8>| {
+            if opts.relative {
+                for &(a, _, _) in syms {
+                    v.extend(((a - base) as u32).to_le_bytes());
+                }
+                align(v, 8);
+                v.extend(base.to_le_bytes());
+            } else {
+                for &(a, _, _) in syms {
+                    v.extend(a.to_le_bytes());
+                }
+            }
+            v.extend(if opts.wide { n.to_le_bytes().to_vec() } else { (n as u32).to_le_bytes().to_vec() });
+        };
+        if !opts.after {
+            addresses(&mut v);
+        }
         align(&mut v, if opts.wide { 8 } else { 4 });
         let names_start = v.len();
         let mut marks = Vec::new();
@@ -357,9 +427,6 @@ pub mod testing {
                 v.extend((m as u32).to_le_bytes());
             }
         }
-        if opts.seqs {
-            v.extend(vec![0x11; 3 * syms.len()]);
-        }
         let table_at = v.len();
         let mut index = Vec::new();
         for b in 0..=255u8 {
@@ -374,6 +441,11 @@ pub mod testing {
         align(&mut v, 2);
         for i in index {
             v.extend(i.to_le_bytes());
+        }
+        if opts.after {
+            align(&mut v, 4);
+            addresses(&mut v);
+            v.extend(vec![0x11; 3 * syms.len()]);
         }
         v.extend(vec![0xbb; 32]);
         v
@@ -417,28 +489,35 @@ mod tests {
     }
 
     #[test]
-    fn relative_tables_of_a_modern_kernel() {
-        check(Options { relative: true, wide: false, seqs: false }, 100, 1500);
-        check(Options { relative: true, wide: false, seqs: true }, 3, 2600);
+    fn relative_tables_before_6_4() {
+        check(Options { relative: true, wide: false, after: false }, 100, 1500);
         // Counts of both parities: an odd one pads the offsets to the base's alignment.
-        check(Options { relative: true, wide: false, seqs: false }, 8, 1201);
+        check(Options { relative: true, wide: false, after: false }, 8, 1201);
+    }
+
+    #[test]
+    fn tables_in_the_6_4_order_follow_the_token_index() {
+        // android15-6.6 and later: names, markers, token table and index, then the addresses.
+        check(Options { relative: true, wide: false, after: true }, 3, 2600);
+        check(Options { relative: true, wide: false, after: true }, 40, 1201);
+        check(Options { relative: false, wide: false, after: true }, 9, 1500);
     }
 
     #[test]
     fn absolute_wide_tables_of_an_old_kernel() {
-        check(Options { relative: false, wide: true, seqs: false }, 77, 1200);
+        check(Options { relative: false, wide: true, after: false }, 77, 1200);
     }
 
     #[test]
     fn long_names_use_the_two_byte_length() {
-        let (image, _) = table(Options { relative: true, wide: false, seqs: false }, 0, 1100);
+        let (image, _) = table(Options { relative: true, wide: false, after: false }, 0, 1100);
         let got = Table::parse(&image).unwrap();
         assert_eq!(got.syms.last().unwrap().name, "x".repeat(200));
     }
 
     #[test]
     fn find_all_takes_the_first_of_each_name() {
-        let (image, _) = table(Options { relative: true, wide: false, seqs: false }, 0, 1100);
+        let (image, _) = table(Options { relative: true, wide: false, after: false }, 0, 1100);
         let got = Table::parse(&image).unwrap();
         let found = got.find_all(&["_text", "init_task", "missing"]);
         assert_eq!(found.len(), 2);
@@ -448,7 +527,7 @@ mod tests {
     #[test]
     fn images_without_the_tables_are_errors() {
         assert!(Table::parse(&[0; 4096]).unwrap_err().contains("token table"));
-        let (image, _) = table(Options { relative: true, wide: false, seqs: false }, 0, 1100);
+        let (image, _) = table(Options { relative: true, wide: false, after: false }, 0, 1100);
         // Tokens present but the count wrong: the markers no longer follow the names.
         let n = 1103u32;
         let p = image.windows(4).position(|w| w == n.to_le_bytes()).unwrap();

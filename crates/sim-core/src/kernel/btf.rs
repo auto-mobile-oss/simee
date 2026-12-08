@@ -22,6 +22,9 @@ const KIND_TYPE_TAG: u8 = 18;
 
 /// Anonymous members nest this deep at most (real structs nest two or three).
 const MAX_NEST: u8 = 8;
+/// Members one lookup may visit: a blob whose anonymous members point back at their parent would
+/// otherwise take vlen^8 steps. A real `task_struct` is a few hundred.
+const MAX_VISITS: u32 = 100_000;
 
 #[derive(Clone, Copy, Debug)]
 struct Ty {
@@ -209,9 +212,10 @@ impl<'a> Btf<'a> {
         self.name(self.types.get(id as usize)?.name_off).filter(|n| !n.is_empty())
     }
 
-    fn member_of(&self, sid: u32, name: &str, depth: u8) -> Option<Field> {
+    fn member_of(&self, sid: u32, name: &str, depth: u8, budget: &mut u32) -> Option<Field> {
         let t = self.types.get(sid as usize)?;
         for m in &self.members[t.members.0 as usize..t.members.1 as usize] {
+            *budget = budget.checked_sub(1)?;
             let (bit_offset, bit_size) =
                 if t.kind_flag { (u64::from(m.offset & 0xff_ffff), m.offset >> 24) } else { (u64::from(m.offset), 0) };
             if self.name(m.name_off) == Some(name) && m.name_off != 0 {
@@ -221,7 +225,7 @@ impl<'a> Btf<'a> {
             if m.name_off == 0 && depth < MAX_NEST {
                 let inner = self.strip(m.ty)?;
                 if matches!(self.types[inner as usize].kind, KIND_STRUCT | KIND_UNION)
-                    && let Some(f) = self.member_of(inner, name, depth + 1)
+                    && let Some(f) = self.member_of(inner, name, depth + 1, budget)
                 {
                     return Some(Field { bit_offset: bit_offset + f.bit_offset, ..f });
                 }
@@ -237,8 +241,9 @@ impl<'a> Btf<'a> {
         let mut sid = self.find_struct(parts.next()?)?;
         let mut bits = 0;
         let mut field = None;
+        let mut budget = MAX_VISITS;
         for part in parts {
-            let f = self.member_of(sid, part, 0)?;
+            let f = self.member_of(sid, part, 0, &mut budget)?;
             bits += f.bit_offset;
             field = Some(Field { bit_offset: bits, ..f });
             sid = self.strip(f.ty).unwrap_or(0);
@@ -412,6 +417,18 @@ mod tests {
         assert_eq!(b.field("flags.b").unwrap().bit_offset, 3);
         assert_eq!(b.field("flags.b").unwrap().bit_size, 5);
         assert_eq!(b.offset_of("flags.c"), Some(1));
+    }
+
+    #[test]
+    fn self_referential_anonymous_members_end_quickly() {
+        // Type 1 holds 50 anonymous members that are itself: 50^8 visits without a budget.
+        let mut w = Writer::new();
+        w.struct_("loop", 8, &[("", 1, 0); 50]);
+        let blob = w.build();
+        let b = Btf::parse(&blob).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(b.field("loop.missing"), None);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 
     #[test]

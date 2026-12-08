@@ -221,8 +221,16 @@ impl Layout {
             return Ok((l, true));
         }
         let layout = Layout::from_image(image)?;
-        let _ = layout.store(dir);
+        // A reader that failed on this image may be fixed later: don't pin its answer.
+        if !layout.has_read_failure() {
+            let _ = layout.store(dir);
+        }
         Ok((layout, false))
+    }
+
+    /// A reader failed (as opposed to the image lacking BTF or a config): its note says so.
+    pub fn has_read_failure(&self) -> bool {
+        self.notes.iter().any(|n| n.starts_with("kallsyms:") || n.starts_with("BTF:") || n.starts_with("embedded config"))
     }
 
     fn path(dir: &Path, key: &str) -> std::path::PathBuf {
@@ -294,7 +302,7 @@ pub(crate) mod testing {
         }
         syms.sort();
         let refs: Vec<(u64, char, &str)> = syms.iter().map(|(a, k, n)| (*a, *k, n.as_str())).collect();
-        img.extend(build(&refs, Options { relative: true, wide: false, seqs: true }, 0, TEXT));
+        img.extend(build(&refs, Options { relative: true, wide: false, after: true }, 0, TEXT));
         img
     }
 }
@@ -398,6 +406,19 @@ mod tests {
         assert!(!Layout::cached(&dir, &img).unwrap().1);
         assert!(Layout::cached(&dir, &img).unwrap().1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_read_is_not_cached() {
+        let dir = tmp("failed");
+        let mut img = image(true, true, &[7; 20]);
+        let at = crate::kernel::find_bytes(&img, b"0\x001\x002\x00", 0).unwrap();
+        img[at] = b'#';
+        let (l, hit) = Layout::cached(&dir, &img).unwrap();
+        assert!(!hit && l.has_read_failure());
+        assert!(!dir.join(format!("{}.json", l.key)).exists());
+        assert!(!Layout::cached(&dir, &img).unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
