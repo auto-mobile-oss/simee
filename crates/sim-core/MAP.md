@@ -108,3 +108,4 @@
 - `xcode_host.rs` (its filesystem probe, once per process, and the pin file `<state dir>/xcode-pin` read on every call, from `state_dir.rs`, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source)
 - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's)
 - `xr.rs` (Android XR commands and the `xr_service` messages)
+- `xvfb.rs` (a private X server for the Linux DHU, #2335: whether one is needed, the free display number from `/tmp/.X11-unix` and lock files, the `Xvfb` arguments, the software-render environment, the refusals)
