@@ -87,7 +87,7 @@ impl GoldenPlan {
     /// the AVD home and SDK the plan was computed for, since goldens live under the AVD home,
     /// and `-require-golden` makes the first exit non-zero when no golden comes of it.
     pub fn command(&self, avd_home: &str, sdk_root: &str, name: &str) -> Option<String> {
-        let env = format!("ANDROID_AVD_HOME={} ANDROID_SDK_ROOT={}", quote(avd_home), quote(sdk_root));
+        let env = format!("ANDROID_AVD_HOME={} ANDROID_HOME={sdk} ANDROID_SDK_ROOT={sdk}", quote(avd_home), sdk = quote(sdk_root));
         let name = quote(name);
         (!self.current).then(|| {
             format!(
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(p.stale, ["g1", "g2"]);
         let c = p.command("/avd", "/sdk", "golden-rebuild-ab12").expect("rebuild");
         // A new AVD is the only thing that builds a golden; the command names none of the farm's.
-        let env = "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk";
+        let env = "ANDROID_AVD_HOME=/avd ANDROID_HOME=/sdk ANDROID_SDK_ROOT=/sdk";
         assert_eq!(
             c,
             format!(
@@ -267,7 +267,7 @@ mod tests {
     fn the_command_quotes_a_home_and_sdk_with_spaces() {
         let p = GoldenPlan::new("system-images;android-36;google_apis;arm64-v8a", "3", &[("g".into(), None)], 0).expect("plan");
         let c = p.command("/Users/a b/.android/avd", "/Users/it's/sdk", "n").expect("rebuild");
-        let env = r"ANDROID_AVD_HOME='/Users/a b/.android/avd' ANDROID_SDK_ROOT='/Users/it'\''s/sdk' emu";
+        let env = r"ANDROID_AVD_HOME='/Users/a b/.android/avd' ANDROID_HOME='/Users/it'\''s/sdk' ANDROID_SDK_ROOT='/Users/it'\''s/sdk' emu";
         assert_eq!(c.matches(env).count(), 2, "{c}");
     }
 

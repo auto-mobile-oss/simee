@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Android boot: emu against the SDK emulator on one new AVD, cold and warm.
 #
-#   scripts/bench/android-boot.sh [--image DIR] [--lcd WxH@DPI] [--arms "emu stock"] [--snapshot]
+#   scripts/bench/android-boot.sh [--image DIR | --api N [--tag TAG] [--abi ABI]] [--cores N] [--ram MB]
+#                                 [--lcd WxH@DPI] [--arms "emu stock"] [--snapshot]
 #                                 [--port N] [--rounds N] [--quick] [--out DIR]
 #
-# Each round creates an AVD (emu -create-avd, 4 vCPUs, 2 GB) and boots it with
+# Each round creates an AVD (emu -create-avd, --cores vCPUs (4), --ram MB (2048)) and boots it with
 # scripts/android-bench.sh, the arms' order alternating from round to round:
 #   cold   each arm's first boot of the new AVD (emu formats and encrypts its own /data; the SDK
 #          emulator creates its userdata-qemu.img)
@@ -19,6 +20,9 @@
 # Arms: emu, stock, or emu:K=V[,K=V] for an A/B arm of emu with EMU_* settings (android-bench.sh
 # passes only EMU_* through), e.g. --arms "emu:EMU_VCPU_WAKE=targeted emu:EMU_VCPU_WAKE=none".
 #
+# --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
+# x86_64 host, else arm64-v8a) in place of --image.
+#
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5720 (adb 5721).
 # Needs the SDK emulator for the stock arm and an installed image. Results: bench/results/.
 # Reproduces docs/benchmarks.md "Android: emu against the SDK emulator" and its API 29 table
@@ -30,6 +34,11 @@ lcd=""
 arms="emu stock"
 snapshot=0
 port=5720
+api=""
+tag=default
+abi=""
+cores=4
+ram=2048
 while [ $# -gt 0 ]; do
   case $1 in
     --image)
@@ -48,6 +57,26 @@ while [ $# -gt 0 ]; do
       snapshot=1
       shift
       ;;
+    --api)
+      api=$2
+      shift 2
+      ;;
+    --tag)
+      tag=$2
+      shift 2
+      ;;
+    --abi)
+      abi=$2
+      shift 2
+      ;;
+    --cores)
+      cores=$2
+      shift 2
+      ;;
+    --ram)
+      ram=$2
+      shift 2
+      ;;
     --port)
       port=$2
       shift 2
@@ -58,6 +87,18 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+for v in cores ram; do
+  case ${!v} in '' | *[!0-9]*) bench_die "--$v needs a number" ;; *) ;; esac
+done
+if [ -n "$api" ]; then
+  case $api in *[!0-9.]*) bench_die "--api $api: expected an API level such as 35" ;; *) ;; esac
+  case $tag in '' | *[!a-z0-9_]*) bench_die "--tag $tag: expected an image tag such as default or google_apis" ;; *) ;; esac
+  if [ -z "$abi" ]; then
+    case $(uname -m) in x86_64 | amd64) abi=x86_64 ;; *) abi=arm64-v8a ;; esac
+  fi
+  case $abi in x86_64 | arm64-v8a) ;; *) bench_die "--abi $abi: expected x86_64 or arm64-v8a" ;; esac
+  image=system-images/android-$api/$tag/$abi
+fi
 android_env
 image_dir "$image"
 case " $arms " in *" stock "*) stock_ready ;; *) ;; esac
@@ -103,7 +144,7 @@ bench_boot() {
 
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   avd="bench-boot-$$-$BENCH_ROUND"
-  avd_args=(-cores 4 -memory 2048)
+  avd_args=(-cores "$cores" -memory "$ram")
   [ -n "$lcd" ] && avd_args+=(-lcd "$lcd")
   avd_create "$avd" "$IMAGE_DIR" "${avd_args[@]}"
   order=("${arm_list[@]}")
@@ -124,4 +165,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   fi
   avd_delete "$avd"
 done
-bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}). Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/."
+bench_finish "emu,SDK emulator" "Image: $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), $cores vCPUs, $ram MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/."

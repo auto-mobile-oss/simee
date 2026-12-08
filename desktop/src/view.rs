@@ -79,6 +79,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         cx.caption_color(ink);
     }
     let root = root.children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)));
+    // Windows' app icon at the band's left (#2017).
+    let root = root.children(crate::window_frame::app_icon());
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -2039,7 +2041,7 @@ mod tests {
             let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
             s.devices.push(info.clone());
             s.selected = Some("lane".into());
-            s.scan.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: None, load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
         assert!(info(&rt, "restart-unavailable").is_none(), "an unreadable image doesn't block");
@@ -2069,7 +2071,7 @@ mod tests {
             s.selected = Some("lane".into());
             let avd =
                 sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
-            s.scan.android = Some(sim_android::Device { info, avd: Some(avd), running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: Some(avd), load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
         let why = info(&rt, "restart-unavailable").and_then(|e| e.text).expect("says why");

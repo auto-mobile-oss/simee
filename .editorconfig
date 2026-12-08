@@ -21,3 +21,7 @@ space_redirects = false
 # TODO(benchmarks lane): format and lint these, then drop this section.
 [scripts/{android-bench,android-jank,android-reset-bench,farm-bench-android,farm-bench-ios,net-bench}.sh]
 ignore = true
+
+# Gradle's own wrapper script, as `gradle wrapper` writes it: not ours to format or lint.
+[ondevice/android/gradlew]
+ignore = true

@@ -14,6 +14,7 @@ usage: emu -avd NAME [options]
        emu -delete-avd NAME               (refused while any emulator, simee or stock, runs it)
        emu -provision API [-tag google_apis] [-abi arm64-v8a] [-no-renderer] [-dry-run] [-create-avd NAME [-lcd WxH@DPI] [-cores N] [-memory MB] [-profile software-lite]]
        emu -provision-renderer [-dry-run]
+       emu -provision-package PACKAGE [-dry-run]
        emu -provision-dhu [-dhu-beta] [-accept-licenses] [-dry-run]
        emu -provision-tracing VERSION [-dry-run]
        emu -list-images [-tag TAG] [-abi arm64-v8a]
@@ -21,6 +22,9 @@ usage: emu -avd NAME [options]
 provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/Android/sdk):
   -provision API    install platform-tools, system-images;android-API;TAG;ABI (API: 36, 36.1, ...)
                     and the gfxstream renderer (unless the SDK already has one)
+  -provision-package PACKAGE
+                    install one package: platform-tools, build-tools;36.0.0, platforms;android-36
+  -channel CHANNEL  with -provision and -list-images: also take images from beta, dev or canary
   -provision-renderer
                     install or update just the renderer: lib64 of the emulator package, into
                     $ANDROID_HOME/simee/renderer/<revision>; both then initialize the renderer
@@ -235,6 +239,11 @@ pub struct Opts {
     pub provision: Option<String>,
     /// `-provision-renderer`: install or update only the gfxstream renderer.
     pub provision_renderer: bool,
+    /// `-provision-package NAME`: install one package from Google's repository (`platform-tools`,
+    /// `build-tools;36.0.0`, `platforms;android-36`).
+    pub provision_package: Option<String>,
+    /// `-channel stable|beta|dev|canary`: the newest channel a system image may come from.
+    pub channel: Option<String>,
     /// `-provision-dhu`: install the Android Auto Desktop Head Unit.
     pub provision_dhu: bool,
     /// `-provision-tracing VERSION`: fetch that version of `libtracing_perfetto.so`.
@@ -371,6 +380,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "lcd" => o.lcd = Some(parse_lcd(&value(flag)?)?),
             "provision" => o.provision = Some(value(flag)?),
             "provision-renderer" => o.provision_renderer = true,
+            "provision-package" => o.provision_package = Some(value(flag)?),
+            "channel" => {
+                let v = value(flag)?;
+                if emu_sdk::channels_up_to(&v).is_none() {
+                    bail!("-channel takes {}, not '{v}'", emu_sdk::CHANNELS.join(", "));
+                }
+                o.channel = Some(v);
+            }
             "provision-dhu" => o.provision_dhu = true,
             "provision-tracing" => o.provision_tracing = Some(value(flag)?),
             "dhu-beta" => o.dhu_beta = true,
@@ -510,7 +527,7 @@ mod tests {
         // The AVD home and SDK are environment prefixes, which emu reads itself.
         let args = |step: &str| {
             let (env, rest) = step.split_once(" emu ").expect("an emu command");
-            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk");
+            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_HOME=/sdk ANDROID_SDK_ROOT=/sdk");
             rest.split_whitespace().map(String::from).collect::<Vec<_>>()
         };
         let c = parse(args(create)).expect("create parses");
@@ -590,6 +607,84 @@ mod tests {
         let o = p("-avd pixel -balloon -port 5570");
         assert!(o.balloon && o.ignored.is_empty());
         assert_eq!(o.port, Some(5570), "-balloon takes no value");
+    }
+
+    /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
+    /// (comments skipped), with the file it came from.
+    fn backticked_commands(prog: &str) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "tests" | "node_modules")) {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for d in ["crates", "apps"] {
+            walk(&root.join(d), &mut files);
+        }
+        let needle = format!("`{prog} ");
+        let mut found = Vec::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            // Test modules quote bad commands on purpose; the shipped code is what's checked.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in shipped.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains('"')) {
+                let mut rest = line;
+                while let Some(i) = rest.find(&needle) {
+                    let after = &rest[i + 1..];
+                    let Some(end) = after.find('`') else { break };
+                    found.push((after[..end].to_string(), f.display().to_string()));
+                    rest = &after[end..];
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_emu_command_in_an_error_parses() {
+        let cmds = backticked_commands("emu");
+        assert!(cmds.len() >= 3, "found {cmds:?}");
+        for (cmd, file) in cmds {
+            // Alternatives (`a|b`) and format holes (`{}`) are patterns, not commands.
+            if cmd.contains(['|', '{', '[', '…']) {
+                continue;
+            }
+            // A `<name>` is a usage template: it stands for one argument.
+            let mut inside = false;
+            let cmd: String = cmd
+                .chars()
+                .filter_map(|c| match c {
+                    '<' => {
+                        inside = true;
+                        None
+                    }
+                    '>' => {
+                        inside = false;
+                        None
+                    }
+                    ' ' if inside => Some('_'),
+                    c => Some(c),
+                })
+                .collect();
+            let o = parse(cmd.split_whitespace().skip(1).map(String::from)).unwrap_or_else(|e| panic!("{file}: `{cmd}`: {e}"));
+            assert!(o.ignored.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {:?}", o.ignored);
+        }
+    }
+
+    #[test]
+    fn provision_package_and_channel() {
+        assert_eq!(p("-provision-package build-tools;36.0.0").provision_package.as_deref(), Some("build-tools;36.0.0"));
+        assert_eq!(p("-provision 37 -channel canary").channel.as_deref(), Some("canary"));
+        assert!(parse("-channel nightly".split(' ').map(String::from)).is_err());
     }
 
     #[test]
