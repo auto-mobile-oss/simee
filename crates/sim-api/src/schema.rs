@@ -224,7 +224,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
         | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" | "existing" => Str,
+        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
+        | "existing" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
