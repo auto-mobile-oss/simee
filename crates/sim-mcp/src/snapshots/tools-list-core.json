@@ -1183,7 +1183,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app. Android (#2441): an .apk (`paths`: the rest of one app's APKs; `downgrade`, `grant_all`, `test`, `user` as adb's -d -g -t --user; `existing` instead of `path`: `pm install-existing`), or an .aab through bundletool on the PATH, alone. Answers `{installed}` or `{existing, user}` and `backend_used`; docs/api.md has the rest. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app. Android: an .apk (`paths`: more APKs of the app; `downgrade`, `grant_all`, `test`, `user`: adb's -d -g -t --user; `existing` for `path`: `pm install-existing`) or an .aab via bundletool. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1239,7 +1239,17 @@
           },
           "user": {
             "description": "Android only",
-            "type": "string"
+            "examples": [
+              [
+                "frames.fps p50 >= 55 error",
+                "cpu.pct mean <= 80"
+              ]
+            ],
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
           }
         },
         "required": [
