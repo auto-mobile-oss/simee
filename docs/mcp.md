@@ -178,7 +178,7 @@ crate:
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
   nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
-  `exec`, `launch`, `startup_time`, `push`, `notify`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
+  `exec`, `launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `fault`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
@@ -285,6 +285,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `app_info`
   - `privacy`
   - `push`
+  - `intent`
+  - `app_links`
 - `input`
   - `tap`
   - `swipe`
@@ -336,6 +338,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `watch`
   - `observe_stop`
   - `hit_test`
+  - `foreground`
   - `device_view`
 - `settings`
   - `appearance`
@@ -579,12 +582,14 @@ reverse):
 | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` | Android, iOS (Android: an app's SharedPreferences and DataStore files over adb, `run-as` for a debuggable app or root, a write stops the running app (every process of it) first; iOS: its domain and app-group suites; see [api.md](api.md#app-preferences-prefs_)) |
 | `observe`, `watch`, `observe_stop` | Android, iOS (the whole UI, every window with its accessibility tree, in wire format v1 ([observe.md](observe.md)). Android: simee's UiAutomation server, run with `app_process` and no APK, started by the first `observe` or `watch` and left running, holding the device's one UiAutomation connection, until `observe_stop` or a reboot ends it; `watch` is a cursor long poll that runs as a task. `observe` and `watch` are read-only, except `watch` with `stop: true`, a set (it ends the feed every caller shares); `observe_stop` is a set that also ends the device's watch feed. iOS: simee's accessibility helper in the simulator, one per device kept by the server and shared by `observe` and the watch feed; `automation: "assert"` on `observe` or `watch` makes the call a set that holds the device's automation mode on until `observe_stop` puts it back) |
 | `act`, `global_action`, `hit_test` | Android (`hit_test` also iOS, where it reads an iOS observe frame; `act` and `global_action` answer `unsupported` there) (actions through the same UiAutomation server as `observe` (#2115): `act` runs an accessibility action (`click`, `set_text`, `scroll_forward`, `focus`, `custom:<label>`...) on the node an observe frame names by window `id` and `key`, answers whether the framework accepted it, and refuses a key that is gone with the code `stale`; a recycled list row keeps its key when rebound to other data, so pass `expect` (the node's `label`, `value` or `identifier` from observe), which the device checks before acting and answers `stale` when it differs; an action is never sent twice, and an error with the code `ambiguous` means observe before retrying; `global_action` runs back, home, recents, notifications, quick settings and the rest; `hit_test` reads the node at a screen pixel. `act` and `global_action` act each time (in the `input` toolset); `hit_test` is read-only (in `observe`); all three are tasks, since the first call may start the reader ([observe.md "Actions"](observe.md#actions))) |
+| `foreground` | Android, iOS (what is in front, read-only: the foreground app and its pid, Android's resumed activity, task and user, whether the screen is on and the lock screen in front, the keyguard and the display's rotation through one `adb shell` of dumpsys (`backend: native`, emu's guest channel, isn't built yet, so `auto` runs stock); iOS's front app and App Switcher through observe's helper and its lock and screen state from SpringBoard's notification states (`backend: stock` isn't built yet); null where a platform or read doesn't say) |
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
 | `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
 | `port_reverse` | Android (`adb reverse` mappings from a device port to a host port, kept per AVD in its `simee/` directory so a boot through simee makes them again; iOS has none: a simulator shares the Mac's network) |
 | `fault`, `fault_state` | Android (fault injection over adb's shell: Doze, an app's standby bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled `/data`, `am send-trim-memory` and `am kill`, and a reset that clears every condition; what simee set per app is kept in the AVD's `simee/fault.json`; iOS has none) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
+| `intent`, `app_links` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+; the stock path over adb only, the native path is [#2617](https://github.com/kaeawc/simee/issues/2617)) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
 | `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `wait_idle` | Android, iOS (a still screen: no frame for `quiet_ms`. iOS follows the display's frame callback. Android reads a frame count on a short poll, by `backend`: native is emu's count of the frames the guest posts, every window, over its console (simee's emu only); stock is the app's own `dumpsys gfxinfo` count for `bundle_id` or the app in front, one adb shell a read, so another process's animation isn't seen; auto prefers native and says `fallback_reason` when it falls back; a task) |
@@ -815,6 +820,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `profile_vm`
 - `boot`
 - `boot_many`
+- `foreground`
 - `park`
 - `unpark`
 - `repair_input`

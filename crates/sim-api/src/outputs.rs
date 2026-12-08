@@ -420,7 +420,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null"),
+    ("shutdown", "null | {swept: number, killed: number}"),
     ("erase", "null"),
     ("link", "{link: @link}"),
     ("unlink", "{unlinked: [string], teardown: [{id: string, watch?: string, shut_down?: boolean, error?: string}]}"),
@@ -678,6 +678,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("memory_warning", "null"),
     ("notify", "null"),
     ("biometric", "null"),
+    // Android intents and app links over adb (#2440).
+    (
+        "intent",
+        r#"{kind: "start"|"broadcast"|"service", command: string, intent?: string, result?: number, status?: string,
+            activity?: string, launch_state?: string, total_time_ms?: number, warning?: string, backend_used: "stock"}"#,
+    ),
+    (
+        "app_links",
+        r#"{links: {package: string, id: string|null, signatures: [string], domains: [{domain: string, state: string}],
+            users: [{user: number, link_handling_allowed: boolean|null, enabled: [string], disabled: [string]}]},
+            commands: [string], backend_used: "stock"}"#,
+    ),
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
     ("logs", "[string] | {stream_stopped: boolean, lines: [string]}"),
     (
@@ -778,6 +790,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
     ("global_action", "{accepted: boolean, action: string}"),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
+    (
+        "foreground",
+        r#"{bundle_id: string|null, pid: number|null, activity: string|null, task_id: number|null, user: number|null,
+            screen_on: boolean|null, locked: boolean|null, keyguard_showing: boolean|null, secure: boolean|null,
+            rotation: number|null, orientation: string|null, app_switcher: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

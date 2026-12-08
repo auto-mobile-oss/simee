@@ -27,6 +27,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
+    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // states through CoreSimulator; stock (`simctl spawn`) isn't built yet.
+    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Ios, Support::All, Support::Missing),
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
     // `pm path` and the base APK's signing block (three small `exec-out` ranges).
@@ -42,6 +47,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `intent` and `app_links` (#2440). Native (missing, #2617): a `Context` / `DomainVerificationManager` call from the
+    // app_process server. Stock: adb `am start|broadcast|startservice` and `pm get-app-links|set-app-links|
+    // set-app-links-user-selection|verify-app-links|reset-app-links`.
+    ("intent", Platform::Android, Support::Missing, Support::All),
+    ("app_links", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
