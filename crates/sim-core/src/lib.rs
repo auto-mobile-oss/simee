@@ -97,6 +97,7 @@ pub mod keys;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
+pub mod local_network;
 pub mod locale;
 pub mod log_stream;
 pub mod logcat;
