@@ -11,6 +11,10 @@ pub enum Error {
     /// ([`sim_core::xcode::api_hint`]), never `xcode-select`.
     #[error("simulator service API unavailable: {0}. {hint}", hint = api_hint())]
     Unavailable(String),
+    /// The service answered but gave nothing usable (an empty runtime root, a screen size of zero,
+    /// a property that came back nil): not a missing API, so no Xcode advice.
+    #[error("{0}")]
+    Unusable(String),
     /// The host isn't set up for simulators: no Xcode, a `DEVELOPER_DIR` without SimulatorKit, or
     /// CoreSimulator missing. The message says the cause and the fix.
     #[error("{0}")]
@@ -44,11 +48,10 @@ pub enum Error {
     Stuck { op: &'static str, pending: Vec<String> },
 }
 
-/// [`Error::Unavailable`]'s advice, worked out once per process: the host's Xcode doesn't change
-/// under a running process in a way the advice depends on.
-fn api_hint() -> &'static str {
-    static HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HINT.get_or_init(|| sim_core::xcode::api_hint(&sim_core::xcode_host::api_host()))
+/// [`Error::Unavailable`]'s advice, worked out per error from the Xcode in use now: the selection
+/// can change under a long-running server (`simee tooling xcode`), and errors are rare.
+fn api_hint() -> String {
+    sim_core::xcode::api_hint(&sim_core::xcode_host::api_host())
 }
 
 #[cfg(test)]
@@ -62,8 +65,10 @@ mod tests {
         assert!(api.contains("CoreSimulator ") && api.contains("simee is tested with Xcode 26 to 27.2"), "{api}");
         assert!(!api.contains("xcode-select"), "{api}");
         println!("{api}");
-        let setup = Error::Setup(sim_core::xcode::framework_missing("/x/CoreSimulator")).to_string();
-        assert!(setup.starts_with("cannot load /x/CoreSimulator.") && setup.contains("xcode-select -p"), "{setup}");
+        let setup = Error::Setup(sim_core::xcode::framework_missing("/x/CoreSimulator", None)).to_string();
+        assert!(setup.starts_with("cannot load /x/CoreSimulator:") && setup.contains("-runFirstLaunch"), "{setup}");
+        let unusable = Error::Unusable("runtime root is empty".into()).to_string();
+        assert_eq!(unusable, "runtime root is empty");
         let refused = Error::Unsupported("visionOS gaze needs a verified runtime".into()).to_string();
         assert_eq!(refused, "visionOS gaze needs a verified runtime");
     }
