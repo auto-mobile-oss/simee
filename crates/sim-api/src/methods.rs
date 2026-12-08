@@ -1096,6 +1096,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
+        "display_profile",
+        "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
+        "Android's display profile (#2484): a display-cutout emulation overlay (`cmd overlay enable-exclusive --category`), the \
+         navigation-bar mode overlay, an OEM persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, \
+         oneplus-oxygenos, oppo-coloros, motorola, huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia or \
+         tecno-hios; today a punch-hole cutout, and One UI's three-button bar; an explicit cutout or nav_mode wins over it) and \
+         force dark (`setprop debug.hwui.force_dark`; apps pick it up on their next start). Each is read back: {cutout, nav_mode, \
+         force_dark, available: {cutout, nav_mode} (the values this image ships), oem?, commands, backend_used}; a value that \
+         doesn't read back, or an overlay the image lacks, is an error. From API 29; below it cutout, nav_mode and force_dark read \
+         null. It is a display profile, not the vendor's firmware: no Build props, SystemUI or keyboard. With none given it only \
+         reads. backend: stock is `adb shell`; native isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -1956,9 +1969,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "rotate",
-        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
+        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
         "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds)",
+         (can take seconds). Android with lock or user_rotation (#2484) sets the rotation settings instead of turning: lock true \
+         turns auto-rotate off (`accelerometer_rotation 0`), false on, and user_rotation (0 upright, 1 90°, 2 180°, 3 270° \
+         clockwise) is the side a locked display holds; both are read back as {locked, user_rotation, commands} (adb)",
     ),
     (
         "fold",
@@ -2348,6 +2363,7 @@ const ANDROID_ONLY: &[&str] = &[
     // The settings provider's tables (#2444).
     "settings",
     "connectivity",
+    "display_profile",
     "phone_call",
     "sms",
     "sensor",
@@ -6759,6 +6775,10 @@ pub(crate) mod tests {
         (
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
+        (
+            "display_profile",
+            "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",
         ),
         (
             "crash_reports",

@@ -51,6 +51,7 @@ pub mod device_getenv;
 pub mod device_groups;
 pub mod device_icons;
 pub mod diff;
+pub mod display_profile;
 pub mod dns;
 pub mod dropbox;
 pub mod dtuhidd;

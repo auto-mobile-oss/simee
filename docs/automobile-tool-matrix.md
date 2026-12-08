@@ -255,7 +255,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `settings put system font_scale` (features/utility/DisplayConfig.ts:883) | displayConfig font scale | `content_size`, `accessibility` | covered | |
 | `cmd uimode night yes/no/auto` (features/utility/DisplayConfig.ts:885) | displayConfig theme | `appearance` | covered | |
 | `wm size`, `wm density` (features/utility/DisplayProfile.ts:44; daemon/sessionBroker/androidMutationBaseline.ts:195) | displayProfile, displayConfig | `display_density` | covered | |
-| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `none` | gap | #2484 |
+| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
 | `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `accessibility` (animation scales only, via `reduce_motion`) | partial: no brightness, screen timeout or stay-on | #2446 |
 | `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |

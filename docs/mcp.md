@@ -347,6 +347,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `display_density`
   - `settings`
   - `connectivity`
+  - `display_profile`
   - `locale`
   - `add_media`
   - `increase_contrast`
@@ -592,6 +593,7 @@ reverse):
 | `accessibility`, `accessibility_reset` | Android, iOS (the display and text accommodations by one set of field names, each change read back; every field answers `supported`, `needs_relaunch` and `rendered_in_captures`: on Android `settings put` over adb, where invert, color filter and extra dim are applied by the system but not drawn in the emulator's captures; on iOS only `invert` (`InvertColorsEnabled`), the rest unavailable with a reason; see [api.md](api.md#accessibility)) |
 | `display_density` | Android (`wm density` and `wm size`: override, read, or `reset: true` to put both back; iOS has none: a simulator's screen is its device type's) |
 | `settings` | Android (get, put, delete and list keys of the settings provider's system, secure and global tables, for the default user or `user` (an id or `current`), through `adb shell settings`; put and delete read the key back; get and list are read-only; `backend: native`, the guest channel's provider call, isn't built yet, so `auto` runs stock; iOS has none) |
+| `display_profile` | Android (`cmd overlay` for the display-cutout and navigation-bar overlays, an OEM persona's display facets, and `debug.hwui.force_dark`, each read back; `rotate`'s `lock` and `user_rotation` set the rotation settings; `backend: native` isn't built yet, so `auto` runs stock; iOS has none) |
 | `connectivity` | Android (`svc wifi\|data\|bluetooth\|nfc`, `cmd connectivity airplane-mode` and `cmd location set-location-enabled`, any subset, then all six read back; native over simee's own adb client, stock through the adb binary; iOS has no such radios) |
 | `clipboard_get`, `clipboard_set` | Android, iOS (the clipboard's plain text, exact: iOS through `simctl pbpaste` and `pbcopy`, a set read back; Android through emu's clipboard pipe on its console, no adb, a set waiting for the guest to take it; a device the stock emulator runs is refused) |
 | `locale` | Android, iOS (the device's languages, region format, one app's languages, time zone and forced right-to-left, each set, read back and reset: iOS through the device's own `defaults` and `launchctl`, apps relaunching to pick each up; Android over adb, the device's locales applied by a framework restart only when they aren't already in force, its cost in `restart_ms`; see [api.md](api.md)) |

@@ -138,6 +138,40 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
     }
 }
 
+/// `display_profile` (#2484) on a real guest: a cutout and navigation mode set and read back, a
+/// persona's facets applied, force dark, `rotate`'s lock; then what was there is put back. Stock
+/// only: `backend: native` is refused until the guest channel path exists.
+#[test]
+fn display_profile_sets_and_reads_back_over_stock() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    if before["cutout"].is_null() {
+        return; // below API 29: no overlay categories
+    }
+    assert_eq!(before["backend_used"], "stock", "{before}");
+    let tall = run(&["--cutout", "tall", "--force-dark", "true"]);
+    assert_eq!((&tall["cutout"], &tall["force_dark"]), (&serde_json::json!("tall"), &serde_json::json!(true)), "{tall}");
+    let one_ui = run(&["--oem", "samsung-oneui"]);
+    assert_eq!((&one_ui["cutout"], &one_ui["nav_mode"]), (&serde_json::json!("hole"), &serde_json::json!("threebutton")), "{one_ui}");
+    assert!(!sim(&["display-profile", &avd, "--cutout", "hole", "--backend", "native"]).status.success(), "no native path yet");
+    let locked: serde_json::Value = serde_json::from_str(&ok(&["rotate", &avd, "--lock", "true", "--user-rotation", "1"])).expect("json");
+    assert_eq!((&locked["locked"], &locked["user_rotation"]), (&serde_json::json!(true), &serde_json::json!(1)), "{locked}");
+    ok(&["rotate", &avd, "--user-rotation", "0", "--lock", "false"]);
+    run(&[
+        "--cutout",
+        before["cutout"].as_str().expect("cutout"),
+        "--nav-mode",
+        before["nav_mode"].as_str().expect("nav"),
+        "--force-dark",
+        "false",
+    ]);
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.

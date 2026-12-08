@@ -41,6 +41,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
+    // Native, the same over the guest channel, is missing.
+    ("display_profile", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -170,7 +173,9 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
-                Platform::Android => concat!(include_str!("android.rs"), include_str!("android_connectivity.rs")),
+                Platform::Android => {
+                    concat!(include_str!("android.rs"), include_str!("android_connectivity.rs"), include_str!("android_display_profile.rs"))
+                }
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");

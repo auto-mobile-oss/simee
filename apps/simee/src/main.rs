@@ -856,6 +856,25 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: a display profile, set and read back: a display-cutout overlay, the navigation-bar
+    /// mode, an OEM persona's display facets and force dark; with none given, only read them.
+    DisplayProfile {
+        device: String,
+        /// none, corner, double, hole, tall or waterfall.
+        #[arg(long)]
+        cutout: Option<String>,
+        /// default, gesture, threebutton or twobutton.
+        #[arg(long)]
+        nav_mode: Option<String>,
+        /// An OEM persona, such as samsung-oneui; `--cutout` and `--nav-mode` win over its facets.
+        #[arg(long)]
+        oem: Option<String>,
+        #[arg(long)]
+        force_dark: Option<bool>,
+        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -894,6 +913,12 @@ enum Cmd {
         /// portrait, landscape-right, portrait-upside-down or landscape-left (iOS).
         #[arg(long)]
         orientation: Option<String>,
+        /// Android: lock (true) or unlock (false) auto-rotate, instead of turning.
+        #[arg(long)]
+        lock: Option<bool>,
+        /// Android: the side a locked display holds, 0 (upright), 1 (90°), 2 (180°) or 3 (270°), instead of turning.
+        #[arg(long)]
+        user_rotation: Option<u8>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
@@ -2445,6 +2470,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
         }
+        Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend } => {
+            let params =
+                display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
+        }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
@@ -2471,8 +2501,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{note}")?;
             }
         }
-        Cmd::Rotate { device, orientation } => {
-            let r = call("rotate", json!({"device": device, "orientation": orientation}))?;
+        Cmd::Rotate { device, orientation, lock, user_rotation } => {
+            let r = call("rotate", rotate_params(&device, orientation.as_deref(), lock, user_rotation))?;
+            if r["locked"].is_boolean() || r["user_rotation"].is_u64() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
             if let Some(o) = r["orientation"].as_str() {
                 writeln!(out, "{o}")?;
             }
@@ -3451,6 +3484,38 @@ fn pinch_line(r: &Value) -> String {
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
 /// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
 /// flags given are sent.
+/// `rotate`'s parameters: only what was given (a bare `rotate` sends none of them).
+fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, user_rotation: Option<u8>) -> Value {
+    let mut params = json!({"device": device});
+    if let Some(o) = orientation {
+        params["orientation"] = json!(o);
+    }
+    if let Some(l) = lock {
+        params["lock"] = json!(l);
+    }
+    if let Some(r) = user_rotation {
+        params["user_rotation"] = json!(r);
+    }
+    params
+}
+
+/// `display_profile`'s parameters: each string facet and `force_dark` given, and the backend.
+fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], force_dark: Option<bool>, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (name, value) in facets {
+        if let Some(v) = value {
+            params[name] = json!(v);
+        }
+    }
+    if let Some(f) = force_dark {
+        params["force_dark"] = json!(f);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
 fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -4007,6 +4072,30 @@ mod tests {
             json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
         );
         assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
+    }
+
+    /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.
+    #[test]
+    fn display_profile_and_rotate_send_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["display-profile", "Pixel", "--cutout", "hole", "--force-dark", "true", "--backend", "stock"]) {
+            Ok(Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend }) => assert_eq!(
+                display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref()),
+                json!({"device": "Pixel", "cutout": "hole", "force_dark": true, "backend": "stock"})
+            ),
+            _ => panic!("display-profile didn't parse"),
+        }
+        match parse(&["display-profile", "Pixel", "--oem", "samsung-oneui"]) {
+            Ok(Cmd::DisplayProfile { oem, .. }) => assert_eq!(oem.as_deref(), Some("samsung-oneui")),
+            _ => panic!("--oem didn't parse"),
+        }
+        assert_eq!(rotate_params("Pixel", None, None, None), json!({"device": "Pixel"}));
+        assert_eq!(rotate_params("Pixel", None, Some(true), Some(1)), json!({"device": "Pixel", "lock": true, "user_rotation": 1}));
+        match parse(&["rotate", "Pixel", "--lock", "true", "--user-rotation", "3"]) {
+            Ok(Cmd::Rotate { lock, user_rotation, .. }) => assert_eq!((lock, user_rotation), (Some(true), Some(3))),
+            _ => panic!("rotate --lock didn't parse"),
+        }
+        assert!(parse(&["rotate", "Pixel", "--user-rotation", "x"]).is_err());
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.

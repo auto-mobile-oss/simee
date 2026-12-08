@@ -126,6 +126,24 @@ fn wait_idle_native_and_stock_agree_on_android() {
     }
 }
 
+/// `display_profile` has one path until the guest channel's exists (#2484): `backend: stock` answers,
+/// `native` says it is missing, and the same read comes back on `auto`.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn display_profile_stock_and_auto_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let call = |backend: &str| {
+        sim_api::call_method(&mut sim_api::Session::default(), "display_profile", &json!({"device": avd, "backend": backend}))
+    };
+    let (stock, auto) = (call("stock").expect("stock"), call("auto").expect("auto"));
+    for field in ["cutout", "nav_mode", "force_dark", "available"] {
+        assert_eq!(stock[field], auto[field], "{field}");
+    }
+    assert!(call("native").is_err(), "no native path yet");
+}
+
 /// `connectivity` both ways on `device`: the same six readings and the same commands.
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]

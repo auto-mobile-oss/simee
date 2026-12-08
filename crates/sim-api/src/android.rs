@@ -920,6 +920,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        m if crate::android_display_profile::METHODS.contains(&m) => crate::android_display_profile::call(&android, &d, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
@@ -982,6 +983,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 (None, None) => return Err("give `command` or `commands`".into()),
             };
             d.console(&commands).map(|lines| json!(lines))
+        }
+        // `lock` / `user_rotation` (#2484) set the rotation settings and read them back, over adb.
+        "rotate" if crate::android_display_profile::rotation_request(p)?.is_some() => {
+            let (lock, user) = crate::android_display_profile::rotation_request(p)?.unwrap_or_default();
+            crate::android_display_profile::rotation(&d.adb(&android)?, lock, user)
         }
         "rotate" => match crate::params::opt_orientation(p)? {
             // `rotation`: degrees the guest's display turned to (null without adb); `note`: why
@@ -1141,7 +1147,7 @@ mod tests {
             "key" => json!({"android_keycode": "CTRL+C"}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
-            "connectivity" => json!({}),
+            "connectivity" | "display_profile" => json!({}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1154,7 +1160,7 @@ mod tests {
         for (method, platform, native, stock) in crate::backend::DECLARED {
             // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
             // `connectivity_answers_by_either_backend` covers it.
-            if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
+            if *platform != sim_core::platform::Platform::Android || matches!(*method, "connectivity" | "display_profile") {
                 continue;
             }
             let both = native.exists() && stock.exists();
