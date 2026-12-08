@@ -171,6 +171,11 @@ impl Dev {
                 s.write(&out)?;
             } else if service == "sync:" {
                 s.sync()?;
+            } else if service.starts_with("localabstract:") {
+                // A one-line agent: it reads a line and answers it upper-cased.
+                while !s.inbox.contains(&b'\n') && s.need(s.inbox.len() + 1)? {}
+                let answer = String::from_utf8_lossy(&s.inbox).to_uppercase();
+                s.write(answer.as_bytes())?;
             }
             if !s.host_closed {
                 self.send(Message::new(wire::A_CLSE, local, remote, Vec::new()))?;
@@ -619,6 +624,17 @@ fn nothing_listening_is_not_run_and_a_refused_service_too() {
     let adbd = FakeAdbd::start(Opts::default());
     let refused = adbd.client().open(&|_: &Device| "nosuch:".into(), Instant::now() + LIMIT, "nosuch");
     assert!(matches!(refused, Err(OpError::NotRun(_))));
+}
+
+#[test]
+fn an_exchange_writes_the_request_and_reads_to_the_close_and_nobody_listening_is_none() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    let got = adb.exchange("localabstract:simee-settings", b"{\"op\":\"ping\"}\n", LIMIT).expect("exchange");
+    assert_eq!(got.as_deref(), Some(&b"{\"OP\":\"PING\"}\n"[..]));
+    assert_eq!(adb.exchange("nosuch:simee-settings", b"x\n", LIMIT).expect("refused"), None, "nothing listens");
+    assert_eq!(adbd.state().services, ["localabstract:simee-settings", "nosuch:simee-settings"]);
+    assert_eq!(adb.exchange("localabstract:again", b"y\n", LIMIT).expect("again").as_deref(), Some(&b"Y\n"[..]), "the connection was kept");
 }
 
 #[test]

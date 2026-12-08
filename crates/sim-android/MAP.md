@@ -8,6 +8,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `adb/key.rs` (the host's adb key: `emu_avd::adbkey`'s `AdbKey`, re-exported where the native adb client signs adbd's tokens)
 - `adb/native.rs` (the native adb transport: TCP to emu's adb port beside any adb server, the handshake, `shell,v2`, `exec:`, `sync:` push and pull, install as push and `pm install`, kept connections and deadlines; tests against a fake adbd in `native_tests.rs`)
 - `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
+- `compat.rs` (the compat framework's shell commands on a chosen adb transport, simee's own client or the `adb` binary, so a call says which ran; #2589)
 - `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's processes for one window of recomposition and skip counts; docs/research/compose-inspector.md)
 - `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers started and stopped by broadcast, `perfetto` over `adb exec-out`)
 - `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`)
@@ -17,6 +18,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `mem.rs` (one app's smaps, meminfo, unreachable scan and `am dumpheap` over adb)
 - `method_trace.rs` (`method_trace`: `am profile start --streaming`, a window, `stop`, the file read over `adb exec-out cat` (256 MiB cap) and removed from the device on every path; #723)
 - `settings.rs` (`settings get|put|delete|list` over adb's shell, #2444: the stock path of `sim-api`'s `settings`, refusals read as errors; arguments and parsing in `sim_core::settings_provider`)
+- `settings_agent.rs` (the native path of `sim-api`'s `settings`, #2603: simee's settings agent `native/SimeeSettings.java`, which calls the settings provider directly as shell and never takes UiAutomation; built like `ui.rs`'s server, started once per device and reused, stopped with `{"op":"quit"}`; one JSON line each way per connection to `localabstract:simee-settings`, over the native adb client's `exchange` or an `adb forward`)
 - `ui.rs` (`observe` and `watch`, #2104, and node and global actions, #2115 (`act`, `global`, sent once): simee's UiAutomation server `native/SimeeUi.java`, built with `javac` and `d8` and cached by source hash, pushed and run as shell through `app_process`, reached over `adb forward` to `localabstract:simee-ui`; the client speaks `sim_core::a11y::wire`)
 - `ui_tests.rs` (tests for `ui.rs`: framing, the server's start and stop, and the client against a fake server)
 - `vm_profile.rs` (the whole-system profiler's device side, #186: emu's console `profile start|status` and the raw stacks it writes, `/proc/kallsyms` as root through `su 0` with `kptr_restrict` lowered for the one read and put back)
