@@ -414,12 +414,19 @@ impl Sdk {
     /// [`Manifest::resolve_system_image`]), from the tag's own site, else from whichever site
     /// lists it.
     pub fn find_system_image(&self, api: &str, tag: &str, abi: &str, host: Host) -> Result<Download> {
-        let guess = self.probe_manifest(&sys_img_url(tag)).and_then(|m| m.resolve_system_image(api, tag, abi, host));
+        self.find_system_image_in(api, tag, abi, host, &["stable"])
+    }
+
+    /// [`Sdk::find_system_image`] over the channels in `channels`.
+    pub fn find_system_image_in(&self, api: &str, tag: &str, abi: &str, host: Host, channels: &[&str]) -> Result<Download> {
+        let guess = self.probe_manifest(&sys_img_url(tag)).and_then(|m| m.resolve_system_image_in(api, tag, abi, host, channels));
         match guess {
             Ok(d) => Ok(d),
-            Err(first) => {
-                self.all_system_image_manifests()?.iter().find_map(|m| m.resolve_system_image(api, tag, abi, host).ok()).ok_or(first)
-            }
+            Err(first) => self
+                .all_system_image_manifests()?
+                .iter()
+                .find_map(|m| m.resolve_system_image_in(api, tag, abi, host, channels).ok())
+                .ok_or(first),
         }
     }
 

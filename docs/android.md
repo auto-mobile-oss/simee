@@ -453,6 +453,10 @@ emu -provision 36 -dry-run                              # resolve only: URL, siz
 emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed)
 emu -provision 34 -tag android-automotive               # no plain 34 image: picks the newest, 34-ext9
 emu -provision-renderer                                 # install or update just the renderer
+emu -provision-package platform-tools                   # install one package: platform-tools, build-tools;36.0.0, platforms;android-36
+emu -provision 37 -channel canary                      # a preview image: -channel stable (default), beta, dev or canary
+# which renderer emu loads: SIMEE_RENDERER=<lib64 dir> wins; else the SDK emulator package unless it is
+# built for another architecture or simee's own copy is newer. The plan line says which and why.
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
 emu -provision-tracing 1.0.1 [-dry-run]                    # libtracing_perfetto.so for ui_updates trace: URL, size, SHA-256 pinned
@@ -527,7 +531,7 @@ unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out
 (`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
 Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and reads back
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
-reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_SDK_ROOT`/`$ANDROID_HOME`, else Android Studio's default
+reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning

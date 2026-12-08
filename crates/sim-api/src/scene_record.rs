@@ -2,8 +2,7 @@
 //! (docs/research/3d-capture.md, gap 4, the software path). The plan is `scene_play`'s
 //! (`sim_core::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
 //! each edit is applied at its planned time over its own duration and ease
-//! (`sim_core::scene::record::Track`; the desktop window eases overlapping steps differently,
-//! #2309), and each frame is `scene_render`'s picture of that moment
+//! (`sim_core::scene::record::Track`, which moves as the desktop window does, #2309), and each frame is `scene_render`'s picture of that moment
 //! (`sim_core::scene::raster`). So a take is a function of its script, the scene it starts from and
 //! the device, and renders the same however slowly the host draws it.
 //!

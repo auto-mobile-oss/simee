@@ -12,11 +12,14 @@ name: Windows desktop smoke
 # The menu bar (#2018, #2068) is on main, so the job passes -RequireMenuBar: a window without the
 # bar fails.
 #
-# Its own workflow, not in `ci-ok`: a pull request that can reach the desktop's build runs it, and
-# so does a manual run.
+# Its own workflow, not in `ci-ok`: a push to main that can reach the desktop's build runs it, and
+# so does a manual run. A pull request runs it only when it changes the smoke itself (`scripts/windows/`, this file): hosted
+# runners are shared by every job of the account, and `desktop-windows` already builds, lints and
+# tests the desktop on Windows for every pull request that can reach it.
 
 on:
-  pull_request:
+  push:
+    branches: [main]
     # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs),
     # what they inherit from the root workspace, and this job's own files.
     paths:
@@ -47,11 +50,16 @@ on:
       - ".github/actions/rust-toolchain/**"
       - "scripts/windows/**"
       - ".github/workflows/windows-desktop-smoke.yml"
+  pull_request:
+    paths:
+      - "scripts/windows/**"
+      - ".github/workflows/windows-desktop-smoke.yml"
   workflow_dispatch:
 
 concurrency:
   group: windows-desktop-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -160,6 +160,8 @@ crate:
   test lists any name that doesn't have one yet. A tool that takes `bundle_id` on Android devices also
   advertises `package`, its Android alias (the package name; give one, not both), and `bundle_id`
   stays the required name.
+  A tool with two backends (docs/api.md "Backends") takes `backend` (`auto`, `native` or `stock`);
+  its result says which path ran in `backend_used`, and why it fell back in `fallback_reason`.
   JSON Schema can't say "one of `ticks` or `delta`" without `anyOf` at the top, which tool
   clients refuse, so such a group's members are each optional and their descriptions say which they
   go with; `required` holds what every platform needs. A test checks the lists against the
@@ -520,6 +522,23 @@ is refused (`-32602`) with the toolset that has it and the setting to add it, an
 API. An unknown toolset name stops `simee mcp` with the names there are. The default list is
 pinned in `crates/sim-mcp/src/snapshots/tools-list-core.json` (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites
 it), so a change to what most agents see shows up in review.
+
+#### Size budget
+
+The `core` `tools/list` is in every agent's context on every turn, so its size is budgeted in
+bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
+fails on either rule:
+
+- a hard ceiling, `core_budget_bytes` (32,000 bytes, about 8,000 tokens: the list was 29,762 bytes
+  when it was set, so a few tools fit and a dozen don't);
+- drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
+  grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
+
+When a change would pass the ceiling, in this order: write a description shared by many tools
+once (a parameter's text lives in `schema.rs`, not in each method's help); put the new tool in a
+toolset other than `core` (a client adds it with `SIMEE_MCP_TOOLSETS`); only then raise
+`core_budget_bytes`, by hand, with the reason in the PR. The `all` list isn't budgeted: it is
+what a client asks for by name, and the evals table reports its size.
 
 Not every method works on every device: the description of each says which platforms, and a call on
 the wrong one fails with the platforms it works on. On a Linux host there are no iOS devices (and no

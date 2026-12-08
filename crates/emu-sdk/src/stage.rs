@@ -289,6 +289,13 @@ impl Moves {
     }
 }
 
+/// The note beside a package's lock file saying who holds the lock.
+fn holder_path(lock: &Path) -> PathBuf {
+    let mut p = lock.as_os_str().to_owned();
+    p.push(".holder");
+    PathBuf::from(p)
+}
+
 impl Sdk {
     /// `<sdk>/.downloads/staged`.
     pub fn staged_root(&self) -> PathBuf {
@@ -325,8 +332,25 @@ impl Sdk {
             return Err(Error::BadPackage(package.to_owned()));
         }
         let slot = component(package);
+        let path = self.lock_path(&slot);
         let file = self.open_lock(&slot)?;
-        file.lock().map_err(io(&self.lock_path(&slot)))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let holder = std::fs::read_to_string(holder_path(&path))
+                    .ok()
+                    .and_then(|s| s.lines().next().map(str::to_owned))
+                    .filter(|h| !h.is_empty());
+                let held = holder.map_or_else(String::new, |h| format!(", held by {h}"));
+                self.say(&format!("waiting for another install of {package} (lock {}{held})", path.display()));
+                file.lock().map_err(io(&path))?;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(io(&path)(e)),
+        }
+        // Who holds it, for the next caller that has to wait. Best effort. A sidecar file: Windows'
+        // lock covers the whole lock file, so a second handle can't read a note written inside it.
+        let note = format!("pid {} since {}\n", std::process::id(), unix_secs(SystemTime::now()));
+        let _ = std::fs::write(holder_path(&path), note);
         Ok(PackageLock { file })
     }
 
@@ -806,6 +830,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept, (true, true, true), "the scratch and the entry both stay");
         assert!(survives, "a kept scratch directory survives cleanup");
+    }
+
+    /// A second caller for a held package says it is waiting (who holds it, where), through the
+    /// progress hook too, then proceeds once the holder lets go.
+    #[test]
+    fn a_waiting_lock_says_who_holds_it() {
+        use std::sync::{Arc, Mutex};
+        let dir = tmp("lock-wait");
+        let mut sdk = Sdk::new(dir.join("sdk")).expect("sdk");
+        sdk.quiet = true;
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s = Arc::clone(&said);
+        sdk.hooks.progress = Some(Arc::new(move |m| s.lock().expect("lock").push(m.to_owned())));
+        let first = sdk.lock_package("platform-tools").expect("lock");
+        let sdk = Arc::new(sdk);
+        let second = {
+            let sdk = Arc::clone(&sdk);
+            std::thread::spawn(move || drop(sdk.lock_package("platform-tools").expect("second lock")))
+        };
+        let started = std::time::Instant::now();
+        while said.lock().expect("lock").is_empty() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let lines = said.lock().expect("lock").clone();
+        drop(first);
+        second.join().expect("second finishes once the first lets go");
+        let _ = std::fs::remove_dir_all(&dir);
+        let [line] = lines.as_slice() else { panic!("one waiting line: {lines:?}") };
+        assert!(line.starts_with("waiting for another install of platform-tools (lock "), "{line}");
+        assert!(line.contains(&format!("held by pid {} since ", std::process::id())), "{line}");
     }
 
     /// Names that aren't sdkmanager's are refused before any filesystem work, and delete nothing.

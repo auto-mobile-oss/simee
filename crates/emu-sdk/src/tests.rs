@@ -350,6 +350,73 @@ fn renderer_lookup_preference() {
     let _ = std::fs::remove_dir_all(sdk);
 }
 
+fn elf(machine: u16) -> Vec<u8> {
+    let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
+    b.resize(18, 0);
+    b.extend(machine.to_le_bytes());
+    b
+}
+
+fn sdk_lib64(sdk: &Path, header: &[u8], rev: &str) {
+    let d = sdk.join("emulator");
+    std::fs::create_dir_all(d.join("lib64")).expect("mkdir");
+    std::fs::write(d.join("lib64").join(renderer::BACKEND), header).expect("write");
+    std::fs::write(d.join("source.properties"), format!("Pkg.Revision={rev}\n")).expect("props");
+}
+
+#[test]
+fn file_arch_reads_elf_and_macho_headers() {
+    let d = scratch("arch");
+    let w = |n: &str, b: &[u8]| {
+        std::fs::write(d.join(n), b).expect("write");
+        renderer::file_arch(&d.join(n))
+    };
+    assert_eq!(w("x", &elf(0x3e)), Some(renderer::Arch::X86_64));
+    assert_eq!(w("a", &elf(0xb7)), Some(renderer::Arch::Aarch64));
+    let mut m = vec![0xcf, 0xfa, 0xed, 0xfe];
+    m.extend(0x0100_000cu32.to_le_bytes());
+    m.resize(20, 0);
+    assert_eq!(w("m", &m), Some(renderer::Arch::Aarch64));
+    assert_eq!(w("empty", b""), None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() {
+    let host = renderer::host_arch().expect("a supported test host");
+    let (same, other) = match host {
+        renderer::Arch::X86_64 => (0x3e, 0xb7),
+        renderer::Arch::Aarch64 => (0xb7, 0x3e),
+    };
+    let sdk = scratch("choice");
+    let own = fake_renderer(&sdk, "37.3.9", Some("37.3.9"), true).join("lib64");
+    symlink_dir(Path::new("37.3.9"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
+    // A lib64 built for another architecture is skipped, with the reason.
+    sdk_lib64(&sdk, &elf(other), "99.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64.clone(), c.source), (own.clone(), renderer::Source::Simee));
+    assert!(c.skipped[0].contains("emulator/lib64 is built for"), "{:?}", c.skipped);
+    assert!(c.reason.contains("r37.3.9"), "{}", c.reason);
+    // An older SDK package loses to simee's copy; a newer one wins.
+    sdk_lib64(&sdk, &elf(same), "36.1.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (own, renderer::Source::Simee));
+    assert!(c.reason.contains("newer than the SDK's r36.1.0"), "{}", c.reason);
+    sdk_lib64(&sdk, &elf(same), "38.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
+    // The override wins over both; one without the backend is reported and passed over.
+    let custom = scratch("choice-custom");
+    std::fs::write(custom.join(renderer::BACKEND), b"").expect("write");
+    let c = renderer::choose(&sdk, Some(&custom)).expect("choice");
+    assert_eq!((c.lib64, c.source), (custom.clone(), renderer::Source::Override));
+    let c = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect("choice");
+    assert_eq!(c.source, renderer::Source::SdkPackage);
+    assert!(c.skipped[0].contains(renderer::OVERRIDE_ENV));
+    let _ = std::fs::remove_dir_all(sdk);
+    let _ = std::fs::remove_dir_all(custom);
+}
+
 /// Zips `<work>/<src>/emulator` with `/usr/bin/zip -y` (symlinks stored as links) and returns its
 /// `Download` for revision `rev`.
 #[cfg(unix)]

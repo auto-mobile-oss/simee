@@ -6,7 +6,9 @@ name: Windows
 # what scripts/check.sh does where there is no bash. Android devices only: iOS stays macOS, and
 # booting a guest on Windows (a hypervisor backend) is a separate issue, so no test boots one.
 # `from-source` checks the from-source install (`cargo install --locked` of simee and emu) with
-# only rustup's toolchain and the MSVC build tools: no nasm, CMake, clang or Perl on PATH.
+# only rustup's toolchain and the MSVC build tools: no nasm, CMake, clang or Perl on PATH. It runs
+# on main and by hand, not on pull requests: hosted runners are shared by every job of the account,
+# and a cold release build there holds one for most of an hour.
 
 on:
   push:
@@ -102,7 +104,11 @@ jobs:
   # with `cc` and its prebuilt NASM objects (root Cargo.toml, `prebuilt-nasm`) and blake3's
   # assembly with MSVC's ml64. `cargo install` in its release profile, as `cargo install` does;
   # both installs share one target directory, so emu's reuses simee's dependencies.
+  #
+  # Not on pull requests (see the top): a dependency change that needs a new build tool shows up on
+  # main's next run.
   from-source:
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     # A cold release build of simee and then emu, no cache (the release profile's dependencies
     # are in no entry here).

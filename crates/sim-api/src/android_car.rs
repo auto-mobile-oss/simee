@@ -54,7 +54,10 @@ fn projection_json(p: &dhu::Projection) -> Value {
 /// Answers one of [`METHODS`] for the running device `d`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     if method == "car_start" {
-        let options = start_options(p)?;
+        let mut options = start_options(p)?;
+        if let Some(x) = &android.xserver {
+            options.xserver = x.clone();
+        }
         return d.car_start(android, &options).map(|started| projection_json(&started));
     }
     d.car_stop(android).map(|s| json!({"pid": s.pid, "was_running": s.was_running, "forward_removed": s.forward_removed}))
@@ -180,6 +183,10 @@ done
                 .expect("png");
             std::fs::write(auto.join("shot.png"), png).expect("png");
             write_script(&auto.join("desktop-head-unit"), FAKE_DHU);
+            // A headless start on Linux runs the DHU on a private X server: a fake that reports a display.
+            let xvfb = auto.join("Xvfb");
+            write_script(&xvfb, "echo 321\nexec 1>/dev/null\nwhile :; do sleep 1; done\n");
+            android.xserver = Some(sim_android::dhu::Xserver::Program(xvfb));
         }
         Fixture { s: Session::with_android(android), root, adb, _emulator: emulator }
     }
@@ -246,11 +253,12 @@ done
         let mut f = fixture("whole", true);
         f.adb.android_auto(Some("14.2.640004-rc"));
         f.adb.head_unit_server(true);
-        let started = run(&mut f, "car_start", json!({"input": "hybrid", "resolution": "800x480", "dpi": 200})).expect("start");
+        let started =
+            run(&mut f, "car_start", json!({"input": "hybrid", "resolution": "800x480", "dpi": 200, "headless": true})).expect("start");
         let port = started["forward_port"].as_u64().expect("port");
         assert_eq!(
             (started["resolution"].as_str(), started["dpi"].as_u64(), started["input"].as_str(), started["headless"].as_bool()),
-            (Some("800x480"), Some(200), Some("hybrid"), Some(false))
+            (Some("800x480"), Some(200), Some("hybrid"), Some(true))
         );
         assert!(started["pid"].as_u64().is_some() && started["serial"].as_str().is_some_and(|s| s.starts_with("emulator-")), "{started}");
         assert!(f.adb.calls().iter().any(|c| *c == format!("forward --no-rebind tcp:{port} tcp:5277")), "{:?}", f.adb.calls());
