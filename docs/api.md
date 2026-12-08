@@ -726,7 +726,12 @@ says what an agent needs to choose and call it. The rest is here.
   bursts before it becomes a default (#2184). `profile` writes
   its daemon list before the boot of a shut-down device, so they never start; it names them as the `profile` method does
   (`automobile`: what AutoMobile turns off in every simulator it creates).
-- `boot` on Android starts `emu` and waits for `sys.boot_completed`; it is silent unless `audio`. `camera_back` and
+- `boot` on Android starts `emu` and waits for `sys.boot_completed`; it is silent unless `audio`. Once booted it looks
+  once for an "Application Not Responding" dialog in the window list, shown or about to show (System UI's, after a first
+  boot on a CPU-starved host, #2403, is often listed before it takes the focus), which takes every tap and key: it waits up to 60 s (at most what is left of `timeout_s`) for the dialog to clear
+  and then says so in `note` ("System UI ANR after boot: waited it out; ..."), or fails with "System UI ANR after boot:
+  host was CPU-starved; ..." while the device keeps running. Nothing dismisses the dialog. `boot_many` puts the same
+  `note` in a device's entry and the same error in its `error`. `camera_back` and
   `camera_front` link a camera source as `camera_link` does, saved for later boots too. The device's console port is the
   lowest free pair of `SIMEE_EMU_PORTS`, else of 5554-5682 ([Android console ports](#android-console-ports)).
 - `boot` with `companions`: it also boots the device's linked devices (kept links, iOS watch pairs), phone first, each as

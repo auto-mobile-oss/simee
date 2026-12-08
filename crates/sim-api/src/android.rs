@@ -410,7 +410,11 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
     let serial = format!("emulator-{}", o.console_port);
     match &o.result {
         Ok(took) => {
-            json!({"device": o.avd, "boot_s": (took.as_secs_f64() * 10.0).round() / 10.0, "console_port": o.console_port, "serial": serial})
+            let mut r = json!({"device": o.avd, "boot_s": (took.as_secs_f64() * 10.0).round() / 10.0, "console_port": o.console_port, "serial": serial});
+            if let Some(note) = &o.note {
+                r["note"] = json!(note);
+            }
+            r
         }
         Err(e) => json!({"device": o.avd, "console_port": o.console_port, "error": e}),
     }
@@ -593,13 +597,14 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
                 return Err(format!("{} can't boot on this host: {why}", d.info.name));
             }
-            d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
+            let note = d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
                 eprintln!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name);
             }
-            Ok(Value::Null)
+            // An "isn't responding" dialog the boot waited out (#2403) is said; none is null as before.
+            Ok(note.map_or(Value::Null, |note| json!({"note": note})))
         }
         "clone" => {
             if d.running.is_some() {
