@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::*;
-use crate::clock::Snapshot;
+use sim_core::clock::Snapshot;
 
 const MS: i64 = 1_000_000;
 /// 2026-11-30T12:00:00Z.

@@ -106,6 +106,23 @@ fn app_info_native_and_stock_agree_on_ios() {
     eprintln!("app_info parity on {udid} for {app}: {}", run.native);
 }
 
+/// `app_info` both ways on an AVD simee's emu runs (#2643): simee's own adb client and the `adb`
+/// binary read the same `dumpsys package` and signing block. The app is `SIMEE_E2E_APP`, else
+/// Settings; auto prefers native.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn app_info_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.android.settings".to_owned());
+    let run = parity("app_info", &json!({"device": avd, "bundle_id": app}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert!(run.native["signing"]["certificates"].as_array().is_some_and(|c| !c.is_empty()), "{}", run.native);
+    let auto = sim_api::call_method(&mut sim_api::Session::default(), "app_info", &json!({"device": avd, "bundle_id": app})).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers native: {auto}");
+}
+
 /// `wait_idle` both ways on a still screen (#2448): each answers, idle within its quiet period
 /// and a poll, and the results agree but for how long each waited.
 #[test]
@@ -137,4 +154,18 @@ fn connectivity_native_and_stock_agree_on_android() {
     assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
     let read = parity("connectivity", &json!({"device": avd}));
     assert!(read.diffs.is_empty(), "native and stock read differently: {:?}", read.diffs);
+}
+
+/// `foreground` both ways on a booted simulator: the same front app, pid, lock and screen state
+/// (the orientation and the App Switcher have no stock source and are left out).
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn foreground_native_and_stock_agree_on_ios() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let run = parity("foreground", &json!({"device": udid}));
+    eprintln!("foreground parity on {udid}: native {} stock {}", run.native, run.stock);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert!(run.stock["bundle_id"].is_string(), "stock names the front app: {}", run.stock);
 }

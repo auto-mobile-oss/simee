@@ -1,6 +1,6 @@
 //! The timeline of an open recording (#1066; docs/design/record-playback.md section 7,
 //! "Timeline"): one lane per track under the playback screen's transport, drawn from
-//! `sim_core::timeline::lanes`.
+//! `sim_recording::timeline::lanes`.
 //!
 //! - **Lanes**, top to bottom: the video (a filmstrip's place until the player supplies
 //!   thumbnails), input (taps as dots, swipes as bars), device events, app events and crashes,
@@ -28,10 +28,10 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Drag, El, LineCap, Phase, Shape, Tx, Waker, canvas, col, el, memo, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
-use sim_core::recording::Manifest;
-use sim_core::recording::events::{Event, Flow, Sample};
-use sim_core::timeline::lanes::{self, Data, Glyph, Hit, Lane, Press, RULER_H, Target, Tone, View};
-use sim_core::timeline::{Cursor, Track};
+use sim_recording::recording::Manifest;
+use sim_recording::recording::events::{Event, Flow, Sample};
+use sim_recording::timeline::lanes::{self, Data, Glyph, Hit, Lane, Press, RULER_H, Target, Tone, View};
+use sim_recording::timeline::{Cursor, Track};
 
 use crate::State;
 
@@ -605,7 +605,7 @@ pub fn poll(s: &mut State) -> bool {
 /// `timeline`: a minute of a recorded checkout playing on the stage, its timeline under the
 /// transport, the cursor at the crash, a range around it selected and the pointer on the crash.
 pub fn scene(s: &mut State) {
-    use sim_core::playback::{FrameIndex, FrameRef, Loc};
+    use sim_recording::playback::{FrameIndex, FrameRef, Loc};
     crate::android_scene(s);
     let (duration, data) = fixture();
     let (w, h) = s.offline_size;
@@ -636,7 +636,7 @@ pub fn scene(s: &mut State) {
 /// A minute of a recorded checkout: taps and swipes, a launch and a crash, flows of every
 /// status, a log burst with errors, perf series, a Perfetto attachment and two markers.
 pub fn fixture() -> (u64, Data) {
-    use sim_core::recording::manifest::Attachment;
+    use sim_recording::recording::manifest::Attachment;
     const S: i64 = 1_000_000_000;
     const MS: i64 = 1_000_000;
     let mut d = Data::default();

@@ -371,15 +371,23 @@ impl NativeAdb {
         Ok(out)
     }
 
-    /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs).
-    pub fn exec_out(&self, command: &str, limit: Duration) -> Result<Vec<u8>, OpError> {
+    /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs). Past
+    /// `cap` bytes the stream is dropped and the call fails, so a command that prints more than
+    /// was asked for never fills the host's memory.
+    pub fn exec_out(&self, command: &str, cap: usize, limit: Duration) -> Result<Vec<u8>, OpError> {
         let what = self.what(&format!("exec-out {command}"));
         let deadline = Instant::now() + limit;
         let mut chan = self.open(&|_: &Device| format!("exec:{command}"), deadline, &what)?;
         let mut out = Vec::new();
         loop {
             match chan.read() {
-                Ok(Some(bytes)) => out.extend_from_slice(&bytes),
+                Ok(Some(bytes)) => {
+                    out.extend_from_slice(&bytes);
+                    if out.len() > cap {
+                        let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                        return Err(OpError::Failed(format!("`{what}` printed more than the {cap} bytes it was to read; stopped it")));
+                    }
+                }
                 Ok(None) => break,
                 Err(e) => {
                     let _ = chan.conn.tcp.shutdown(Shutdown::Both);

@@ -282,6 +282,13 @@ pub struct Observation {
     pub helper_ms: f64,
 }
 
+impl Observation {
+    /// The pids of the processes whose read failed.
+    pub fn failed_pids(&self) -> Vec<i32> {
+        self.errors.iter().map(|e| e.pid).collect()
+    }
+}
+
 /// What the helper answered to `ping`, or an `observe`'s result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
@@ -319,7 +326,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             errors.push(ProcessError { pid: p.pid, bundle_id, error: p.error.unwrap_or_else(|| "no tree".into()) });
             continue;
         };
-        let springboard = p.role == "springboard";
+        let springboard = p.role == "springboard" || bundle_id.as_deref().is_some_and(springboard_hosted);
         let prefix = bundle_id.clone().unwrap_or_else(|| format!("pid{}", p.pid));
         let mut per_class: HashMap<String, usize> = HashMap::new();
         for w in tree.children {
@@ -339,6 +346,14 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         automation: answer.automation,
         helper_ms: answer.ms,
     }
+}
+
+/// Whether a process the helper lists as an app on screen is SpringBoard's (#2218): the home
+/// screen's widget renderer (`com.apple.chrono.WidgetRenderer-Default` on iOS 27.2) draws the
+/// widgets SpringBoard hosts, and RunningBoard reports it as a visible app. Its windows are
+/// SpringBoard's ([`WindowKind::System`]), so it is never the front app nor takes the focus.
+pub fn springboard_hosted(bundle_id: &str) -> bool {
+    bundle_id.starts_with("com.apple.chrono.WidgetRenderer")
 }
 
 fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, key: String, screen: Screen) -> Window {
@@ -384,13 +399,19 @@ fn is_keyboard(w: &RawNode) -> bool {
     w.class.as_deref() == Some("UIRemoteKeyboardWindow") || any(w, &|n| n.kind == Some(kind::KEYBOARD))
 }
 
+/// SpringBoard's bundle id: the foreground app when no app is in front (`sim-core`'s `foreground` re-exports it).
+pub const SPRINGBOARD: &str = "com.apple.springboard";
+
 /// The focus: an element being edited (and its window); else an alert window (it takes the
-/// touches); else the first window of the first app on screen; else none.
+/// touches); else the first window of the first app on screen; else SpringBoard's first window
+/// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
+    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref() == Some(SPRINGBOARD);
     let found = edited
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
-        .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Application).map(|i| (i, None)));
+        .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Application).map(|i| (i, None)))
+        .or_else(|| windows.iter().position(springboard).map(|i| (i, None)));
     let (window, key) = found?;
     windows[window].focused = true;
     Some(Focus { window, key })
@@ -400,7 +421,9 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
 /// lists the apps on screen in RunningBoard's order, which says nothing about which is in front;
 /// while two are on screen (an app switch under way, or two apps side by side), the one that came
 /// on screen last is taken to be in front. An app that leaves the screen is forgotten, so it is the
-/// newest again when it comes back. A one-shot read has no history: the helper's order stands.
+/// newest again when it comes back. An app whose read failed (in [`Observation::errors`]) hasn't
+/// left: it keeps its rank, so it isn't the newest at its next good read. A one-shot read has no
+/// history: the helper's order stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppOrder {
     /// The pids of the apps on screen at the last read, frontmost first.
@@ -419,8 +442,9 @@ impl AppOrder {
                 apps.push(w.pid);
             }
         }
+        let failed = |pid: &i32| o.errors.iter().any(|e| e.pid == *pid);
         let mut front: Vec<i32> = apps.iter().copied().filter(|p| !self.front.contains(p)).collect();
-        front.extend(self.front.iter().copied().filter(|p| apps.contains(p)));
+        front.extend(self.front.iter().copied().filter(|p| apps.contains(p) || failed(p)));
         self.front = front;
         let rank = |pid: i32| self.front.iter().position(|&p| p == pid);
         let slots: Vec<usize> = (0..o.windows.len()).filter(|&i| rank(o.windows[i].pid).is_some()).collect();

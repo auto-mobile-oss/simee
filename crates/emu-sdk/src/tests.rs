@@ -1773,6 +1773,66 @@ fn install_adb_takes_the_package_lock_before_fetching() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+/// A second install of a package that the lock's holder just installed returns `have` without
+/// fetching or staging anything.
+#[cfg(unix)]
+#[test]
+fn install_new_rechecks_right_after_the_lock() {
+    if !have_tools("install_new_rechecks_right_after_the_lock", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("new-recheck");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let a = s.spawn(|| sdk.install_new(&d));
+        let b = s.spawn(|| sdk.install_adb_new(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The holder installs while both wait.
+        std::fs::create_dir_all(sdk.root().join("platform-tools")).expect("dir");
+        std::fs::write(sdk.root().join("platform-tools/source.properties"), "Pkg.Revision=37.0.3\n").expect("props");
+        drop(lock);
+        assert!(a.join().expect("thread").expect("new").is_none());
+        assert!(b.join().expect("thread").expect("adb new").is_none());
+    });
+    assert!(!sdk.downloads().join("platform-tools_r37.0.3.zip.part").exists(), "nothing fetched");
+    assert!(!sdk.staged_root().exists() || std::fs::read_dir(sdk.staged_root()).expect("ls").next().is_none(), "nothing staged");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn install_renderer_new_skips_when_present_under_the_lock() {
+    let work = scratch("renderer-recheck");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let d = Download {
+        path: "emulator".into(),
+        revision: "1".parse().expect("revision"),
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: "file:///nowhere.zip".into(),
+        size: 1,
+        sha1: "0".repeat(40),
+    };
+    let got = sdk.install_renderer_new(&d, || true).expect("skips");
+    assert!(got.is_none());
+    assert!(!sdk.downloads().exists(), "nothing fetched");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn a_cached_manifest_read_creates_no_download_directory() {
+    let work = scratch("offline-manifest");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.offline = true;
+    assert!(sdk.manifest("https://example.invalid/repo.xml").is_err());
+    assert!(!sdk.downloads().exists());
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 #[test]
 fn each_curl_exit_code_gets_its_hint() {
     let sdk = std::path::Path::new("/nonexistent/sdk");

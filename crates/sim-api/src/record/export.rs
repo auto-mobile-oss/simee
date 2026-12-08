@@ -2,8 +2,8 @@
 //! recording written out as a file in another format, never touching the recording.
 //!
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
-//! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); `perfetto` (#1068) is the
-//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
+//! recording's network flows as HAR 1.2 ([`sim_recording::recording::har`]); `perfetto` (#1068) is the
+//! whole timeline as a Perfetto trace ([`sim_recording::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_recording::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
 //! transcoded video trimmed to the range; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
 //! the whole recording as one tar archive.
 //!
@@ -15,13 +15,13 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sim_core::recording::Manifest;
-use sim_core::recording::events::{Event, Flow, LogLine, Sample};
-use sim_core::recording::har;
-use sim_core::recording::perfetto_export::{self, Input, Range, Segment};
-use sim_core::recording::plan_export;
-use sim_core::recording::track::TrackReader;
 use sim_core::redact;
+use sim_recording::recording::Manifest;
+use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
+use sim_recording::recording::har;
+use sim_recording::recording::perfetto_export::{self, Input, Range, Segment};
+use sim_recording::recording::plan_export;
+use sim_recording::recording::track::TrackReader;
 
 use super::export_bundle::write_bundle;
 use super::export_webm::write_webm;
@@ -169,14 +169,14 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     })
 }
 
-/// Which rows overlap `range` by [`sim_core::recording::events::overlaps`], the rule HAR uses: a row
+/// Which rows overlap `range` by [`sim_recording::recording::events::overlaps`], the rule HAR uses: a row
 /// spans from `t` to its `end` (a flow) or `t + d` (an event), else it is the instant `t`.
 pub(super) fn overlapping(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
     let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
     move |row| {
         let Some(t) = row["t"].as_i64() else { return false };
         let end = row["end"].as_i64().unwrap_or_else(|| t.saturating_add(row["d"].as_i64().unwrap_or(0).max(0)));
-        sim_core::recording::events::overlaps(t, end, from, to)
+        sim_recording::recording::events::overlaps(t, end, from, to)
     }
 }
 
@@ -294,7 +294,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 
-/// `automobile_plan` (#1070): the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]).
+/// `automobile_plan` (#1070): the input events as an AutoMobile plan ([`sim_recording::recording::plan_export`]).
 fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
     let redacted = !job.reveal;
     let at = overlapping(job.range);

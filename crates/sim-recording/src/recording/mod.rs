@@ -17,7 +17,7 @@
 //! device audio's PCM segments are [`audio`]'s. An
 //! export's bundle is a [`tar`] archive.
 //!
-//! Like [`crate::perf`], this module reads and writes files, is tested against temporary
+//! Like [`sim_core::perf`], this module reads and writes files, is tested against temporary
 //! directories and makes its directories 0700 and its files 0600.
 
 /// A live recording's video segment: about two GOPs of 1 s, cut at an IDR (design: "Segments").

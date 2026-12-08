@@ -4321,6 +4321,7 @@ dependencies = [
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
+ "simee-recording",
  "simee-rtc",
  "simee-winpipe",
 ]
@@ -4444,6 +4445,7 @@ dependencies = [
  "simee-encode",
  "simee-hostclock",
  "simee-netshape",
+ "simee-recording",
  "winresource",
 ]
 
@@ -4555,6 +4557,15 @@ dependencies = [
  "simee-core",
  "simee-hostclock",
  "webpki-roots",
+]
+
+[[package]]
+name = "simee-recording"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "simee-core",
 ]
 
 [[package]]

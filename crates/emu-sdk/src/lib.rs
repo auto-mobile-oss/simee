@@ -370,7 +370,6 @@ impl Sdk {
 
     fn fetch_cached_as(&self, url: &str, curl_flags: &str) -> Result<String> {
         let dl = self.downloads();
-        std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let cache = self.cache_path(url);
         if self.offline {
             return std::fs::read_to_string(&cache)
@@ -378,6 +377,7 @@ impl Sdk {
         }
         let age = self.cache_age(url);
         if self.refresh || age.is_none_or(|a| a > self.manifest_max_age) {
+            std::fs::create_dir_all(&dl).map_err(io(&dl))?;
             let part = cache.with_extension("part");
             let (status, stderr) =
                 self.run_capture(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url), true)?;
@@ -450,6 +450,10 @@ impl Sdk {
     /// nothing, when another run (or a download that took minutes) got there first.
     pub fn install_new(&self, d: &Download) -> Result<Option<PathBuf>> {
         let _lock = self.lock_package(&d.path)?;
+        // Right after the lock: a run that waited for it must not download what the holder installed.
+        if self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
         let staged = self.stage_locked(d, false, |_| Ok(()))?;
         if self.is_installed(&install_dir(&d.path)) {
             return Ok(None);
@@ -524,6 +528,21 @@ impl Sdk {
     /// and the revision `current` named before is recorded as the rollback copy
     /// ([`renderer::PREVIOUS`]). [`Sdk::prune`] removes the rest once they are past retention.
     pub fn install_renderer(&self, d: &Download) -> Result<renderer::Installed> {
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
+        self.install_renderer_locked(d)
+    }
+
+    /// [`Sdk::install_renderer`] for a first install: with the renderer's lock held, `present`
+    /// is asked once more before anything is downloaded, and `None` means another run installed it.
+    pub fn install_renderer_new(&self, d: &Download, present: impl FnOnce() -> bool) -> Result<Option<renderer::Installed>> {
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
+        if present() {
+            return Ok(None);
+        }
+        self.install_renderer_locked(d).map(Some)
+    }
+
+    fn install_renderer_locked(&self, d: &Download) -> Result<renderer::Installed> {
         let part = self.fetch_verified(d)?;
         // LICENSE or NOTICE.txt may be missing from some revision; the backend may not.
         let tmp = self.unpack(d, true, |dest| renderer::unzip_args(&part, dest))?;

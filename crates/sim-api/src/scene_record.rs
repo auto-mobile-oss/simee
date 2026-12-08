@@ -7,7 +7,7 @@
 //! the device, and renders the same however slowly the host draws it.
 //!
 //! The frames go to H.264 (`sim_encode::offline`: VideoToolbox or OpenH264) in a fragmented MP4
-//! (`sim_core::fmp4`), and, with `frames_dir`, to a PNG sequence. Frames draw in parallel, a batch
+//! (`sim_recording::fmp4`), and, with `frames_dir`, to a PNG sequence. Frames draw in parallel, a batch
 //! at a time, and encode in order. The MP4 streams: each keyframe's run goes to the file as the
 //! next keyframe arrives, so a take holds at most one run of encoded frames ([`Mp4Sink`]), and
 //! the file is written beside `path` and moved there only once the take finishes. The process's own scene isn't touched: the take starts from it
@@ -29,7 +29,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
 use sim_core::scene::describe::{self, Ask};
@@ -37,6 +36,7 @@ use sim_core::scene::record::{self, Pose, Track};
 use sim_core::scene::{Edit, timeline};
 use sim_encode::AccessUnit;
 use sim_encode::offline::{self, RgbaEncoder};
+use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, shot_path_ready};

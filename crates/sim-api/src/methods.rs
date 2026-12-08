@@ -1030,7 +1030,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's \
          v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
          activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
-         `*`); adb only so far (`backend: native` is refused). iOS: the bundle's Info.plist (version, build, name, \
+         `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through \
+         the adb binary. iOS: the bundle's Info.plist (version, build, name, \
          executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind \
          adhoc|certificate|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated \
          domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, \
@@ -1570,15 +1571,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "foreground",
         "device, backend?(auto|native|stock); iOS: set?",
-        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app \
-         is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in \
-         front: the keyguard shows and no app shows over it), and on Android keyguard_showing, secure (unlocking needs a \
-         credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A \
-         field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path is one `adb shell` of \
-         dumpsys activity, window policy, power and window displays (native, emu's guest channel, isn't built yet, so auto \
-         runs stock); iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 \
-         s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator (stock, simctl, isn't \
-         built yet)",
+        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no \
+         app is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock \
+         screen is in front: the keyguard shows and no app shows over it), keyguard_showing (the keyguard, iOS: \
+         SpringBoard's lockstate, shows at all, an app such as Camera may be over it), and on Android secure (unlocking \
+         needs a credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and \
+         app_switcher. A field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path \
+         is one `adb shell` of dumpsys activity, window policy, power and window displays (native, emu's guest channel, \
+         isn't built yet, so auto runs stock); iOS's native path reads the apps on screen through observe's helper (the \
+         first call starts it, about 3 s) and SpringBoard's lockstate and hasBlankedScreen notification states through \
+         CoreSimulator; iOS's stock path reads the same states with `simctl spawn <udid> notifyutil -g`, the running apps \
+         with `simctl spawn <udid> launchctl list`, and the front app from the host's `ps -o pid=,pri=`: the one app above the \
+         default band (31), or the highest when it is in the focal band (47, RunningBoard's UserInteractiveFocal role) and \
+         no other is, SpringBoard when no app is above 31, null when the apps can't be told apart (the home screen's \
+         widget renderer counts as SpringBoard on both paths); it has no orientation or app_switcher (null). The stock \
+         front app is a heuristic: pri is the current priority of a process's highest thread, which a busy main thread \
+         lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
+         fails leaves its fields null; the call fails only when every read did",
     ),
     (
         "db_list",

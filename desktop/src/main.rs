@@ -4560,9 +4560,9 @@ mod tests {
         assert_eq!(rt.state.screen_view(), ((h, w), DUO_INNER_TURN), "read together, the same (#957)");
         let body = scene::body_for(&rt.state).expect("the Duo's body");
         let open = scene::place(&body, rt.state.screen_size(), rt.state.screen_rotation()).expect("placed");
-        assert_eq!((open.display, open.quarters), (sim_core::body::Display::Inner, 0), "unfolded: the body unrolled");
+        assert_eq!((open.display, open.quarters), (sim_core::screen_spec::Display::Inner, 0), "unfolded: the body unrolled");
         let shut = scene::place(&body, sim_core::duo::OUTER_PX, Rotation::Deg0).expect("placed");
-        assert_eq!((shut.display, shut.quarters), (sim_core::body::Display::Outer, 0), "folded: the cover, unrolled");
+        assert_eq!((shut.display, shut.quarters), (sim_core::screen_spec::Display::Outer, 0), "folded: the cover, unrolled");
         // The flat view draws the stored frame turned upright in a landscape box.
         let flat = polled_runtime(duo_scene);
         let [_, _, bw, bh] = hinge_el(&flat, "device-screen").rect;
@@ -5058,7 +5058,7 @@ mod tests {
             assert!(matches!(b.source, sim_core::body::Source::Published(_)), "{id}: a published row");
             // The scene's frame goes on the row's front screen, upright.
             let placed = scene::place(&b, s.screen_size(), sim_core::rotation::Rotation::Deg0).expect("placed");
-            assert_eq!((placed.face, placed.quarters), (sim_core::body::Face::Front, 0), "{id}");
+            assert_eq!((placed.face, placed.quarters), (sim_core::screen_spec::Face::Front, 0), "{id}");
         }
         // An AVD with a hardware definition the table doesn't list still gets a generic body.
         let mut s = init();

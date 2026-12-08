@@ -391,7 +391,9 @@ fn a_device_without_shell_v2_gets_the_old_shell_service() {
 #[test]
 fn exec_returns_raw_output() {
     let adbd = FakeAdbd::start(Opts::default());
-    assert_eq!(adbd.client().exec_out("echo raw", LIMIT).expect("exec"), b"raw\n");
+    assert_eq!(adbd.client().exec_out("echo raw", 64, LIMIT).expect("exec"), b"raw\n");
+    let e = adbd.client().exec_out("echo raw", 2, LIMIT).expect_err("over its cap");
+    assert!(matches!(&e, OpError::Failed(m) if m.contains("more than the 2 bytes")), "{}", e.message());
 }
 
 #[test]
@@ -676,6 +678,50 @@ mod via {
 
         // A call phase 1 doesn't move runs the binary even with a native client.
         assert_eq!(native.run(&["get-state"], LIMIT).map(|r| r.0), Ok(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake `adb` binary that answers `exec-out` with `binary:` and its command, and logs the call.
+    fn fake_exec_binary(dir: &std::path::Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("adb-exec");
+        let log = dir.join("exec-calls");
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nshift 2\n[ \"$1\" = exec-out ] && {{ echo \"binary: $2\"; exit 0; }}\nexit 9\n",
+            log.display()
+        );
+        std::fs::write(&path, body).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    #[test]
+    fn exec_out_runs_natively_falls_back_only_when_nothing_ran_and_never_after_the_read_started() {
+        let dir = scratch("execout");
+        let calls = dir.join("exec-calls");
+        let adbd = FakeAdbd::start(Opts::default());
+        let native = Adb { native: Some(adbd.client()), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
+        assert_eq!(native.exec_out("echo raw", 64), Ok(b"raw\n".to_vec()));
+        assert!(!calls.exists(), "the binary wasn't run when the native client succeeded");
+
+        // Past its cap after the read started: an error from the native client, no second try.
+        let err = native.exec_out("echo raw", 2).expect_err("over its cap");
+        assert!(err.contains("more than the 2 bytes"), "{err}");
+        assert!(!calls.exists(), "no binary after the read started");
+
+        // Nothing listening: the command never ran, so the binary does.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
+        let fallback = Adb { native: Some(dead.clone()), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
+        assert_eq!(fallback.exec_out("cat x", 64), Ok(b"binary: cat x\n".to_vec()));
+        assert!(std::fs::read_to_string(&calls).expect("log").contains("exec-out cat x"));
+
+        // SIMEE_ADB=native: no fallback, so the connect failure is the answer.
+        let _ = std::fs::remove_file(&calls);
+        let alone =
+            Adb { native: Some(NativeAdb { fallback: false, ..dead }), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
+        assert!(alone.exec_out("cat x", 64).is_err());
+        assert!(!calls.exists(), "no binary when fallback is off");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
