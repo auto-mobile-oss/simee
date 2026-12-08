@@ -43,6 +43,7 @@
 - `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047)
 - `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037)
 - `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050)
+- `foreground.rs` (what is in front of a device, #2447: `Foreground`, one result for both platforms; Android's `dumpsys activity activities` resumed activity and its pid, `dumpsys window policy`'s keyguard, `dumpsys power`'s wakefulness, read from one marked shell (fixtures `testdata/foreground/`, API 29 to 36); iOS's front app and App Switcher from an observation, and SpringBoard's lock and blanking states)
 - `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with screen, density, shape, fold and inputs, inference from Apple device types and Android AVD configs)
 - `Frame` and PNG encoding
 - `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes")

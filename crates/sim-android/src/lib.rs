@@ -22,6 +22,7 @@ pub mod controls;
 pub mod dhu;
 pub mod display;
 pub mod files;
+pub mod foreground;
 pub mod forward;
 pub mod guest_clock;
 pub mod host;

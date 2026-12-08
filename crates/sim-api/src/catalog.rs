@@ -61,6 +61,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
         "act" | "global_action" => Act,
         "hit_test" => Read,
+        // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
+        "foreground" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -443,7 +445,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" => Observe,
+        | "hit_test" | "foreground" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,

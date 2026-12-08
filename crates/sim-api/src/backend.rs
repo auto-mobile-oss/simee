@@ -27,6 +27,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
+    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // states through CoreSimulator; stock (`simctl spawn`) isn't built yet.
+    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Ios, Support::All, Support::Missing),
     // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
     // Native, the APK read over emu's guest channel, is missing.
     ("app_info", Platform::Android, Support::Missing, Support::All),
