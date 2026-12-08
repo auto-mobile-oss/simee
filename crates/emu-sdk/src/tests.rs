@@ -1807,7 +1807,16 @@ fn install_new_rechecks_right_after_the_lock() {
 fn install_renderer_new_skips_when_present_under_the_lock() {
     let work = scratch("renderer-recheck");
     let sdk = Sdk::new(work.join("sdk")).expect("sdk");
-    let d = platform_tools(&work, "37.0.3");
+    let d = Download {
+        path: "emulator".into(),
+        revision: "1".parse().expect("revision"),
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: "file:///nowhere.zip".into(),
+        size: 1,
+        sha1: "0".repeat(40),
+    };
     let got = sdk.install_renderer_new(&d, || true).expect("skips");
     assert!(got.is_none());
     assert!(!sdk.downloads().exists(), "nothing fetched");
