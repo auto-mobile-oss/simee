@@ -85,6 +85,27 @@ fn screenshot_native_and_stock_agree_on_ios() {
     screenshot_parity(&udid);
 }
 
+/// `app_info` both ways on an iOS simulator (#2443): the bundle native finds on the host and the
+/// one `simctl get_app_container` names answer alike. The app is `SIMEE_E2E_APP`, else the first
+/// installed app that isn't Apple's (system apps have no bundle container: native can't read
+/// them).
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID with an app installed"]
+fn app_info_native_and_stock_agree_on_ios() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let apps = sim_api::call_method(&mut sim_api::Session::default(), "apps", &json!({"device": udid})).expect("apps");
+        let ids = apps.as_array().expect("list");
+        let found = ids.iter().filter_map(Value::as_str).find(|id| !id.starts_with("com.apple."));
+        found.expect("install an app first, or name one in SIMEE_E2E_APP").to_owned()
+    });
+    let run = parity("app_info", &json!({"device": udid, "bundle_id": app}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    eprintln!("app_info parity on {udid} for {app}: {}", run.native);
+}
+
 /// `wait_idle` both ways on a still screen (#2448): each answers, idle within its quiet period
 /// and a poll, and the results agree but for how long each waited.
 #[test]
@@ -103,4 +124,17 @@ fn wait_idle_native_and_stock_agree_on_android() {
         let waited = r["waited_ms"].as_u64().expect("waited_ms");
         assert!((300..1000).contains(&waited), "{r}");
     }
+}
+
+/// `connectivity` both ways on `device`: the same six readings and the same commands.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn connectivity_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let run = parity("connectivity", &json!({"device": avd, "location": true, "airplane": false}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let read = parity("connectivity", &json!({"device": avd}));
+    assert!(read.diffs.is_empty(), "native and stock read differently: {:?}", read.diffs);
 }

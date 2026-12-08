@@ -27,10 +27,20 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
+    // Native, the APK read over emu's guest channel, is missing.
+    ("app_info", Platform::Android, Support::Missing, Support::All),
+    // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
+    // get_app_container`. Both read the same bundle.
+    ("app_info", Platform::Ios, Support::All, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
+    // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
+    // `cmd location` in the guest and read the same settings back.
+    ("connectivity", Platform::Android, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -154,18 +164,20 @@ mod tests {
     /// Each declared method's platform backend calls [`run`] with its name in its dispatcher:
     /// Android's is also driven on a fake emulator (`android.rs`' tests); iOS's only builds on
     /// macOS with a real simulator service, so its arm is read from the source.
+    /// A method served by its own module (`android_connectivity.rs`) calls `backend::run("<method>", ...)` there.
     #[test]
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
-                Platform::Android => include_str!("android.rs"),
+                Platform::Android => concat!(include_str!("android.rs"), include_str!("android_connectivity.rs")),
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");
             let call = format!("crate::backend::run(\n                \"{m}\",\n");
+            let module = format!("crate::backend::run(\n        \"{m}\",");
             assert!(
-                source.contains(&arm) || source.contains(&call),
+                source.contains(&arm) || source.contains(&call) || source.contains(&module),
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

@@ -769,6 +769,16 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// One installed app as JSON: version and build, install time, debuggable, signing (Android:
+    /// each certificate's SHA-256; iOS: team, cdhash, entitlements), launcher activities and intent
+    /// filters (Android), URL schemes and associated domains (iOS), and its deep links.
+    AppInfo {
+        device: String,
+        bundle_id: String,
+        /// Which path reads it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
     /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
@@ -829,6 +839,29 @@ enum Cmd {
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
+    /// Android: set any of Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location services
+    /// (each true or false), then print all six as read back; with none given, only read them.
+    Connectivity {
+        device: String,
+        #[arg(long)]
+        wifi: Option<bool>,
+        /// Mobile data.
+        #[arg(long)]
+        data: Option<bool>,
+        #[arg(long)]
+        bluetooth: Option<bool>,
+        #[arg(long)]
+        nfc: Option<bool>,
+        /// Airplane mode, which `network_state` reads as offline.
+        #[arg(long)]
+        airplane: Option<bool>,
+        /// Location services.
+        #[arg(long)]
+        location: Option<bool>,
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -1818,7 +1851,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&devices)?)?;
             } else {
-                write!(out, "{}", list_text(&serde_json::from_value::<Vec<DeviceInfo>>(devices)?))?;
+                write!(out, "{}", list_text(&devices)?)?;
             }
         }
         Cmd::Doctor { json } => {
@@ -2354,6 +2387,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 r["runs"]
             )?
         }
+        Cmd::AppInfo { device, bundle_id, backend } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id});
+            if let Some(b) = backend {
+                params["backend"] = json!(b);
+            }
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
+        }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
@@ -2414,6 +2454,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
+        }
+        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend } => {
+            let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
         }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
@@ -3145,19 +3189,22 @@ fn number(v: &Value) -> f64 {
 
 /// `list` without `--json`: devices grouped under their runtime, as `simctl list` prints them, each
 /// labeled with its sub-platform and form factor.
-fn list_text(devices: &[DeviceInfo]) -> String {
+fn list_text(listed: &Value) -> serde_json::Result<String> {
+    let devices: Vec<DeviceInfo> = serde_json::from_value(listed.clone())?;
     let mut out = String::new();
     let mut runtime = "";
-    for d in devices {
+    for (d, v) in devices.iter().zip(items(listed)) {
         if d.runtime_id != runtime {
             runtime = &d.runtime_id;
             out.push_str(&format!("-- {runtime} --\n"));
         }
         let note = if d.available { "" } else { " (unavailable)" };
         let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}\n", d.name, d.udid, d.state.as_str(), d.label()));
+        // An AVD this host can't boot (#2366) says why, with the fix.
+        let blocked = v["boot_blocker"].as_str().map_or(String::new(), |why| format!(" (can't boot here: {why})"));
+        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.state.as_str(), d.label()));
     }
-    out
+    Ok(out)
 }
 
 /// `form-factors` without `--json`: one line per form factor and platform.
@@ -3418,6 +3465,20 @@ fn pinch_line(r: &Value) -> String {
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
 /// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
 /// flags given are sent.
+/// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
+fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (radio, on) in sim_core::connectivity::ALL.iter().zip(toggles) {
+        if let Some(on) = on {
+            params[radio.name()] = json!(on);
+        }
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 fn key_params(
     device: &str,
     key: &str,
@@ -3769,17 +3830,16 @@ mod tests {
 
     #[test]
     fn list_groups_devices_by_runtime_with_labels() {
-        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+        let devices = json!([
             {"udid": "A", "name": "iPhone 17", "state": "Booted", "runtime_id": "rt.iOS-26-5", "device_type_id": "t", "available": true,
              "platform": "ios", "form_factor": "phone", "sub_platform": "ios"},
             {"udid": "B", "name": "iPad", "state": "Shutting Down", "runtime_id": "rt.iOS-26-5", "device_type_id": "t", "available": false,
              "platform": "ios", "form_factor": "tablet", "sub_platform": "ipados"},
             {"udid": "C", "name": "Odd", "state": "Shutdown", "runtime_id": "rt.watchOS-26-0", "device_type_id": "t", "available": true,
              "platform": "ios", "form_factor": null, "sub_platform": null},
-        ]))
-        .expect("devices");
+        ]);
         assert_eq!(
-            list_text(&devices),
+            list_text(&devices).expect("devices"),
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
@@ -3787,19 +3847,22 @@ mod tests {
 
     #[test]
     fn list_names_the_emulator_of_running_android_devices() {
-        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+        let devices = json!([
             {"udid": "p1", "name": "p1", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "simee"},
             {"udid": "p2", "name": "p2", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "stock"},
             {"udid": "p3", "name": "p3", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null},
-        ]))
-        .expect("devices");
-        let out = list_text(&devices);
+            {"udid": "x4", "name": "x4", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null,
+             "boot_blocker": "x86_64 images run in simee only on an x86_64 Linux host"},
+        ]);
+        let out = list_text(&devices).expect("devices");
         assert!(out.contains("p1 (p1) (Booted) [Android · Phone] (emulator: simee)\n"), "{out}");
         assert!(out.contains("(emulator: stock)\n"), "{out}");
         assert!(out.contains("p3 (p3) (Shutdown) [Android · Phone]\n"), "{out}");
+        assert!(out.contains("x4 (x4) (Shutdown) [Android · Phone] (can't boot here: x86_64 images run"), "{out}");
     }
 
     #[test]
@@ -3940,6 +4003,24 @@ mod tests {
             json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
         );
         assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
+    }
+
+    /// #2445: `simee connectivity` sends only the toggles given.
+    #[test]
+    fn connectivity_sends_the_toggles_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend }) => {
+                connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["connectivity", "Pixel"]), json!({"device": "Pixel"}));
+        assert_eq!(
+            params(&["connectivity", "Pixel", "--wifi", "false", "--airplane", "true", "--backend", "stock"]),
+            json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
+        );
+        assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
@@ -4091,8 +4172,20 @@ mod tests {
         for m in ["devices", "runtimes", "device_types", "create", "delete", "boot", "shutdown", "erase", "screenshot", "tap", "swipe"] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
-        for m in ["button", "type", "key", "open_url", "install", "uninstall", "launch", "terminate", "startup_time", "apps", "appearance"]
-        {
+        for m in [
+            "button",
+            "type",
+            "key",
+            "open_url",
+            "install",
+            "uninstall",
+            "launch",
+            "terminate",
+            "startup_time",
+            "apps",
+            "app_info",
+            "appearance",
+        ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
         for m in [

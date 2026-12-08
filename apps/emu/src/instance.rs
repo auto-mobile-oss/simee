@@ -1524,6 +1524,22 @@ pub fn unsupported(avd: &Avd) -> Option<String> {
     ))
 }
 
+/// Why the hypervisor (arm64 guests only) can't run this AVD's image, if it can't: an x86_64
+/// image would otherwise fail at the kernel load as "not an arm64 kernel Image" (#2366). Names
+/// the `emu -provision` that fetches the same API level and tag for arm64.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub fn wrong_arch(avd: &Avd) -> Option<String> {
+    if !avd.is_x86_64() {
+        return None;
+    }
+    let fix = crate::provision::provision_command(&avd.sysdir.with_file_name("arm64-v8a").to_string_lossy())
+        .map_or_else(|| "create it from an arm64-v8a image".to_owned(), |c| format!("fetch an arm64 image with `{c}`"));
+    Some(format!(
+        "{}: x86_64 images run in simee only on an x86_64 Linux host; this host boots arm64 images: {fix}, then create the AVD from it",
+        avd.name
+    ))
+}
+
 /// Whether `EMU_ALLOW_OLD_IMAGES` lets an unsupported image boot anyway.
 pub fn allow_old_images() -> bool {
     std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v == "1")
@@ -2180,6 +2196,16 @@ mod tests {
         // API 29–32 draw through the opengles pipe (#38, #64); API 33 through translated ASG (#39).
         assert_eq!((why("q"), why("r"), why("s"), why("u")), (None, None, None, None));
         assert_eq!(why("phone"), None, "no API level: not refused");
+    }
+
+    #[test]
+    fn x86_64_images_are_refused_with_the_arm64_provision_command() {
+        let s = sdk("wrong-arch");
+        let why = |n: &str| wrong_arch(&s.env.load(n).expect("load"));
+        let w = why("x86").expect("x86_64 refused");
+        assert!(w.starts_with("x86: x86_64 images"), "{w}");
+        assert!(w.contains("`emu -provision 36 -tag default -abi arm64-v8a`"), "{w}");
+        assert_eq!(why("phone"), None);
     }
 
     #[test]

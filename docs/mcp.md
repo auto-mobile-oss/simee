@@ -282,6 +282,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `terminate`
   - `startup_time`
   - `apps`
+  - `app_info`
   - `privacy`
   - `push`
 - `input`
@@ -345,6 +346,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `content_size`
   - `display_density`
   - `settings`
+  - `connectivity`
   - `locale`
   - `add_media`
   - `increase_contrast`
@@ -550,7 +552,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
@@ -590,6 +592,7 @@ reverse):
 | `accessibility`, `accessibility_reset` | Android, iOS (the display and text accommodations by one set of field names, each change read back; every field answers `supported`, `needs_relaunch` and `rendered_in_captures`: on Android `settings put` over adb, where invert, color filter and extra dim are applied by the system but not drawn in the emulator's captures; on iOS only `invert` (`InvertColorsEnabled`), the rest unavailable with a reason; see [api.md](api.md#accessibility)) |
 | `display_density` | Android (`wm density` and `wm size`: override, read, or `reset: true` to put both back; iOS has none: a simulator's screen is its device type's) |
 | `settings` | Android (get, put, delete and list keys of the settings provider's system, secure and global tables, for the default user or `user` (an id or `current`), through `adb shell settings`; put and delete read the key back; get and list are read-only; `backend: native`, the guest channel's provider call, isn't built yet, so `auto` runs stock; iOS has none) |
+| `connectivity` | Android (`svc wifi\|data\|bluetooth\|nfc`, `cmd connectivity airplane-mode` and `cmd location set-location-enabled`, any subset, then all six read back; native over simee's own adb client, stock through the adb binary; iOS has no such radios) |
 | `clipboard_get`, `clipboard_set` | Android, iOS (the clipboard's plain text, exact: iOS through `simctl pbpaste` and `pbcopy`, a set read back; Android through emu's clipboard pipe on its console, no adb, a set waiting for the guest to take it; a device the stock emulator runs is refused) |
 | `locale` | Android, iOS (the device's languages, region format, one app's languages, time zone and forced right-to-left, each set, read back and reset: iOS through the device's own `defaults` and `launchctl`, apps relaunching to pick each up; Android over adb, the device's locales applied by a framework restart only when they aren't already in force, its cost in `restart_ms`; see [api.md](api.md)) |
 | `add_media` | Android, iOS (photos and videos from absolute host paths into the device's library, each checked on the host first: iOS through `simctl addmedia`; Android through `adb push` to `/sdcard/DCIM/<album>` under names that replace nothing, a media scan, and the media store read until it lists each file; a task; see [api.md](api.md)) |

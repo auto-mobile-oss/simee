@@ -169,9 +169,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
-        | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read"
-        | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
-        | "camera_links" | "links" | "link_status" => Read,
+        | "app_info" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info"
+        | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check"
+        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -218,6 +218,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
         // what they did, and repeating either changes nothing more.
         "settings" => Set,
+        // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
+        "connectivity" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -445,6 +447,7 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "app_info" => Apps,
         "appearance"
         | "location"
         | "status_bar"
@@ -474,6 +477,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" => Settings,
         "display_density" => Settings,
         "settings" => Settings,
+        "connectivity" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

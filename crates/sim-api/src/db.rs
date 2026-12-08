@@ -820,7 +820,7 @@ fn container_id(dir: &Path) -> Option<String> {
 }
 
 /// The directory under `base` whose container metadata names `id`.
-fn find_container(base: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn find_container(base: &Path, id: &str) -> Option<PathBuf> {
     std::fs::read_dir(base).ok()?.flatten().map(|e| e.path()).find(|dir| container_id(dir).as_deref() == Some(id))
 }
 

@@ -10,8 +10,12 @@ pub mod android_image;
 pub mod android_settings;
 pub mod androidmem;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
+pub mod apk_sign;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
+// Not on wasm: its install time is formatted by `recording`'s HAR writer.
+#[cfg(not(target_family = "wasm"))]
+pub mod app_info;
 pub mod apple_cleanup;
 pub mod apple_setup;
 pub mod apple_tooling;
@@ -32,9 +36,11 @@ pub mod carplay;
 pub mod cert;
 pub mod clipboard;
 pub mod clock;
+pub mod codesign;
 pub mod colorvision;
 pub mod compose_inspector;
 pub mod compose_trace;
+pub mod connectivity;
 pub mod console;
 pub mod contrast;
 pub mod db_stamp;
@@ -75,6 +81,7 @@ pub mod gesture;
 pub mod goldfish;
 pub mod grpc;
 pub mod guest_time;
+pub mod gym;
 pub mod hang;
 pub mod headnav;
 pub mod hid;
@@ -97,6 +104,7 @@ pub mod keys;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
+pub mod local_network;
 pub mod locale;
 pub mod log_stream;
 pub mod logcat;

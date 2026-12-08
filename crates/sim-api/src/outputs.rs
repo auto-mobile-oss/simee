@@ -222,7 +222,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "devices",
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
-            golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
+            boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
@@ -595,6 +595,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),
     ("apps", "[string]"),
+    (
+        "app_info",
+        r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
+            install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,
+            min_sdk?: number|null, target_sdk?: number|null, update_time?: string|null, apk?: string|null,
+            launcher_activities?: [string], intent_filters?: [{activity: string, actions: [string], categories: [string],
+            schemes: [string], authorities: [string], paths: [string], mime_types: [string], auto_verify: boolean}],
+            name?: string|null, executable?: string|null, minimum_os?: string|null, sdk?: string|null, entitlements?: object,
+            url_schemes?: [string], associated_domains?: [string],
+            signing: {scheme?: string|null, certificates?: [{sha256: string}], kind?: "adhoc"|"certificate"|"unsigned",
+            identifier?: string|null, team_id?: string|null, cdhash?: string|null}}"#,
+    ),
     ("appearance", "null"),
     ("location", "null"),
     (
@@ -622,6 +634,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "settings",
         r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
             count?: number, settings?: {*: string|null}}"#,
+    ),
+    (
+        "connectivity",
+        r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
+            location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),

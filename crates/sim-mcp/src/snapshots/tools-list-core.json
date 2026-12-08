@@ -36,6 +36,9 @@
             "available": {
               "type": "boolean"
             },
+            "boot_blocker": {
+              "type": "string"
+            },
             "device_type_id": {
               "type": "string"
             },

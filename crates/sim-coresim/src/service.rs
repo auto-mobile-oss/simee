@@ -270,17 +270,25 @@ fn watched<T: Send + 'static>(
 /// service context and the SimulatorKit it loaded.
 fn connect(within: Duration) -> Result<(Obj, Library)> {
     let dir = developer_dir()?;
-    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_core::xcode::framework_missing(CORE_SIMULATOR)))?;
+    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_core::xcode::framework_missing(CORE_SIMULATOR, Some(&dir))))?;
     let kit = open_simulator_kit(&dir)?;
     let cls = rt::class(c"SimServiceContext")?;
     if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
         return Err(Error::Unavailable("method +[SimServiceContext sharedServiceContextForDeveloperDir:error:]".into()));
     }
+    let at = dir.clone();
     let context = watched("connect", "connect".into(), IfStuck::Refuse, within, move || {
         // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
         let context: std::result::Result<Obj, Retained<NSError>> =
             unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
         context.map(SendObj).map_err(|e| rt::service_error("connect", &e))
+    })
+    // The service's own text says it failed; the fix is first launch and a service restart.
+    .map_err(|e| match e {
+        Error::Service { op: "connect", message } => {
+            Error::Service { op: "connect", message: sim_core::xcode::connect_failed(&message, Some(&at)) }
+        }
+        other => other,
     })?;
     Ok((context.0, kit))
 }
@@ -1047,7 +1055,7 @@ impl Device {
     pub fn runtime_root(&self) -> Result<String> {
         let runtime = rt::object_prop(&self.obj, sel!(runtime))?;
         let root = rt::string_prop(&runtime, sel!(root));
-        if root.is_empty() { Err(Error::Unavailable("runtime root".into())) } else { Ok(root) }
+        if root.is_empty() { Err(Error::Unusable("the device's runtime reports an empty root directory".into())) } else { Ok(root) }
     }
 
     /// Overrides status bar items. `None` leaves an item alone.
