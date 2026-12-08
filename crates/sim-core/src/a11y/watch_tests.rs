@@ -438,6 +438,25 @@ fn a_process_that_starts_failing_gets_its_own_retry_window() {
 }
 
 #[test]
+fn a_flapping_process_does_not_restart_the_window() {
+    // pid 7 never answers, pid 8 answers every other read: [7,8], [7], [7,8], ... must still give
+    // up after GIVE_UP, not read every 0.5-1 s forever.
+    let t0 = Instant::now();
+    let mut retry = Retry::default();
+    let mut at = t0;
+    let mut flip = false;
+    retry.after_read(at, &[7, 8]);
+    while let Some(next) = retry.due() {
+        assert!(retry.take(next));
+        at = next;
+        flip = !flip;
+        retry.after_read(at, if flip { &[7] } else { &[7, 8] });
+        assert!(at - t0 < Retry::GIVE_UP + Retry::MAX_STEP, "the window was restarted");
+    }
+    assert!(at - t0 >= Retry::GIVE_UP);
+}
+
+#[test]
 fn held_causes_go_with_the_next_diff_only_within_the_window() {
     let t0 = Instant::now();
     let one = |c: Cause| {

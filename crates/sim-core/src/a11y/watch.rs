@@ -155,7 +155,8 @@ pub struct Retry {
     since: Option<Instant>,
     step: Duration,
     next: Option<Instant>,
-    /// The processes that failed in the last read.
+    /// Every process that failed since the last error-free read (only grows until then, so one
+    /// that recovers for a read and fails again is not new and can't restart the window).
     failing: Vec<i32>,
 }
 
@@ -171,12 +172,14 @@ impl Retry {
             *self = Self::default();
             return;
         }
-        if failed.iter().any(|p| !self.failing.contains(p)) {
-            // A process newly failing: its retries start over, from the first step.
+        let fresh: Vec<i32> = failed.iter().copied().filter(|p| !self.failing.contains(p)).collect();
+        if !fresh.is_empty() {
+            // A process failing for the first time since the last good read: its retries start
+            // over, from the first step.
             self.since = None;
             self.step = Duration::ZERO;
+            self.failing.extend(fresh);
         }
-        self.failing = failed.to_vec();
         let since = *self.since.get_or_insert(now);
         if now.saturating_duration_since(since) >= Self::GIVE_UP {
             self.next = None;
@@ -211,9 +214,10 @@ pub struct HeldCauses {
 }
 
 impl HeldCauses {
-    /// How long held causes may still go with a diff: the longest the debounce holds a read back
-    /// from its first trigger ([`Timings::quiet_cap`]).
-    pub const WINDOW: Duration = Duration::from_secs(2);
+    /// How long held causes may still go with a diff: the debounce's longest hold of a read from
+    /// its first trigger ([`Timings::quiet_cap`], 2 s) plus room for the read itself, since this
+    /// window runs from one read's end to the next diff's.
+    pub const WINDOW: Duration = Duration::from_secs(3);
 
     /// A read at `now` with `causes` found nothing the wire shows.
     pub fn hold(&mut self, now: Instant, causes: Causes) {

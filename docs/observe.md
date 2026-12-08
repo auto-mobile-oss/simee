@@ -535,7 +535,7 @@ seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibi
 drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
 change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
 watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
-diff, unless that diff comes more than 2 s later (the debounce's longest hold), when they are
+diff, unless that diff comes more than 3 s later (past the debounce's longest hold of 2 s and the read), when they are
 dropped (`sim_core::a11y::watch::HeldCauses`). Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
 
 The one read without a trigger is a retry: after a read in which a process couldn't be read (its
@@ -893,7 +893,7 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
    at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s from
-the read in which a process first failed; one that starts failing later starts the 30 s again). Until
+the read in which a process first failed; one that first fails later starts the 30 s again, while one that answers once and fails again does not). Until
    then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
    going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
