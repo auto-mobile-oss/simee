@@ -1961,12 +1961,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (its PID is kept in the AVD's simee directory). Needs Android Auto on the phone (6.0 or newer) with its head unit server running \
          (developer mode, then \"Start head unit server\"); each phone gets its own adb forward to port 5277 and its own head unit. Then \
          tap/swipe/screenshot with display=car, and `vehicle` sets speed, gear, night and parking-brake. Returns pid, serial, \
-         forward_port, resolution, dpi, input and headless",
+         forward_port, resolution, dpi, input and headless. On Linux, `headless` with no DISPLAY or WAYLAND_DISPLAY \
+         runs the head unit under a private Xvfb with software rendering (stopped by car_stop), or refuses and names the package to \
+         install when Xvfb is missing",
     ),
     (
         "car_stop",
         "device",
-        "Stop the phone's Desktop Head Unit and remove its adb forward; a head unit that already exited just has its record cleared",
+        "Stop the phone's Desktop Head Unit (and its private Xvfb) and remove its adb forward; a head unit that already exited just has its record cleared",
     ),
     (
         "rotary",

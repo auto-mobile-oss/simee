@@ -119,6 +119,8 @@ step "desktop-app test" bash scripts/test-desktop-app.sh
 step "bench-summary test" bash scripts/test-android-bench-summary.sh
 # The environment effects bench and its frame-log reader, against a fake desktop.
 step "environment bench test" bash scripts/bench/test-environment.sh
+# The bench partial results and round budget (lib.sh), on a run killed between rounds.
+step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
 step "release-changelog test" bash scripts/test-release-changelog.sh
 step "check-new-crates test" bash scripts/test-check-new-crates.sh
 # The crate maps checker, on a fixture tree (needs python3 like the step below).
@@ -128,6 +130,8 @@ step "qemu-build test" bash scripts/test-qemu-build.sh
 # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
 step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
 step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
+# The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
+step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
 step "golden-cache test" bash scripts/ci/test-golden-complete.sh
 # CI's bounded apt installs (#1716), with a stub apt-get.
 step "apt-install test" bash scripts/ci/test-apt-install.sh

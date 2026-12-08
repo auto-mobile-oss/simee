@@ -241,6 +241,29 @@ The Windows job's `rust-cache` entry is saved by `main` and restored by pull req
 Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
 with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
+### The exploration matrix on `windows-latest`
+
+`.github/workflows/windows-matrix.yml` ([#2251](https://github.com/kaeawc/simee/issues/2251)) runs by
+hand (`workflow_dispatch`) and every Monday, never on a pull request. One cell per (image tag, API
+level) with an x86_64 image provisions it with `emu -provision` and boots its `kernel-ranchu` on
+emu's x86 board under the Windows Hypervisor Platform, as `windows-x86-boot.yml` does for one image
+(`scripts/windows-matrix-cell.sh`). The job summary (`scripts/windows-matrix-summary.sh`) has a row
+per cell: whether the image exists, the furthest boot stage (`scripts/x86-boot-stage.sh`) and the
+seconds, and the cell's console log is an artifact. A form factor is an image tag: phone, tablet and
+foldable boot `default`, `google_apis` or `google_apis_playstore` (the AVD profile changes the display
+and sensors, not the image), TV `android-tv`, Wear `android-wear`, Automotive `android-automotive`,
+XR `android-xr`.
+
+It reports and never fails on a cell that doesn't boot yet; a cell that hits its step's 20-minute limit (the job's is 30) is recorded as `timed out`, with whether provisioning or the boot hung, and a failed build says so in the summary. What it doesn't do, and why: run Android's
+userspace, the stock emulator on the same cell or the AutoMobile harness (`scripts/automobile-harness-android.sh`),
+all of which need an x86 AVD that boots to `sys.boot_completed`
+([#2250](https://github.com/kaeawc/simee/issues/2250)); "no x86_64 image published" cells (some
+tag and level pairs have none) are an expected gap, not a bug. The workflow caches nothing new: images
+are provisioned each run, and the binaries are built once, with `windows-x86-boot`'s `rust-cache` entry
+read and never saved (`save-if: false`; "CI cache" below). What it can't tell yet, until it has run:
+which cells reach which stage. The Windows column of [android.md](android.md) waits for those runs,
+and each failing cell becomes its own issue with its log then.
+
 ### The live window on `windows-latest`
 
 The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
@@ -375,6 +398,36 @@ which need no device. `scripts/android-bench.sh` records `avd=`, `boot=` (first 
 and group, which catches a starved host the 1-minute load rule (`load_starved`) misses.
 `scripts/android-bench-summary.sh` applies the same rule to a set of `bench/*.result` files, and
 `scripts/test-android-bench-summary.sh` tests both.
+
+## On-device projects
+
+`ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
+`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Today each has one placeholder
+(`dev.simee.ondevice.placeholder`: an empty debug APK, a host app with an empty UI-test bundle); the
+control proxies and the rest are imported into them later (#2454, #2455). Cargo does not build either.
+
+Prerequisites:
+
+- Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
+  with platform 36 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
+  Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
+- iOS: macOS with Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`) and
+  `xcodegen` (`brew install xcodegen`).
+
+```bash
+scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
+scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
+```
+
+The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
+`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug`, and `cd ondevice/ios && xcodegen
+generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
+build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
+
+CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
+`ondevice-android` job (in `ci-ok`) builds the APKs, and the `lint-test` macOS job runs the iOS build as one of its
+steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one
+macOS job.
 
 ## Harness
 

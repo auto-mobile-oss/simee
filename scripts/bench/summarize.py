@@ -246,6 +246,20 @@ def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed
     }
 
 
+def write_json(path, data):
+    """Writes `data` to `path` whole or not at all: a temp file beside it, then a rename, so a run
+    killed mid-write (a checkpoint between rounds) never leaves a truncated result."""
+    tmp = f'{path}.tmp{os.getpid()}'
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=1)
+            f.write('\n')
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''):
     """Writes the JSON result to `out` and returns the Markdown table. `samples` are dicts with
     round, arm, metric, value (a number or a word) and load1."""
@@ -281,12 +295,8 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
     result = {'benchmark': name, 'args': args, 'note': note, 'host_start': host_start, 'host_end': host_end,
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    with open(out, 'w') as f:
-        json.dump(result, f, indent=1)
-        f.write('\n')
-    with open(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', 'w') as f:
-        json.dump(rec, f, indent=1)
-        f.write('\n')
+    write_json(out, result)
+    write_json(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', rec)
     lines = [f'| Measure | {" | ".join(order_arms)} |', '| --- |' + ' --- |' * len(order_arms)]
     for m in order_metrics:
         cells = []
