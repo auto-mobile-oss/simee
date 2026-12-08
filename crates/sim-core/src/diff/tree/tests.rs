@@ -198,3 +198,20 @@ fn android_against_ios_reports_the_whole_window_as_missing_and_added() {
     assert_eq!(f.0.unwrap().app.as_deref(), Some("com.android.settings"));
     assert_eq!(f.1.unwrap().app.as_deref(), Some("com.apple.Preferences"));
 }
+
+#[test]
+fn a_node_far_outside_its_window_does_not_overflow() {
+    let mut v = load(API36);
+    v["windows"][0]["bounds"]["x"] = json!(-10);
+    let mut far = v.clone();
+    for root in roots(&mut far) {
+        nodes_mut(root, &mut |node| {
+            if node["identifier"] == "com.android.settings:id/search_bar_title" {
+                node["bounds"]["x"] = json!(i32::MAX);
+            }
+        });
+    }
+    let d = tree(&frame(&v), &frame(&far));
+    assert_eq!(d.windows[0].moved.len(), 1, "a huge shift is one move, not a panic or a wrap");
+    assert!(d.windows[0].moved[0].dx > 0.0);
+}

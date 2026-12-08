@@ -346,8 +346,8 @@ fn center(n: &Node, w: &Window) -> Option<(f64, f64)> {
     if w.bounds.width <= 0 || w.bounds.height <= 0 {
         return None;
     }
-    let x = f64::from(b.x - w.bounds.x) + f64::from(b.width) / 2.0;
-    let y = f64::from(b.y - w.bounds.y) + f64::from(b.height) / 2.0;
+    let x = f64::from(b.x) - f64::from(w.bounds.x) + f64::from(b.width) / 2.0;
+    let y = f64::from(b.y) - f64::from(w.bounds.y) + f64::from(b.height) / 2.0;
     Some((x / f64::from(w.bounds.width), y / f64::from(w.bounds.height)))
 }
 
