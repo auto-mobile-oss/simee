@@ -1653,7 +1653,7 @@ impl Device {
                             }
                             // Booted: one look for an "isn't responding" dialog (#2403), which a starved
                             // first boot can leave over the screen, taking every input.
-                            return match adb.as_deref() {
+                            return match asked {
                                 Some(adb) => {
                                     let wait = settle::BOOT_ANR_WAIT.min(deadline.saturating_duration_since(Instant::now()));
                                     settle::wait_out_anr(|| anr_dialog(&r, adb), wait, settle::BOOT_ANR_POLL)
@@ -2433,8 +2433,11 @@ enum Probe {
 /// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
 /// to be ([`settle::ANR_DIALOG`]): `Some(None)` when none is, `None` when adb couldn't ask.
 fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
-    let out = Command::new(adb).args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]).output().ok()?;
-    out.status.success().then(|| sim_core::window::anr_dialog(&String::from_utf8_lossy(&out.stdout)))
+    let mut cmd = Command::new(adb);
+    cmd.args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]);
+    // Time-limited like every boot probe: a hung adb must not hold the boot past its deadline.
+    let out = run_limited(cmd, ADB_PROBE_LIMIT).ok()?;
+    out.success.then(|| sim_core::window::anr_dialog(&out.stdout))
 }
 
 /// Whether a running instance has finished booting.
@@ -4800,6 +4803,20 @@ esac
         assert_eq!(probe(&r, Some(&up), ADB_PROBE_LIMIT), Probe::Booted);
         let booting = broken_adb(&f, "echo");
         assert_eq!(probe(&r, Some(&booting), ADB_PROBE_LIMIT), Probe::Waiting);
+    }
+
+    #[test]
+    fn a_boot_whose_adb_hangs_after_the_log_says_booted_still_returns() {
+        let f = fixture("bootanrhang");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        // adb answers the boot probe, then hangs on everything after (the ANR look included).
+        let marker = f.root.join("asked-once");
+        broken_adb(&f, &format!("if [ -e {m} ]; then sleep 60; fi; touch {m}; echo 1", m = marker.display()));
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let t = Instant::now();
+        d.boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 20")).expect("boots");
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
     }
 
     #[test]
