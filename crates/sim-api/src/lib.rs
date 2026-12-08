@@ -38,6 +38,7 @@ mod android_state;
 mod android_ui_updates;
 mod android_vm_profile;
 mod app_bundle;
+mod app_info;
 pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.

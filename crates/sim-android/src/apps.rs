@@ -359,6 +359,39 @@ impl Adb {
         Ok(parse_packages(&self.shell(if all { "pm list packages" } else { "pm list packages -3" }, self.deadlines.query)?))
     }
 
+    /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
+    /// APK's signing block in three small `exec-out` reads (the end of central directory record,
+    /// the block's footer, the block), never the whole APK. Not installed is an error.
+    pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
+        let package = package_name(package)?;
+        let dumpsys = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
+        if !dumpsys.contains(&format!("Package [{package}]")) {
+            return Err(format!("`{package}` isn't installed on {}", self.serial));
+        }
+        let base = self.apk_paths(package)?.into_iter().next();
+        let signing_block = match &base {
+            Some(apk) => self.signing_block(apk)?,
+            None => None,
+        };
+        Ok(AppSources { dumpsys, base_apk: base, signing_block })
+    }
+
+    /// The signing block of the APK at `apk` on the device; `None` when it has none.
+    fn signing_block(&self, apk: &str) -> Result<Option<Vec<u8>>, String> {
+        use sim_core::apk_sign::{FOOTER_LEN, MAX_BLOCK, TAIL_LEN, block_len, central_directory_offset};
+        let q = shell_quote(apk);
+        // `tail -c +N` counts from 1.
+        let range = |start: u64, len: u64| format!("tail -c +{} {q} | head -c {len}", start + 1);
+        let tail = self.exec_out(&format!("tail -c {TAIL_LEN} {q}"), TAIL_LEN as usize + 1)?;
+        let cd = central_directory_offset(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
+        let Some(footer_at) = cd.checked_sub(FOOTER_LEN) else { return Ok(None) };
+        let footer = self.exec_out(&range(footer_at, FOOTER_LEN), FOOTER_LEN as usize + 1)?;
+        let Some(len) = block_len(&footer) else { return Ok(None) };
+        let Some(start) = cd.checked_sub(len) else { return Ok(None) };
+        let block = self.exec_out(&range(start, len), MAX_BLOCK as usize + 1)?;
+        Ok((block.len() as u64 == len).then_some(block))
+    }
+
     /// Presses Android keys with `adb shell input` (#2437): `command` is
     /// [`sim_core::keys::stock_command`]'s, holding the keys for up to `hold`. `input` prints an
     /// `Error:` line (and may still exit 0) for a key or option it doesn't take.
@@ -658,6 +691,17 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.
+/// What [`Adb::app_sources`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSources {
+    /// `dumpsys package <package>`'s whole output.
+    pub dumpsys: String,
+    /// The base APK's path on the device (`pm path`'s first).
+    pub base_apk: Option<String>,
+    /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
+    pub signing_block: Option<Vec<u8>>,
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

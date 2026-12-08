@@ -272,7 +272,7 @@ pub(crate) fn optional_prop(obj: &AnyObject, sel: Sel) -> Option<Obj> {
 /// Reads an object-valued property.
 pub(crate) fn object_prop(obj: &AnyObject, sel: Sel) -> Result<Obj> {
     require(obj, sel)?;
-    send_getter(obj, sel).ok_or_else(|| Error::Unavailable(format!("{} returned nil", sel.name().to_string_lossy())))
+    send_getter(obj, sel).ok_or_else(|| Error::Unusable(format!("{} returned nil", sel.name().to_string_lossy())))
 }
 
 /// Copies the elements of an `NSArray` (or anything with `count` / `objectAtIndex:`).

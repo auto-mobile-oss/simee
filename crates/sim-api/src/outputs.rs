@@ -595,6 +595,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),
     ("apps", "[string]"),
+    (
+        "app_info",
+        r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
+            install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,
+            min_sdk?: number|null, target_sdk?: number|null, update_time?: string|null, apk?: string|null,
+            launcher_activities?: [string], intent_filters?: [{activity: string, actions: [string], categories: [string],
+            schemes: [string], authorities: [string], paths: [string], mime_types: [string], auto_verify: boolean}],
+            name?: string|null, executable?: string|null, minimum_os?: string|null, sdk?: string|null, entitlements?: object,
+            url_schemes?: [string], associated_domains?: [string],
+            signing: {scheme?: string|null, certificates?: [{sha256: string}], kind?: "adhoc"|"certificate"|"unsigned",
+            identifier?: string|null, team_id?: string|null, cdhash?: string|null}}"#,
+    ),
     ("appearance", "null"),
     ("location", "null"),
     (

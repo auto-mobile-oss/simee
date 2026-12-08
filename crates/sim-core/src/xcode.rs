@@ -177,10 +177,35 @@ pub fn no_simulator_kit(dir: &str, source: Source, tried: &[String], installed: 
     format!("DEVELOPER_DIR={dir} has no SimulatorKit{clt} (tried {tried}): {fix}")
 }
 
-/// The error for a framework Xcode installs (CoreSimulator) that didn't load: a setup problem.
-pub fn framework_missing(path: &str) -> String {
+/// The command that installs the system components (CoreSimulator among them) of the Xcode at
+/// `developer_dir`; `sudo xcodebuild` when none is known.
+fn first_launch(developer_dir: Option<&str>) -> String {
+    match developer_dir {
+        Some(dir) => format!("`sudo {}/usr/bin/xcodebuild -runFirstLaunch`", dir.trim_end_matches('/')),
+        None => "`sudo xcodebuild -runFirstLaunch`".to_owned(),
+    }
+}
+
+/// What to do when the running CoreSimulatorService is the wrong one for the selected Xcode.
+pub const RESTART_SERVICE: &str = "`killall -9 com.apple.CoreSimulator.CoreSimulatorService`";
+
+/// The error for a framework Xcode installs (CoreSimulator) that didn't load: Xcode's system
+/// components aren't installed (its first launch never ran), or the Xcode in use isn't the
+/// installed one. `developer_dir` is the Xcode simee uses, when known.
+pub fn framework_missing(path: &str, developer_dir: Option<&str>) -> String {
     format!(
-        "cannot load {path}. Check `xcode-select -p` / DEVELOPER_DIR and that Xcode is installed and launched once ({SETUP} installs and prepares one; `xcodebuild -runFirstLaunch` finishes an install)"
+        "cannot load {path}: Xcode's system components aren't installed. Run {} for the Xcode in use, or {SETUP} (installs and prepares one); if `xcode-select -p` / DEVELOPER_DIR names a different Xcode than you meant, fix that first",
+        first_launch(developer_dir)
+    )
+}
+
+/// The service's own `connect` error with what usually fixes it: CoreSimulator older than the
+/// selected Xcode (an upgrade or switch without first launch) or a CoreSimulatorService left over
+/// from the old one.
+pub fn connect_failed(message: &str, developer_dir: Option<&str>) -> String {
+    format!(
+        "{message}. CoreSimulator may be older than the selected Xcode: run {} and retry; if it persists, restart the service with {RESTART_SERVICE}",
+        first_launch(developer_dir)
     )
 }
 
@@ -201,12 +226,12 @@ pub struct ApiHost {
 /// Xcodes simee is tested with, and the tested ones installed here to pin. A missing API is a
 /// version simee doesn't know, not a broken selection, so it says nothing about `xcode-select`.
 pub fn api_hint(host: &ApiHost) -> String {
-    use crate::support::{XCODE_TESTED, XCODE_TESTED_NEWEST};
+    use crate::support::{XCODE_TESTED, XCODE_TESTED_NEWEST, xcode_tested};
     let xcode = host.xcode.map_or_else(|| "version unknown".to_owned(), |v| v.to_string());
     let core = host.core_simulator.as_deref().unwrap_or("unknown");
     let range = format!("Xcode {XCODE_TESTED} to {XCODE_TESTED_NEWEST}");
     let current = host.developer_dir.as_deref().map(|d| d.trim_end_matches('/'));
-    if host.xcode.is_some_and(|v| (XCODE_TESTED..=XCODE_TESTED_NEWEST).contains(&v)) {
+    if host.xcode.is_some_and(xcode_tested) {
         return format!(
             "This Xcode ({xcode}, CoreSimulator {core}) lacks it, though simee is tested with {range}: update simee, or file an issue with this message"
         );
@@ -215,7 +240,7 @@ pub fn api_hint(host: &ApiHost) -> String {
         .installed
         .iter()
         .filter(|c| c.exists && c.simulator_kit && Some(c.dir.as_str()) != current)
-        .filter(|c| c.version.is_some_and(|v| (XCODE_TESTED..=XCODE_TESTED_NEWEST).contains(&v)))
+        .filter(|c| c.version.is_some_and(xcode_tested))
         .map(|c| crate::support::xcode_app(&c.dir).unwrap_or(&c.dir).to_owned())
         .collect();
     let pin = if tested.is_empty() {
@@ -430,9 +455,21 @@ mod tests {
 
     #[test]
     fn a_missing_framework_keeps_the_setup_hint() {
-        let msg = framework_missing("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator");
-        assert!(msg.starts_with("cannot load /Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator."), "{msg}");
-        assert!(msg.contains("Check `xcode-select -p` / DEVELOPER_DIR") && msg.contains("`simee tooling setup`"), "{msg}");
+        let msg = framework_missing("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", Some(X27));
+        assert!(msg.starts_with("cannot load /Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator:"), "{msg}");
+        assert!(msg.contains("system components aren't installed"), "{msg}");
+        assert!(msg.contains(&format!("`sudo {X27}/usr/bin/xcodebuild -runFirstLaunch`")), "{msg}");
+        assert!(msg.contains("xcode-select -p") && msg.contains("`simee tooling setup`"), "{msg}");
+        assert!(framework_missing("/x", None).contains("`sudo xcodebuild -runFirstLaunch`"));
+    }
+
+    #[test]
+    fn a_failed_connect_names_first_launch_then_the_service_restart() {
+        let msg = connect_failed("failed to connect: CoreSimulator is out of date", Some(&format!("{X27}/")));
+        assert!(msg.starts_with("failed to connect: CoreSimulator is out of date. "), "{msg}");
+        let first = msg.find(&format!("`sudo {X27}/usr/bin/xcodebuild -runFirstLaunch`")).expect(&msg);
+        let restart = msg.find("`killall -9 com.apple.CoreSimulator.CoreSimulatorService`").expect(&msg);
+        assert!(first < restart && msg.contains("if it persists"), "{msg}");
     }
 
     #[test]
@@ -461,6 +498,17 @@ mod tests {
         let hint = api_hint(&alone);
         assert!(hint.starts_with("This Xcode (version unknown, CoreSimulator unknown) lacks it;"), "{hint}");
         assert!(hint.contains("(none is installed; `simee tooling setup` installs one)"), "{hint}");
+    }
+
+    #[test]
+    fn a_patch_release_of_the_newest_tested_xcode_is_tested() {
+        let host = ApiHost {
+            developer_dir: Some(X27.into()),
+            xcode: Some(Version::new(27, 2, 1)),
+            core_simulator: Some("1174.21".into()),
+            installed: vec![],
+        };
+        assert!(api_hint(&host).contains("though simee is tested with"), "{}", api_hint(&host));
     }
 
     #[test]

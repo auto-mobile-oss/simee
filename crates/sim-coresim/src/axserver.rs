@@ -141,7 +141,7 @@ impl AxServer {
     fn start_helper(device: &Device, program: &Path) -> Result<Self> {
         let ty = device.device_type()?;
         if !(ty.screen_scale > 0.0 && ty.screen_width >= 1.0 && ty.screen_height >= 1.0) {
-            return Err(Error::Unavailable(format!("{}: the device type gives no screen size and scale", ty.name)));
+            return Err(Error::Unusable(format!("{}: the device type gives no screen size and scale", ty.name)));
         }
         let screen =
             Screen { scale: ty.screen_scale, width_px: ty.screen_width.round() as u32, height_px: ty.screen_height.round() as u32 };
