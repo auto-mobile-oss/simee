@@ -241,6 +241,9 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
+| `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
+
+`key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
@@ -355,7 +358,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: set?, panel?, repair? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms?; iOS: set?, repair? | Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10) |
 | `type` | Android, iOS | device, text, mode?(keys\|paste\|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair? | Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831) |
-| `key` | Android, iOS | device, usage; iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart) |
+| `key` | Android, iOS | device, usage \| android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto\|native\|stock); iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input` |
 | `repair_input` | iOS | device, set? | Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: legacy\|dtuhidd\|unknown, note?}) and elapsed_ms |
 | `open_url` | Android, iOS | device, url; iOS: set? | Open a URL (Android: `am start -a VIEW`) |
 | `install` | Android, iOS | device, path; iOS: set? | Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH) |
