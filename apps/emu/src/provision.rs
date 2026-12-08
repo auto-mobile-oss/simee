@@ -59,15 +59,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     }
     println!("SDK: {}", sdk.root().display());
 
-    match install(&sdk, opts, "platform-tools", || sdk.manifest(&emu_sdk::repository_url())?.resolve("platform-tools", Host::current())) {
-        // Google publishes no platform-tools for this host (its linux archive is x86_64 only):
-        // installing nothing beats an `adb` that can't run here.
-        Err(e) if matches!(e.downcast_ref::<emu_sdk::Error>(), Some(emu_sdk::Error::NoArchive(..))) => println!(
-            "skipping platform-tools: Google publishes no adb for {}; install your distro's adb package (android-tools-adb) and emu uses the one on the PATH",
-            Host::current()
-        ),
-        r => r?,
-    }
+    install_platform_tools(&sdk, opts)?;
     let mut image = emu_sdk::system_image_path(api, tag, abi);
     if sdk.is_installed(&emu_sdk::install_dir(&image)) {
         println!("have {image}");
@@ -104,6 +96,48 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Installs platform-tools: Google's archive where it has one for this host, else on arm64 Linux
+/// simee's own pinned `adb` build (`emu_sdk::adb`, SHA-256 checked). A host with neither gets a
+/// note, not an error: installing nothing beats an `adb` that can't run here.
+fn install_platform_tools(sdk: &Sdk, opts: &Opts) -> Result<()> {
+    let host = Host::current();
+    let pin = emu_sdk::adb::pin()?;
+    let resolve = || emu_sdk::adb::resolve(&sdk.manifest(&emu_sdk::repository_url())?, host, pin.as_ref(), &emu_sdk::adb::base_url());
+    let dir = emu_sdk::install_dir(emu_sdk::adb::PACKAGE);
+    if sdk.is_installed(&dir) {
+        println!("have platform-tools");
+        return Ok(());
+    }
+    match resolve() {
+        Ok(d) if emu_sdk::adb::builds_for(host) && pin.as_ref().is_some_and(|p| d.url.ends_with(&p.asset)) => {
+            let pin = pin.as_ref().expect("checked above");
+            if opts.dry_run {
+                println!("platform-tools r{} (simee's build: Google ships no adb for {host})", d.revision);
+                println!("  url    {}", d.url);
+                println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
+                println!("  sha256 {}", pin.sha256);
+                println!("  into   {}", sdk.root().join(&dir).display());
+                return Ok(());
+            }
+            println!("installing platform-tools r{} (simee's build: Google ships no adb for {host})", d.revision);
+            let dest = sdk.install_adb(&d, pin)?;
+            println!("installed platform-tools r{} at {}", d.revision, dest.display());
+            Ok(())
+        }
+        Ok(d) => install(sdk, opts, emu_sdk::adb::PACKAGE, || Ok(d)),
+        // Google publishes no platform-tools for this host (its linux archive is x86_64 only) and
+        // simee has no build of its own for it.
+        Err(emu_sdk::Error::NoArchive(..)) => {
+            println!(
+                "skipping platform-tools: Google publishes no adb for {host}{}; install your distro's adb package (android-tools-adb) and emu uses the one on the PATH",
+                if emu_sdk::adb::builds_for(host) { " and simee's own build isn't published yet" } else { "" }
+            );
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Installs package `path` unless the SDK has it; `resolve` finds its download. With `-dry-run`,
