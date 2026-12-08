@@ -584,6 +584,8 @@ fn screenshot_stock_check(d: &sim_android::Device, android: &Android, p: &Value)
 /// `screenshot`'s stock path (#2428): `adb exec-out screencap -p` (of the default display: the
 /// active one is all this path reaches), shaped and written as the native path's PNG is.
 fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, String> {
+    // `None`: the default display. Dispatch never passes a display id here (`-d <id>` is reached
+    // only by tests); wiring `display` through would make a folded foldable's fallback match native.
     let (w, h, png) = adb.screencap_png(None)?;
     shaped_png_result(w, h, png, p)
 }

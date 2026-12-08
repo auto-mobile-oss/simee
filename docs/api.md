@@ -232,8 +232,10 @@ HID and the framebuffer, simee's on-device helpers). A method that has both take
 
 The result says which path ran: `backend_used` (`native` or `stock`), plus `fallback_reason` when
 `auto` didn't run native (`"native failed: ..."`, or why native was passed over). These fields are
-added to object results only: a result's shape never changes, and every method with two backends
-answers an object. `help` lists each such method's paths per platform under `backends`
+added to object results only: an object result gains the fields (every `screenshot` object result
+carries `backend_used`, with or without `backend`), and a result that isn't an object is unchanged.
+Every method with two backends answers an object. On a folded foldable an `auto` fallback to stock
+captures the default display, while native captures the outer screen. `help` lists each such method's paths per platform under `backends`
 (`{"android": {"native": "all", "stock": "all"}}`; `{"since": 17}` is an OS major version minimum,
 `"missing"` a path that has an issue and no code yet). A route of a method that has one path
 refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
