@@ -237,6 +237,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_install",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
+    ),
+    (
         "tooling_stage",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),

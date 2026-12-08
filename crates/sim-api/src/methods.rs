@@ -79,6 +79,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_install",
+        "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?",
+        "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
+         google_apis; `abi` default this host's: arm64-v8a, or x86_64 on x86_64 hosts), platform-tools and simee's renderer. `items` \
+         names `system-image` (needs `api`), `platform-tools` and `simee-renderer`; default: all three with `api`, the last two without. \
+         A package the SDK already has is `have` and never fetched again or replaced (`tooling_stage` and `tooling_apply` update). \
+         Goes through the policy's `download` class like `tooling_stage` (a pin or `never` refuses; `ask` needs `confirm: true`, which \
+         the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock names) and \
+         refuses with the numbers when the SDK's volume lacks room. Creates the SDK root when there is none. Per item `status`: \
+         `installed`, `have`, `needs_confirmation`, `refused`, `skipped` (no archive for this host), `would_install` (`dry_run`), \
+         `failed`, `canceled`. A long call: progress per item, and a cancel stops the download (a partial file stays to resume). iOS \
+         runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -2435,6 +2449,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
