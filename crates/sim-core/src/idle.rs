@@ -52,10 +52,13 @@ pub struct Still {
 pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, hash_every: Duration) -> Result<Still, String> {
     let start = probe.now();
     let (mut seed, mut hash) = probe.hash()?;
+    // The picture is known from the first read, which may itself have taken a while: the quiet
+    // window starts after it, and a later read always comes before the wait can end.
+    let first = probe.now();
     let (mut frames, mut hashes) = (0u64, 1u64);
     // When the picture last changed (as far as is known), when the seed last moved, and whether it
     // moved since the last hash.
-    let (mut still_since, mut moved_at, mut dirty, mut hashed_at) = (start, start, false, start);
+    let (mut still_since, mut moved_at, mut dirty, mut hashed_at) = (first, first, false, first);
     loop {
         let now = probe.now();
         if dirty && now.duration_since(hashed_at) >= hash_every {
@@ -116,6 +119,52 @@ impl Clock for HostClock {
     }
 }
 
+/// A count as a [`Probe`] seed: mixed, so a change in any bit moves it (but for a 1 in 2^32
+/// chance), and no two fields packed in a count cancel out.
+fn fold(n: u64) -> u32 {
+    (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
+}
+
+/// The stock path's count (`dumpsys gfxinfo`, #2622) made honest about what a bare count can't
+/// say: an app with no frame report (its process is gone, or it hasn't drawn yet, as right after
+/// `launch`) and a different app coming to the front are both activity, not a still screen. Each
+/// moves an epoch kept in the count's high half, so the wait sees a change and restarts its quiet
+/// period; a report that never appears runs the wait to its timeout.
+#[derive(Debug, Default)]
+pub struct StockCount {
+    epoch: u32,
+    missing: bool,
+}
+
+impl StockCount {
+    /// Another app is being counted now.
+    pub fn switched(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// The count to hand [`Counted`] for one read: `frames` is the app's total, `None` with no
+    /// report. A missing report moves it on every read; the report appearing moves it once.
+    pub fn count(&mut self, frames: Option<u64>) -> u64 {
+        match frames {
+            None => {
+                (self.epoch, self.missing) = (self.epoch + 1, true);
+                u64::from(self.epoch) << 32
+            }
+            Some(n) => {
+                if std::mem::take(&mut self.missing) {
+                    self.epoch += 1;
+                }
+                u64::from(self.epoch) << 32 | (n & 0xFFFF_FFFF)
+            }
+        }
+    }
+
+    /// Whether the last read found no frame report.
+    pub fn missing(&self) -> bool {
+        self.missing
+    }
+}
+
 /// A display read as a frame counter on a poll of `every` (Android, #2448): `read` gives the
 /// count of frames presented so far, `stop` why the wait should end (canceled, device gone).
 /// Pass [`COUNTED`] as [`wait_idle`]'s `hash_every`.
@@ -153,15 +202,15 @@ where
     C: Clock,
 {
     fn seed(&mut self) -> Result<u32, String> {
-        // Compared only for equality, and a wait never sees 2^32 frames: the low bits do.
-        self.read().map(|n| n as u32)
+        // Compared only for equality: fold the high half in, where a [`StockCount`] keeps its epoch.
+        self.read().map(fold)
     }
     fn hash(&mut self) -> Result<(u32, u64), String> {
         let n = match self.last {
             Some(n) => n,
             None => self.read()?,
         };
-        Ok((n as u32, n))
+        Ok((fold(n), n))
     }
     fn wait(&mut self, at_most: Duration) {
         self.clock.sleep(at_most.min(self.every));
@@ -372,6 +421,81 @@ mod tests {
         let quiet = Duration::from_millis(1000);
         let (r, _) = replay(&samples, quiet, POLL);
         assert!(r.expect("idle").waited >= last_change(&samples) + quiet);
+    }
+
+    #[test]
+    fn a_missing_report_or_a_switched_app_is_activity_not_stillness() {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let clock = Virtual(at.clone(), Instant::now());
+        let mut stock = StockCount::default();
+        // No report for the first 500 ms, then a still app at 7 frames.
+        let read = || Ok(stock.count((at.get() >= ms(500)).then_some(7)));
+        let mut probe = Counted::new(read, || None, clock, POLL);
+        let still = wait_idle(&mut probe, QUIET, Duration::from_secs(5), COUNTED).expect("idle once it has drawn");
+        assert!(still.waited >= ms(500) + QUIET && still.waited < ms(500) + QUIET + ms(50), "{still:?}");
+
+        // Never drawn: the wait runs to its timeout and the count says why.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        let mut probe = Counted::new(|| Ok(stock.count(None)), || None, Virtual(at, Instant::now()), POLL);
+        assert!(wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED).expect_err("never drawn").contains("kept changing"));
+        drop(probe);
+        assert!(stock.missing());
+
+        // A different app in front restarts the quiet period even at an equal count.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        let switch = ms(200);
+        let read = || {
+            if at.get() == switch {
+                stock.switched();
+            }
+            Ok(stock.count(Some(7)))
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), ms(200));
+        let still = wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED).expect("idle");
+        assert!(still.waited >= switch + QUIET, "{still:?}");
+    }
+
+    #[test]
+    fn a_first_read_as_slow_as_the_quiet_period_does_not_end_the_wait_alone() {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        // Each read costs a whole quiet period; no report until the third, then it stays at 3.
+        let mut reads = 0;
+        let read = || {
+            at.set(at.get() + QUIET);
+            reads += 1;
+            Ok(stock.count((reads >= 3).then_some(3)))
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), POLL);
+        let still = wait_idle(&mut probe, QUIET, Duration::from_secs(10), COUNTED).expect("idle");
+        let reads = probe.reads;
+        assert!(reads >= 4, "two reads with a report before it is still: {reads} reads, {still:?}");
+        assert!(still.frames >= 1, "the report appearing was seen: {still:?}");
+
+        // A report that was there at once is read twice too, not once.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let read = || {
+            at.set(at.get() + QUIET);
+            Ok(7)
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), POLL);
+        wait_idle(&mut probe, QUIET, Duration::from_secs(10), COUNTED).expect("idle");
+        assert!(probe.reads >= 2, "{}", probe.reads);
+    }
+
+    #[test]
+    fn a_missed_read_then_a_first_report_never_reads_as_the_count_before() {
+        // Whatever the counts, each step to a new generation gives a new value and a new seed.
+        let mut stock = StockCount::default();
+        let before = stock.count(Some(3));
+        let missed = stock.count(None);
+        let after = stock.count(Some(3));
+        assert!(before != missed && missed != after && before != after, "{before} {missed} {after}");
+        assert!(fold(before) != fold(after));
+        stock.switched();
+        assert_ne!(stock.count(Some(3)), after);
     }
 
     #[test]
