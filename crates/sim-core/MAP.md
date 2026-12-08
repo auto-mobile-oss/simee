@@ -79,6 +79,7 @@
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
 - `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
+- `plan.rs`, `plan/map.rs` (AutoMobile's plan format, #2467: the YAML parsed and validated with line and column errors (devices, step keys, `params` over top-level keys, `expect`), then each step mapped to `sim-api` method calls with the selector or direction the runner resolves, or failed with a named unsupported tool; the corpus is `tests/plan_corpus/`, tests in `plan/tests.rs`)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
 - `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054).
   No FFI.
