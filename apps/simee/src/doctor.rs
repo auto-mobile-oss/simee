@@ -142,6 +142,12 @@ pub fn text(r: &Value) -> String {
         _ => "no emu found".to_owned(),
     };
     out.push_str(&format!("hypervisor:  {hv}; emu: {emu}\n"));
+    if let (Value::String(p), Some(false)) = (&h["emu"], h["emu_entitled"].as_bool()) {
+        out.push_str(&format!(
+            "             {}\n",
+            sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), Path::new(p))
+        ));
+    }
     if let Some(health) = r["health"].as_object() {
         out.push_str(&format!(
             "health:      thermal {}, power {}, {} ({})\n",
