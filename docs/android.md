@@ -498,7 +498,7 @@ usual stage, rollback copy and history, after checking its size and SHA-256 agai
 where the repository has one. The pin file is the one place a version bump edits (`version`,
 `android_tools`, `release`, then the size and hashes the workflow prints); a weekly job compares it
 with Google's newest stable platform-tools and opens an issue when they differ.
-`$SIMEE_ADB_BASE_URL` points at a mirror (the pin still applies). Not yet: the first build is
+`$SIMEE_ADB_BASE_URL` points at a mirror (the pin still applies). The android-tools project lags Google (its newest tag was 37.0.1 against Google's 37.0.3 when this was pinned), so the build's `adb version` can trail the stock release until it tags a newer one. Not yet: the first build is
 unpublished until the workflow has run, so until the pin carries a SHA-256 `emu -provision` says
 it has no build for the host. Not yet measured on an arm64 Linux host: `adb devices` and
 `adb install` against an emu device.
