@@ -1428,18 +1428,47 @@ shell)
     # Device state (#418): settings and SystemUI's demo broadcasts succeed, com.example.app is in
     # the foreground, and a trim-memory signal reaches it.
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
+    # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
+    # no keyguard showing.
+    "dumpsys activity activities; echo @@simee-foreground:policy"*)
+      printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
-    "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+    # `intent` (#2440): a broadcast to `x.FAIL` is refused as a protected one; a
+    # service named `.Gone` isn't found.
+    "am broadcast "*"x.FAIL"*) echo "java.lang.SecurityException: Permission Denial: not allowed to send broadcast x.FAIL from pid=1, uid=2000";;
+    "am startservice "*".Gone"*) echo "Error: Not found; no service started.";;
+    "am startservice "*) printf 'Starting service: Intent { cmp=com.example.app/.Sync }\n';;
+    # `app_links` (#2440): `applinks.state` holds example.com's state (`none` at first); a `set-app-links`
+    # writes the code it was given, a verify makes it `verified` and a reset puts back `none`.
+    "pm get-app-links "*"com.nope"*) echo "Error: unknown package: com.nope" >&2; exit 1;;
+    "pm get-app-links "*)
+      printf '%s\n' 'com.example.app:' '    ID: 01234567-89ab-cdef-0123-456789abcdef' '    Signatures: [1A:2B:3C]' '    Domain verification state:' "      example.com: $(cat "$d/applinks.state" 2>/dev/null || echo none)" '    User 0:' '      Verification link handling allowed: true' '      Selection state:' '        Enabled:' "          $(cat "$d/applinks.selected" 2>/dev/null || echo none.example)";;
+    "pm set-app-links-user-selection "*) case "$2" in *" true "*) echo example.com > "$d/applinks.selected";; *) rm -f "$d/applinks.selected";; esac;;
+    "pm set-app-links "*) set -- $2; echo "$5" > "$d/applinks.state";;
+    "pm verify-app-links "*) echo verified > "$d/applinks.state";;
+    "pm reset-app-links "*) rm -f "$d/applinks.state" "$d/applinks.selected";;
+    # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
+    # from the nth question on, and nothing else changes with time.
+    "dumpsys activity activities | grep "*)
+      n=$(( $(cat "$d/fg.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/fg.n"
+      pkg=com.example.app
+      if [ -e "$d/foreground.switch" ]; then read at to < "$d/foreground.switch"; [ $n -ge $at ] && pkg=$to; fi
+      echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
+    "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
+    # An app that hasn't drawn: no report until its third question.
+    "dumpsys gfxinfo com.example.late | grep -F 'Total frames rendered:'; true")
+      n=$(( $(cat "$d/late.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/late.n"
+      if [ $n -ge 3 ]; then printf 'Total frames rendered: 3\n'; fi;;
     # An app that isn't running: gfxinfo says "No process found", which the grep drops.
     "dumpsys gfxinfo com.example.gone | grep -F 'Total frames rendered:'; true") ;;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
