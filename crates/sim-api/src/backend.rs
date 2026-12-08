@@ -25,6 +25,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
+    // Native, the APK read over emu's guest channel, is missing.
+    ("app_info", Platform::Android, Support::Missing, Support::All),
+    // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
+    // get_app_container`. Both read the same bundle.
+    ("app_info", Platform::Ios, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an

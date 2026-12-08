@@ -404,7 +404,7 @@ impl Adb {
 
     /// `adb exec-out <command>`: its output, byte for byte, failing once it is more than `cap`
     /// bytes.
-    fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
+    pub(crate) fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
         let what = format!("adb -s {} exec-out", self.serial);
         let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-out", command]);
