@@ -113,6 +113,14 @@ pub struct RuntimeInfo {
     pub build: String,
     pub available: bool,
     pub platform: Platform,
+    /// Why CoreSimulator can't use it (Apple's reason, `-[SimRuntime isAvailableWithError:]`);
+    /// only on an unavailable runtime, and only when CoreSimulator gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_error: Option<String>,
+    /// The next step for an unavailable runtime ([`crate::runtime_why::fix`]): an installed Xcode
+    /// that runs it, a service restart for an image that isn't mounted, or a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_fix: Option<String>,
 }
 
 /// Whether `runtime` names one of the usable `runtimes`, by identifier or name (ignoring case):
@@ -236,13 +244,7 @@ pub fn runtime_not_installed(runtimes: &[RuntimeInfo], runtime: &str) -> String 
     let same: Vec<&RuntimeInfo> = usable.iter().copied().filter(of_family).collect();
     let (shown, scope) = if same.is_empty() { (usable, "installed runtimes") } else { (same, "installed runtimes for that platform") };
     let mut items: Vec<String> = shown.iter().map(|r| format!("{} ({})", r.name, r.identifier)).collect();
-    items.extend(
-        runtimes
-            .iter()
-            .filter(|r| !r.available)
-            .filter(of_family)
-            .map(|r| format!("{} ({}) [unavailable: this Xcode or macOS can't run it; a newer Xcode may]", r.name, r.identifier)),
-    );
+    items.extend(runtimes.iter().filter(|r| !r.available).filter(of_family).map(crate::runtime_why::describe));
     let list = if items.is_empty() { "none".to_owned() } else { items.join(", ") };
     let why =
         if runtimes.iter().any(|r| !r.available && runtime_is(r, runtime)) { "is installed but unavailable" } else { "isn't installed" };
@@ -591,7 +593,16 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     fn rt(name: &str, id: &str, available: bool) -> RuntimeInfo {
-        RuntimeInfo { identifier: id.into(), name: name.into(), version: "1".into(), build: "b".into(), available, platform: Platform::Ios }
+        RuntimeInfo {
+            identifier: id.into(),
+            name: name.into(),
+            version: "1".into(),
+            build: "b".into(),
+            available,
+            platform: Platform::Ios,
+            availability_error: None,
+            availability_fix: None,
+        }
     }
 
     #[test]
@@ -1005,6 +1016,8 @@ mod tests {
             build: "1".into(),
             available: true,
             platform: Platform::Android,
+            availability_error: None,
+            availability_fix: None,
         };
         let all = [
             img("system-images;android-36;google_apis;arm64-v8a"),
