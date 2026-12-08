@@ -383,6 +383,66 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) 
     Ok((ran.code == Some(0), stdout, stderr))
 }
 
+/// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
+const SCREENCAP_CAP: usize = 128 << 20;
+/// How long one `screencap -p` may take on a loaded guest.
+const SCREENCAP_LIMIT: Duration = Duration::from_secs(30);
+/// What every PNG starts with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The IEND chunk every complete PNG ends with: length 0, type, CRC.
+const PNG_END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+
+impl Adb {
+    /// The screen as `adb exec-out screencap -p` prints it (the stock path of `screenshot`,
+    /// #2428): width, height and the PNG's bytes, through the `adb` binary only (never simee's own
+    /// adb client: this is the stock tool's answer). `display` is screencap's `-d` display id.
+    pub fn screencap_png(&self, display: Option<u64>) -> Result<(u32, u32, Vec<u8>), String> {
+        let adb = self.binary()?;
+        let mut args = vec!["-s".to_owned(), self.serial.clone(), "exec-out".into(), "screencap".into(), "-p".into()];
+        if let Some(id) = display {
+            args.extend(["-d".to_owned(), id.to_string()]);
+        }
+        let what = format!("adb {}", args.join(" "));
+        let ran = capture(Command::new(adb).args(&args), None, SCREENCAP_LIMIT, [SCREENCAP_CAP, 1 << 16], &what)?;
+        if ran.timed_out {
+            return Err(format!("`{what}` timed out after {SCREENCAP_LIMIT:?}; stopped it"));
+        }
+        if ran.truncated {
+            return Err(format!("`{what}` printed more than {SCREENCAP_CAP} bytes; stopped it"));
+        }
+        let said = |out: &[u8]| {
+            let text = format!("{}{}", String::from_utf8_lossy(&ran.stderr), String::from_utf8_lossy(out));
+            text.trim().lines().last().unwrap_or("no output").to_owned()
+        };
+        if ran.code != Some(0) {
+            return Err(format!("`{what}` failed: {}", said(&ran.stdout)));
+        }
+        screencap_png_body(ran.stdout).map_err(|(why, out)| format!("`{what}` {why}: {}", said(&out)))
+    }
+}
+
+/// What screencap printed when it held no whole PNG: why, and the text to quote.
+type NoPng = (&'static str, Vec<u8>);
+
+/// The PNG in what `exec-out screencap -p` printed: `exec-out` has no separate stderr, so a
+/// warning screencap prints (`[Warning] Multiple displays were found...`) can come first, and is
+/// cut off. No PNG signature, or a body without its IEND chunk (a cut-off transfer), is an error
+/// with what was printed.
+fn screencap_png_body(mut out: Vec<u8>) -> Result<(u32, u32, Vec<u8>), NoPng> {
+    let Some(start) = out.windows(PNG_SIGNATURE.len()).position(|w| w == PNG_SIGNATURE) else {
+        return Err(("printed no PNG", out));
+    };
+    out.drain(..start);
+    if !out.ends_with(PNG_END) {
+        out.clear();
+        return Err(("printed a PNG cut short (no IEND chunk)", out));
+    }
+    match sim_core::frame::png_size(&out) {
+        Some((w, h)) => Ok((w, h, out)),
+        None => Err(("printed no PNG header", Vec::new())),
+    }
+}
+
 /// What [`capture`] collected.
 #[derive(Debug, Default)]
 pub(crate) struct Captured {
@@ -591,6 +651,52 @@ fn on_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::testing::{fake_adb, fake_emulator};
+
+    /// An adb that prints `out` for every call and records its arguments in `calls`.
+    fn printing_adb(tag: &str, out: &[u8]) -> (PathBuf, Adb) {
+        let dir = std::env::temp_dir().join(format!("sa-screencap-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("out"), out).expect("out");
+        crate::testing::write_script(&dir.join("adb"), "d=\"$(dirname \"$0\")\"\necho \"$*\" >> \"$d/calls\"\ncat \"$d/out\"\n");
+        let adb = Adb::bound(dir.join("adb"), "emulator-5554".into());
+        (dir, adb)
+    }
+
+    #[test]
+    fn screencap_reads_the_png_through_the_adb_binary() {
+        let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
+        let (dir, adb) = printing_adb("ok", &png);
+        assert_eq!(adb.screencap_png(None), Ok((2, 3, png.clone())));
+        assert_eq!(adb.screencap_png(Some(4619827259835644672)).map(|r| r.0), Ok(2));
+        let calls = std::fs::read_to_string(dir.join("calls")).expect("calls");
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["-s emulator-5554 exec-out screencap -p", "-s emulator-5554 exec-out screencap -p -d 4619827259835644672"]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn screencap_cuts_a_warning_before_the_png_and_refuses_a_cut_body() {
+        let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
+        let mut warned =
+            b"[Warning] Multiple displays were found, but no display id was specified! Defaulting to the first display found.\n".to_vec();
+        warned.extend_from_slice(&png);
+        assert_eq!(screencap_png_body(warned), Ok((2, 3, png.clone())));
+        let cut = png[..png.len() - 5].to_vec();
+        assert_eq!(screencap_png_body(cut).map_err(|e| e.0), Err("printed a PNG cut short (no IEND chunk)"));
+    }
+
+    #[test]
+    fn screencap_without_a_png_or_without_adb_says_why() {
+        let (dir, adb) = printing_adb("bad", b"error: device offline\n");
+        let e = adb.screencap_png(None).expect_err("no png");
+        assert!(e.contains("printed no PNG") && e.contains("device offline"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+        let none = Adb::bound(PathBuf::new(), "emulator-5554".into());
+        assert_eq!(none.screencap_png(None), Err(NO_ADB.into()));
+    }
 
     #[test]
     fn package_names_are_checked_before_they_reach_a_shell() {

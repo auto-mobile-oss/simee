@@ -30,6 +30,8 @@ mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
+#[cfg(test)]
+mod sdk_root;
 #[cfg(soft)]
 mod software;
 #[cfg(hv_hvf)]

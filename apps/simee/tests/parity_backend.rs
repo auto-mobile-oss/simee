@@ -1,0 +1,86 @@
+//! The two-backend parity harness (#2428): a method with a native and a stock path runs both ways
+//! on one device, and the results must agree once the fields that legitimately differ
+//! (`sim_api::backend::parity_ignored`) are left out. The device runs are `--ignored` and need a
+//! device named in the environment:
+//!
+//! ```text
+//! SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test parity_backend --run-ignored only
+//! SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test parity_backend --run-ignored only
+//! ```
+
+use serde_json::{Value, json};
+
+/// What one parity run found: each path's result and where they disagree.
+struct Parity {
+    native: Value,
+    stock: Value,
+    diffs: Vec<String>,
+}
+
+/// Runs `method` with `params` once with `backend: native` and once with `backend: stock`, in this
+/// process, and compares the two results.
+fn parity(method: &str, params: &Value) -> Parity {
+    let mut session = sim_api::Session::default();
+    let mut run = |backend: &str| {
+        let mut p = params.clone();
+        p["backend"] = json!(backend);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} with backend {backend}: {e}"))
+    };
+    let (native, stock) = (run("native"), run("stock"));
+    assert_eq!(native["backend_used"], "native", "{method}: native ran");
+    assert_eq!(stock["backend_used"], "stock", "{method}: stock ran");
+    let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored(method));
+    Parity { native, stock, diffs }
+}
+
+/// A screenshot result's image, decoded.
+fn image(result: &Value) -> sim_core::frame::Frame {
+    use base64::Engine as _;
+    let b64 = result["png"].as_str().expect("an inline PNG");
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).expect("base64");
+    sim_core::frame::decode_png(&png).expect("a PNG")
+}
+
+/// `screenshot` both ways on `device`: the same size, and the same pixels but for what changed
+/// between the two captures (a clock, a blinking caret).
+fn screenshot_parity(device: &str) {
+    let run = parity("screenshot", &json!({"device": device}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    let (native, stock) = (image(&run.native), image(&run.stock));
+    let differ = sim_core::backend::mean_pixel_difference(&native, &stock).expect("one size");
+    eprintln!("screenshot parity on {device}: {}x{}, mean pixel difference {differ:.3}", native.width, native.height);
+    assert!(differ < 4.0, "the two screenshots differ by {differ:.3} per channel on average");
+    let mut session = sim_api::Session::default();
+    let auto = sim_api::call_method(&mut session, "screenshot", &json!({"device": device})).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers native");
+    assert!(auto.get("fallback_reason").is_none(), "{:?}", auto.get("fallback_reason"));
+}
+
+#[test]
+fn help_lists_screenshots_two_backends_on_each_platform() {
+    let help = sim_api::call_method(&mut sim_api::Session::default(), "help", &Value::Null).expect("help");
+    let shot = help.as_array().expect("list").iter().find(|m| m["method"] == "screenshot").expect("screenshot").clone();
+    for platform in ["android", "ios"] {
+        assert_eq!(shot["backends"][platform], json!({"native": "all", "stock": "all"}), "{platform}");
+    }
+    let tap = help.as_array().expect("list").iter().find(|m| m["method"] == "tap").expect("tap").clone();
+    assert!(tap.get("backends").is_none(), "one path, no backends: {tap}");
+}
+
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn screenshot_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    screenshot_parity(&avd);
+}
+
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn screenshot_native_and_stock_agree_on_ios() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    screenshot_parity(&udid);
+}
