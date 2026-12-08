@@ -89,10 +89,28 @@ const INSPECTOR: [f32; 4] = [0.78, 0.1, 1.0, 0.95];
 const CARD_OVER_INSPECTOR: [f32; 4] = [0.676, 0.30, 0.684, 0.44];
 const CARD_BLANK: [f32; 4] = [0.40, 0.457, 0.58, 0.485];
 
+/// What a content dialog's layer lets through (1 minus its alpha) in the look the binary draws
+/// (#2021, `palette::dialog_layer`): Windows' smoke (`host_look::neutrals::SMOKE`, read from the
+/// source so the two can't drift) under the Windows look, macOS's 0.45 dimming otherwise.
+fn dialog_through() -> f32 {
+    let windows = cfg!(windows) || std::env::var("SIMEE_LOOK").is_ok_and(|v| v.eq_ignore_ascii_case("windows"));
+    if !windows {
+        return 0.55;
+    }
+    let src = include_str!("../src/host_look.rs");
+    let tag = "pub const SMOKE: Pair = Pair(\"#";
+    let at = src.find(tag).expect("host_look::neutrals::SMOKE") + tag.len();
+    let alpha = u8::from_str_radix(&src[at + 6..at + 8], 16).expect("SMOKE's alpha");
+    1.0 - f32::from(alpha) / 255.0
+}
+
 #[test]
 fn sheets_dim_the_panes_and_cover_the_inspector() {
-    // Each sheet over the demo window, and what its scrim lets through (1 minus its alpha).
-    let scenes = [("new-device", 0.55), ("tool-confirm", 0.55), ("palette", 0.65), ("confirm-delete", 0.55)];
+    // Each sheet over the demo window, and what its scrim lets through (1 minus its alpha). The
+    // New device sheet and the palette keep their own scrims; the tool's and Delete's
+    // confirmations are content dialogs, whose layer follows the look.
+    let dialog = dialog_through();
+    let scenes = [("new-device", 0.55), ("tool-confirm", dialog), ("palette", 0.65), ("confirm-delete", dialog)];
     let Some(demo) = snap("demo") else { return };
     let Some(shots) = scenes.iter().map(|(s, _)| snap(s)).collect::<Option<Vec<_>>>() else { return };
     for ((scene, through), shot) in scenes.iter().zip(&shots) {
