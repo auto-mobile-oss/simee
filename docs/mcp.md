@@ -346,9 +346,9 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `content_size`
   - `display_density`
   - `settings`
-  - `connectivity`
   - `system`
   - `clock`
+  - `connectivity`
   - `locale`
   - `add_media`
   - `increase_contrast`

@@ -136,6 +136,8 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
             run(&[flag.as_str(), if was { "true" } else { "false" }]);
         }
     }
+}
+
 /// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
 /// native is refused), and the original values are put back.
 #[test]
