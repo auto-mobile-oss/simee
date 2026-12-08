@@ -19,7 +19,7 @@
 //! only the addresses move: `kallsyms_num_syms`, names, markers, token table and token index come
 //! first, then `kallsyms_offsets` (or `kallsyms_addresses`), `kallsyms_relative_base` and
 //! `kallsyms_seqs_of_names`, each `.balign 8`. So `num_syms` is before the names in both, and the
-//! addresses are looked for in both places, each candidate checked by [`plausible`]. Older kernels
+//! addresses are looked for in both places, each candidate checked by `plausible`. Older kernels
 //! also widen `num_syms` and the markers to 8 bytes; the search tolerates that.
 
 use std::collections::HashMap;
