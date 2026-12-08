@@ -456,3 +456,32 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
     assert!(adb.ui_stop().expect("stop"), "the server was running");
     shell("input keyevent KEYCODE_HOME");
 }
+
+#[test]
+fn intents_and_app_links_reach_the_guest() {
+    let Some(avd) = avd() else { return };
+    let sent: serde_json::Value = serde_json::from_str(&ok(&[
+        "intent",
+        &avd,
+        "--kind",
+        "broadcast",
+        "--action",
+        "com.example.simee.PING",
+        "--extras",
+        r#"{"n": 3, "s": "x", "a": [1, 2]}"#,
+    ]))
+    .expect("json");
+    assert_eq!(
+        (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
+        (Some("broadcast"), Some(0), Some("stock"))
+    );
+    let view: serde_json::Value =
+        serde_json::from_str(&ok(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/"]))
+            .expect("json");
+    assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+    let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone"]);
+    assert!(!refused.status.success(), "a service that doesn't exist is an error");
+    // The settings app declares no autoVerify domains, so its links read back with none.
+    let links: serde_json::Value = serde_json::from_str(&ok(&["app-links", &avd, "com.android.settings", "get"])).expect("json");
+    assert_eq!(links["links"]["package"], "com.android.settings", "{links}");
+}
