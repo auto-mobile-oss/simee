@@ -201,6 +201,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // app_links' state is a name or a code.
         "component" => Str,
         "categories" | "domains" => Strings,
+        // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
+        "user" if method == "install" => Str,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,

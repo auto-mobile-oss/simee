@@ -1183,7 +1183,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app. Android: an .apk (`paths`: more APKs of the app; `downgrade`, `grant_all`, `test`, `user`: adb's -d -g -t --user; `existing` for `path`: `pm install-existing`) or an .aab via bundletool. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1239,17 +1239,7 @@
           },
           "user": {
             "description": "Android only",
-            "examples": [
-              [
-                "frames.fps p50 >= 55 error",
-                "cpu.pct mean <= 80"
-              ]
-            ],
-            "type": [
-              "string",
-              "object",
-              "array"
-            ]
+            "type": "string"
           }
         },
         "required": [
@@ -1259,11 +1249,6 @@
       },
       "name": "install",
       "outputSchema": {
-        "properties": {
-          "backend_used": {
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "title": "install"

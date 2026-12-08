@@ -593,7 +593,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     // Android (#2441): what was installed (an app's files, or the package another user's copy was installed from) and the path.
     (
         "install",
-        "null|{backend_used: string}",
+        "null|object",
     ),
     ("uninstall", "null"),
     ("launch", "{pid: number|null, activity?: string}"),

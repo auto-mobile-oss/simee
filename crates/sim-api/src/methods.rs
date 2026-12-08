@@ -997,8 +997,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "install",
         "device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app. Android: an .apk (`paths`: more APKs of the app; `downgrade`, `grant_all`, `test`, `user`: adb's -d -g -t --user; \
-         `existing` for `path`: `pm install-existing`) or an .aab via bundletool",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits)",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
