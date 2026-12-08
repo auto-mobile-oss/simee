@@ -14,6 +14,8 @@ extend-exclude = [
   "crates/sim-trace/testdata/xctrace-*.xml",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
+  # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
+  "crates/sim-core/testdata/foreground/",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
   "crates/sim-core/testdata/a11y-axserver-*.json",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).

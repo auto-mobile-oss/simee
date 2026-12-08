@@ -31,6 +31,7 @@ pub mod change;
 pub mod check;
 pub mod cleanup;
 pub mod cleanup_ios;
+pub mod install;
 pub mod policy;
 pub mod registry;
 pub mod setup;
@@ -51,6 +52,7 @@ pub const METHODS: &[&str] = &[
     "tooling_check",
     "tooling_policy",
     "tooling_pin",
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
@@ -97,6 +99,25 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (item, unpin) = pin_options(p)?;
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
+        }
+        "tooling_install" => {
+            let o = install::options(p)?;
+            let env = s.android.backend().env.clone();
+            let state = state_dir()?;
+            // The first install creates the SDK root when it writes: there may be none yet.
+            let mut sdk = emu_sdk::Sdk::at(env.sdk_or_default());
+            sdk.quiet = true;
+            sdk.history = state.join(registry::DIR).join("history.jsonl");
+            sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
+            let view = install::InstallView {
+                sdk: &sdk,
+                state: &state,
+                free: &change::free_bytes,
+                minute: change::local_minute(),
+                have: &|item, o| install::host_have(&sdk, item, o),
+                resolve: &|item, o| install::host_resolve(&sdk, item, o),
+            };
+            install::run(&view, &o)
         }
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
