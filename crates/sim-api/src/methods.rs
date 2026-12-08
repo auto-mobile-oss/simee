@@ -554,7 +554,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again. \
          created_by tags the new device as `create`'s does (#1495), returned as `device.created_by`; the bundle's own tag never carries over",
     ),
-    ("shutdown", "device; iOS: set?", "Shut down"),
+    (
+        "shutdown",
+        "device; iOS: set?, force?",
+        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
+         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
+         service's call) and killed (of those, the ones that needed SIGKILL)",
+    ),
     (
         "erase",
         "device; iOS: set?",
