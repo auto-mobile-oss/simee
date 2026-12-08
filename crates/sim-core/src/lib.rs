@@ -147,6 +147,7 @@ pub mod perf;
 pub use sim_trace::perfetto;
 pub mod pipe;
 pub mod pixels;
+pub mod plan;
 pub mod platform;
 pub mod plist;
 pub mod pointer;

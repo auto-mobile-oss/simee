@@ -1,0 +1,22 @@
+---
+name: launch-reminders-app
+description: Launch the iOS Reminders app and wait for it to reach the foreground
+platform: ios
+steps:
+  - tool: launchApp
+    appId: com.apple.reminders
+    label: Launch Reminders
+
+  # Wait on a structural, locale-independent signal — the Reminders bundle id being the
+  # foreground app — instead of the localized "Reminders" label. This also rejects the
+  # transitional home screen (com.apple.springboard) a cold launch can briefly surface.
+  - tool: observe
+    waitFor:
+      activeWindow:
+        appId: com.apple.reminders
+      timeout: 30000
+    label: Wait for Reminders to be foregrounded
+
+  - tool: terminateApp
+    appId: com.apple.reminders
+    label: Close Reminders

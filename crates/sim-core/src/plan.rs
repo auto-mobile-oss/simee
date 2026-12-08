@@ -1,0 +1,377 @@
+//! AutoMobile's plan format (#2467): the YAML a plan author writes, parsed and validated without a
+//! device, and each step mapped to the simee method calls that run it.
+//!
+//! A plan is `name`, `steps` and a few optional fields (the schema is AutoMobile's
+//! `test-plan.schema.json`). A step is a `tool` with its parameters either under `params` or as
+//! top-level keys; `params` wins where both name a key, as AutoMobile's normalizer does.
+//!
+//! Syntax errors, unknown top-level keys and wrongly typed fields carry the position
+//! serde-saphyr reports; a semantic error (a blank device label, a step on a device the plan never
+//! declares) carries the position of the YAML node it is about, the way `diff::spec` and
+//! `gym::task` do. [`Plan::map`] then turns each step into [`map::Call`]s, or fails with
+//! [`ErrorKind::Unsupported`] naming the tool (or the option of a tool) simee has no method for.
+//!
+//! Nothing here touches a device or the disk. `${name}` placeholders stay in the values: the
+//! runner substitutes parameters before it sends a call.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use serde_saphyr::Spanned;
+
+pub mod map;
+
+pub use map::{Call, MappedStep, Resolve};
+
+/// The most steps and devices a plan may have. A plan is data from outside; these keep one file
+/// from making validation or mapping allocate without bound.
+pub const MAX_STEPS: usize = 10_000;
+pub const MAX_DEVICES: usize = 64;
+
+/// What went wrong with a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The plan is not valid: syntax, a wrong type, a missing field, a bad value.
+    Invalid,
+    /// The plan is valid, but simee has no method for this step. `tool` names the AutoMobile tool.
+    Unsupported { tool: String },
+}
+
+/// A parse, validation or mapping failure, with the 1-based position it is about (0 when unknown).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanError {
+    pub line: u32,
+    pub column: u32,
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line == 0 { f.write_str(&self.message) } else { write!(f, "{}:{}: {}", self.line, self.column, self.message) }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Where a step or field sits in the plan's text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pos {
+    pub line: u32,
+    pub column: u32,
+}
+
+impl Pos {
+    fn of<T>(s: &Spanned<T>) -> Pos {
+        Pos { line: s.referenced.line() as u32, column: s.referenced.column() as u32 }
+    }
+}
+
+pub(crate) fn invalid(at: Pos, message: impl Into<String>) -> PlanError {
+    PlanError { line: at.line, column: at.column, kind: ErrorKind::Invalid, message: message.into() }
+}
+
+pub(crate) fn unsupported(at: Pos, tool: &str, message: impl Into<String>) -> PlanError {
+    PlanError { line: at.line, column: at.column, kind: ErrorKind::Unsupported { tool: tool.to_string() }, message: message.into() }
+}
+
+/// The platform a plan names. AutoMobile's five, as the schema lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanPlatform {
+    Android,
+    Ios,
+    Tvos,
+    Visionos,
+    Watchos,
+}
+
+impl PlanPlatform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlanPlatform::Android => "android",
+            PlanPlatform::Ios => "ios",
+            PlanPlatform::Tvos => "tvos",
+            PlanPlatform::Visionos => "visionos",
+            PlanPlatform::Watchos => "watchos",
+        }
+    }
+}
+
+/// A device a multi-device plan declares: a label, or a label with the platform and simulator it
+/// wants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanDevice {
+    pub label: String,
+    pub platform: Option<PlanPlatform>,
+    pub simulator_type: Option<String>,
+    pub ios_version: Option<String>,
+}
+
+/// One step as written: the tool, its merged parameters and the keys every step may carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    /// Where the step starts in the text.
+    pub at: Pos,
+    pub tool: String,
+    pub label: Option<String>,
+    /// A best-effort step: when it fails the run records it as skipped and goes on.
+    pub optional: bool,
+    /// The device label the step runs on (`params.device` wins over a top-level `device`).
+    pub device: Option<String>,
+    /// The tool's parameters: the step's top-level keys under `params`' (which win).
+    pub params: Map<String, Value>,
+    /// `expect.contains` / `expect.notContains`, literal checks on the step's output.
+    pub expect: Option<Expect>,
+    /// `expectations`: assertions on the screen after the step, kept as written for the runner.
+    pub expectations: Vec<Value>,
+}
+
+/// A step's literal output checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expect {
+    pub contains: Option<String>,
+    pub not_contains: Option<String>,
+}
+
+/// A parsed, validated plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub name: String,
+    pub description: Option<String>,
+    pub platform: Option<PlanPlatform>,
+    pub devices: Vec<PlanDevice>,
+    /// Parameter names whose values are sensitive.
+    pub secret_parameters: Vec<String>,
+    pub steps: Vec<Step>,
+}
+
+type Node = Spanned<BTreeMap<String, Value>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Raw {
+    name: Spanned<String>,
+    description: Option<String>,
+    platform: Option<Spanned<PlanPlatform>>,
+    devices: Option<Spanned<Vec<Spanned<Value>>>>,
+    steps: Spanned<Vec<Node>>,
+    mcp_version: Option<Spanned<String>>,
+    // Legacy and informational fields: accepted, not used.
+    #[allow(dead_code)]
+    generated: Option<String>,
+    #[allow(dead_code)]
+    app_id: Option<String>,
+    #[allow(dead_code)]
+    parameters: Option<Value>,
+    #[serde(default)]
+    secret_parameters: Vec<String>,
+    #[allow(dead_code)]
+    metadata: Option<Value>,
+}
+
+/// The keys every step may carry; the rest are the tool's own parameters.
+const STEP_KEYS: &[&str] = &["tool", "params", "device", "label", "optional", "description", "expect", "expectations", "geometry"];
+
+impl Plan {
+    /// Parse and validate a plan file.
+    pub fn parse(yaml: &str) -> Result<Plan, PlanError> {
+        let raw: Raw = serde_saphyr::from_str(yaml).map_err(|e| {
+            let (line, column) = e.location().map_or((0, 0), |l| (l.line() as u32, l.column() as u32));
+            invalid(Pos { line, column }, strip_position(&e.to_string()))
+        })?;
+        raw.finish()
+    }
+
+    /// Map every step to simee method calls, or fail at the first step that has none.
+    pub fn map(&self) -> Result<Vec<MappedStep>, PlanError> {
+        self.steps.iter().enumerate().map(|(i, s)| map::map_step(self, i, s)).collect()
+    }
+}
+
+/// An error's text without the parser's own "at line N column M" tail (the position is a field).
+fn strip_position(s: &str) -> String {
+    let first = s.lines().next().unwrap_or(s);
+    match first.find(" at line ") {
+        Some(i) => first[..i].to_string(),
+        None => first.to_string(),
+    }
+}
+
+impl Raw {
+    fn finish(self) -> Result<Plan, PlanError> {
+        let at = Pos::of(&self.name);
+        if self.name.value.trim().is_empty() {
+            return Err(invalid(at, "`name` is empty"));
+        }
+        if let Some(v) = &self.mcp_version
+            && !is_semver(&v.value)
+        {
+            return Err(invalid(Pos::of(v), format!("`mcpVersion` is `{}`: expected `major.minor.patch`", v.value)));
+        }
+        let mut seen_secret = Vec::new();
+        for s in &self.secret_parameters {
+            if s.is_empty() {
+                return Err(invalid(at, "`secretParameters` has an empty name"));
+            }
+            if seen_secret.contains(&s) {
+                return Err(invalid(at, format!("`secretParameters` names `{s}` twice")));
+            }
+            seen_secret.push(s);
+        }
+        let devices = match &self.devices {
+            Some(d) => parse_devices(d)?,
+            None => Vec::new(),
+        };
+        if self.steps.value.is_empty() {
+            return Err(invalid(Pos::of(&self.steps), "`steps` is empty: a plan has at least one step"));
+        }
+        if self.steps.value.len() > MAX_STEPS {
+            return Err(invalid(Pos::of(&self.steps), format!("a plan has at most {MAX_STEPS} steps")));
+        }
+        let steps = self.steps.value.iter().map(|n| parse_step(n, &devices)).collect::<Result<Vec<_>, _>>()?;
+        Ok(Plan {
+            name: self.name.value,
+            description: self.description,
+            platform: self.platform.map(|p| p.value),
+            devices,
+            secret_parameters: self.secret_parameters,
+            steps,
+        })
+    }
+}
+
+fn is_semver(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_devices(list: &Spanned<Vec<Spanned<Value>>>) -> Result<Vec<PlanDevice>, PlanError> {
+    if list.value.is_empty() {
+        return Err(invalid(Pos::of(list), "`devices` is empty: name at least one device or drop the key"));
+    }
+    if list.value.len() > MAX_DEVICES {
+        return Err(invalid(Pos::of(list), format!("a plan has at most {MAX_DEVICES} devices")));
+    }
+    let mut out: Vec<PlanDevice> = Vec::new();
+    for item in &list.value {
+        let at = Pos::of(item);
+        let d = match &item.value {
+            Value::String(label) => PlanDevice { label: label.clone(), platform: None, simulator_type: None, ios_version: None },
+            Value::Object(o) => {
+                if let Some(k) = o.keys().find(|k| !["label", "platform", "simulatorType", "iosVersion"].contains(&k.as_str())) {
+                    return Err(invalid(at, format!("a device has no `{k}` key (label, platform, simulatorType, iosVersion)")));
+                }
+                let label = o
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid(at, "a device object needs a string `label`"))?
+                    .to_string();
+                let platform = match o.get("platform") {
+                    Some(p) => Some(
+                        serde_json::from_value::<PlanPlatform>(p.clone())
+                            .map_err(|_| invalid(at, format!("device `{label}`: `platform` is android, ios, tvos, visionos or watchos")))?,
+                    ),
+                    None => return Err(invalid(at, format!("device `{label}` needs a `platform`"))),
+                };
+                let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
+                PlanDevice { label, platform, simulator_type: text("simulatorType"), ios_version: text("iosVersion") }
+            }
+            _ => return Err(invalid(at, "a device is a label or an object with `label` and `platform`")),
+        };
+        if d.label.trim().is_empty() {
+            return Err(invalid(at, "a device label has a non-blank character"));
+        }
+        if out.iter().any(|o| o.label == d.label) {
+            return Err(invalid(at, format!("device `{}` is listed twice", d.label)));
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+fn parse_step(node: &Node, devices: &[PlanDevice]) -> Result<Step, PlanError> {
+    let at = Pos::of(node);
+    let m = &node.value;
+    let tool = match m.get("tool") {
+        Some(Value::String(t)) if !t.is_empty() => t.clone(),
+        Some(_) => return Err(invalid(at, "`tool` is a non-empty string")),
+        None => return Err(invalid(at, "a step needs a `tool`")),
+    };
+    let text = |k: &str| -> Result<Option<String>, PlanError> {
+        match m.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(invalid(at, format!("step `{tool}`: `{k}` is a string"))),
+        }
+    };
+    let label = text("label")?.or(text("description")?);
+    let optional = match m.get("optional") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `optional` is true or false"))),
+    };
+    // Top-level keys first, `params` over them.
+    let mut params = Map::new();
+    for (k, v) in m {
+        if !STEP_KEYS.contains(&k.as_str()) {
+            params.insert(k.clone(), v.clone());
+        }
+    }
+    match m.get("params") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(p)) => params.extend(p.iter().map(|(k, v)| (k.clone(), v.clone()))),
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `params` is a mapping"))),
+    }
+    // `params.device` overrides the inline one.
+    let device = match params.get("device").or_else(|| m.get("device")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(d)) if !d.trim().is_empty() => Some(d.clone()),
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `device` is a non-blank label"))),
+    };
+    if let Some(d) = &device {
+        if devices.is_empty() {
+            return Err(invalid(at, format!("step `{tool}` names device `{d}`, but the plan declares no `devices`")));
+        }
+        if !devices.iter().any(|x| &x.label == d) {
+            let known: Vec<&str> = devices.iter().map(|x| x.label.as_str()).collect();
+            return Err(invalid(
+                at,
+                format!("step `{tool}` names device `{d}`, which the plan does not declare (devices: {})", known.join(", ")),
+            ));
+        }
+    }
+    let expect = match m.get("expect") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(o)) => {
+            if let Some(k) = o.keys().find(|k| *k != "contains" && *k != "notContains") {
+                return Err(invalid(at, format!("step `{tool}`: `expect` has no `{k}` key (contains, notContains)")));
+            }
+            let get = |k: &str| -> Result<Option<String>, PlanError> {
+                match o.get(k) {
+                    None => Ok(None),
+                    Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+                    Some(_) => Err(invalid(at, format!("step `{tool}`: `expect.{k}` is a non-empty string"))),
+                }
+            };
+            let e = Expect { contains: get("contains")?, not_contains: get("notContains")? };
+            if e.contains.is_none() && e.not_contains.is_none() {
+                return Err(invalid(at, format!("step `{tool}`: `expect` has `contains` or `notContains`")));
+            }
+            Some(e)
+        }
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `expect` is a mapping"))),
+    };
+    let expectations = match m.get("expectations") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => return Err(invalid(at, format!("step `{tool}`: `expectations` is a list"))),
+    };
+    Ok(Step { at, tool, label, optional, device, params, expect, expectations })
+}
+
+#[cfg(test)]
+#[path = "plan/tests.rs"]
+mod tests;
