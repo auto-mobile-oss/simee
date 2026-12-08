@@ -1235,6 +1235,7 @@ fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
 
 /// Whether `-allow-host-audio` asks for something the Intel HDA card can't do yet: its capture
 /// stream has no host microphone source (#2269), only injected audio or silence.
+#[cfg(any(hv, test))]
 fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
     hda && opts.allow_host_audio && !opts.no_audio
 }
