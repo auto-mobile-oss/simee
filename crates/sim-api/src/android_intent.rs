@@ -19,9 +19,23 @@ use sim_core::intent::{Intent, agent_outcome, parse_output};
 /// agent. Touches no device.
 pub(crate) fn intent_native_check(d: &Device, android: &Android, p: &Value) -> Result<(Intent, Adb), String> {
     let intent = Intent::parse(p)?;
+    broadcast_result_native(intent.kind, d.api_level(android))?;
     let adb = d.adb(android)?;
     sim_android::settings_agent::available(android)?;
     Ok((intent, adb))
+}
+
+/// From API 34 the system drops an ordered broadcast's result for a caller with no app, so a
+/// native broadcast would answer the enqueue status (0) before any receiver runs, where `am
+/// broadcast` waits and reports the receivers' code. Refused there, so `auto` runs stock and says
+/// why. An unknown level is let through: the agent's own reply still says what it got.
+pub(crate) fn broadcast_result_native(kind: sim_core::intent::Kind, api: Option<u32>) -> Result<(), String> {
+    if kind == sim_core::intent::Kind::Broadcast && api.is_some_and(|a| a >= 34) {
+        return Err("a broadcast's receivers' result can't be read natively from API 34 (the system drops it for a \
+                    caller with no app): stock `am broadcast` waits for them"
+            .into());
+    }
+    Ok(())
 }
 
 /// How long an intent's answer may take: a launch waited for gets the start deadline.
@@ -110,4 +124,19 @@ pub(crate) fn links(adb: &Adb, api: Option<u32>, call: &Call) -> Result<Value, S
     let report = app_links::parse_report(&pm(adb, &read)?)?;
     ran.push(read);
     Ok(json!({"links": report.to_json(), "commands": ran}))
+}
+
+#[cfg(test)]
+mod broadcast_api_tests {
+    use super::broadcast_result_native;
+    use sim_core::intent::Kind;
+
+    #[test]
+    fn a_broadcast_is_stock_only_from_api_34() {
+        assert!(broadcast_result_native(Kind::Broadcast, Some(34)).is_err());
+        assert!(broadcast_result_native(Kind::Broadcast, Some(36)).is_err());
+        assert!(broadcast_result_native(Kind::Broadcast, Some(33)).is_ok());
+        assert!(broadcast_result_native(Kind::Broadcast, None).is_ok());
+        assert!(broadcast_result_native(Kind::Start, Some(36)).is_ok());
+    }
 }

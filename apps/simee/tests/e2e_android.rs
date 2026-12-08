@@ -481,8 +481,14 @@ fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
     // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
+    // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
+    let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
+    let broadcast_native = auto["backend_used"] == "native";
+    if !broadcast_native {
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("API 34")), "{auto}");
+    }
     for backend in ["native", "stock"] {
-        let sent = json(&[
+        let args = [
             "intent",
             &avd,
             "--kind",
@@ -493,13 +499,19 @@ fn intents_and_app_links_reach_the_guest() {
             r#"{"n": 3, "s": "it's; x", "a": [1, 2]}"#,
             "--backend",
             backend,
-        ]);
-        assert_eq!(
-            (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
-            (Some("broadcast"), Some(0), Some(backend)),
-            "{sent}"
-        );
-        assert_eq!(sent["intent"], "Intent { act=com.example.simee.PING flg=0x400000 (has extras) }", "{sent}");
+        ];
+        if backend == "native" && !broadcast_native {
+            let refused = sim(&args);
+            assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("API 34"), "{refused:?}");
+        } else {
+            let sent = json(&args);
+            assert_eq!(
+                (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
+                (Some("broadcast"), Some(0), Some(backend)),
+                "{sent}"
+            );
+            assert_eq!(sent["intent"], "Intent { act=com.example.simee.PING flg=0x400000 (has extras) }", "{sent}");
+        }
         let view =
             json(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/", "--backend", backend]);
         assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
@@ -507,7 +519,7 @@ fn intents_and_app_links_reach_the_guest() {
         assert!(!refused.status.success(), "a service that doesn't exist is an error");
         assert!(String::from_utf8_lossy(&refused.stderr).contains("no service started"), "{refused:?}");
     }
-    let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
+    let auto = json(&["intent", &avd, "--component", "com.android.settings/.Settings"]);
     assert_eq!(auto["backend_used"], "native", "auto prefers the agent: {auto}");
     // Messages declares autoVerify domains on Google images; another image may lack it. App
     // links start at API 31, which both paths say on an older image.

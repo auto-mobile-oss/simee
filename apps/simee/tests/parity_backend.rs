@@ -148,12 +148,19 @@ fn intent_native_and_stock_agree_on_android() {
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
-    let broadcast = parity(
-        "intent",
-        &json!({"device": avd, "kind": "broadcast", "action": "com.example.simee.PING",
-            "extras": {"s": "it's; x", "n": 3, "l": 5000000000i64, "a": [1, 2], "u": {"type": "uri", "value": "content://x/1"}}}),
-    );
-    assert!(broadcast.diffs.is_empty(), "native and stock disagree: {:?}", broadcast.diffs);
+    let ping = json!({"device": avd, "kind": "broadcast", "action": "com.example.simee.PING",
+        "extras": {"s": "it's; x", "n": 3, "l": 5000000000i64, "a": [1, 2], "u": {"type": "uri", "value": "content://x/1"}}});
+    let mut probe = ping.clone();
+    probe["backend"] = json!("native");
+    match sim_api::call_method(&mut sim_api::Session::default(), "intent", &probe) {
+        // Below API 34: the receivers' result is read natively, so both paths answer alike.
+        Ok(_) => {
+            let broadcast = parity("intent", &ping);
+            assert!(broadcast.diffs.is_empty(), "native and stock disagree: {:?}", broadcast.diffs);
+        }
+        // From API 34 native refuses a broadcast (the system drops its result for a caller with no app).
+        Err(e) => assert!(e.contains("API 34"), "{e}"),
+    }
     // Settings in front first, so both starts find it there and answer alike.
     let mut session = sim_api::Session::default();
     sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");

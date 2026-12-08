@@ -1471,7 +1471,7 @@ mod tests {
         let e = run(&mut s, "intent", json!({"action": "a.B", "backend": "native"})).expect_err("no agent");
         assert!(e.contains("settings agent"), "{e}");
         assert_eq!(adb.calls().len(), n, "a refused call reached no device");
-        let auto = run(&mut s, "intent", json!({"kind": "broadcast", "action": "a.B", "backend": "auto"})).expect("auto");
+        let auto = run(&mut s, "intent", json!({"kind": "start", "action": "a.B", "backend": "auto"})).expect("auto");
         assert_eq!(auto["backend_used"], "stock");
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("settings agent")), "{auto}");
         let _ = std::fs::remove_dir_all(root);
@@ -1529,18 +1529,22 @@ mod tests {
     #[test]
     fn intent_native_goes_through_the_agent_with_stocks_shape() {
         let (mut s, root, adb, _emulator, agent) = agent_session("intent-native");
+        // The fake device is API 36: a broadcast's receivers' result can't be read natively there,
+        // so auto runs stock and says why, and native refuses before the device.
+        let b = run(&mut s, "intent", json!({"kind": "broadcast", "action": "com.example.PING"})).expect("broadcast");
+        assert_eq!(b["backend_used"], "stock", "{b}");
+        assert!(b["fallback_reason"].as_str().is_some_and(|r| r.contains("API 34")), "{b}");
+        let e = run(&mut s, "intent", json!({"kind": "broadcast", "action": "com.example.PING", "backend": "native"}))
+            .expect_err("native broadcast on 36");
+        assert!(e.contains("API 34"), "{e}");
+        assert!(agent.requests.lock().expect("requests").is_empty(), "no broadcast reached the agent");
         let b = run(
             &mut s,
             "intent",
-            json!({"kind": "broadcast", "action": "com.example.PING", "extras": {"s": "it's; rm -rf /", "l": 5000000000i64}, "user": "all"}),
+            json!({"kind": "service", "component": "com.example.app/.Sync", "extras": {"s": "it's; rm -rf /", "l": 5000000000i64}, "user": "all"}),
         )
-        .expect("broadcast");
-        assert_eq!(
-            (b["backend_used"].as_str(), b["kind"].as_str(), b["result"].as_i64(), b["command"].as_str()),
-            (Some("native"), Some("broadcast"), Some(0), Some("IActivityManager.broadcastIntent")),
-            "{b}"
-        );
-        assert_eq!(b["intent"], "Intent { act=com.example.PING flg=0x400000 }");
+        .expect("service");
+        assert_eq!((b["backend_used"].as_str(), b["kind"].as_str()), (Some("native"), Some("service")), "{b}");
         let sent = agent.requests.lock().expect("requests")[0].clone();
         assert_eq!(
             (&sent["op"], &sent["user"], &sent["v"]),
@@ -1562,9 +1566,8 @@ mod tests {
         assert!(gone.ends_with("Error: Not found; no service started."), "{gone}");
         let gone = run(&mut s, "intent", json!({"component": "com.example.app/.Gone"})).expect_err("no class");
         assert!(gone.contains("Activity class {com.example.app/.Gone} does not exist."), "{gone}");
-        let denied = run(&mut s, "intent", json!({"kind": "broadcast", "action": "com.example.FAIL"})).expect_err("protected");
-        assert!(denied.contains("Permission Denial"), "{denied}");
-        assert!(!adb.calls().iter().any(|c| c.contains("am ")), "no adb shell am: {:?}", adb.calls());
+        let n = adb.calls().iter().filter(|c| c.contains("am ")).count();
+        assert_eq!(n, 1, "only the API 36 broadcast ran adb shell am: {:?}", adb.calls());
         let _ = std::fs::remove_dir_all(root);
     }
 

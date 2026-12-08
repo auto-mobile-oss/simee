@@ -1256,9 +1256,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          code. Two paths: native (API 30+) is simee's guest agent, which builds the intent from typed fields and makes \
          the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, \
          startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the \
-         same fields and `am`'s errors. A native broadcast's result is its receivers' result code before API 34; from \
-         API 34 the system drops a result for a caller with no app, so it is the broadcast's enqueue status (0) and the \
-         call doesn't wait for the receivers",
+         same fields and `am`'s errors. A broadcast is native only below API 34: from 34 the system drops a result for a \
+         caller with no app, so auto runs stock there (which waits for the receivers) and native refuses",
     ),
     (
         "app_links",
