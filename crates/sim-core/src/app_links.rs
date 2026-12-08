@@ -43,7 +43,7 @@ impl Call {
     pub const ACTIONS: &'static str = "get|set|verify|reset";
 
     /// The call `p` describes: `bundle_id`, `action`, and for `set` the `domains` and `state`
-    /// (`selected`, `unselected`, a name from [`STATES`] or a verification code).
+    /// (`selected`, `unselected`, a verification state name or a verification code).
     pub fn parse(p: &Value) -> Result<Call, String> {
         let text = |k: &str| match p.get(k) {
             None | Some(Value::Null) => Ok(None),
