@@ -25,12 +25,12 @@ impl Package {
     /// The package type of the simee executable at `exe` (symlinks already resolved by the caller).
     pub fn of(exe: Option<&Path>) -> Self {
         let p = exe.map(|e| e.to_string_lossy().replace('\\', "/").to_lowercase()).unwrap_or_default();
-        if p.contains("/cellar/") || p.contains("/homebrew/") || p.contains("/linuxbrew/") {
+        if p.contains("/target/release/") || p.contains("/target/debug/") {
+            Self::Checkout
+        } else if p.contains("/cellar/") || p.contains("/linuxbrew/") || p.starts_with("/opt/homebrew/bin/") {
             Self::Homebrew
         } else if p.contains("/scoop/") {
             Self::Scoop
-        } else if p.contains("/target/release/") || p.contains("/target/debug/") {
-            Self::Checkout
         } else {
             Self::Archive
         }
@@ -50,26 +50,22 @@ impl Package {
 }
 
 /// Every place simee looks for `emu`, in the order it looks, as text. `explicit` is `$SIMEE_EMU`
-/// (or `$EMU_BIN`); `exe` is the running simee; `target` is a checkout's `target/`; `path` is `$PATH`.
-pub fn places(os: Os, explicit: Option<&Path>, exe: Option<&Path>, target: &Path, path: Option<&str>) -> Vec<String> {
-    let name = exe::file_name("emu", os);
+/// (or `$EMU_BIN`); `candidates` is the resolver's own ordered file list, each with a label (so
+/// this list cannot drift from `sim-android`'s `choose_emu`); `path` is `$PATH`.
+pub fn places(os: Os, explicit: Option<&Path>, candidates: &[(String, PathBuf)], path: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     match explicit {
         // An explicit path is used as given: nothing else is searched while it is set.
         Some(p) => return vec![format!("SIMEE_EMU: {} (used as given; unset SIMEE_EMU to search the other places)", p.display())],
         None => out.push("SIMEE_EMU: not set".to_owned()),
     }
-    if let Some(dir) = exe.and_then(Path::parent) {
-        out.push(format!("beside this executable: {}", dir.join(&name).display()));
-        if let Some(prefix) = dir.parent() {
-            out.push(format!("the package prefix: {}", prefix.join("bin").join(&name).display()));
-        }
+    for (label, p) in candidates {
+        out.push(format!("{label}: {}", p.display()));
     }
-    out.push(format!("a checkout's build: {}", target.join("release").join(&name).display()));
-    out.push(format!("a checkout's debug build: {}", target.join("debug").join(&name).display()));
     out.push(match path {
         Some(p) => {
-            format!("PATH: {} director{}", exe::split_path(p, os).len(), if exe::split_path(p, os).len() == 1 { "y" } else { "ies" })
+            let n = exe::split_path(p, os).len();
+            format!("PATH: {n} director{}", if n == 1 { "y" } else { "ies" })
         }
         None => "PATH: not set".to_owned(),
     });
@@ -107,7 +103,13 @@ pub fn write_entitlements(state_dir: &Path) -> std::io::Result<PathBuf> {
         return Ok(path);
     }
     std::fs::create_dir_all(state_dir)?;
-    std::fs::write(&path, ENTITLEMENTS)?;
+    // Write beside it and rename, so a concurrent codesign never reads a truncated file.
+    let tmp = state_dir.join(format!(".hypervisor.entitlements.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, ENTITLEMENTS)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        std::fs::remove_file(&tmp).ok();
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -158,6 +160,10 @@ mod tests {
         assert_eq!(of("/home/linuxbrew/.linuxbrew/Cellar/simee/1.0/bin/simee"), Package::Homebrew);
         assert_eq!(of("C:\\Users\\a\\scoop\\apps\\simee\\current\\simee.exe"), Package::Scoop);
         assert_eq!(of("/src/simee/target/release/simee"), Package::Checkout);
+        assert_eq!(of("/opt/homebrew/src/simee/target/release/simee"), Package::Checkout);
+        assert_eq!(of("/Users/a/code/homebrew/simee/target/debug/simee"), Package::Checkout);
+        assert_eq!(of("/Users/a/code/homebrew/simee-1.0/simee"), Package::Archive);
+        assert_eq!(of("/opt/homebrew/bin/simee"), Package::Homebrew);
         assert_eq!(of("/usr/local/bin/simee"), Package::Archive);
         assert_eq!(Package::of(None), Package::Archive);
     }
@@ -165,22 +171,26 @@ mod tests {
     #[test]
     fn the_message_lists_every_place_and_the_route() {
         let exe = Path::new("/opt/homebrew/Cellar/simee/1.0/bin/simee");
-        let given = places(Os::Unix, Some(Path::new("/nonexistent/emu")), Some(exe), Path::new("/src/target"), None);
+        let cands = vec![
+            ("beside this executable".to_owned(), PathBuf::from("/opt/homebrew/Cellar/simee/1.0/bin/emu")),
+            ("a checkout's release build".to_owned(), PathBuf::from("/src/target/release/emu")),
+            ("a checkout's debug build".to_owned(), PathBuf::from("/src/target/debug/emu")),
+        ];
+        let given = places(Os::Unix, Some(Path::new("/nonexistent/emu")), &cands, None);
         assert_eq!(given.len(), 1);
         assert!(given[0].starts_with("SIMEE_EMU: /nonexistent/emu"), "{given:?}");
-        let places = places(Os::Unix, None, Some(exe), Path::new("/src/target"), Some("/usr/bin:/bin"));
+        let places = places(Os::Unix, None, &cands, Some("/usr/bin:/bin"));
         let msg = not_found(&places, Package::of(Some(exe)));
         for want in [
             "SIMEE_EMU: not set",
             "beside this executable: /opt/homebrew/Cellar/simee/1.0/bin/emu",
-            "the package prefix: /opt/homebrew/Cellar/simee/1.0/bin/emu",
             "/src/target/release/emu",
             "PATH: 2 directories",
             "brew reinstall kaeawc/tap/simee",
         ] {
             assert!(msg.contains(want), "{want}: {msg}");
         }
-        let unset = self::places(Os::Windows, None, None, Path::new("t"), None);
+        let unset = self::places(Os::Windows, None, &[], None);
         assert_eq!(unset[0], "SIMEE_EMU: not set");
         assert!(unset.last().is_some_and(|l| l == "PATH: not set"));
     }
