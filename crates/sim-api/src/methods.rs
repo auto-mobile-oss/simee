@@ -3916,6 +3916,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         );
                     }
                     let device = crate::params::str_param(p, "device");
+                    // Refused here, not left to fail inside emu at the first boot (#2366).
+                    if let Some(why) =
+                        sim_android::Android::create_blocker(need_str(p, "system_image")?).filter(|_| s.android.checks_guest())
+                    {
+                        return Err(format!("{} can't boot on this host: {why}", need_str(p, "system_image")?));
+                    }
                     let info = s.android.backend().create_device(
                         need_str(p, "name")?,
                         need_str(p, "system_image")?,
