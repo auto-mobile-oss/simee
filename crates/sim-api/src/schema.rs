@@ -192,6 +192,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
+        // screen-off timeout, and the clock's Unix time and signed offset in seconds.
+        "dnd" => Str,
+        "animation_scale" | "time_s" | "offset_s" => Num,
+        "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
         "user" if method == "settings" => Str,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
