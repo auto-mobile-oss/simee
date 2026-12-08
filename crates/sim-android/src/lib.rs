@@ -482,7 +482,12 @@ impl Android {
             sub_platform: None,
             runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
         };
-        let avd = dir.and_then(|dir| self.env.load_in(name, dir.to_path_buf()).ok());
+        let loaded = dir.map(|dir| self.env.load_in(name, dir.to_path_buf()));
+        let (avd, load_error) = match loaded {
+            Some(Ok(a)) => (Some(a), None),
+            Some(Err(e)) => (None, Some(e.to_string())),
+            None => (None, None),
+        };
         if let Some(avd) = &avd {
             let profile = avd.profile();
             info = info.with_kind(Some(profile.kind));
@@ -491,7 +496,7 @@ impl Android {
             info.device_type_id = avd.get("hw.device.name").unwrap_or("custom").to_owned();
             info.available = true;
         }
-        Device { info, avd, running }
+        Device { info, avd, load_error, running }
     }
 
     /// Installed system images, as runtimes (`system-images;android-36;google_apis;arm64-v8a`).
@@ -1212,6 +1217,8 @@ pub struct Device {
     pub info: DeviceInfo,
     /// `None` when its config or system image can't be read.
     pub avd: Option<Avd>,
+    /// Why `avd` is `None` when its directory was found: the loader's own message.
+    pub load_error: Option<String>,
     pub running: Option<Running>,
 }
 
@@ -1278,7 +1285,10 @@ impl Device {
     }
 
     fn avd(&self) -> Result<&Avd, String> {
-        self.avd.as_ref().ok_or_else(|| format!("{}: its config or system image can't be read", self.info.name))
+        self.avd.as_ref().ok_or_else(|| match &self.load_error {
+            Some(why) => format!("{}: its config or system image can't be read: {why}", self.info.name),
+            None => format!("{}: its config or system image can't be read", self.info.name),
+        })
     }
 
     /// The form factor profile (screen, shape, fold, inputs).
