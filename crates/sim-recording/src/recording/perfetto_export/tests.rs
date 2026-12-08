@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
-use crate::perfetto::{self, Phase};
+use sim_core::perfetto::{self, Phase};
 
 /// A trace decoded by field number: what a test needs to see of every packet.
 #[derive(Debug, Default)]
@@ -298,7 +298,7 @@ fn the_clock_snapshot_ties_the_recording_clock_to_the_host_clocks() {
     // A later snapshot (a wall clock step) is another packet, with the recording-clock time of its instant.
     let mut i = input();
     let mut c = clock();
-    c.snapshots.push(crate::clock::Snapshot { mono_ns: 5_000_000_100, unix_ns: 1_700_000_005_000_000_100 });
+    c.snapshots.push(sim_core::clock::Snapshot { mono_ns: 5_000_000_100, unix_ns: 1_700_000_005_000_000_100 });
     i.clock = Some(c);
     let d = decode(&write(&i, Range::default()));
     assert_eq!(d.snapshots.len(), 2);

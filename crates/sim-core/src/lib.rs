@@ -13,7 +13,7 @@ pub mod androidmem;
 pub mod apk_sign;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
-// Not on wasm: its install time is formatted by `recording`'s HAR writer.
+// Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
 pub mod apple_cleanup;
@@ -22,7 +22,6 @@ pub mod apple_tooling;
 pub mod art_trace;
 pub mod audio_tee;
 pub mod autostart;
-pub mod avcc_stream;
 pub mod backend;
 pub mod backoff;
 pub mod body;
@@ -65,8 +64,6 @@ pub mod exe;
 pub mod fault;
 pub mod ffmpeg;
 pub mod finish;
-pub mod fmp4;
-pub mod fmp4_read;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;
@@ -132,17 +129,11 @@ pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
-pub mod profile;
-// Not on wasm: it reads a recording's files.
-#[cfg(not(target_family = "wasm"))]
-pub mod playback;
 pub mod plist;
 pub mod pointer;
 pub mod pointing;
+pub mod profile;
 pub mod r8;
-// Not on wasm: the store is files on the host.
-#[cfg(not(target_family = "wasm"))]
-pub mod recording;
 pub mod redact;
 pub mod relaunch;
 pub mod reuse;
@@ -171,7 +162,6 @@ pub mod support;
 pub mod swift_symbols;
 pub mod textedit;
 pub mod thumbnail;
-pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
@@ -181,7 +171,6 @@ pub mod vision;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
-pub mod webm;
 pub mod whep;
 pub mod window;
 pub mod window_place;

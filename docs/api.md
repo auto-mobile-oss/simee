@@ -2290,7 +2290,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   it takes the one whose first sample is the last at or before the time, decodes from the keyframe
   before the frame wanted and maps a sample's time as `tfdt - video.tfdt_base_ns`; from
   `video.webm` it follows the Cues to the Cluster at or before `t_ns - video.offset_ns`
-  (`sim_core::webm::time_of`) and has the host's ffmpeg decode from there. H.264 decodes in
+  (`sim_recording::webm::time_of`) and has the host's ffmpeg decode from there. H.264 decodes in
   process with OpenH264 in a Linux build with `--features openh264`, else through the host's
   ffmpeg (VideoToolbox's decoder here reports a picture's size, not its pixels); a host with
   neither answers `unsupported: ...` and says what to install. The last 8 decoded frames are kept
@@ -2323,7 +2323,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   recording began are left alone. `simee recording attach <id> --record <id> | --path <file>`.
 - **Export.** `recording_export {id, format, path, range?, reveal?}` (#1069) writes a recording
   out as a file and never changes the recording. The formats are a registry (`record/export.rs`);
-  `har` is the first: `network/flows.jsonl` as HAR 1.2 (`sim_core::recording::har`), one entry a
+  `har` is the first: `network/flows.jsonl` as HAR 1.2 (`sim_recording::recording::har`), one entry a
   flow in start order, `startedDateTime` the manifest's origin plus `t` through the clock's
   snapshots (so a host wall-clock step during the take doesn't shift it), `time` and `timings`
   from the flow's `t`, `end` and `ttfb_ms`, and `request.bodySize` and `response.bodySize` from its
@@ -2346,7 +2346,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `webm` (#1067, `record/export_webm.rs`) is the recording's video and audio as the WebM the transcode kept (#1048).
   No `range` copies the file byte for byte. A `range` is a stream copy by the host's ffmpeg at low
   priority (`-c copy`, never a re-encode) that starts at the Cue at or before `range.from_ns`
-  (`sim_core::webm`'s `time_of` applies `video.offset_ns` once and `seek_cue` finds the Cue), so the
+  (`sim_recording::webm`'s `time_of` applies `video.offset_ns` once and `seek_cue` finds the Cue), so the
   cut is keyframe-aligned and its first frame is at presentation time 0 (`-avoid_negative_ts make_zero`);
   the answer's `start_ns` is where it begins on the recording clock, `duration_ns` its length (to the last frame's presentation time, not the end of that frame) and
   `copied` whether it is the whole file. A range that starts after the last frame is an error. A
@@ -2355,7 +2355,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   answers `unsupported` with the install hint; no range needs none. Video is never redacted:
   `reveal` and `redact` do nothing to it, `redacted` is `false` and `warnings` has `video_unredacted`.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
-  `sim_core::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
+  `sim_recording::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:
   `input`, `device`, `app` and `marker` (an event with a span is a slice, any other an instant;
   arguments are annotations), `network` (a slice per flow, `METHOD url`, with status and byte
@@ -2373,7 +2373,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`warnings: ["truncated:<track>"]`), and the answer adds `rows` (counts per track). `bodies`
   joins when the recording keeps bodies.
   `bundle` (#1051, `record/export_bundle.rs`) is a new copy of the whole recording as one POSIX tar
-  archive (`sim_core::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
+  archive (`sim_recording::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
   (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, `t`
   first, no `.idx`: a reader rebuilds one), the video as it is (`video.webm`, or `video/`'s
   segments and index) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the

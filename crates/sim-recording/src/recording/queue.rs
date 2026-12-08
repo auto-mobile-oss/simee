@@ -16,7 +16,7 @@ use std::io;
 
 use super::manifest::{Manifest, VideoState};
 use super::store::{RecordingStore, Usage};
-use crate::perf::{private_dir, private_file};
+use sim_core::perf::{private_dir, private_file};
 
 /// The environment variable that sets [`Limits::quota`].
 pub const QUOTA_VAR: &str = "SIMEE_RECORDINGS_QUOTA";

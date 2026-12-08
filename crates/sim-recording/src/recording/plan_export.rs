@@ -19,7 +19,7 @@
 //!   and the next one's start is a `# wait N ms` comment before the step: the demo's pace, kept for
 //!   whoever edits the plan, not a delay the plan makes.
 //! - **Platform.** `platform` is `android`, `ios`, or for an Apple TV, Watch or Vision Pro `tvos`, `watchos` or `visionos`.
-//! - **Redaction.** The caller redacts the event rows first ([`crate::redact::redact_event_row`]);
+//! - **Redaction.** The caller redacts the event rows first ([`sim_core::redact::redact_event_row`]);
 //!   with [`Options::redacted`] a `type` or `key` step carries a `${...}` placeholder instead of
 //!   the content, and a comment says so. A plan with a placeholder doesn't run as is: its
 //!   parameter is unset.
@@ -47,9 +47,9 @@ pub struct Options {
     /// The plan's `name`: the recording's id.
     pub name: String,
     /// `android` or `ios`, the plan's `platform`, when the recording knows it.
-    pub platform: Option<crate::platform::Platform>,
+    pub platform: Option<sim_core::platform::Platform>,
     /// Names `tvos`, `watchos` or `visionos` for an Apple device of that form factor.
-    pub form_factor: Option<crate::form_factor::FormFactor>,
+    pub form_factor: Option<sim_core::form_factor::FormFactor>,
     /// Pixels per point of an iOS device's screen; coordinates are divided by it on iOS.
     pub scale: f64,
     /// The rows went through the redaction rules: content steps get placeholders.
@@ -146,8 +146,8 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
 
 /// The plan's `platform`: the schema's `tvos`, `watchos` and `visionos` for those Apple form factors.
 fn plan_platform(opts: &Options) -> Option<&'static str> {
-    use crate::form_factor::FormFactor;
-    use crate::platform::Platform;
+    use sim_core::form_factor::FormFactor;
+    use sim_core::platform::Platform;
     Some(match (opts.platform?, opts.form_factor) {
         (Platform::Android, _) => "android",
         (Platform::Ios, Some(FormFactor::Tv)) => "tvos",
@@ -169,7 +169,7 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
     }
     let end = e.t.saturating_add(e.d_ns.unwrap_or(0).max(0));
     let (start, num) = (e.t, |k: &str| a.get(k).and_then(Value::as_f64));
-    let scale = if opts.platform == Some(crate::platform::Platform::Ios) && opts.scale > 0.0 { opts.scale } else { 1.0 };
+    let scale = if opts.platform == Some(sim_core::platform::Platform::Ios) && opts.scale > 0.0 { opts.scale } else { 1.0 };
     let unit = |v: f64| fmt_num(v / scale);
     let step = |tool, fields: Vec<(&'static str, String)>, label: String, note: Option<String>| Step {
         start,
