@@ -1,7 +1,8 @@
-//! The camera feed: one device camera's linked source, served over a Unix socket to whatever
-//! reads that camera. Two readers speak it: the capture shim injected into an iOS simulator's apps
-//! (`shims/ios-camera`), and emu's camera HAL through a `feed:<socket>` source ([`open`]), which is
-//! how an Android device gets another device's screen (`device:`) without emu capturing it.
+//! The camera feed: one device camera's linked source, served over a Unix socket (an owner-only
+//! named pipe on Windows, `crate::link`) to whatever reads that camera. Two readers speak it: the
+//! capture shim injected into an iOS simulator's apps (`shims/ios-camera`), and emu's camera HAL
+//! through a `feed:<socket>` source ([`open`]), which is how an Android device gets another
+//! device's screen (`device:`) without emu capturing it.
 //!
 //! A [`Feed`] listens on a socket path (by default in the device's data directory, see
 //! [`socket_path`] and [`socket_path_in`]) and serves every reader that connects: each says the
@@ -39,14 +40,14 @@
 //!
 //! Access: the socket is mode 0600 and a fallback path lives in a private (0700, ours) directory,
 //! but any process running as the same user can connect, and so read a linked camera without a
-//! camera permission of its own.
+//! camera permission of its own. On Windows the pipe is open to this account alone, and a reader
+//! checks who serves it before it sends its hello.
 
-use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -55,7 +56,12 @@ use crate::error::{Error, Result};
 use crate::frame::{CameraFrame, FrameSpec, Tick};
 use crate::hub::Hub;
 use crate::id::SourceSpec;
+use crate::link::{self, Listener, Stream};
 use crate::source::Source;
+#[cfg(unix)]
+use std::fs::{DirBuilder, OpenOptions, Permissions};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 /// The environment variable that names the feed's socket to the shim: its back camera's, and its
 /// front camera's too when [`FRONT_SOCKET_ENV`] is unset.
@@ -114,6 +120,7 @@ pub const RETRY_MAX: Duration = Duration::from_secs(8);
 pub const STALL: Duration = Duration::from_secs(1);
 
 /// The longest socket path `bind` takes (`sun_path` is 104 bytes on macOS, NUL included).
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 103;
 
 /// Where an iOS device's feed listens: `cam.sock` in its data directory ([`socket_path_in`]).
@@ -130,7 +137,7 @@ pub fn facing_socket_path(data_dir: &Path, facing: &str) -> Result<PathBuf> {
 /// Whether something accepts connections on the feed socket `path` now: a feed some process
 /// serves (a stale socket file nobody accepts on is not).
 pub fn is_served(path: &Path) -> bool {
-    path.exists() && UnixStream::connect(path).is_ok()
+    link::is_served(path)
 }
 
 /// Where a feed named `name` of the device whose directory is `dir` listens: `dir/name`, or, when
@@ -142,6 +149,18 @@ pub fn is_served(path: &Path) -> bool {
 /// plant the socket. `sim_android::camera_feed_socket` computes the same path for an AVD's
 /// `device:` cameras, so a boot hands emu the socket this side serves.
 pub fn socket_path_in(dir: &Path, name: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(link::pipe_endpoint(dir, name))
+    }
+    #[cfg(unix)]
+    {
+        unix_socket_path_in(dir, name)
+    }
+}
+
+#[cfg(unix)]
+fn unix_socket_path_in(dir: &Path, name: &str) -> Result<PathBuf> {
     let path = dir.join(name);
     if path.as_os_str().len() <= MAX_SOCKET_PATH {
         return Ok(path);
@@ -164,10 +183,12 @@ pub fn socket_path_in(dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// Where the fallback directory is made: `/tmp`, whatever `$TMPDIR` says (a macOS one is ~50 bytes
 /// already, a sandboxed one longer).
+#[cfg(unix)]
 const FALLBACK_BASE: &str = "/tmp";
 
 /// `base/name` as a directory only this user can use: created 0700, or, if it exists, accepted
 /// only when it is a real directory (not a symlink) owned by this user with mode exactly 0700.
+#[cfg(unix)]
 fn private_dir_in(base: &Path, name: &str) -> Result<PathBuf> {
     let dir = base.join(name);
     let io = |what: &str, e: io::Error| Error::Io(format!("camera feed: {what} {}: {e}", dir.display()));
@@ -189,10 +210,12 @@ fn private_dir_in(base: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// How many probe names `own_uid` tries before giving up on `EEXIST`.
+#[cfg(unix)]
 const PROBE_ATTEMPTS: usize = 8;
 
 /// This process's user id, read off a file created (exclusively) in `dir`. Safe to call from many
 /// threads at once: the name carries a process-wide counter, and a name already taken is retried.
+#[cfg(unix)]
 fn own_uid(dir: &Path) -> io::Result<u32> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     own_uid_with(dir, || {
@@ -203,6 +226,7 @@ fn own_uid(dir: &Path) -> io::Result<u32> {
 
 /// `own_uid` with the probe names from `next_name`: up to `PROBE_ATTEMPTS` of them, moving on
 /// when one already exists. The probe this call created is removed on every path.
+#[cfg(unix)]
 fn own_uid_with(dir: &Path, mut next_name: impl FnMut() -> String) -> io::Result<u32> {
     for _ in 0..PROBE_ATTEMPTS {
         let probe = dir.join(next_name());
@@ -435,7 +459,10 @@ struct Shared {
 
 /// A connected reader: a handle on its socket (to cut it off when the feed stops) and its thread.
 struct Reader {
-    stream: UnixStream,
+    /// The feed's clone of the reader's stream. A pipe's clones share one handle, which closes (and
+    /// so gives the client its end of stream) only when the last is dropped, so the reader's thread
+    /// empties this slot when it ends.
+    stream: Arc<Mutex<Option<Stream>>>,
     thread: JoinHandle<()>,
 }
 
@@ -463,22 +490,7 @@ impl Feed {
         surfaces: Option<Arc<dyn SurfaceLink>>,
     ) -> Result<Feed> {
         let path = path.into();
-        if path.as_os_str().len() > MAX_SOCKET_PATH {
-            return Err(Error::Invalid(format!("camera feed: socket path {} is longer than {MAX_SOCKET_PATH} bytes", path.display())));
-        }
-        if path.exists() {
-            if UnixStream::connect(&path).is_ok() {
-                return Err(Error::Busy(format!("camera feed: {} is already served", path.display())));
-            }
-            std::fs::remove_file(&path).map_err(|e| Error::Io(format!("camera feed: removing stale {}: {e}", path.display())))?;
-        }
-        let listener = UnixListener::bind(&path).map_err(|e| Error::Io(format!("camera feed: binding {}: {e}", path.display())))?;
-        // Owner-only before anything can connect; the accept loop polls so a stop never depends on the file.
-        let secured = std::fs::set_permissions(&path, Permissions::from_mode(0o600));
-        if let Err(e) = secured.and_then(|()| listener.set_nonblocking(true)) {
-            let _ = std::fs::remove_file(&path);
-            return Err(Error::Io(format!("camera feed: securing {}: {e}", path.display())));
-        }
+        let listener = bind(&path)?;
         let shared = Arc::new(Shared {
             hub,
             surfaces,
@@ -529,18 +541,63 @@ impl Feed {
 impl Drop for Feed {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        // The accept loop polls `stop`, so this needs neither the socket file nor a connection.
+        // A socket's accept loop polls `stop`, so this needs neither the socket file nor a
+        // connection; a pipe's accept blocks, and `wake` ends it.
         if let Some(accept) = self.accept.take() {
+            link::wake(&self.path);
             let _ = accept.join();
         }
         let readers = std::mem::take(&mut *lock(&self.shared.readers));
-        for reader in &readers {
-            let _ = reader.stream.shutdown(std::net::Shutdown::Both);
-        }
+        // A pipe has no write deadline, and `shutdown` cancels only the I/O in flight: a write that
+        // starts just after it would block for good. So shut down again until the thread is done,
+        // and give up on one that never is (detached; it ends with its client) rather than hang.
+        let give_up = Instant::now() + Duration::from_secs(5);
         for reader in readers {
-            let _ = reader.thread.join();
+            while !reader.thread.is_finished() && Instant::now() < give_up {
+                if let Some(stream) = lock(&reader.stream).as_ref() {
+                    let _ = link::shutdown(stream);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            if reader.thread.is_finished() {
+                let _ = reader.thread.join();
+            }
         }
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Listens at `path`: a stale socket file (nothing accepting) is replaced, a live feed there is
+/// [`Error::Busy`]; a socket is made owner-only (0600) and nonblocking, and a pipe is owner-only
+/// from its creation.
+fn bind(path: &Path) -> Result<Listener> {
+    #[cfg(unix)]
+    {
+        if path.as_os_str().len() > MAX_SOCKET_PATH {
+            return Err(Error::Invalid(format!("camera feed: socket path {} is longer than {MAX_SOCKET_PATH} bytes", path.display())));
+        }
+        if path.exists() {
+            if link::connect(path).is_ok() {
+                return Err(Error::Busy(format!("camera feed: {} is already served", path.display())));
+            }
+            std::fs::remove_file(path).map_err(|e| Error::Io(format!("camera feed: removing stale {}: {e}", path.display())))?;
+        }
+        let listener = Listener::bind(path).map_err(|e| Error::Io(format!("camera feed: binding {}: {e}", path.display())))?;
+        // Owner-only before anything can connect; the accept loop polls so a stop never depends on the file.
+        let secured = std::fs::set_permissions(path, Permissions::from_mode(0o600));
+        if let Err(e) = secured.and_then(|()| listener.set_nonblocking(true)) {
+            let _ = std::fs::remove_file(path);
+            return Err(Error::Io(format!("camera feed: securing {}: {e}", path.display())));
+        }
+        Ok(listener)
+    }
+    #[cfg(windows)]
+    {
+        Listener::bind(path).map_err(|e| match e.kind() {
+            ErrorKind::AddrInUse => Error::Busy(format!("camera feed: {} is already served", path.display())),
+            _ => Error::Io(format!("camera feed: binding {}: {e}", path.display())),
+        })
     }
 }
 
@@ -548,49 +605,49 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn accept_loop(shared: &Arc<Shared>, listener: &UnixListener) {
+fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(_) => {
-                thread::sleep(POLL);
-                continue;
-            }
-        };
-        // Some platforms hand the accepted socket the listener's nonblocking flag.
-        if stream.set_nonblocking(false).is_err() {
+        let Ok(stream) = link::accept(listener) else {
+            thread::sleep(POLL);
             continue;
+        };
+        // The connection that woke a pipe's accept at the stop is not a reader.
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
         }
         let Ok(handle) = stream.try_clone() else { continue };
-        let run = shared.clone();
-        let spawned = thread::Builder::new().name("camera feed reader".into()).spawn(move || serve_reader(&run, stream));
+        let slot = Arc::new(Mutex::new(Some(handle)));
+        let (run, mine) = (shared.clone(), slot.clone());
+        let spawned = thread::Builder::new().name("camera feed reader".into()).spawn(move || serve_reader(&run, stream, &mine));
         if let Ok(thread) = spawned {
             let mut readers = lock(&shared.readers);
             readers.retain(|r| !r.thread.is_finished());
-            readers.push(Reader { stream: handle, thread });
+            readers.push(Reader { stream: slot, thread });
         }
     }
 }
 
 /// One reader: its hello, then frames from the linked source until it goes away or the feed stops.
 /// Then the socket is shut down, so the reader sees the end although the feed keeps a handle.
-fn serve_reader(shared: &Shared, mut stream: UnixStream) {
+fn serve_reader(shared: &Shared, mut stream: Stream, feed_side: &Mutex<Option<Stream>>) {
     serve(shared, &mut stream);
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    let _ = link::shutdown(&stream);
+    // The feed's handle goes first, so `stream`'s drop is the last and a pipe closes.
+    drop(lock(feed_side).take());
 }
 
-fn serve(shared: &Shared, stream: &mut UnixStream) {
+fn serve(shared: &Shared, stream: &mut Stream) {
     let mut hello = [0u8; Hello::LEN];
-    let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
+    let _ = link::set_read_timeout(stream, HELLO_TIMEOUT);
     if stream.read_exact(&mut hello).is_err() {
         return;
     }
     let Ok((hello, version)) = Hello::parse(&hello) else { return };
     let spec = hello.spec(shared.default_spec);
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let _ = link::set_write_timeout(stream, WRITE_TIMEOUT);
     let mut out = Out::Socket;
     if version == SURFACE_VERSION {
         let Ok(name) = read_name(stream) else { return };
@@ -642,10 +699,10 @@ enum Retry {
 
 /// Waits `delay` before the source is opened again, watching the reader meanwhile, so a reader of
 /// a source that won't open doesn't leave a thread behind. A relink ends the wait early.
-fn wait_for_retry(shared: &Shared, stream: &UnixStream, seen: u32, delay: Duration) -> Retry {
+fn wait_for_retry(shared: &Shared, stream: &Stream, seen: u32, delay: Duration) -> Retry {
     let until = Instant::now() + delay;
     while Instant::now() < until {
-        if shared.stop.load(Ordering::SeqCst) || peer_gone(stream) {
+        if shared.stop.load(Ordering::SeqCst) || link::peer_gone(stream) {
             return Retry::Gone;
         }
         if lock(&shared.link).generation != seen {
@@ -654,21 +711,6 @@ fn wait_for_retry(shared: &Shared, stream: &UnixStream, seen: u32, delay: Durati
         thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
     }
     Retry::Again
-}
-
-/// Whether the reader closed its end: a nonblocking read that finds the end of the stream. (The
-/// reader sends nothing after its hello, so any byte it did send is discarded, not a close.)
-fn peer_gone(stream: &UnixStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return true;
-    }
-    let mut byte = [0u8; 1];
-    let gone = match (&*stream).read(&mut byte) {
-        Ok(n) => n == 0,
-        Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted),
-    };
-    let _ = stream.set_nonblocking(false);
-    gone
 }
 
 /// Where a reader's frames go.
@@ -692,7 +734,7 @@ enum Streamed {
 /// a write fails (`Err`).
 fn stream_source(
     shared: &Shared,
-    stream: &mut UnixStream,
+    stream: &mut Stream,
     out: &mut Out,
     source: &SourceSpec,
     generation: u32,
@@ -714,7 +756,7 @@ fn stream_source(
                     Out::Surfaces(sink) => {
                         // Nothing is written to the socket, so a reader that closed it is seen here.
                         sink.send(&FrameHeader::of(&frame, generation), &frame.bgra()).map_err(io::Error::other)?;
-                        if peer_gone(stream) {
+                        if link::peer_gone(stream) {
                             return Err(io::Error::new(ErrorKind::BrokenPipe, "reader went away"));
                         }
                     }
@@ -722,7 +764,7 @@ fn stream_source(
                 delivered = true;
             }
             Ok(None) => {
-                if peer_gone(stream) {
+                if link::peer_gone(stream) {
                     return Err(io::Error::new(ErrorKind::BrokenPipe, "reader went away"));
                 }
             }
@@ -739,20 +781,20 @@ pub fn write_frame(w: &mut impl Write, frame: &CameraFrame, generation: u32) -> 
 
 /// A reader of a feed, as the shim reads it: for tests, probes and host-side consumers.
 pub struct FeedReader {
-    stream: UnixStream,
+    stream: Stream,
 }
 
 impl FeedReader {
     /// Connects to the feed at `path` and asks for `hello`.
     pub fn connect(path: &Path, hello: Hello) -> Result<FeedReader> {
-        let mut stream = UnixStream::connect(path).map_err(|e| Error::Io(format!("camera feed: connecting to {}: {e}", path.display())))?;
+        let mut stream = link::connect(path).map_err(|e| Error::Io(format!("camera feed: connecting to {}: {e}", path.display())))?;
         stream.write_all(&hello.to_bytes()).map_err(|e| Error::Io(format!("camera feed: hello: {e}")))?;
         Ok(FeedReader { stream })
     }
 
     /// The next frame, waiting up to `timeout` for it to start.
     pub fn next(&mut self, timeout: Duration) -> Result<(FrameHeader, Vec<u8>)> {
-        self.stream.set_read_timeout(Some(timeout)).map_err(|e| Error::Io(e.to_string()))?;
+        link::set_read_timeout(&self.stream, timeout).map_err(|e| Error::Io(e.to_string()))?;
         read_frame(&mut self.stream)
     }
 }
@@ -808,7 +850,7 @@ pub struct FeedSource {
     card: Box<dyn Source>,
     /// The feed is stalled now, and that was said.
     stalled: bool,
-    stream: UnixStream,
+    stream: Stream,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -821,7 +863,7 @@ impl FeedSource {
             ))
         };
         let card = crate::synth::open(&SourceSpec::Pattern(crate::Pattern::Testcard))?;
-        let mut stream = UnixStream::connect(path).map_err(missing)?;
+        let mut stream = link::connect(path).map_err(missing)?;
         stream.write_all(&Hello { width: spec.width, height: spec.height, fps: spec.fps }.to_bytes()).map_err(missing)?;
         let newest = Arc::new(Newest::default());
         let mut reader = stream.try_clone().map_err(|e| Error::Io(format!("camera feed {}: {e}", path.display())))?;
@@ -866,7 +908,7 @@ impl FeedSource {
 impl Drop for FeedSource {
     fn drop(&mut self) {
         // Closing both directions ends the reader's blocking read, and tells the feed it left.
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = link::shutdown(&self.stream);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -953,7 +995,14 @@ mod tests {
     }
 
     fn sock(tag: &str) -> PathBuf {
-        std::path::PathBuf::from("/tmp").join(format!("simee-feed-{tag}-{}.sock", std::process::id()))
+        #[cfg(unix)]
+        {
+            std::path::PathBuf::from("/tmp").join(format!("simee-feed-{tag}-{}.sock", std::process::id()))
+        }
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!(r"\\.\pipe\simee-feed-{tag}-{}", std::process::id()))
+        }
     }
 
     fn feed(tag: &str, source: SourceSpec, fps: u32) -> (Feed, Arc<AtomicUsize>) {
@@ -1071,8 +1120,8 @@ mod tests {
     }
 
     /// Connects as a version-2 reader that checked `name` in: the socket and the feed's reply.
-    fn surface_reader(feed: &Feed, name: &str) -> (UnixStream, Reply) {
-        let mut s = UnixStream::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
+    fn surface_reader(feed: &Feed, name: &str) -> (Stream, Reply) {
+        let mut s = link::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
         s.write_all(&DEFAULT.to_bytes_version(SURFACE_VERSION)).unwrap_or_else(|e| panic!("{e}"));
         s.write_all(&name_bytes(name).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"));
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap_or_else(|e| panic!("{e}"));
@@ -1090,6 +1139,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_version_2_reader_gets_surfaces_and_nothing_on_its_socket() {
         let (feed, handoffs) = surface_feed("v2", text("a"));
         let (mut s, reply) = surface_reader(&feed, "dev.simee.camera.1");
@@ -1157,7 +1207,7 @@ mod tests {
         let (feed, handoffs) = surface_feed("badname", text("a"));
         let long = (MAX_NAME as u32 + 1).to_le_bytes();
         for tail in [&0u32.to_le_bytes()[..], &long[..], b"\x03\0\0\0a b"] {
-            let mut s = UnixStream::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
+            let mut s = link::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
             s.write_all(&DEFAULT.to_bytes_version(SURFACE_VERSION)).unwrap_or_else(|e| panic!("{e}"));
             s.write_all(tail).unwrap_or_else(|e| panic!("{e}"));
             s.set_read_timeout(Some(Duration::from_secs(5))).unwrap_or_else(|e| panic!("{e}"));
@@ -1265,7 +1315,7 @@ mod tests {
     #[test]
     fn a_bad_hello_is_dropped_and_the_feed_keeps_serving() {
         let (feed, _) = feed("hello", text("d"), 30);
-        let mut bad = UnixStream::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
+        let mut bad = link::connect(feed.path()).unwrap_or_else(|e| panic!("{e}"));
         bad.write_all(&[0u8; Hello::LEN]).unwrap_or_else(|e| panic!("{e}"));
         let _ = bad.set_read_timeout(Some(Duration::from_secs(5)));
         let mut buf = [0u8; 1];
@@ -1277,9 +1327,12 @@ mod tests {
     #[test]
     fn stopping_removes_the_socket_and_a_stale_one_is_replaced() {
         let path = sock("stale");
-        // A leftover socket file nobody accepts on.
-        drop(UnixListener::bind(&path));
-        assert!(path.exists());
+        // A leftover socket file nobody accepts on (a pipe has no leftovers).
+        #[cfg(unix)]
+        {
+            drop(Listener::bind(&path));
+            assert!(path.exists());
+        }
         let hub = Arc::new(Hub::new(Fake { opened: Arc::default() }));
         let feed = Feed::serve(hub.clone(), &path, text("e"), FrameSpec::default()).unwrap_or_else(|e| panic!("{e}"));
         assert!(matches!(Feed::serve(hub, &path, text("e"), FrameSpec::default()), Err(Error::Busy(_))), "a live feed isn't replaced");
@@ -1294,14 +1347,16 @@ mod tests {
     fn a_socket_is_served_only_while_something_accepts_on_it() {
         let path = sock("served");
         assert!(!is_served(&path), "no file");
-        let listener = UnixListener::bind(&path).unwrap_or_else(|e| panic!("{e}"));
+        let listener = Listener::bind(&path).unwrap_or_else(|e| panic!("{e}"));
         assert!(is_served(&path));
         drop(listener);
         assert!(!is_served(&path), "a stale file isn't a feed");
+        #[cfg(unix)]
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
+    #[cfg(unix)]
     fn socket_paths_fit_a_unix_socket() {
         let short = Path::new("/Users/a/Library/Developer/CoreSimulator/Devices/0053A2F9-1FD0-4409-BCF1-6D32F934C172/data");
         assert_eq!(socket_path(short).ok(), Some(short.join("cam.sock")));
@@ -1317,6 +1372,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_reader_of_a_source_that_wont_open_is_let_go_when_it_leaves() {
         let (feed, opened) = feed("leaver", SourceSpec::Solid("red".into()), 30);
         let r = reader(&feed, DEFAULT);
@@ -1337,6 +1393,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn dropping_the_feed_does_not_need_its_socket_file() {
         let (feed, _) = feed("unlinked", text("f"), 30);
         let mut r = reader(&feed, DEFAULT);
@@ -1348,6 +1405,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_socket_is_owner_only_and_the_fallback_directory_is_private() {
         let (feed, _) = feed("perms", text("g"), 30);
         let mode = std::fs::metadata(feed.path()).unwrap_or_else(|e| panic!("{e}")).mode();
@@ -1378,6 +1436,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn socket_paths_in_a_device_directory_fit_and_keep_the_ios_name() {
         let short = Path::new("/Users/a/.android/avd/Pixel_9.avd/simee");
         assert_eq!(socket_path_in(short, "cam-back.sock").ok(), Some(short.join("cam-back.sock")));
@@ -1394,6 +1453,7 @@ mod tests {
     /// #691: a simulator's back camera keeps `cam.sock`, its front camera gets its own socket, short
     /// or long, so the two read different feeds.
     #[test]
+    #[cfg(unix)]
     fn a_simulators_back_and_front_cameras_listen_on_two_sockets() {
         let short = Path::new("/Users/a/CoreSimulator/Devices/0053A2F9-1FD0-4409-BCF1-6D32F934C172/data");
         assert_eq!(facing_socket_path(short, "back").ok(), socket_path(short).ok());
@@ -1408,8 +1468,10 @@ mod tests {
     }
 
     /// A scratch directory for one test, removed on drop.
+    #[cfg(unix)]
     struct Scratch(PathBuf);
 
+    #[cfg(unix)]
     impl Scratch {
         fn new(tag: &str) -> Scratch {
             let dir = std::env::temp_dir().join(format!("simee-{tag}-{}-{:?}", std::process::id(), SystemTime::now()));
@@ -1418,6 +1480,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -1427,6 +1490,7 @@ mod tests {
     /// `own_uid` is called concurrently by every `socket_path`: threads in one process must not
     /// pick the same probe name (#490), and none may leave a probe file behind.
     #[test]
+    #[cfg(unix)]
     fn own_uid_succeeds_from_many_threads_at_once_and_leaves_nothing_behind() {
         let scratch = Scratch::new("own-uid");
         let threads = 32;
@@ -1454,6 +1518,7 @@ mod tests {
     /// A pinned clock gives every call the same name: the taken ones are skipped without removing
     /// someone else's file, and a directory with no free name is an error, not a hang.
     #[test]
+    #[cfg(unix)]
     fn own_uid_skips_taken_probe_names_and_gives_up_after_a_bounded_number() {
         let scratch = Scratch::new("own-uid-retry");
         let taken = scratch.0.join("taken");
@@ -1475,6 +1540,7 @@ mod tests {
     /// The fallback is in `/tmp/simee-<uid>`, whatever TMPDIR or USER say: short enough for any
     /// device directory, and the same for the server and a boot run with another environment.
     #[test]
+    #[cfg(unix)]
     fn the_fallback_directory_is_short_and_named_by_the_uid_not_the_environment() {
         let long = Path::new("/Users/someone-with-a-long-name/some/deeply/nested/avd/home/that/goes/on/Pixel_9_API_36.avd/simee");
         let back = socket_path_in(long, "cam-back.sock").unwrap_or_else(|e| panic!("{e}"));
@@ -1487,6 +1553,18 @@ mod tests {
         assert!(back.as_os_str().len() <= 60, "{}", back.display());
         let meta = std::fs::symlink_metadata(&dir).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((meta.uid(), meta.mode() & 0o7777), (uid, 0o700), "private and ours");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_device_directory_names_its_pipes_and_the_ios_name_is_kept() {
+        let dir = Path::new(r"C:\Users\a\.android\avd\Pixel_9.avd\simee");
+        let (back, front) = (socket_path_in(dir, "cam-back.sock"), socket_path_in(dir, "cam-front.sock"));
+        let (back, front) = (back.unwrap_or_else(|e| panic!("{e}")), front.unwrap_or_else(|e| panic!("{e}")));
+        assert_ne!(back, front, "one pipe per camera");
+        assert_eq!(facing_socket_path(dir, "back").ok(), socket_path(dir).ok());
+        assert!(back.starts_with(r"\\.\pipe\"), "{}", back.display());
+        assert!(!is_served(&back), "nothing serves it");
     }
 
     /// A feed's opener that records the spec each capture was opened at.

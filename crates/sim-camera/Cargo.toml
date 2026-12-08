@@ -58,6 +58,7 @@ rusty_vp9 = { workspace = true, optional = true }
 
 # Media Foundation capture, device notifications and the camera privacy keys (`src/mf.rs`).
 [target.'cfg(windows)'.dependencies]
+sim-winpipe.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
