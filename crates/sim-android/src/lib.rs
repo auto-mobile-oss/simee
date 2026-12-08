@@ -977,6 +977,29 @@ pub fn emu_binary() -> PathBuf {
     chosen
 }
 
+/// Whether the `emu` [`emu_binary`] chose exists, so a boot refuses before launching anything:
+/// the error lists every place looked and the install route for this package (#2368).
+pub fn check_emu() -> Result<(), String> {
+    let bin = emu_binary();
+    let path = std::env::var("PATH").ok();
+    let found = if bin.components().count() > 1 {
+        bin.is_file()
+    } else {
+        path.as_deref().is_some_and(|p| resolve_bare_emu(&bin, sim_core::exe::Os::HOST, p, Path::is_file).is_some())
+    };
+    if found {
+        return Ok(());
+    }
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let explicit = var("SIMEE_EMU").or_else(|| var("EMU_BIN"));
+    let exe = std::env::current_exe().ok();
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let os = sim_core::exe::Os::HOST;
+    let places = sim_core::emu_help::places(os, explicit.as_deref(), &emu_candidates(os, exe.as_deref(), &target), path.as_deref());
+    let canon = exe.as_deref().map(|e| std::fs::canonicalize(e).unwrap_or_else(|_| e.to_path_buf()));
+    Err(sim_core::emu_help::not_found(&places, sim_core::emu_help::Package::of(canon.as_deref())))
+}
+
 /// Whether `emu` is a release binary under `target`, compared canonically: the running
 /// executable's path is resolved, `target` (built from `CARGO_MANIFEST_DIR/../../target`) isn't.
 fn is_checkout_release(emu: &Path, target: &Path) -> bool {
@@ -990,6 +1013,26 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
+}
+
+/// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
+/// debug build's, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
+/// "looked in" list of [`check_emu`] comes from here.
+pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
+    let name = sim_core::exe::file_name("emu", os);
+    let mut out = Vec::new();
+    let beside = exe.map(|e| e.with_file_name(&name));
+    let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
+    let beside_entry = beside.map(|b| ("beside this executable".to_owned(), b));
+    if !beside_is_debug {
+        out.extend(beside_entry.clone());
+    }
+    out.push(("a checkout's release build".to_owned(), target.join("release").join(&name)));
+    if beside_is_debug {
+        out.extend(beside_entry);
+    }
+    out.push(("a checkout's debug build".to_owned(), target.join("debug").join(&name)));
+    out
 }
 
 /// [`choose_emu`] for the program naming of `os`: `emu.exe` on Windows, `emu` elsewhere (#1368).
@@ -1556,14 +1599,14 @@ impl Device {
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
         // so a range that can't be read is refused here, before it launches anything.
-        let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
+        let launching = || check_emu().and_then(|()| emu_avd::emu_ports().map(|_| ())).and_then(|()| launching());
         d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
     /// with `flags` added to emu's command line: `-debug-boot` for [`wear_debug`]'s setup boot.
     pub fn boot_with_flags(&self, android: &Android, timeout: Duration, port: Option<u16>, flags: &[&str]) -> Result<(), String> {
-        let launching = || emu_avd::emu_ports().map(|_| ());
+        let launching = || check_emu().and_then(|()| emu_avd::emu_ports().map(|_| ()));
         let command = || {
             let mut cmd = self.launch_command(port, false);
             cmd.args(flags);
@@ -1687,7 +1730,11 @@ impl Device {
             {
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
                 let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
-                return Err(format!("emu exited ({status}) before booting: {last} (log: {})", log_path.display()));
+                return Err(format!(
+                    "emu exited ({status}) before booting: {} (log: {})",
+                    sim_core::emu_help::exit_reason(&last),
+                    log_path.display()
+                ));
             }
             if !printed && tail.as_mut().is_some_and(LogTail::saw_boot) {
                 printed = true;
@@ -2960,6 +3007,23 @@ fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
 /// adb), which Windows can't host until it has a transport.
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn emu_candidates_follow_the_resolvers_order() {
+        use sim_core::exe::Os;
+        let t = Path::new("/src/target");
+        let paths = |exe: &str| emu_candidates(Os::Unix, Some(Path::new(exe)), t).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+        let (rel, dbg) = (PathBuf::from("/src/target/release/emu"), PathBuf::from("/src/target/debug/emu"));
+        assert_eq!(paths("/opt/bin/simee"), [PathBuf::from("/opt/bin/emu"), rel.clone(), dbg.clone()]);
+        assert_eq!(paths("/x/target/debug/simee"), [rel.clone(), PathBuf::from("/x/target/debug/emu"), dbg.clone()]);
+        // Whichever the resolver picks when only one file exists is that candidate.
+        for exe in ["/opt/bin/simee", "/x/target/debug/simee"] {
+            for have in paths(exe) {
+                let pick = choose_emu_for(Os::Unix, None, Some(Path::new(exe)), t, |p| p == have);
+                assert_eq!(pick, have);
+            }
+        }
+    }
+
     /// #1141: which hosts can boot which guests, and the old-API floor.
     #[test]
     fn a_blocked_image_comes_with_the_provision_that_fixes_it() {

@@ -95,7 +95,7 @@ them to compare runs, not as a bill. The bytes are exact.
 
 `crates/sim-mcp/tests/evals/baseline.json` holds the `core` and `all` `tools/list` sizes in bytes
 and each task's total tokens per setting. The suite fails when the default (`core`) `tools/list`
-grows more than 10% over it: that list is in every agent's context on every turn. The failure names
+grows more than 10% over it, or past `core_budget_bytes`, the hard ceiling (docs/mcp.md "Size budget"): that list is in every agent's context on every turn. The failure names
 the size and the growth. Trim the descriptions or schemas, or, when the growth is worth it, rewrite
 the baseline (`SIMEE_EVALS_UPDATE_BASELINE=1`, or `scripts/mcp-evals.sh --update-baseline`) and
 commit it with the change, so the diff shows the cost. The tasks' tokens and the `all` size are only

@@ -24,4 +24,12 @@ pub enum Error {
     /// An argument was rejected before reaching the service.
     #[error("invalid argument: {0}")]
     Invalid(String),
+    /// A blocking service call didn't return within its deadline; it was abandoned on its own
+    /// thread (see [`crate::Device::boot_within`]).
+    #[error("{op} didn't return within {after:?}: the simulator service may be wedged")]
+    TimedOut { op: &'static str, after: std::time::Duration },
+    /// Not started: calls abandoned earlier at their deadline are still blocked in the service
+    /// (named in `pending`), so another would only leak one more thread.
+    #[error("{op} not started: the previous attempt is still stuck in the simulator service ({})", pending.join(", "))]
+    Stuck { op: &'static str, pending: Vec<String> },
 }

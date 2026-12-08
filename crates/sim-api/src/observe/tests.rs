@@ -886,5 +886,6 @@ fn an_action_read_before_a_close_is_never_sent_again() {
     let e = conns.with_retry("a", || panic!("an action that may have run is never sent again"), |c| c.act(&click), not_sent);
     let e = e.expect_err("closed after the read");
     assert!(e.starts_with(sim_android::ui::MAY_HAVE_RUN), "{e}");
+    assert!(reader_error(e).starts_with("ambiguous: the action may or may not have run"));
     assert_eq!(acts.load(Ordering::SeqCst), 1);
 }

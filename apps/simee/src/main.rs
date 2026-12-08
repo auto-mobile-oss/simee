@@ -284,7 +284,7 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds to wait for the first frame.
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
         #[arg(long, default_value_t = 120)]
         timeout: u64,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
