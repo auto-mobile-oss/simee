@@ -278,7 +278,7 @@ fn relative(image: &[u8], offsets_at: usize, base_at: usize, n: usize) -> Option
     let base = u64_at(image, base_at)?;
     let raw: Vec<u32> = (0..n).map(|i| u32_at(image, offsets_at + 4 * i)).collect::<Option<_>>()?;
     if base == 0 {
-        // A relocatable kernel before the loader fills the slot in (4.14 keeps it in `.rela`): the
+        // A relocatable kernel before the loader fills the slot in (4.14 keeps its value in the relocation table): the
         // offsets are from the base, whatever it turns out to be. Taken only when nothing else fits.
         let addrs: Vec<u64> = raw.iter().map(|&o| u64::from(o)).collect();
         let (min, max) = (addrs.iter().min()?, addrs.iter().max()?);
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_base_the_loader_fills_in_reads_as_offsets() {
-        // 4.14 keeps the relative base in `.rela`: the slot is zero in the file.
+        // 4.14 keeps the relative base in its relocation table: the slot is zero in the file.
         let (mut image, want) = table(Options { relative: true, wide: true, after: false }, 0, 1200);
         let at = image.windows(8).position(|w| w == BASE.to_le_bytes()).unwrap();
         image[at..at + 8].fill(0);
