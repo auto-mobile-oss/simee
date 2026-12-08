@@ -59,6 +59,10 @@ public final class SimeeSettings {
     static final int SHELL_UID = 2000;
     /** The longest request line read: a key and a value, with room. */
     static final int MAX_REQUEST = 1 << 20;
+    /** Root, the other peer served besides shell: adbd runs as root on userdebug images. */
+    static final int ROOT_UID = 0;
+    /** A client that connects and sends nothing is dropped after this long. */
+    static final int READ_TIMEOUT_MS = 10_000;
 
     static String version = "dev";
     /** The provider, got once and kept (the settings provider lives as long as system_server). */
@@ -257,6 +261,13 @@ public final class SimeeSettings {
 
     static void serve(LocalSocket socket) {
         try (LocalSocket s = socket) {
+            // Only adbd (shell, or root on userdebug images) reaches the agent: any app can connect
+            // to an abstract socket, and this one writes settings with shell's rights.
+            int uid = s.getPeerCredentials().getUid();
+            if (uid != SHELL_UID && uid != ROOT_UID) {
+                return;
+            }
+            s.setSoTimeout(READ_TIMEOUT_MS);
             String line = readLine(s.getInputStream());
             JSONObject reply;
             boolean quit = false;
