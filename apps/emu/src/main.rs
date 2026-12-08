@@ -36,7 +36,7 @@ mod vkprobe;
 use host_windows::raise_nofile;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// macOS's `OPEN_MAX`: the most open files `setrlimit` grants a process there whatever its hard
 /// limit says, and room for the NAT's flow caps and the rest of emu.
@@ -327,11 +327,17 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     if let Some(m) = opts.memory_mb {
         spec.ram_mb = m;
     }
-    let dir = env.create_avd(&spec)?;
-    // Fail now, not at first boot, if the image isn't installed.
-    if let Err(e) = env.load(name) {
-        eprintln!("emu: warning: {e} (install it with emu -provision <api>)");
+    // Refuse before writing anything, not after: an AVD whose image is missing can't boot.
+    let image = {
+        let p = std::path::Path::new(sysdir);
+        if p.is_absolute() { p.to_path_buf() } else { env.sdk_or_default().join(p) }
+    };
+    if !image.join("kernel-ranchu").is_file() && !image.join("system.img").is_file() {
+        let fix = provision::provision_command(sysdir)
+            .map_or_else(|| "install a system image there".to_string(), |c| format!("install it with `{c}`"));
+        bail!("the system image {} isn't installed, so AVD '{name}' was not created ({fix})", image.display());
     }
+    let dir = env.create_avd(&spec)?;
     println!("created {name} at {}", dir.display());
     // Started from its image's settled user data (booting the image once if it has none): after
     // the AVD is reported created, which it is whatever happens next.
@@ -400,6 +406,10 @@ fn real_main() -> Result<ExitCode> {
     }
     if let Some(api) = &opts.provision {
         provision::provision(&env, api, &opts)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(name) = &opts.provision_package {
+        provision::provision_package(&env, name, &opts)?;
         return Ok(ExitCode::SUCCESS);
     }
     if opts.provision_renderer {
