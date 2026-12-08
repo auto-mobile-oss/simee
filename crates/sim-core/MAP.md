@@ -30,6 +30,7 @@
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
+- `diff/` (differential testing's pure engines; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)

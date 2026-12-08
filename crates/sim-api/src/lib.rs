@@ -58,6 +58,7 @@ mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+mod idle;
 mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;

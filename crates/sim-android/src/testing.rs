@@ -1427,6 +1427,10 @@ shell)
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+    # wait_idle's stock count (#2448): a still app, two processes.
+    "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
+    # An app that isn't running: gfxinfo says "No process found", which the grep drops.
+    "dumpsys gfxinfo com.example.gone | grep -F 'Total frames rendered:'; true") ;;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;

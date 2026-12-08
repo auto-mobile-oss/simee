@@ -1443,6 +1443,14 @@ impl Device {
         console::send(self.running()?.console_port, commands)
     }
 
+    /// A reader of how many frames the guest has posted since emu started (`wait_idle`'s native
+    /// path, #2448): one console session kept open, each read its bare `frames`, nothing in the
+    /// guest. Only simee's emu counts them.
+    pub fn frame_counter(&self) -> Result<FrameCounter, String> {
+        let port = self.running_simee("the frame counter")?.console_port;
+        Ok(FrameCounter(console::Session::open(port)?))
+    }
+
     /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
     /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
     /// adb and nothing in the guest. The stock emulator keeps no such counters.
@@ -1724,8 +1732,7 @@ impl Device {
         let find = || android.running().into_iter().find(|r| r.avd_name == self.info.udid);
         let mut printed = false;
         // adb's last failure, how many hard ones in a row, and whether the console stands in.
-        let mut adb_failure: Option<String> = None;
-        let mut hard_fails = 0u32;
+        let mut adb_seen = AdbSeen::default();
         let mut console_instead = false;
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
         // already running has no log to read from its start, so adb answers at once.
@@ -1766,13 +1773,14 @@ impl Device {
                                 None => Ok(None),
                             };
                         }
-                        Probe::Waiting => hard_fails = 0,
+                        Probe::Waiting => adb_seen.see(None, false),
+                        // adb wasn't asked: what it last said (and its failure streak) stands.
+                        Probe::NotAsked => {}
                         Probe::AdbFailed { line, hard } => {
-                            hard_fails = if hard { hard_fails + 1 } else { 0 };
-                            adb_failure = Some(line);
+                            adb_seen.see(Some(line), hard);
                             // A broken adb says nothing about the guest: judge a guest simee runs
                             // by its display, and say why in the timeout if that never settles.
-                            console_instead = r.simee && hard_fails >= ADB_HARD_FAILS;
+                            console_instead = r.simee && adb_seen.hard_fails >= ADB_HARD_FAILS;
                         }
                     }
                 }
@@ -1802,7 +1810,7 @@ impl Device {
                     Some(Err(_)) => "; it could not be stopped",
                     None => "",
                 };
-                let adb_note = match (&adb_failure, adb.as_deref()) {
+                let adb_note = match (&adb_seen.failure, adb.as_deref()) {
                     (Some(line), Some(adb)) => adb_report(adb, line),
                     _ => String::new(),
                 };
@@ -2557,12 +2565,31 @@ const ADB_PROBE_LIMIT: Duration = Duration::from_secs(5);
 /// Consecutive hard adb failures after which a simee-run device is judged by its console instead.
 const ADB_HARD_FAILS: u32 = 3;
 
+/// What the boot wait has seen of adb: only the latest probe's failure (an earlier one, from
+/// before adb recovered, would mislead the timeout message) and how many hard ones in a row.
+#[derive(Debug, Default)]
+struct AdbSeen {
+    failure: Option<String>,
+    hard_fails: u32,
+}
+
+impl AdbSeen {
+    /// Records one probe: `Some(line)` for an adb failure, `None` when adb answered.
+    fn see(&mut self, failure: Option<String>, hard: bool) {
+        self.hard_fails = if failure.is_some() && hard { self.hard_fails + 1 } else { 0 };
+        self.failure = failure;
+    }
+}
+
 /// What one look at a running instance found.
 #[derive(Debug, PartialEq)]
 enum Probe {
     Booted,
-    /// Nothing wrong was seen; the guest isn't up yet.
+    /// adb answered and the guest isn't up yet.
     Waiting,
+    /// adb was not asked (simee's console didn't answer, or the display judges the guest): the
+    /// guest isn't known to be up, and what adb last said still stands.
+    NotAsked,
     /// adb itself failed: its last stderr line (or why it couldn't run), and whether it's the kind
     /// of failure a booting guest never causes (a hang, a version mismatch, no server).
     AdbFailed {
@@ -2604,15 +2631,15 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
             sleep(Duration::from_millis(200));
         };
     if !console_up {
-        return Probe::Waiting;
+        return Probe::NotAsked;
     }
-    let up = |yes: bool| if yes { Probe::Booted } else { Probe::Waiting };
+    let up = |yes: bool, otherwise: Probe| if yes { Probe::Booted } else { otherwise };
     match adb {
         Some(adb) => {
             let mut cmd = Command::new(adb);
             cmd.args(["-s", &r.serial(), "shell", "getprop", "sys.boot_completed"]);
             match run_limited(cmd, limit) {
-                Ok(out) if out.success => up(out.stdout.trim() == "1"),
+                Ok(out) if out.success => up(out.stdout.trim() == "1", Probe::Waiting),
                 Ok(out) => {
                     let line = last_line(&out.stderr).unwrap_or_else(|| "adb failed without a message".into());
                     let hard = adb_error_is_hard(&line);
@@ -2621,10 +2648,13 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
                 Err(line) => Probe::AdbFailed { line, hard: true },
             }
         }
-        None => up(console::send(r.console_port, &["frames".into()])
-            .ok()
-            .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
-            .is_some_and(|n| n > 0)),
+        None => up(
+            console::send(r.console_port, &["frames".into()])
+                .ok()
+                .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
+                .is_some_and(|n| n > 0),
+            Probe::NotAsked,
+        ),
     }
 }
 
@@ -3030,6 +3060,18 @@ fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
         (color, depth) => return Err(format!("unexpected screenshot format {color:?} {depth:?}")),
     };
     Ok(Frame { width: info.width, height: info.height, rgba })
+}
+
+/// emu's frame count over one console session ([`Device::frame_counter`]).
+pub struct FrameCounter(console::Session);
+
+impl FrameCounter {
+    /// The frames the guest has posted so far.
+    pub fn read(&mut self) -> Result<u64, String> {
+        let lines = self.0.command("frames")?;
+        let line = lines.first().ok_or("emu's `frames` answered nothing")?;
+        line.trim().parse().map_err(|_| format!("emu's `frames` answered {line:?}, not a count"))
+    }
 }
 
 /// These run against `testing`'s fake emulator (a Unix socket per device, `/bin/sh` scripts for
@@ -4484,6 +4526,37 @@ esac
         assert!(!m.contains("--timeout"), "a renderer failure is not a slow boot: {m}");
         let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole);
         assert!(slow.contains("advertise a console") && slow.contains("--timeout 120") && slow.contains("timeout_s: 120"), "{slow}");
+    }
+
+    #[test]
+    fn the_timeout_reports_only_the_last_probes_adb_error() {
+        let mut seen = AdbSeen::default();
+        seen.see(Some("error: device offline".into()), false);
+        seen.see(Some("adb server version mismatch".into()), true);
+        assert_eq!((seen.failure.as_deref(), seen.hard_fails), (Some("adb server version mismatch"), 1));
+        seen.see(None, false); // adb recovered; the guest is just not up yet
+        assert_eq!((seen.failure, seen.hard_fails), (None, 0));
+    }
+
+    #[test]
+    fn a_probe_that_never_asked_adb_is_not_waiting() {
+        let f = fixture("probe-not-asked");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        let mut r = f.android.running().into_iter().next().expect("running");
+        // A simee guest whose console doesn't answer: adb is never run.
+        r.simee = true;
+        r.console_port = 1;
+        let hang = broken_adb(&f, "sleep 30");
+        assert_eq!(probe(&r, Some(&hang), Duration::from_millis(300)), Probe::NotAsked);
+        // The loop leaves what adb last said alone for it.
+        let mut seen = AdbSeen::default();
+        seen.see(Some("adb server version mismatch".into()), true);
+        match probe(&r, Some(&hang), Duration::from_millis(300)) {
+            Probe::NotAsked => {}
+            _ => seen.see(None, false),
+        }
+        assert_eq!((seen.failure.as_deref(), seen.hard_fails), (Some("adb server version mismatch"), 1));
     }
 
     #[test]
