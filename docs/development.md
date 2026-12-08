@@ -695,6 +695,33 @@ done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `sc
 Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
 test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
+## What a pull request runs
+
+`ci.yml`'s `changes` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
+and prints one true/false per scoped job: `lint` (the macOS `lint-test`), `desktop`, `emu`,
+`streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
+Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
+lockfile and `.config/`). Docs, other workflows, `.github/` files other than `ci.yml` and the
+actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
+`fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+`fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
+runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
+`ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
+fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
+as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
+the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
+`paths`/`paths-ignore`.
+
+`scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
+the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
+cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
+`fmt` runs the ci-scope and crate maps tests, and `docs-scripts` runs the rest that need no
+cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
+fragments, so a fragment-only pull request is still checked. Two are the exceptions:
+`test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
+`test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
+
 ## CI cache
 
 The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used
@@ -713,8 +740,10 @@ dependencies (#1768). The rules:
   created entry. Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml` and
-  `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  `cache-prune.yml` runs after each finished run on main of `windows.yml` and `software-mode.yml`
+  and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
+  run (a pending one a newer push replaced: it never started) start none, so a push gets two
+  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different

@@ -57,6 +57,7 @@ jobs:
       kvm: ${{ steps.scope.outputs.kvm }}
       arm64: ${{ steps.scope.outputs.arm64 }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
+      linux: ${{ steps.scope.outputs.linux }}
       tests: ${{ steps.scope.outputs.tests }}
     steps:
       # A pull request's checkout is its merge commit; its first parent is the base branch. A
@@ -77,7 +78,7 @@ jobs:
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true ondevice=true macos=true tests=all > scope.txt
+            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -130,6 +131,8 @@ jobs:
       # The macOS test list names every crate with macOS-specific code, and Software mode's
       # pull_request paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
+      # Its path scoping on this tree: docs skip every scoped job, macOS-only files skip `linux`.
+      - run: bash scripts/test-ci-scope.sh
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
       - run: python3 scripts/check-map.py
@@ -174,6 +177,14 @@ jobs:
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       - run: bash scripts/bench/test-checkpoint.sh
+      # The cargo-free script tests run here, on every change, not in `linux`, which ci-scope.py
+      # scopes: test-release-changelog.sh also lints the tree's changelog.d fragments, and a
+      # fragment-only PR must not go unchecked.
+      - run: bash scripts/test-release-changelog.sh
+      - run: bash scripts/test-ios-safe-areas.sh
+      - run: bash scripts/test-farm-bench-ios.sh
+      - run: bash scripts/test-android-bench-summary.sh
+      - run: bash scripts/test-qemu-build.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -184,8 +195,12 @@ jobs:
 
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
-  # everything that isn't FFI without a macOS runner, and measures its coverage.
+  # everything that isn't FFI without a macOS runner, and measures its coverage. A change that
+  # can't reach a Linux build (docs, other workflows, the desktop, macOS-only files, scripts it
+  # doesn't run: ci-scope.py's `linux`) skips it; main, the nightly and manual runs always run it.
   linux:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     # About 10 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
@@ -264,10 +279,8 @@ jobs:
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
-      - run: scripts/test-release-changelog.sh
+      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
-      - run: scripts/test-ios-safe-areas.sh
-      - run: scripts/test-farm-bench-ios.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
