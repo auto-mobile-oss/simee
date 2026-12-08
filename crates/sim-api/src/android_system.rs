@@ -12,7 +12,7 @@ use sim_core::fault::refusal;
 use sim_core::settings_provider::{Namespace, Request};
 
 use crate::android_fault::Shell;
-use crate::android_settings_provider::{SettingsCmd, run as run_settings};
+use crate::android_settings_provider::{SettingsCmd, Stock, run as run_settings};
 
 /// What `system` and `clock` need of a guest: its shell and its `settings` command.
 pub(crate) trait Guest: Shell + SettingsCmd {}
@@ -50,7 +50,7 @@ pub(crate) fn system(sh: &impl Guest, req: &SystemRequest) -> Result<Value, Stri
         }
     }
     for (ns, key, value) in req.puts() {
-        run_settings(sh, &SystemRequest::put_request(ns, key, &value)?)?;
+        run_settings(&Stock(sh), &SystemRequest::put_request(ns, key, &value)?)?;
         ran.push(format!("settings put {} {key} {value}", ns.as_str()));
     }
     system_state(sh, ran)
