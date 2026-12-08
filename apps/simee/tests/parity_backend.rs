@@ -105,3 +105,23 @@ fn app_info_native_and_stock_agree_on_ios() {
     assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
     eprintln!("app_info parity on {udid} for {app}: {}", run.native);
 }
+
+/// `wait_idle` both ways on a still screen (#2448): each answers, idle within its quiet period
+/// and a poll, and the results agree but for how long each waited.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn wait_idle_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    // Settings in front and given time to settle, so the screen is still for both runs.
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    sim_api::call_method(&mut session, "wait_idle", &json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
+    let run = parity("wait_idle", &json!({"device": avd, "quiet_ms": 300}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    for r in [&run.native, &run.stock] {
+        let waited = r["waited_ms"].as_u64().expect("waited_ms");
+        assert!((300..1000).contains(&waited), "{r}");
+    }
+}

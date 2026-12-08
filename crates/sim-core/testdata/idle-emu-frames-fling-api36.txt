@@ -1,0 +1,41 @@
+# wait_idle (#2448): emu's console `frames` read every ~4 ms for 3 s while Settings' list flings
+# (`input swipe 540 1800 540 500 80` 200 ms in; zc1642-api36, API 36 google_apis arm64, simee's emu,
+# 2026-12-08). Columns: ms since the first read, the count. Only the reads where the count changed
+# are kept, and the last.
+0.0 598
+294.5 599
+306.8 600
+324.5 601
+341.0 602
+359.4 603
+376.1 604
+394.1 605
+406.3 606
+423.0 607
+440.4 608
+457.7 609
+473.7 610
+491.9 611
+508.2 612
+526.0 613
+543.6 614
+558.0 615
+575.0 616
+593.5 617
+610.4 618
+628.3 619
+644.0 620
+656.2 621
+674.6 622
+691.8 623
+710.6 624
+727.2 625
+742.5 626
+760.7 627
+775.4 628
+790.7 629
+806.8 630
+825.1 631
+841.7 632
+942.4 633
+2998.3 633

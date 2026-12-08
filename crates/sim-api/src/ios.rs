@@ -1894,19 +1894,6 @@ impl sim_core::shot::Source for Surfaced<'_> {
     }
 }
 
-/// `wait_idle`'s quiet period (`quiet_ms`, default 300), its limit (`timeout_ms`, default 10 s) and
-/// whether it answers with the still screen (`screenshot`, default false).
-///
-pub(crate) fn wait_idle_options(p: &Value) -> Result<(Duration, Duration, bool), String> {
-    let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(300), opt_u64(p, "timeout_ms").unwrap_or(10_000));
-    if timeout_ms < quiet_ms {
-        return Err(format!(
-            "timeout_ms ({timeout_ms}) is shorter than quiet_ms ({quiet_ms}): the screen can't be still for the quiet period within it"
-        ));
-    }
-    Ok((Duration::from_millis(quiet_ms), Duration::from_millis(timeout_ms), opt_bool(p, "screenshot")?.unwrap_or(false)))
-}
-
 /// The least time between two looks at the device's state while `wait_idle` waits.
 const DEVICE_CHECK: Duration = Duration::from_millis(100);
 
@@ -1916,7 +1903,9 @@ const IDLE_POLL: Duration = Duration::from_millis(16);
 /// `wait_idle` (#114): waits on this thread, not the device's worker, so input keeps flowing; the
 /// screenshot after it goes through the worker's cache like any other.
 fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (quiet, timeout, with_shot) = wait_idle_options(p)?;
+    let (quiet, timeout, with_shot) = crate::idle::options(p)?;
+    // One path on iOS (the display's frame callback): a caller who named one is told.
+    crate::backend::refuse_on_bypass("wait_idle", p, "on iOS")?;
     let which = display(p)?;
     let device = s.device(p)?;
     if device.state() != DeviceState::Booted {
@@ -5331,15 +5320,6 @@ mod tests {
         assert!(super::turn_lock("duo-b").try_lock().is_ok(), "another device turns meanwhile");
         drop(held);
         assert!(b.try_lock().is_ok());
-    }
-
-    #[test]
-    fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {
-        let e = super::wait_idle_options(&serde_json::json!({"quiet_ms": 300, "timeout_ms": 100})).expect_err("refused");
-        assert!(e.contains("timeout_ms") && e.contains("quiet_ms"), "{e}");
-        // Neighbors: equal is fine, and so are the defaults.
-        assert!(super::wait_idle_options(&serde_json::json!({"quiet_ms": 300, "timeout_ms": 300})).is_ok());
-        assert!(super::wait_idle_options(&serde_json::json!({})).is_ok());
     }
 
     #[test]
