@@ -203,7 +203,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
 
 /// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
 /// hypervisor (default 1000 Hz for 10 s) and writes the raw stacks to `<avd>/simee/` when it
-/// ends (`sim_core::profile::raw`); `profile status` says `none`, `running <path>`, `done <path>
+/// ends (`sim_trace::profile::raw`); `profile status` says `none`, `running <path>`, `done <path>
 /// <numbers>` or `failed <why>`; `profile stop` ends it early and answers as `status` would once
 /// done. Symbolizing is the client's (`profile_vm`): it reads the guest's kallsyms over adb.
 fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
@@ -238,8 +238,8 @@ fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
                 Ok(()) => {
                     // Keep the newest sessions, this one among them (#2141): a farm's profiles
                     // would otherwise grow by up to hundreds of MB a call.
-                    let keep = sim_core::profile::files::KEEP_SESSIONS - 1;
-                    if let Err(e) = sim_core::profile::files::prune(dir, keep, Some(&stem)) {
+                    let keep = sim_trace::profile::files::KEEP_SESSIONS - 1;
+                    if let Err(e) = sim_trace::profile::files::prune(dir, keep, Some(&stem)) {
                         eprintln!("emu: pruning old profiles in {}: {e}", dir.display());
                     }
                     format!("running {}\r\nOK", path.display())
@@ -1360,18 +1360,18 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             }
         }
         // `frames`: the frame count; `frames stats [window_s]`: the frame monitor's rollup (#665),
-        // one `key=value` line (`sim_core::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
+        // one `key=value` line (`sim_trace::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
         // clamped to it (the ring holds 10 s); the answer's `window_s` says what it covered.
         "frames" => match (&info.display, &words[1..]) {
             (None, _) => "KO: no display".to_string(),
             (Some(d), []) => format!("{}\r\nOK", d.frames()),
             (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
-                match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
+                match rest.first().map_or(Ok(sim_trace::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
                     Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
                     _ => format!(
                         "KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)",
-                        sim_core::frames::MAX_WINDOW_S,
-                        sim_core::frames::MAX_WINDOW_S
+                        sim_trace::frames::MAX_WINDOW_S,
+                        sim_trace::frames::MAX_WINDOW_S
                     ),
                 }
             }
@@ -2111,7 +2111,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emu-console-profile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        let old: Vec<_> = (0..sim_core::profile::files::KEEP_SESSIONS).map(|i| dir.join(format!("profile-1-{i}.samples"))).collect();
+        let old: Vec<_> = (0..sim_trace::profile::files::KEEP_SESSIONS).map(|i| dir.join(format!("profile-1-{i}.samples"))).collect();
         for f in &old {
             std::fs::write(f, "old").expect("old session");
         }
@@ -2138,12 +2138,12 @@ mod tests {
         assert!(run(&info, "profile start").starts_with("KO: a profile is already running"));
         let stopped = run(&info, "profile stop");
         assert!(stopped.starts_with(&format!("done {path} samples=")), "{stopped}");
-        let (stats, samples) = sim_core::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
+        let (stats, samples) = sim_trace::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
         assert_eq!((stats.requested_hz, samples.len() as u64), (100, stats.rounds));
         assert!(run(&info, "profile status").starts_with(&format!("done {path}")));
         // The start kept the newest old sessions beside its own, and no other file went.
         let left = old.iter().filter(|f| f.exists()).count();
-        assert_eq!(left, sim_core::profile::files::KEEP_SESSIONS - 1);
+        assert_eq!(left, sim_trace::profile::files::KEEP_SESSIONS - 1);
         assert!(dir.join("console.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
         let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
@@ -2816,7 +2816,7 @@ mod tests {
         // The frame monitor's rollup, as `sim-android` parses it.
         let stats = run(&info, "frames stats 2");
         let line = stats.strip_suffix("\r\nOK").expect("one line and OK");
-        let r = sim_core::frames::Rollup::parse_line(line).expect("parses");
+        let r = sim_trace::frames::Rollup::parse_line(line).expect("parses");
         assert_eq!((r.total, r.frames), (1, 1));
         assert!(run(&info, "frames stats").ends_with("\r\nOK"));
         for bad in ["frames stats 0", "frames stats x", "frames stats 1 2", "frames nope"] {

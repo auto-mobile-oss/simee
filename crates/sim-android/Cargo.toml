@@ -32,6 +32,7 @@ sim-hostclock.workspace = true
 sha2.workspace = true
 sim-bundle.workspace = true
 sim-core.workspace = true
+sim-trace.workspace = true
 # `usage::argv_from_procargs`, which reads a macOS process's arguments.
 sim-host.workspace = true
 

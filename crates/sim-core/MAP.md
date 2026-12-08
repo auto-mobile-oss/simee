@@ -9,13 +9,9 @@
 - `a11y/watch.rs` (watch triggers, #2119: the causes a change carries and their merging, the debounce with its quiet and automation-mode settle rules, `Retry` (reading again, backing off, after a read in which a process failed), an iOS observation's structural and full hashes, the iOS helper's `watch`/`settle` frames, and `pokes`, the process's registry that hands simee's own input and app calls to a device's watchers; tests in `watch_tests.rs`)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
 - `adb_wire.rs` (the adb wire protocol's host side, #2237: messages and checksums, the `CNXN`/`AUTH` handshake, one stream's `OPEN`/`OKAY`/`WRTE`/`CLSE`, `shell,v2` packets, `sync:` requests and replies, and the `adbkey.pub` public key structure; tests in `adb_wire_tests.rs`)
-- `agtrace.rs` (AttributeGraph trace files: SwiftUI view body evaluations per view, passes and time)
-- and `hprof.rs` (a heap dump's class histogram)
-- `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
 - `app_info.rs` (`app_info`'s answers, #2443: `dumpsys package`'s versions, SDK levels, `DEBUGGABLE`, install times and the Activity Resolver Table's filters of one package, launcher activities and deep links on Android; an `Info.plist`'s versions and URL schemes, the entitlements' associated domains and `get-task-allow`, and the signature on iOS)
 - `apple_tooling.rs` (`simctl runtime list`/`match list`/`list devices` and `xcodes` output: the Apple tooling inventory, SDK-to-runtime mismatches and check; fixtures in `testdata/`)
-- `art_trace.rs` (ART's streaming method trace, `am profile start --streaming`: methods, threads, exact calls and wall time per method with self time, composables by their `Composer` parameter; a cut or foreign file is an error or `Cut`, never a panic; `testing::Writer` encodes one; #723, docs/research/compose-method-trace.md)
 - `audio_tee.rs` (emu's audio tee ring, #1058: the header, fixed slots of stereo s16 each stamped with the host time its first frame plays, the seqlock that makes a lapped or half-written slot a loss and a discontinuity, never torn audio; `Writer` for emu, `Reader` for a recorder, the `audio-<pid>-tee.ring` name)
 - `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back)
 - `backend.rs` (which path runs a two-backend capability, #2428: `backend: auto|native|stock`, each method's declared paths per platform with OS minimums, the plan, the run with its fallback rules (never after a mutating call may have run) and its `backend_used`/`fallback_reason` report, and the parity harness's result diff and pixel difference)
@@ -23,11 +19,9 @@
 - BGRA→RGBA conversion
 - `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713)
 - `carplay.rs` (StarkConfig, runtime gate)
-- `choreographer.rs` (Android frames from a Perfetto trace's `Choreographer#doFrame` slices, no `trace_processor_shell`: the emulator emits no FrameTimeline; counts over the refresh budget, percentiles, the worst; #668)
 - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`)
 - `codesign.rs` (a Mach-O's code signature read in process, #2443: a thin or universal file's `LC_CODE_SIGNATURE` superblob, the signing identifier, team, ad hoc flag and SHA-256 cdhash of its CodeDirectory, and the entitlements, a simulator build's `__TEXT,__entitlements` section first; `testing` builds small Mach-Os)
 - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app)
-- `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md)
 - `connectivity.rs` (Android's connectivity toggles: the `svc` / `cmd` commands that set Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location, the commands that read them back, and parsing what they print)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - device/runtime models (labeled with platform and form factor) and selection
@@ -72,14 +66,12 @@
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
-- `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
 - `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054).
   No FFI.
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
-- `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets, pruning an AVD's old profile sessions to the newest few; docs/research/vm-profiler.md)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
@@ -104,7 +96,6 @@
 - `settings_provider.rs` (Android's settings provider through the stock `settings` command, #2444: namespace, user and action checked, the command line quoted only where it needs it, and `get`, `list` (multi-line values, null rows) and `delete` output read; fixtures in `testdata/settings-list-*-api36.txt`)
 - `settle.rs` (when a booted device has settled: its process tree's CPU over a quiet window, the `Rule`, the `Settler` and its trace, and `replay`, another rule judged over a traced wait's samples (a shorter window against late bursts, #2184); `sim-api`'s `settle.rs` waits with it on both platforms)
 - `startup.rs` (app-start timing, #166: `am start -W`'s `LaunchState`/`TotalTime` parsed, the start kinds, median and p90, and `FirstContent`, an iOS app's first content in screen hashes over time with the OS launch animation reported apart; `sim-api`'s `startup_time`)
-- `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)
 - `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step; `timeline/lanes.rs`, #1066: the timeline's render model, time to x, zoom, per-column lanes, hit testing, the ruler)
 - `tooling_apply.rs` (what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target; #862)
@@ -119,6 +110,5 @@
 - `window_place.rs` (where a desktop window reopens, #2025: a saved frame put back on the monitors there are now (the same one, the same one rearranged, the most overlapped or the nearest), its size in points across scales, inside the work area (taskbar on any edge), maximized or snapped to the same zone; `capture` saves one, `snap_zone` infers halves, quarters and Snap Layouts columns)
 - `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, simee's own pin (#866, `tooling_xcode`), the selection and installed apps, ties to the non-beta then the smaller path)
 - `xcode_host.rs` (its filesystem probe, once per process, and the pin file `<state dir>/xcode-pin` read on every call, from `state_dir.rs`, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source)
-- `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's)
 - `xr.rs` (Android XR commands and the `xr_service` messages)
 - `xvfb.rs` (a private X server for the Linux DHU, #2335: whether one is needed, the free display number from `/tmp/.X11-unix` and lock files, the `Xvfb` arguments, the software-render environment, the refusals)

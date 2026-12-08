@@ -3336,8 +3336,17 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]

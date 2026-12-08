@@ -33,9 +33,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use sim_core::frame_trace::{self, Stage};
-use sim_core::frames::{self, DEFAULT_VSYNC_HZ, FrameMonitor, Rollup};
 use sim_core::pixels::{PixelFormat, to_rgba_into};
 use sim_core::rotation::{Rotation, rotate_rgba_into};
+use sim_trace::frames::{self, DEFAULT_VSYNC_HZ, FrameMonitor, Rollup};
 
 /// Reads the last posted frame back as tightly packed RGBA, top row first, `width` x `height`,
 /// into the buffer (exactly `width * height * 4` bytes). False when there's nothing to read.

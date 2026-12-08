@@ -340,7 +340,7 @@ fn samples_at_1_hz_for_ten_seconds_land_as_ten_rows_per_metric_at_the_right_time
 fn the_frame_passes_sink_hands_a_recording_its_metrics_only() {
     let (rig, id) = recording();
     let sink = perf_window::Sink { recorders: Arc::downgrade(&rig.rec) };
-    use sim_core::frames::SeriesSink;
+    use sim_trace::frames::SeriesSink;
     sink.append(
         "pixel",
         0,

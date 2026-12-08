@@ -2453,6 +2453,7 @@ dependencies = [
  "simee-emu-hvf",
  "simee-host",
  "simee-hostclock",
+ "simee-trace",
  "simee-winpipe",
 ]
 
@@ -2481,6 +2482,7 @@ dependencies = [
  "simee-hostclock",
  "simee-netshape",
  "simee-rtc",
+ "simee-trace",
  "simee-whep-tests",
  "simee-winpipe",
 ]
@@ -2547,6 +2549,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -2592,6 +2595,7 @@ dependencies = [
  "simee-emu-sdk",
  "simee-emu-vmm",
  "simee-hostclock",
+ "simee-trace",
 ]
 
 [[package]]
@@ -2707,6 +2711,7 @@ dependencies = [
  "simee-emu-sparse",
  "simee-emu-whpx",
  "simee-hostclock",
+ "simee-trace",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2788,6 +2793,14 @@ name = "simee-rtc"
 version = "0.4.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]

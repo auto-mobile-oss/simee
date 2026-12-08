@@ -47,6 +47,7 @@ on:
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
       - "crates/sim-rtc/**"
+      - "crates/sim-trace/**"
       - "Cargo.lock"
       - "Cargo.toml"
       - ".cargo/**"

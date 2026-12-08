@@ -521,7 +521,7 @@ fn split_answers(out: &str, from: &[(u32, String)]) -> Vec<Option<String>> {
 
 /// The sum of `Total frames rendered: N` lines (one per process of the package).
 fn frames_rendered(out: &str) -> Option<u32> {
-    sim_core::frames::frames_rendered(out).map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+    sim_trace::frames::frames_rendered(out).map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 #[cfg(all(test, unix))]

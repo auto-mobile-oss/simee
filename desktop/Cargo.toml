@@ -179,5 +179,7 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-rtc]
 opt-level = 0
+[profile.ci.package.simee-trace]
+opt-level = 0
 [profile.ci.package.simee-winpipe]
 opt-level = 0
