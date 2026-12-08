@@ -296,7 +296,6 @@ impl Sdk {
     /// [`Sdk::run`] that, with `capture`, also tees the child's stderr to ours line by line and
     /// returns its last non-empty line: a server's stderr goes nowhere, so the error carries it.
     fn run_capture(&self, cmd: &mut Command, capture: bool) -> Result<(std::process::ExitStatus, String)> {
-        use std::io::{BufRead, Write};
         let program = PathBuf::from(cmd.get_program());
         if self.hooks.canceled.is_none() && !capture {
             return cmd.status().map(|s| (s, String::new())).map_err(|e| self.tool_error(&program, e));
@@ -307,21 +306,7 @@ impl Sdk {
             cmd.stderr(std::process::Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
-        let reader = child.stderr.take().map(|err| {
-            std::thread::spawn(move || {
-                let mut last = String::new();
-                // curl's progress meter ends lines with `\r`: split on both.
-                for chunk in std::io::BufReader::new(err).split(b'\n').map_while(|l| l.ok()) {
-                    for line in String::from_utf8_lossy(&chunk).split('\r') {
-                        let _ = writeln!(std::io::stderr(), "{line}");
-                        if !line.trim().is_empty() {
-                            last = line.trim().to_owned();
-                        }
-                    }
-                }
-                last
-            })
-        });
+        let reader = child.stderr.take().map(|err| std::thread::spawn(move || tee_progress(err, &mut std::io::stderr())));
         let last = |reader: Option<std::thread::JoinHandle<String>>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
         loop {
             match child.try_wait() {
@@ -775,6 +760,45 @@ fn curl_failure(verb: &str, url: &str, code: Option<i32>, stderr: &str, sdk: &Pa
 pub mod testing;
 #[cfg(test)]
 mod tests;
+
+/// Copies `input` to `out` as it arrives, each fragment with the separator it came with (curl's
+/// progress meter redraws in place with `\r`; a `\n` would scroll it), flushing at each one, and
+/// returns the last non-empty fragment, trimmed.
+fn tee_progress(input: impl std::io::Read, out: &mut impl std::io::Write) -> String {
+    use std::io::BufRead;
+    let mut last = String::new();
+    let mut input = std::io::BufReader::new(input);
+    let mut frag = Vec::new();
+    loop {
+        let buf = match input.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(buf) => buf,
+        };
+        let (take, end) = match buf.iter().position(|&b| b == b'\r' || b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        frag.extend_from_slice(&buf[..take]);
+        input.consume(take);
+        if end {
+            flush_fragment(&mut frag, out, &mut last);
+        }
+    }
+    flush_fragment(&mut frag, out, &mut last);
+    last
+}
+
+fn flush_fragment(frag: &mut Vec<u8>, out: &mut impl std::io::Write, last: &mut String) {
+    if frag.is_empty() {
+        return;
+    }
+    let _ = out.write_all(frag).and_then(|()| out.flush());
+    let text = String::from_utf8_lossy(frag);
+    if !text.trim().is_empty() {
+        *last = text.trim().to_owned();
+    }
+    frag.clear();
+}
 
 /// Copies `src` into the empty file `dst`, writing only blocks that aren't all zeros (4 KiB, the
 /// APFS and ext4 block size), and deallocates the zero runs: they read back as zeros without

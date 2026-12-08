@@ -1785,3 +1785,12 @@ fn a_provision_with_no_room_downloads_nothing() {
     assert!(err.contains("not enough disk space"), "{err}");
     assert!(!ran.exists(), "curl ran");
 }
+
+#[test]
+fn tee_progress_keeps_carriage_returns_and_the_last_line() {
+    let input = b"  1  10%\r  2  50%\r  3 100%\rcurl: (22) The requested URL returned error: 404\n\n";
+    let mut out = Vec::new();
+    let last = super::tee_progress(&input[..], &mut out);
+    assert_eq!(out, input, "each fragment leaves with its own separator");
+    assert_eq!(last, "curl: (22) The requested URL returned error: 404");
+}
