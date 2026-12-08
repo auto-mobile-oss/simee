@@ -206,6 +206,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // jobs (#2513): the id of the job to run now.
+        "run" if method == "jobs" => Int,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,

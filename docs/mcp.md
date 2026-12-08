@@ -375,6 +375,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `vehicle`
   - `carplay`
 - `debug`
+  - `jobs`
+  - `alarms`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`

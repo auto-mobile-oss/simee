@@ -25,6 +25,7 @@ pub mod audio_tee;
 pub mod autostart;
 pub mod avcc_stream;
 pub mod backend;
+pub mod background_work;
 pub mod backoff;
 pub mod body;
 pub mod boot_watch;

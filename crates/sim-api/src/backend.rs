@@ -54,6 +54,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Missing, Support::All),
     ("app_links", Platform::Android, Support::Missing, Support::All),
+    // `jobs` and `alarms` (#2513). Stock: `dumpsys jobscheduler`, `dumpsys alarm` and `cmd
+    // jobscheduler run` over adb. Native, the app_process server's JobScheduler and AlarmManager
+    // reads, is missing.
+    ("jobs", Platform::Android, Support::Missing, Support::All),
+    ("alarms", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -183,7 +188,9 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
-                Platform::Android => concat!(include_str!("android.rs"), include_str!("android_connectivity.rs")),
+                Platform::Android => {
+                    concat!(include_str!("android.rs"), include_str!("android_background.rs"), include_str!("android_connectivity.rs"))
+                }
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");

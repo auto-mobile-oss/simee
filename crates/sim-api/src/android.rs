@@ -953,6 +953,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (adb, plan)| crate::android_compat::stock(&adb, &plan),
             ),
         ),
+        m if crate::android_background::METHODS.contains(&m) => crate::android_background::call(&android, &d, m, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440): adb's `am` and `pm`; the native path is missing.
@@ -1207,6 +1208,7 @@ mod tests {
             "connectivity" => json!({}),
             "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
+            "jobs" | "alarms" => json!({}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1305,6 +1307,71 @@ mod tests {
         assert!(e.contains("backend native"), "{e}");
         let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
         assert!(e.contains("system|secure|global"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `jobs` and `alarms` (#2513) over adb: the dumps parsed and limited to one app, a job run with
+    /// and without `force`, a refusal that exited 0 read as an error, and nothing unchecked reaching
+    /// the shell. `backend: native` is refused until it exists, and auto runs stock.
+    #[test]
+    fn jobs_and_alarms_list_and_run_scheduled_work() {
+        let (mut s, root, adb, _emulator) = session("work");
+        let tools = root.join("sdk/platform-tools");
+        let none = run(&mut s, "jobs", json!({})).expect("nothing scheduled");
+        assert_eq!((none["count"].as_u64(), none["backend_used"].as_str()), (Some(0), Some("stock")), "{none}");
+        std::fs::write(
+            tools.join("dumpsys.jobscheduler"),
+            "  Registered 2 jobs:\n    JOB #u0a123/7: 1a2b3c4 com.example.app/.SyncJobService\n      Source: uid=u0a123 user=0 pkg=com.example.app\n      JobInfo:\n        PERIODIC: interval=+15m0s0ms flex=+5m0s0ms\n        Required constraints: CHARGING [0x1]\n        Unsatisfied constraints: CHARGING\n    JOB #u0a9/2: 5d6e7f8 com.other.app/.Job\n      Source: uid=u0a9 user=0 pkg=com.other.app\n",
+        )
+        .expect("jobs dump");
+        std::fs::write(
+            tools.join("dumpsys.alarm"),
+            "  nowELAPSED=1000\n    ELAPSED_WAKEUP #0: Alarm{1f2e3d4 type 2 whenElapsed 61000 com.example.app}\n      tag=*walarm*:com.example.app.SYNC\n      operation=PendingIntent{a1b2c3d: PendingIntentRecord{e4f5 com.example.app broadcastIntent}}\n    RTC #1: Alarm{9 type 1 when 5 com.other.app}\n",
+        )
+        .expect("alarm dump");
+        let all = run(&mut s, "jobs", json!({})).expect("every app's");
+        assert_eq!(all["count"], 2, "{all}");
+        let mine = run(&mut s, "jobs", json!({"bundle_id": "com.example.app"})).expect("one app's");
+        assert_eq!(
+            (mine["count"].as_u64(), mine["jobs"][0]["job_id"].as_i64(), mine["jobs"][0]["periodic"].as_bool()),
+            (Some(1), Some(7), Some(true))
+        );
+        assert_eq!(mine["jobs"][0]["unsatisfied_constraints"], json!(["CHARGING"]));
+        let alarms = run(&mut s, "alarms", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("alarms");
+        assert_eq!((alarms["count"].as_u64(), alarms["alarms"][0]["trigger_in_ms"].as_i64()), (Some(1), Some(60_000)), "{alarms}");
+        assert_eq!(alarms["alarms"][0]["wakeup"], true);
+        assert_eq!(run(&mut s, "alarms", json!({})).expect("alarms")["count"], json!(2));
+
+        let ran = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": 7})).expect("run");
+        assert_eq!(
+            (ran["ran"].as_bool(), ran["forced"].as_bool(), ran["backend_used"].as_str()),
+            (Some(true), Some(false), Some("stock")),
+            "{ran}"
+        );
+        let forced = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": 8, "force": true})).expect("forced");
+        assert_eq!(forced["forced"], true);
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c == "shell cmd jobscheduler run com.example.app 7"), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "shell cmd jobscheduler run -f com.example.app 8"), "{calls:?}");
+
+        let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": 9})).expect_err("exit 0 but refused");
+        assert!(e.contains("force: true"), "{e}");
+        let e = run(&mut s, "jobs", json!({"bundle_id": "com.missing.app", "run": 1})).expect_err("no package");
+        assert!(e.contains("not installed"), "{e}");
+        let e = run(&mut s, "jobs", json!({"run": 7})).expect_err("no app");
+        assert!(e.contains("bundle_id"), "{e}");
+        let e = run(&mut s, "jobs", json!({"force": true})).expect_err("nothing to force");
+        assert!(e.contains("run"), "{e}");
+        let e = run(&mut s, "jobs", json!({"bundle_id": "x; reboot", "run": 1})).expect_err("refused name");
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
+        let e = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run": "7"})).expect_err("not an id");
+        assert!(e.contains("integer"), "{e}");
+        let e = run(&mut s, "alarms", json!({"fire": true})).expect_err("no fire");
+        assert!(e.contains("can't be fired"), "{e}");
+        for method in ["jobs", "alarms"] {
+            let e = run(&mut s, method, json!({"backend": "native"})).expect_err("no native");
+            assert!(e.contains("native"), "{e}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
