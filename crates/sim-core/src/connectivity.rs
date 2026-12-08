@@ -69,7 +69,9 @@ impl Radio {
         match self {
             Radio::Wifi => vec![words(&["settings", "get", "global", "wifi_on"])],
             Radio::Data => vec![words(&["settings", "get", "global", "mobile_data"])],
-            Radio::Bluetooth => vec![words(&["settings", "get", "global", "bluetooth_on"])],
+            // The live state first (right on API 33+, where airplane mode can leave Bluetooth on),
+            // then the setting.
+            Radio::Bluetooth => vec![words(&["dumpsys", "bluetooth_manager"]), words(&["settings", "get", "global", "bluetooth_on"])],
             Radio::Nfc => vec![words(&["dumpsys", "nfc"])],
             // The setting `network_state` reads as offline.
             Radio::Airplane => vec![words(&["settings", "get", "global", "airplane_mode_on"])],
@@ -105,10 +107,17 @@ impl Radio {
                 "0" | "3" => Some(false),
                 _ => None,
             },
-            // Bluetooth's 2 is on over airplane mode; airplane mode otherwise leaves it 0.
+            // `enabled: true|false` in the manager's dump.
+            (Radio::Bluetooth, 0) => match out.lines().find_map(|l| l.trim().strip_prefix("enabled:"))?.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            },
+            // The setting's 2 is what airplane mode persists when it turns Bluetooth off, to
+            // restore it afterwards: off.
             (Radio::Bluetooth, _) => match text {
-                "1" | "2" => Some(true),
-                "0" => Some(false),
+                "1" => Some(true),
+                "0" | "2" => Some(false),
                 _ => None,
             },
             _ => match text {
@@ -157,10 +166,14 @@ mod tests {
         assert_eq!(Radio::Wifi.parse(0, "0\n"), Some(false));
         // Under airplane mode: Wi-Fi 3 is off because of it, 2 on over it; Bluetooth 2 is on over it.
         assert_eq!(Radio::Wifi.parse(0, "3\n"), Some(false));
-        assert_eq!(Radio::Bluetooth.parse(0, "2\n"), Some(true));
-        assert_eq!(Radio::Bluetooth.parse(0, "0\n"), Some(false));
+        assert_eq!(Radio::Bluetooth.parse(1, "2\n"), Some(false), "airplane mode turned it off, to restore later");
+        assert_eq!(Radio::Bluetooth.parse(1, "0\n"), Some(false));
+        assert_eq!(Radio::Bluetooth.parse(1, "1\n"), Some(true));
+        assert_eq!(Radio::Bluetooth.parse(0, "Bluetooth Status\n  enabled: true\n  state: ON\n"), Some(true));
+        assert_eq!(Radio::Bluetooth.parse(0, "  enabled: false\n"), Some(false));
+        assert_eq!(Radio::Bluetooth.parse(0, "Can't find service: bluetooth_manager\n"), None);
         assert_eq!(Radio::Data.parse(0, "null\n"), None);
-        assert_eq!(Radio::Bluetooth.parse(0, "1"), Some(true));
+        assert_eq!(Radio::Bluetooth.parse(1, "1"), Some(true));
         assert_eq!(Radio::Airplane.parse(0, "0"), Some(false));
         assert_eq!(Radio::Location.parse(0, "true\n"), Some(true));
         assert_eq!(Radio::Location.parse(0, "Unknown command: is-location-enabled"), None);

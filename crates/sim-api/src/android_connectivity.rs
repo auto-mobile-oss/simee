@@ -147,7 +147,13 @@ mod tests {
             }
         }
         fn flag(&self, radio: &str) -> String {
-            if self.absent.contains(&radio) { "null\n".into() } else { format!("{}\n", u8::from(self.on(radio))) }
+            if self.absent.contains(&radio) {
+                "null\n".into()
+            } else if radio == "bluetooth" && self.on("bluetooth_restore") {
+                "2\n".into()
+            } else {
+                format!("{}\n", u8::from(self.on(radio)))
+            }
         }
     }
 
@@ -170,6 +176,11 @@ mod tests {
                 }
                 ["cmd", "connectivity", "airplane-mode", v] => {
                     self.set("airplane", enabled(v));
+                    // The framework turns Bluetooth off, and persists 2 to restore it.
+                    if enabled(v) && self.on("bluetooth") {
+                        self.set("bluetooth", false);
+                        self.state.borrow_mut().insert("bluetooth_restore".into(), true);
+                    }
                     String::new()
                 }
                 ["cmd", "location", "set-location-enabled", v] => {
@@ -179,6 +190,8 @@ mod tests {
                 ["settings", "get", "global", "wifi_on"] => self.flag("wifi"),
                 ["settings", "get", "global", "mobile_data"] => self.flag("data"),
                 ["settings", "get", "global", "bluetooth_on"] => self.flag("bluetooth"),
+                ["dumpsys", "bluetooth_manager"] if self.absent.contains(&"bluetooth") => "Can't find service: bluetooth_manager\n".into(),
+                ["dumpsys", "bluetooth_manager"] => format!("Bluetooth Status\n  enabled: {}\n", self.on("bluetooth")),
                 ["settings", "get", "global", "airplane_mode_on"] => self.flag("airplane"),
                 ["cmd", "location", "is-location-enabled"] => format!("{}\n", self.on("location")),
                 ["dumpsys", "nfc"] if self.absent.contains(&"nfc") => "Can't find service: nfc\n".into(),
@@ -229,6 +242,19 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_turned_off_by_airplane_mode_reads_off() {
+        let g = Guest::default();
+        go(&g, json!({"bluetooth": true})).expect("on");
+        let r = go(&g, json!({"airplane": true})).expect("airplane");
+        assert_eq!(r["bluetooth"], false, "the live state says off, though the setting says 2: {r}");
+        let g = Guest { absent: vec![], ..Guest::default() };
+        g.set("bluetooth", true);
+        g.state.borrow_mut().insert("bluetooth_restore".into(), true);
+        g.set("bluetooth", false);
+        assert_eq!(read(&g, Radio::Bluetooth), Ok(Some(false)));
+    }
+
+    #[test]
     fn a_radio_that_does_not_read_back_as_asked_is_an_error() {
         let g = Guest { absent: vec!["nfc"], ..Guest::default() };
         let e = go(&g, json!({"nfc": true})).expect_err("no nfc");
@@ -247,21 +273,25 @@ mod tests {
 
     #[test]
     fn airplane_mode_leaves_wifi_and_bluetooth_reading_off_not_missing() {
-        struct Plane;
+        /// The framework under airplane mode: Wi-Fi 3, and Bluetooth 2 (turned off by it, to restore).
+        struct Plane(bool);
         impl Shell for Plane {
             fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
                 let w: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let out = match w.as_slice() {
                     ["settings", "get", "global", "wifi_on"] => "3\n",
-                    ["settings", "get", "global", "bluetooth_on"] => "0\n",
+                    ["dumpsys", "bluetooth_manager"] if self.0 => "  enabled: false\n",
+                    ["settings", "get", "global", "bluetooth_on"] => "2\n",
                     ["settings", "get", "global", "airplane_mode_on"] => "1\n",
                     _ => "null\n",
                 };
                 Ok((out.into(), Some(0)))
             }
         }
-        let r = apply(&Plane, Some(34), &[], Duration::ZERO).expect("read");
-        assert_eq!((&r["wifi"], &r["bluetooth"], &r["airplane"]), (&json!(false), &json!(false), &json!(true)));
+        for live in [true, false] {
+            let r = apply(&Plane(live), Some(34), &[], Duration::ZERO).expect("read");
+            assert_eq!((&r["wifi"], &r["bluetooth"], &r["airplane"]), (&json!(false), &json!(false), &json!(true)), "live {live}");
+        }
     }
 
     #[test]
