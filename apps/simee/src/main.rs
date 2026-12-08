@@ -3397,6 +3397,82 @@ fn drag_path_params(
 
 #[cfg(test)]
 mod tests {
+    /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
+    /// (comments skipped), with the file it came from.
+    fn backticked_commands(prog: &str) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "tests" | "node_modules")) {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for d in ["crates", "apps", "desktop/src"] {
+            walk(&root.join(d), &mut files);
+        }
+        let needle = format!("`{prog} ");
+        let mut found = Vec::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            // Test modules quote bad commands on purpose; the shipped code is what's checked.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in shipped.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains('"')) {
+                let mut rest = line;
+                while let Some(i) = rest.find(&needle) {
+                    let after = &rest[i + 1..];
+                    let Some(end) = after.find('`') else { break };
+                    found.push((after[..end].to_string(), f.display().to_string()));
+                    rest = &after[end..];
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_simee_command_in_an_error_parses() {
+        use clap::Parser;
+        let cmds = backticked_commands("simee");
+        assert!(cmds.len() >= 2, "found {cmds:?}");
+        for (cmd, file) in cmds {
+            // Alternatives (`a|b`) and format holes (`{}`) are patterns, not commands.
+            if cmd.contains(['|', '{', '[', '…']) {
+                continue;
+            }
+            // A `<name>` is a usage template: it stands for one argument.
+            let mut inside = false;
+            let cmd: String = cmd
+                .chars()
+                .filter_map(|c| match c {
+                    '<' => {
+                        inside = true;
+                        None
+                    }
+                    '>' => {
+                        inside = false;
+                        None
+                    }
+                    ' ' if inside => Some('_'),
+                    c => Some(c),
+                })
+                .collect();
+            let argv = cmd.split_whitespace().map(|a| a.trim_matches('"').to_string());
+            if let Err(e) = Cli::try_parse_from(argv)
+                && matches!(e.kind(), clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand)
+            {
+                panic!("{file}: `{cmd}` does not parse: {e}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
