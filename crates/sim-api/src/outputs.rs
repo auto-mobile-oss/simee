@@ -644,6 +644,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
+    (
+        "system",
+        r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
+            transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
+            screen_timeout_ms: number|null, commands: [string]}"#,
+    ),
+    (
+        "clock",
+        r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
+            skew_s: number, commands: [string]}"#,
+    ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
     (

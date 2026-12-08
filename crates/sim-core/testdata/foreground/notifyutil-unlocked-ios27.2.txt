@@ -1,0 +1,2 @@
+com.apple.springboard.lockstate 0
+com.apple.springboard.hasBlankedScreen 0

@@ -801,6 +801,47 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_settings_provider::run(&crate::android_settings_provider::Stock(&adb), &req),
             ),
         ),
+        // Device-wide state (#2446): the same two backends, native missing.
+        "system" => crate::backend::run(
+            "system",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native system path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native system path yet".into()) },
+            ),
+            (
+                |_: &mut ()| {
+                    let req = sim_core::device_system::SystemRequest::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    adb.binary()?;
+                    Ok((req, adb))
+                },
+                |_: &mut (), (req, adb)| crate::android_system::system(&adb, &req),
+            ),
+        ),
+        "clock" => crate::backend::run(
+            "clock",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native clock path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native clock path yet".into()) },
+            ),
+            (
+                |_: &mut ()| {
+                    let req = sim_core::device_system::ClockRequest::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    adb.binary()?;
+                    Ok((req, adb))
+                },
+                |_: &mut (), (req, adb)| crate::android_system::clock(&adb, req, crate::android_system::host_epoch_s()),
+            ),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -1238,6 +1279,7 @@ mod tests {
         match method {
             "screenshot" => json!({}),
             "settings" => json!({"action": "list", "namespace": "system"}),
+            "system" | "clock" => json!({}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
