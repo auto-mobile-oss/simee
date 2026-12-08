@@ -403,8 +403,15 @@ impl Adb {
     }
 
     /// `adb exec-out <command>`: its output, byte for byte, failing once it is more than `cap`
-    /// bytes.
+    /// bytes. Through simee's own adb client first when this device has one (as [`Adb::via`]
+    /// does for `shell`), then the binary when that client couldn't run it and may fall back.
     pub(crate) fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
+        if let Some(native) = &self.native {
+            match native.exec_out(command, cap, self.deadlines.install) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
         let what = format!("adb -s {} exec-out", self.serial);
         let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-out", command]);

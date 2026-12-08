@@ -178,7 +178,7 @@ script of orbit drags (`scripts/media/loops.sh:40-48`). An MCP client can play a
    timeline's plan evaluated with the step's ease, which needs `Ease` and `Motion` moved from
    `desktop/src/scene/motion.rs` into `sim_core::scene`), the screen frame at `t` (a recording via
    `recording_frame`, or a live screenshot), `sim_core::scene::raster::render`, then
-   `sim-encode` (VideoToolbox on macOS, OpenH264 elsewhere) into `sim_core::fmp4`. No window, no
+   `sim-encode` (VideoToolbox on macOS, OpenH264 elsewhere) into `sim_recording::fmp4`. No window, no
    GPU, no ffmpeg; works on Linux. The pixels are `scene_render`'s, without environment effects.
 2. *GPU path in the window's process.* The window serves the API, so `scene_record` there renders
    the compositor's scene offscreen at each virtual time (the `Motion` tracks are pure functions
@@ -190,7 +190,7 @@ script of orbit drags (`scripts/media/loops.sh:40-48`). An MCP client can play a
 **Recommendation.** One method, `scene_record`, a `LONG_RUNNING` task, with `renderer:
 auto|gpu|software`: the GPU path when a window serves the API, the software path otherwise, and
 the answer says which ran. Build the software path first (any host, testable without a GPU).
-Output: an MP4 (fMP4 through `sim_core::fmp4`, H.264 through `sim-encode`), optionally the PNG
+Output: an MP4 (fMP4 through `sim_recording::fmp4`, H.264 through `sim-encode`), optionally the PNG
 sequence. Per AGENTS.md: the method goes in sim-api's table, its parameters get types in
 `schema.rs`, it joins `tools::LONG_RUNNING`, and `docs/mcp.md`'s tool table gets its row.
 
@@ -231,7 +231,7 @@ scrubbing with a live preview, and editing animation and shaders.
    actions), play, pause and scrub, "set this step's camera from the current view" (`scene_get`
    gives the pose), and reload on file change, so an agent edits the JSON and the preview
    follows. The recordings timeline under the player already draws lanes, hover, seek, drag to
-   select and wheel zoom (`desktop/src/timeline.rs`, `sim_core::timeline::lanes`, #1066).
+   select and wheel zoom (`desktop/src/timeline.rs`, `sim_recording::timeline::lanes`, #1066).
    Scrubbing is cheap for the drawn tracks (`Motion::at` reads any time); a scrub must never fold
    the guest (hinge steps preview the drawn angle only), and device-action steps preview from the
    perform pass's recording.
@@ -300,7 +300,7 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
    `foldable_tour` as 1080p MP4s from one command, replacing the orbit-drag input scripts in
    `scripts/media/loops.sh`. Synthetic screens.
 2. **`scene_record`, software path** (done, #2155: `sim_core::scene::motion` and `::record`, `sim_encode::offline`, `sim-api`'s `scene_record.rs`; docs/api.md "Recording a timeline"). Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
-   plan per frame, raster, encode with `sim-encode`, mux with `sim_core::fmp4`. Sources:
+   plan per frame, raster, encode with `sim-encode`, mux with `sim_recording::fmp4`. Sources:
    synthetic and a recording (frame-exact). An MCP client gets a video on any host.
 3. **Lens and depth of field.** `lens_mm`, `focus`, `f_number` in `sim_core::scene::camera`;
    aperture accumulation in both renderers; focus pulls as steps. `studio`, `environment` and

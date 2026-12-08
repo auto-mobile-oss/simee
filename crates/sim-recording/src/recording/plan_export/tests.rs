@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::platform::Platform;
+use sim_core::platform::Platform;
 
 const MS: i64 = 1_000_000;
 
@@ -146,7 +146,7 @@ fn letters_and_named_keys_have_sendkeys_names() {
 
 #[test]
 fn apple_tv_watch_and_vision_recordings_name_their_own_platform() {
-    use crate::form_factor::FormFactor;
+    use sim_core::form_factor::FormFactor;
     let tap = [ev(0, None, "tap", json!({"x": 1, "y": 1}))];
     let platform = |ff| {
         let o = Options { platform: Some(Platform::Ios), form_factor: Some(ff), scale: 1.0, ..opts(false) };

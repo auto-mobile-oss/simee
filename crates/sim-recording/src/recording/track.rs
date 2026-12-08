@@ -40,7 +40,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::events::{Line, encode};
-use crate::hostfs::{FileExt, OpenOptionsExt};
+use sim_core::hostfs::{FileExt, OpenOptionsExt};
 
 /// Lines between index entries.
 pub const ENTRY_LINES: u64 = 256;
@@ -733,7 +733,7 @@ pub fn rebuild_index(path: &Path) -> io::Result<()> {
     let mut entries = Vec::new();
     catch_up(&data, len, &mut entries)?;
     let bytes: Vec<u8> = entries.iter().flat_map(|e| e.bytes()).collect();
-    crate::perf::replace_file(&index_path(path), &bytes)
+    sim_core::perf::replace_file(&index_path(path), &bytes)
 }
 
 #[cfg(test)]

@@ -18,7 +18,6 @@
 - `apple_runtime.rs` (an installed simulator runtime as `simctl runtime list -j` prints it, parsed, #865: what `runtime_why` matches against and `simee-apple-tooling`'s inventory lists; the simctl and xcodes fixtures in `testdata/` also serve `simee-apple-tooling`'s tests)
 - `art_trace.rs` (ART's streaming method trace, `am profile start --streaming`: methods, threads, exact calls and wall time per method with self time, composables by their `Composer` parameter; a cut or foreign file is an error or `Cut`, never a panic; `testing::Writer` encodes one; #723, docs/research/compose-method-trace.md)
 - `audio_tee.rs` (emu's audio tee ring, #1058: the header, fixed slots of stereo s16 each stamped with the host time its first frame plays, the seqlock that makes a lapped or half-written slot a loss and a discontinuity, never torn audio; `Writer` for emu, `Reader` for a recorder, the `audio-<pid>-tee.ring` name)
-- `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back)
 - `backend.rs` (which path runs a two-backend capability, #2428: `backend: auto|native|stock`, each method's declared paths per platform with OS minimums, the plan, the run with its fallback rules (never after a mutating call may have run) and its `backend_used`/`fallback_reason` report, and the parity harness's result diff and pixel difference)
 - `boot_watch.rs` (an iOS boot's stages and deadline, #2380: `Watchdog`, the watchdog threads blocking service calls run on and the count of abandoned ones that refuses a retry, `Budget`, the one deadline a boot's steps share, `Stage`/`Seen`, how far the wait got from each look, and the stalled-call and timed-out messages)
 - BGRA→RGBA conversion
@@ -42,8 +41,6 @@
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
 - `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047)
-- `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037)
-- `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050)
 - `foreground.rs` (what is in front of a device, #2447: `Foreground`, one result for both platforms; Android's `dumpsys activity activities` resumed activity and its pid, `dumpsys window policy`'s keyguard, `dumpsys power`'s wakefulness, read from one marked shell (fixtures `testdata/foreground/`, API 29 to 36); iOS's front app and App Switcher from an observation, and SpringBoard's lock and blanking states)
 - `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with screen, density, shape, fold and inputs, inference from Apple device types and Android AVD configs)
 - `Frame` and PNG encoding
@@ -80,24 +77,10 @@
 - `perfetto.rs` (a Perfetto trace's ftrace print events, track events and CPU profile samples, read from the protobuf with no schema and no `trace_processor_shell`)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)
-- `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054).
-  No FFI.
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
 - `profile/` (the whole-system profiler's symbols and output, #186: kallsyms and `System.map`, ELF `.symtab`/`.dynsym`, an address as a kernel, library, `[jit]` or `[unknown]` frame, folded stacks and the kernel's share, a Perfetto trace of `PerfSample` packets, pruning an AVD's old profile sessions to the newest few; docs/research/vm-profiler.md)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
-- `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
-  - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
-  - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
-  - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);
-  - `har.rs` (a recording's flows as HAR 1.2, #1069: wall times through the clock snapshots, `range` clipping; redaction is the caller's);
-  - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;
-  - every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it);
-  - `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036;
-  - `events.rs`: the typed lines `Event`, `LogLine`, `Flow`, `Sample`;
-  - `ring.rs`: the always-on ring's `Ring` (#1049: segments and track lines in memory, evicted by window and byte budget, never mid-GOP; `rebase_line` for a save);
-  - `perfetto_export.rs`: a recording as a Perfetto trace, a hand-written protobuf writer (`recording_export {format: "perfetto"}`, #1068);
-  - with `perf/`, the modules that do file I/O),
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
@@ -107,6 +90,7 @@
 - `scene/studio.rs` (the studio light, #2157: key, fill and rim strengths and the key's direction, an edit of them, and the frame uniform's packing)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
+- `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)
 - `settings_provider.rs` (Android's settings provider through the stock `settings` command, #2444: namespace, user and action checked, the command line quoted only where it needs it, and `get`, `list` (multi-line values, null rows) and `delete` output read; fixtures in `testdata/settings-list-*-api36.txt`; and the settings agent's wire, #2603: request lines, replies, rows)
 - `settle.rs` (when a booted device has settled: its process tree's CPU over a quiet window, the `Rule`, the `Settler` and its trace, and `replay`, another rule judged over a traced wait's samples (a shorter window against late bursts, #2184); `sim-api`'s `settle.rs` waits with it on both platforms)
 - `shell.rs` (a word for a POSIX shell: as is when plain, else single-quoted; the command lines `simee-apple-tooling`'s plans print and `settings_provider` hands the guest)
@@ -114,7 +98,6 @@
 - `state_dir.rs` (simee's state directory for the layers under `sim-api`: the folder a process was given, else `$SIMEE_STATE_DIR`, else the user's; `simee-apple-tooling`'s Xcode pin is read from it, #866)
 - `swift_symbols.rs` (Swift body getters of View types from `nm` and `swift-demangle` output, `atos` and `dwarfdump --uuid` lines, matching trace type names to getters: generics, nesting, private types; #734)
 - `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120)
-- `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step; `timeline/lanes.rs`, #1066: the timeline's render model, time to x, zoom, per-column lanes, hit testing, the ruler)
 - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864)
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)
 - `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
@@ -122,7 +105,6 @@
 - `wav.rs` (a captured WAV read back: its level and strongest tone)
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
 - `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight)
-- `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic, `video_blocks`: where each frame's bytes are, for the player's decoder; truncated or malformed input is an error or `truncated`, never a panic; #1046)
 - `window_place.rs` (where a desktop window reopens, #2025: a saved frame put back on the monitors there are now (the same one, the same one rearranged, the most overlapped or the nearest), its size in points across scales, inside the work area (taskbar on any edge), maximized or snapped to the same zone; `capture` saves one, `snap_zone` infers halves, quarters and Snap Layouts columns)
 - `xctrace.rs` (xctrace's record and export arguments, the pairs it can't serve, the capture `Template`s and each one's Instruments template or refusal (`frames` is refused on a simulator: Animation Hitches is unsupported; #668), exported tables and the SwiftUI instrument's)
 - `xr.rs` (Android XR commands and the `xr_service` messages)

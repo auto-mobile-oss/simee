@@ -16,9 +16,9 @@
 use std::collections::BTreeMap;
 
 use super::Track;
-use crate::logview::Level;
 use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::manifest::Attachment;
+use sim_core::logview::Level;
 
 /// The narrowest span the view zooms to (or the whole recording, when it is shorter).
 pub const MIN_SPAN_NS: u64 = 1_000_000;

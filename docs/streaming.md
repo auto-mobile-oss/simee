@@ -334,7 +334,7 @@ have emu shrink frames by a whole factor before they're sent (`hello <max_width>
 The recordings player (`desktop/src/player.rs`) decodes on macOS with VideoToolbox:
 `sim_encode::Decoder` over `sim_coresim::videotoolbox::DecompressionSession`, one persistent
 `VTDecompressionSession` per stream fed in decode order. H.264 comes from the recording's fMP4
-segments (`sim_api::RecordingDecoder` reads `init.mp4` and the samples with `sim_core::fmp4_read`
+segments (`sim_api::RecordingDecoder` reads `init.mp4` and the samples with `sim_recording::fmp4_read`
 and hands Annex B access units with the SPS and PPS before each keyframe); a WebM's VP9 frames go
 in as they are, described by a `vpcC` record built from the first frame's profile. Pictures come
 out as IOSurface-backed BGRA `CVPixelBuffer`s; frames decoded only to reach a later one are
@@ -800,11 +800,11 @@ no MediaMTX or WebRTC between: H.264 from the device's shared encoder, in length
 on one HTTP response, decoded by the page with WebCodecs onto a canvas.
 
 ```text
-device -> sim_encode::hub (shared encoder) -> sim_api::video::Feed -> sim_core::avcc_stream::Framer
+device -> sim_encode::hub (shared encoder) -> sim_api::video::Feed -> sim_recording::avcc_stream::Framer
        -> GET /stream.avcc?t=<ticket> (simee-mcp) -> fetch() body -> VideoDecoder -> <canvas>
 ```
 
-**The wire format** (`sim_core::avcc_stream`). Each envelope is a 4-byte big-endian payload length,
+**The wire format** (`sim_recording::avcc_stream`). Each envelope is a 4-byte big-endian payload length,
 a 1-byte tag, then the payload. The response's type is `application/vnd.simee.avcc-stream`.
 
 | Tag | Payload |
@@ -853,7 +853,7 @@ needs a secure context), it goes back to polling screenshots; a stream that had 
 then ended is tried again up to 3 times in a row. Taps map from the canvas to the device's pixels
 as they did from the screenshot.
 
-**Tests.** `sim_core::avcc_stream`'s unit tests (the config before the first IDR, again only on new
+**Tests.** `sim_recording::avcc_stream`'s unit tests (the config before the first IDR, again only on new
 parameter sets, waiting for an IDR after a loss, refusals, a reader fed a byte at a time);
 `simee-mcp`'s `viewer` and `http::tests::stream` over loopback sockets with a fake encoder (a
 ticket from `device_view`, the CSP, config and IDR first and in order to a foreign origin, refusals,
