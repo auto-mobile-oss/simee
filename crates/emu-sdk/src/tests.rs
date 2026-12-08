@@ -1615,6 +1615,7 @@ fn renderer_rollback_swaps_current_and_its_rollback_copy() {
     let _ = std::fs::remove_dir_all(work);
 }
 
+#[cfg(unix)]
 fn adb_pin_for(d: &Download, archive: &[u8]) -> adb::Pin {
     adb::Pin {
         version: d.revision,
