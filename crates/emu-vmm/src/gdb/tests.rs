@@ -117,7 +117,8 @@ impl Session {
     }
 
     fn raw(&self, b: u8) {
-        self.tx.as_ref().unwrap().send(b).unwrap();
+        // The server may have hung up (after a detach).
+        let _ = self.tx.as_ref().unwrap().send(b);
     }
 
     /// Sends `body` as a packet and returns the reply's body.
@@ -336,6 +337,20 @@ fn dropping_the_connection_leaves_no_breakpoint_in_memory() {
     assert_eq!(s.send("Z0,0,4"), "OK");
     // `b .` at 0 is the breakpoint's address: the guest takes it while planted.
     assert!(s.send("vCont;c").starts_with("T05"));
+    assert!(s.fake.lock().unwrap().trapping);
     let fake = s.finish();
     assert_eq!(fake.lock().unwrap().ram[0..4], B_SELF.to_le_bytes());
+    // Detached: the guest's own BRKs no longer exit to the VMM.
+    assert!(!fake.lock().unwrap().trapping);
+}
+
+#[test]
+fn detach_turns_trapping_off() {
+    let s = attached(Fake::new(1, 64));
+    assert_eq!(s.send("Z0,8,4"), "OK");
+    assert!(s.send("vCont;c").starts_with("T05"));
+    assert!(s.fake.lock().unwrap().trapping);
+    assert_eq!(s.send("D"), "OK");
+    let fake = s.finish();
+    assert!(!fake.lock().unwrap().trapping);
 }

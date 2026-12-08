@@ -74,11 +74,16 @@ impl Breakpoints {
         failed
     }
 
-    /// Puts every planted instruction back.
+    /// Puts every planted instruction back, where the `brk` is still the word there. If the guest
+    /// rewrote the site (a module loaded over it, a page reused), what it wrote stays and the
+    /// record is dropped.
     pub fn unplant(&mut self, mem: &mut impl GuestMem) {
         for e in &mut self.entries {
             if let Some(orig) = e.saved.take() {
-                mem.write_phys(e.ipa, &orig);
+                let mut now = [0u8; 4];
+                if mem.read_phys(e.ipa, &mut now) && now == BRK0 {
+                    mem.write_phys(e.ipa, &orig);
+                }
             }
         }
     }
@@ -126,6 +131,20 @@ mod tests {
         t.plant(&mut ram);
         t.unplant(&mut ram);
         assert_eq!(ram.0[0x10..0x14], [0x10, 0x11, 0x12, 0x13]);
+    }
+
+    #[test]
+    fn a_site_the_guest_rewrote_is_left_alone() {
+        let mut ram = Ram((0..64).collect());
+        let mut t = Breakpoints::default();
+        t.add(0x10, 0x10);
+        t.plant(&mut ram);
+        ram.0[0x10..0x14].copy_from_slice(&[0xaa; 4]);
+        t.unplant(&mut ram);
+        assert_eq!(ram.0[0x10..0x14], [0xaa; 4]);
+        // The record is gone: a second unplant doesn't restore stale bytes either.
+        t.unplant(&mut ram);
+        assert_eq!(ram.0[0x10..0x14], [0xaa; 4]);
     }
 
     #[test]

@@ -74,6 +74,13 @@ pub trait Debuggee: GuestMem {
     fn translation(&mut self, vcpu: usize) -> Result<Translation, DebugError>;
     /// Releases the vCPUs `plan` names (one entry per vCPU) and returns when one takes a debug
     /// exit, or when `interrupt()` is true (polled while the guest runs), with all held again.
+    ///
+    /// Two vCPUs can take a debug exit at once. The backend reports one and parks the other with
+    /// its exit pending: it must not be re-injected into the guest by the backend, and it must not
+    /// be lost. The pending exit is dropped and the vCPU re-executes the instruction on its next
+    /// release, so a `BRK` whose breakpoint was removed meanwhile just runs the original word
+    /// (the table is unplanted before the stub looks at any stop). A pending step exit is likewise
+    /// dropped, and the step is retried.
     fn run(&mut self, plan: &[Run], interrupt: &mut dyn FnMut() -> bool) -> Result<Event, DebugError>;
     /// Delivers the exception `esr`/`far` to the guest's own handler, as if no debugger were there
     /// (a `BRK` the kernel's `BUG()` executed).
@@ -419,11 +426,16 @@ impl Debuggee for Box<dyn Debuggee + Send> {
 }
 
 /// Serves one gdb client on `conn` until it detaches, kills or drops the connection. The
-/// breakpoints are gone when this returns and the vCPUs are held: the caller resumes the guest.
+/// breakpoints are gone and debug exceptions no longer trap (the guest's own `BRK`s, `WARN()` and
+/// `BUG()`, stay the guest's) when this returns, and the vCPUs are held: the caller resumes the
+/// guest.
 pub fn serve(dbg: Box<dyn Debuggee + Send>, conn: Box<dyn ConnectionExt<Error = io::Error>>) -> Result<DisconnectReason, String> {
     let mut stub = Stub::new(dbg);
     let r = GdbStub::new(conn).run_blocking::<Loop>(&mut stub);
-    let Stub { mut dbg, mut bps, .. } = stub;
+    let Stub { mut dbg, mut bps, trapping, .. } = stub;
     bps.clear(&mut dbg);
+    if trapping && let Err(e) = dbg.trap_debug_exceptions(false) {
+        return Err(format!("debug exceptions still trap: {e}"));
+    }
     r.map_err(|e| e.to_string())
 }
