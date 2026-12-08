@@ -98,6 +98,7 @@ check "ci.yml has no bare apt-get install" "$(is test -z "$bare")"
 check "the script is executable, as the workflows run it" "$(is test -x "$script")"
 check "the linux job installs nasm and mold through the script" "$(is grep -q 'scripts/ci/apt-install.sh nasm mold' "$root/.github/workflows/ci.yml")"
 check "the linux jobs fetch the pinned ffmpeg, falling back to the script" "$(is grep -q 'scripts/ci/ffmpeg-fetch.sh' "$root/.github/workflows/ci.yml")"
+check "ffmpeg-fetch.sh is executable, or every job falls back to apt" "$(is test -x "$root/scripts/ci/ffmpeg-fetch.sh")"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed" >&2
