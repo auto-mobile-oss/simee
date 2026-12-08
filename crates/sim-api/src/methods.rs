@@ -169,7 +169,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
-         blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
+         blocks, so totals are an upper bound of what deleting frees. On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits and dyld caches of a macOS build no longer running. `kinds` filters: device, image, runtime, snapshot, \
          recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
          reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
          `sizes: false` in the reply)",
