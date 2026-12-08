@@ -10,7 +10,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
+# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
@@ -105,36 +106,50 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
     skipped+=("$bin")
   fi
 done
-# The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
-step "xcode-env test" bash scripts/test-xcode-env.sh
-# The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
-if command -v jq >/dev/null 2>&1; then
-  step "mac pool test" bash scripts/ci/test-mac-pool.sh
+# The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
+# or git can't say what did: CI runs all but two of them on every pull request
+# (docs/development.md "What a pull request runs").
+stub_tests() {
+  [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
+}
+if stub_tests; then
+  # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
+  step "xcode-env test" bash scripts/test-xcode-env.sh
+  # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
+  if command -v jq >/dev/null 2>&1; then
+    step "mac pool test" bash scripts/ci/test-mac-pool.sh
+  else
+    printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
+  fi
+  # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
+  step "desktop-app test" bash scripts/test-desktop-app.sh
+  # The bench summary that flags starved runs, on synthetic result lines.
+  step "bench-summary test" bash scripts/test-android-bench-summary.sh
+  # The environment effects bench and its frame-log reader, against a fake desktop.
+  step "environment bench test" bash scripts/bench/test-environment.sh
+  # The bench partial results and round budget (lib.sh), on a run killed between rounds.
+  step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
+  step "release-changelog test" bash scripts/test-release-changelog.sh
+  step "check-new-crates test" bash scripts/test-check-new-crates.sh
+  # The crate maps checker, on a fixture tree (needs python3 like the step below).
+  step "crate maps test" bash scripts/test-check-map.sh
+  # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
+  step "qemu-build test" bash scripts/test-qemu-build.sh
+  # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
+  step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
+  step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
+  # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
+  step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
+  step "golden-cache test" bash scripts/ci/test-golden-complete.sh
+  # CI's bounded apt installs (#1716), with a stub apt-get.
+  step "apt-install test" bash scripts/ci/test-apt-install.sh
+  # The Actions cache usage check (#1768), against saved API answers.
+  step "cache-usage test" bash scripts/ci/test-cache-usage.sh
+  # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
+  step "ci-scope test" bash scripts/test-ci-scope.sh
 else
-  printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
+  printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
 fi
-# The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
-step "desktop-app test" bash scripts/test-desktop-app.sh
-# The bench summary that flags starved runs, on synthetic result lines.
-step "bench-summary test" bash scripts/test-android-bench-summary.sh
-# The environment effects bench and its frame-log reader, against a fake desktop.
-step "environment bench test" bash scripts/bench/test-environment.sh
-step "release-changelog test" bash scripts/test-release-changelog.sh
-step "check-new-crates test" bash scripts/test-check-new-crates.sh
-# The crate maps checker, on a fixture tree (needs python3 like the step below).
-step "crate maps test" bash scripts/test-check-map.sh
-# The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
-step "qemu-build test" bash scripts/test-qemu-build.sh
-# The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
-step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
-step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
-# The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
-step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
-step "golden-cache test" bash scripts/ci/test-golden-complete.sh
-# CI's bounded apt installs (#1716), with a stub apt-get.
-step "apt-install test" bash scripts/ci/test-apt-install.sh
-# The Actions cache usage check (#1768), against saved API answers.
-step "cache-usage test" bash scripts/ci/test-cache-usage.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
   printf 'check: WARNING: %d linter(s) CI runs were skipped here: %s\n' "${#skipped[@]}" "${skipped[*]}" >&2

@@ -2,6 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `android-bench.sh`
 - `android-jank.sh` (frame pacing under launcher swipes)
 - `arm64-kvm-run.sh` (one run on an arm64 Linux KVM host, once per host kind: host record, `kvm-smoke.sh --native`, headless Android boots per API through `bench/android-boot.sh`) (#2240)
@@ -9,6 +10,8 @@
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
 - `bench/ios-clone.sh` (iOS device creation: a clone of a golden against `simctl create`, time to a booted device and disk per device; `bench/run-all.sh` lists it as `ios-clone`)
+- `bench/linux-matrix.py` (the Linux KVM matrix of `.github/workflows/bench-linux-matrix.yml`: `plan` picks the cells (API, tag, vCPUs and RAM, renderer) and says which are left out and why, `cell` compares one `linux-kvm.sh --arms "emu stock"` result (medians, p95, simee over stock), `aggregate` writes the cells-by-measures table; `test` is its self-test)
+- `bench/test-checkpoint.sh` (the partial results and round budget of `bench/lib.sh`, on a run killed between rounds) (#2267)
 - `bench/ui-observe.sh` (`observe` and `watch` on an AVD: cold and warm time to a parsed tree, reply bytes, input to first diff, the reader's CPU, idle pushes per minute; `ui-observe-call.py` makes the calls) (#2104), beside AutoMobile's CtrlProxy and `uiautomator dump` on the same AVD and screen (`ui-observe-ref.py`: CtrlProxy's WebSocket and the dumps) (#2122)
 - `brand.sh` (redraws `assets/brand/` from `sim_core::mark`)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
@@ -29,6 +32,7 @@
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 
 - `test-check-map.sh`: `check-map.py` on a fixture tree
+- `test-ci-scope.sh`: `ci-scope.py changes` on this tree: which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-windows-matrix-summary.sh`: `windows-matrix-summary.sh` on fixture cell files

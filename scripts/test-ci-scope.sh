@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# scripts/ci-scope.py's `changes` on this tree: which ci.yml jobs a path reaches. Docs, other
+# workflows and macOS-only files skip the `linux` job; a docs-only change runs no scoped job; a
+# script that names its repository root (`$repo/target`) isn't an unresolved name (it was, and
+# every pull request ran every job). One scope pass over all the paths (about ten seconds).
+set -euo pipefail
+command -v python3 >/dev/null 2>&1 || {
+  echo "test-ci-scope: skipped: python3 not installed"
+  exit 0
+}
+here="$(cd "$(dirname "$0")" && pwd)"
+SIMEE_CI_SCOPE="$here/ci-scope.py" python3 -I -B - <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("ci_scope", os.environ["SIMEE_CI_SCOPE"])
+cs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cs)
+fails = []
+
+def expect(what, ok):
+    if not ok:
+        fails.append(what)
+
+# Only the script's own directory counts as `here`; a variable for the repository root doesn't.
+here_vars = lambda text: cs.HERE.findall(text)
+expect("here= is the script's directory", here_vars('  here="$(cd "$(dirname "$0")" && pwd)"\n') == ["here"])
+expect("here= with ${0}", here_vars('here=$(cd "$(dirname "${0}")" && pwd)\n') == ["here"])
+expect("repo= steps out of it", here_vars('repo=$(cd "$(dirname "$0")/.." && pwd)\n') == [])
+
+# (path, jobs it needs); every other job must be false. Paths exist in this tree.
+cases = [
+    ("docs/android.md", set()),
+    ("AGENTS.md", set()),
+    ("docs/mcp.md", {"lint", "linux"}),  # sim-mcp's tests read its tool table
+    (".github/workflows/windows.yml", set()),
+    (".github/workflows/cache-prune.yml", set()),
+    (".github/workflows/ci.yml", set(cs.JOBS)),
+    ("Cargo.lock", {"lint", "emu", "streaming", "kvm", "arm64", "linux"}),
+    ("desktop/src/main.rs", {"desktop"}),
+    ("ondevice/MAP.md", {"ondevice"}),
+    ("crates/sim-coresim/src/axwatch.rs", {"lint", "desktop", "streaming"}),  # macOS-only: no linux
+    ("crates/sim-coresim/src/lib.rs", {"lint", "desktop", "streaming", "linux"}),  # its own #![cfg]
+    ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
+    ("xtask/src/lib.rs", {"lint", "linux"}),
+    ("scripts/ci/apt-install.sh", {"lint", "desktop", "emu", "kvm", "arm64", "linux"}),
+    # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
+    # makes that one a script CI runs too.
+    ("scripts/parity" + ".sh", set()),
+]
+for p, _ in cases:
+    expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
+need = cs.scopes([p for p, _ in cases])
+unresolved = [u for u in need["lint"] if u.startswith("(unresolved")]
+expect("no unresolved names: %s" % unresolved[:3], not unresolved)
+for p, want in cases:
+    got = {k for k in cs.JOBS if p in need[k]}
+    expect("%s: want %s, got %s" % (p, sorted(want), sorted(got)), got == want)
+for f in fails:
+    print("test-ci-scope: FAIL: " + f, file=sys.stderr)
+if fails:
+    sys.exit(1)
+print("test-ci-scope: %d paths scoped as expected" % len(cases))
+PY

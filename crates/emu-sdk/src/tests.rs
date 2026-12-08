@@ -1614,3 +1614,94 @@ fn renderer_rollback_swaps_current_and_its_rollback_copy() {
     assert_eq!((last.action, last.who.as_str()), (stage::Action::Rollback, "test"));
     let _ = std::fs::remove_dir_all(work);
 }
+
+#[cfg(unix)]
+fn adb_pin_for(d: &Download, archive: &[u8]) -> adb::Pin {
+    adb::Pin {
+        version: d.revision,
+        android_tools: d.revision.to_string(),
+        release: "adb-1".into(),
+        asset: d.file_name().into(),
+        size: archive.len() as u64,
+        sha256: <sha2::Sha256 as sha2::Digest>::digest(archive).iter().map(|b| format!("{b:02x}")).collect(),
+        sha1: sha1_hex(archive),
+    }
+}
+
+#[test]
+fn arm64_linux_gets_the_pinned_adb_only_where_google_has_none() {
+    let arm = Host { os: "linux", arch: "aarch64" };
+    let pin = adb::Pin {
+        version: "37.0.3".parse().expect("rev"),
+        android_tools: "37.0.3".into(),
+        release: "adb-37.0.3".into(),
+        asset: "pt.zip".into(),
+        size: 9,
+        sha256: "a".repeat(64),
+        sha1: "b".repeat(40),
+    };
+    let d = adb::resolve(&repo(), arm, Some(&pin), "https://r/").expect("pinned build");
+    assert_eq!((d.url.as_str(), d.size, d.sha1.as_str()), ("https://r/adb-37.0.3/pt.zip", 9, "b".repeat(40).as_str()));
+    // Where Google ships one, it wins, even with a pin.
+    let g = adb::resolve(&repo(), Host { os: "linux", arch: "x64" }, Some(&pin), "https://r/").expect("google");
+    assert!(g.url.ends_with("-linux.zip"), "{}", g.url);
+    // No published build yet: the manifest's own answer.
+    assert!(matches!(adb::resolve(&repo(), arm, None, "https://r/"), Err(Error::NoArchive(..))));
+    // Other hosts never get it.
+    assert!(adb::resolve(&repo(), Host { os: "freebsd", arch: "x64" }, Some(&pin), "https://r/").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
+    if !have_tools("install_adb_checks_the_sha256_pin", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-pin");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+
+    // A same-size archive that isn't the pinned one is deleted and nothing is installed.
+    let wrong = adb::Pin { sha256: "0".repeat(64), ..pin.clone() };
+    let e = sdk.install_adb(&d, &wrong).expect_err("sha256 mismatch").to_string();
+    assert!(e.contains("sha256"), "{e}");
+    assert!(!sdk.is_installed(Path::new("platform-tools")));
+    assert!(!sdk.downloads().join("platform-tools_r37.0.3.zip.part").exists(), "bad archive deleted");
+
+    let wrong_size = adb::Pin { size: pin.size + 1, ..pin.clone() };
+    assert!(sdk.install_adb(&d, &wrong_size).expect_err("size").to_string().contains("size"));
+
+    sdk.install_adb(&d, &pin).expect("install");
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    assert!(adb::executable(sdk.root()).is_some());
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// `install_adb` waits for the package lock before it fetches: a run holding the lock owns the
+/// shared `.part`, so a second one must not touch it until the first is done.
+#[cfg(unix)]
+#[test]
+fn install_adb_takes_the_package_lock_before_fetching() {
+    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-lock-order");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let part = sdk.downloads().join("platform-tools_r37.0.3.zip.part");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let run = s.spawn(|| sdk.install_adb(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!part.exists(), "fetched while another run held the lock");
+        assert!(!run.is_finished(), "ran past a held lock");
+        drop(lock);
+        run.join().expect("thread").expect("install");
+    });
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
+}
