@@ -409,3 +409,20 @@ fn an_mp4_streams_to_its_file_one_keyframe_run_at_a_time() {
     assert_eq!(std::fs::read(&path).expect("kept"), file, "the finished take is untouched");
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn a_panicking_take_clears_its_slot() {
+    let _g = fresh();
+    *run_lock() = Some(Run { id: 7, name: "t".into(), frames: 1, done: 0, stop: false });
+    let r = std::panic::catch_unwind(|| {
+        let _slot = Slot(7);
+        panic!("mid-take");
+    });
+    assert!(r.is_err());
+    assert_eq!(*run_lock(), None, "the guard cleared the slot while unwinding");
+    // A guard never clears another take's slot.
+    *run_lock() = Some(Run { id: 8, name: "other".into(), frames: 1, done: 0, stop: false });
+    drop(Slot(7));
+    assert!(run_lock().is_some());
+    *run_lock() = None;
+}
