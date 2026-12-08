@@ -32,6 +32,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
     "fault",
+    // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
+    "foreground",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
@@ -101,6 +103,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // It may fetch the SDK's repository manifests.
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",

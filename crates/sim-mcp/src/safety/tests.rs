@@ -959,6 +959,9 @@ fn a_fault_that_kills_or_fills_storage_is_confirmed() {
     let swipe = json!({"device": "phone", "kind": "kill_profile", "profile": "recents-swipe-kill", "bundle_id": "com.example.app"});
     let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "fault", &swipe) else { panic!("recents-swipe-kill must be confirmed") };
     assert!(c.message.contains("kill every process of `com.example.app`"), "{}", c.message);
+    let hide = json!({"device": "phone", "kind": "package_hide", "bundle_id": "com.example.app"});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "fault", &hide) else { panic!("package_hide must be confirmed") };
+    assert!(c.message.contains("take `com.example.app` out of use"), "{}", c.message);
     for args in [kill, fill] {
         let mut with = args.clone();
         with["confirm"] = json!(true);
@@ -970,6 +973,7 @@ fn a_fault_that_kills_or_fills_storage_is_confirmed() {
         json!({"device": "phone", "kind": "trim_memory", "pid": 7, "trim_level": "complete"}),
         json!({"device": "phone", "kind": "reset"}),
         json!({"device": "phone", "kind": "readonly_data", "on": false}),
+        json!({"device": "phone", "kind": "package_disable", "bundle_id": "com.example.app", "on": false}),
         json!({"device": "phone", "kind": "kill_profile", "profile": "samsung-sleeping", "bundle_id": "com.example.app"}),
         json!({"device": "phone", "kind": "memory_pressure", "mb": 512}),
     ] {

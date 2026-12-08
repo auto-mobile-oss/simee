@@ -56,7 +56,8 @@ run() { # stub mode, then packages; sets out, status, LOG and APT_MIRRORS
   printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n' >"$APT_MIRRORS"
   local mode=$1
   shift
-  out=$(STUB=$mode SUDO="" APT_GET="$stub" APT_INSTALL_TIMEOUTS="1 1 1" bash "$script" "$@" 2>&1)
+  : >"$WORK/mandb-auto-update"
+  out=$(STUB=$mode SUDO="" APT_GET="$stub" APT_MANDB_AUTO_UPDATE="$WORK/mandb-auto-update" APT_INSTALL_TIMEOUTS="1 1 1" bash "$script" "$@" 2>&1)
   status=$?
 }
 
@@ -64,6 +65,9 @@ run fast nasm ffmpeg
 check "a quick download installs" "$(is test "$status" -eq 0)"
 check "it downloads once, then installs without downloading" "$(is test "$(grep -c -- --download-only "$LOG")" -eq 1 -a "$(grep -c -- '--no-download nasm ffmpeg' "$LOG")" -eq 1)"
 check "it asks for no recommended packages" "$(is grep -q -- '--no-install-recommends' "$LOG")"
+check "dpkg skips its fsyncs" "$(is grep -q -- '--force-unsafe-io' "$LOG")"
+check "man-db's rebuild trigger is turned off before the install" "$(is test ! -e "$WORK/mandb-auto-update")"
+check "it says how long the install took" "$(is grep -q 'apt-install: installed in [0-9]*s' <<<"$out")"
 check "the mirror list is left alone" "$(is grep -q azure "$APT_MIRRORS")"
 check "it says which mirror it used" "$(is grep -q 'from http://azure.archive.ubuntu.com/ubuntu/ (limit 1s)' <<<"$out")"
 
@@ -92,7 +96,9 @@ check "no packages is a usage error" "$(is test $? -eq 2)"
 bare=$(grep -n 'apt-get install' "$root/.github/workflows/ci.yml" | grep -v '^ *#' || true)
 check "ci.yml has no bare apt-get install" "$(is test -z "$bare")"
 check "the script is executable, as the workflows run it" "$(is test -x "$script")"
-check "the linux job installs nasm and ffmpeg through the script" "$(is grep -q 'scripts/ci/apt-install.sh nasm ffmpeg' "$root/.github/workflows/ci.yml")"
+check "the linux job installs nasm and mold through the script" "$(is grep -q 'scripts/ci/apt-install.sh nasm mold' "$root/.github/workflows/ci.yml")"
+check "the linux jobs fetch the pinned ffmpeg, falling back to the script" "$(is grep -q 'scripts/ci/ffmpeg-fetch.sh' "$root/.github/workflows/ci.yml")"
+check "ffmpeg-fetch.sh is executable, or every job falls back to apt" "$(is test -x "$root/scripts/ci/ffmpeg-fetch.sh")"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed" >&2

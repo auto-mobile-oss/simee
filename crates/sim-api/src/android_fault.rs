@@ -399,55 +399,69 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
         Plan::Selinux(on) => {
             let before = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
             // Permissive before simee touched it: nothing to set, and nothing to put back.
-            let already = *on && before.as_deref() == Some("permissive") && !record.selinux_permissive;
+            let was = record.selinux_permissive;
+            let already = *on && before.as_deref() == Some("permissive") && !was;
             if !already {
-                // Recorded first: a call that fails half way is still one a reset can undo (a
-                // reset reads the mode and leaves an enforcing device alone).
                 let cmds = rooted(sh, &Fault::SelinuxPermissive(*on))?;
+                // Recorded first, and forgotten if the change is refused: a call that dies half way
+                // is one a reset can undo, and one that changed nothing leaves nothing to fail on.
                 if *on {
                     record.selinux_permissive = true;
                     write_record(record_path, &record)?;
                 }
-                run_root(sh, &cmds, &mut ran)?;
-                let now = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
                 let want = if *on { "permissive" } else { "enforcing" };
-                if now.as_deref() != Some(want) {
-                    return Err(format!(
-                        "`setenforce` ran, but `getenforce` says {}, not {want}",
-                        now.as_deref().unwrap_or("nothing readable")
-                    ));
-                }
-                if !*on {
-                    record.selinux_permissive = false;
-                    write_record(record_path, &record)?;
+                let applied = run_root(sh, &cmds, &mut ran).and_then(|()| {
+                    let now = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
+                    match now.as_deref() == Some(want) {
+                        true => Ok(()),
+                        false => Err(format!(
+                            "`setenforce` ran, but `getenforce` says {}, not {want}",
+                            now.as_deref().unwrap_or("nothing readable")
+                        )),
+                    }
+                });
+                match applied {
+                    Err(e) => {
+                        record.selinux_permissive = was;
+                        write_record(record_path, &record)?;
+                        return Err(e);
+                    }
+                    Ok(()) if !*on => {
+                        record.selinux_permissive = false;
+                        write_record(record_path, &record)?;
+                    }
+                    Ok(()) => {}
                 }
             }
             out["already"] = json!(already);
         }
         Plan::ReadonlyData(on) => {
             let before = data_readonly(sh, &mut ran)?;
-            let already = *on && before == Some(true) && !record.readonly_data;
+            let was = record.readonly_data;
+            let already = *on && before == Some(true) && !was;
             if !already {
                 let cmds = rooted(sh, &Fault::ReadonlyData(*on))?;
                 if *on {
                     record.readonly_data = true;
                     write_record(record_path, &record)?;
                 }
-                run_root(sh, &cmds, &mut ran)?;
-                let now = data_readonly(sh, &mut ran)?;
-                if now != Some(*on) {
-                    return Err(format!(
-                        "the remount ran, but /data reads as {}",
-                        match now {
-                            Some(true) => "read-only",
-                            Some(false) => "read-write",
-                            None => "unreadable",
-                        }
-                    ));
-                }
-                if !*on {
-                    record.readonly_data = false;
-                    write_record(record_path, &record)?;
+                let applied = run_root(sh, &cmds, &mut ran).and_then(|()| match data_readonly(sh, &mut ran)? {
+                    now if now == Some(*on) => Ok(()),
+                    Some(true) => Err("the remount ran, but /data reads as read-only".to_owned()),
+                    Some(false) => Err("the remount ran, but /data reads as read-write".to_owned()),
+                    None => Err("the remount ran, but /data reads as unreadable".to_owned()),
+                });
+                match applied {
+                    Err(e) => {
+                        record.readonly_data = was;
+                        write_record(record_path, &record)?;
+                        return Err(e);
+                    }
+                    Ok(()) if !*on => {
+                        record.readonly_data = false;
+                        write_record(record_path, &record)?;
+                    }
+                    Ok(()) => {}
                 }
             }
             out["already"] = json!(already);
@@ -540,14 +554,23 @@ fn package_flag(
     };
     fault.commands()?;
     let before = read_flag(sh, package, get)?;
-    let already = on && before == Some(true) && !record.has_flag(package, flag);
+    let had = record.has_flag(package, flag);
+    let already = on && before == Some(true) && !had;
     if !already {
         if on {
             record.note_flag(package, flag, true);
             write_record(record_path, record)?;
         }
-        run_all(sh, fault, ran)?;
-        confirm_flag(sh, package, on, what, get)?;
+        let done = run_all(sh, fault, ran).and_then(|()| confirm_flag(sh, package, on, what, get));
+        if let Err(e) = done {
+            // A refused command (a missing package, an API without the service) changed nothing:
+            // the record forgets it, or every later reset would fail on it.
+            if on && !had {
+                record.note_flag(package, flag, false);
+                write_record(record_path, record)?;
+            }
+            return Err(e);
+        }
         if !on {
             record.note_flag(package, flag, false);
             write_record(record_path, record)?;
@@ -1231,8 +1254,10 @@ esac"#;
         });
         let e = apply(&sh, Some(&path), &Plan::PackageHide { package: "com.example.app".into(), on: true }).expect_err("unchanged");
         assert!(e.contains("`com.example.app` is not hidden"), "{e}");
-        // Recorded before the command, so a reset can undo a call that failed half way.
-        assert!(read_record(Some(&path)).expect("record").packages[0].hidden);
+        // Refused: nothing changed, so nothing is recorded, and a reset still works.
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        let out = reset(&sh, Some(&path), Record::default()).expect("reset after a refusal");
+        assert_eq!(out["kind"], json!("reset"));
         // An exception printed with exit 0 is a refusal.
         let sh = fake(|line| match line {
             l if l.starts_with("cmd app_hibernation") => ("cmd: Can't find service: app_hibernation\n".into(), 0),
@@ -1491,5 +1516,31 @@ esac"#;
         // The fake stays enforcing, so the read-back fails: the command still ran behind `su 0`.
         let _ = apply(&su, Some(&temp("su")), &Plan::Selinux(true));
         assert!(su.0.log.borrow().contains(&"su 0 setenforce 0".to_owned()), "{:?}", su.0.log.borrow());
+    }
+
+    #[test]
+    fn a_refused_command_leaves_no_record_and_reset_still_works() {
+        let path = temp("refused");
+        let sh = fake(|line| match line {
+            l if l.starts_with("cmd app_hibernation") => ("cmd: Can't find service: app_hibernation\n".into(), 0),
+            l if l.starts_with("pm disable-user") => {
+                ("Error: java.lang.IllegalArgumentException: Unknown package: com.exampel.app\n".into(), 1)
+            }
+            "setenforce 0" => ("setenforce: Couldn't set enforcing status to '0': Permission denied\n".into(), 1),
+            "getenforce" => ("Enforcing\n".into(), 0),
+            l => quiet(l),
+        });
+        let plans = [
+            Plan::Hibernate { package: "com.example.app".into(), on: true },
+            Plan::PackageDisable { package: "com.exampel.app".into(), on: true },
+            Plan::Selinux(true),
+        ];
+        for plan in &plans {
+            apply(&sh, Some(&path), plan).expect_err("refused");
+            assert!(read_record(Some(&path)).expect("record").is_empty(), "{plan:?}");
+            assert!(!path.exists(), "{plan:?}: no file at all");
+        }
+        reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset works");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
     }
 }
