@@ -49,9 +49,11 @@ cmake -S "$src" -B "$work/build" -G Ninja \
 	-DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
 	-DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
 	-DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
+	-DCMAKE_CXX_STANDARD_LIBRARIES="-lbrotlicommon" \
 	-DBUILD_SHARED_LIBS=OFF
 # CMake finds protobuf, brotli, lz4, pcre2 and zstd as shared objects by absolute path, which a
-# static link refuses: name their archives (the -dev packages ship both) instead.
+# static link refuses: name their archives (the -dev packages ship both) instead. An archive is
+# read once, so libbrotlicommon.a, which libbrotlidec.a needs, is also named last (above).
 sed -E -i 's#(/usr/lib/[a-z0-9_-]+/lib[A-Za-z0-9_+.-]+)\.so( |$)#\1.a\2#g' "$work/build/build.ninja"
 cmake --build "$work/build" --target adb fastboot
 
