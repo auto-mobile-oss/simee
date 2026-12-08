@@ -147,12 +147,16 @@ impl Causes {
 /// next trigger, which a static screen never sends. The retries back off from
 /// [`Retry::FIRST`] to [`Retry::MAX_STEP`] and stop [`Retry::GIVE_UP`] after the first failed read
 /// in a row (a process that never answers costs a bounded number of reads); a good read resets
-/// them. An idle screen whose reads succeed still gets no read at all.
+/// them, and so does a process that starts failing (an app launched while another one never
+/// answers gets its own [`Retry::GIVE_UP`]). An idle screen whose reads succeed still gets no read
+/// at all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Retry {
     since: Option<Instant>,
     step: Duration,
     next: Option<Instant>,
+    /// The processes that failed in the last read.
+    failing: Vec<i32>,
 }
 
 impl Retry {
@@ -160,12 +164,19 @@ impl Retry {
     pub const MAX_STEP: Duration = Duration::from_secs(4);
     pub const GIVE_UP: Duration = Duration::from_secs(30);
 
-    /// A read ended at `now`; `failed` when a process in it couldn't be read.
-    pub fn after_read(&mut self, now: Instant, failed: bool) {
-        if !failed {
+    /// A read ended at `now`; `failed` are the processes in it that couldn't be read (its
+    /// `errors`' pids).
+    pub fn after_read(&mut self, now: Instant, failed: &[i32]) {
+        if failed.is_empty() {
             *self = Self::default();
             return;
         }
+        if failed.iter().any(|p| !self.failing.contains(p)) {
+            // A process newly failing: its retries start over, from the first step.
+            self.since = None;
+            self.step = Duration::ZERO;
+        }
+        self.failing = failed.to_vec();
         let since = *self.since.get_or_insert(now);
         if now.saturating_duration_since(since) >= Self::GIVE_UP {
             self.next = None;
@@ -187,6 +198,41 @@ impl Retry {
             return true;
         }
         false
+    }
+}
+
+/// The causes of reads a watch feed found nothing to send for (only what the wire leaves out
+/// moved), held for the next diff it sends (#2223). Held causes older than [`HeldCauses::WINDOW`]
+/// at that diff are dropped: they led to nothing the wire showed, and a tap minutes earlier isn't
+/// what moved an `app_switched` diff now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldCauses {
+    held: Vec<(Instant, Causes)>,
+}
+
+impl HeldCauses {
+    /// How long held causes may still go with a diff: the longest the debounce holds a read back
+    /// from its first trigger ([`Timings::quiet_cap`]).
+    pub const WINDOW: Duration = Duration::from_secs(2);
+
+    /// A read at `now` with `causes` found nothing the wire shows.
+    pub fn hold(&mut self, now: Instant, causes: Causes) {
+        if !causes.is_empty() {
+            self.held.push((now, causes));
+        }
+    }
+
+    /// A diff at `now` answers `causes`: those, after the held causes still within
+    /// [`HeldCauses::WINDOW`]; nothing stays held.
+    pub fn take(&mut self, now: Instant, causes: Causes) -> Causes {
+        let mut out = Causes::default();
+        for (at, held) in self.held.drain(..) {
+            if now.saturating_duration_since(at) <= Self::WINDOW {
+                out.merge(held);
+            }
+        }
+        out.merge(causes);
+        out
     }
 }
 

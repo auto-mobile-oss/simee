@@ -378,9 +378,9 @@ fn causes_go_on_the_wire_with_their_source_and_count() {
 fn a_failed_read_is_retried_with_backoff_until_it_gives_up_and_a_good_read_resets() {
     let t0 = Instant::now();
     let mut retry = Retry::default();
-    retry.after_read(t0, false);
+    retry.after_read(t0, &[]);
     assert_eq!(retry.due(), None, "a good read schedules nothing");
-    retry.after_read(t0, true);
+    retry.after_read(t0, &[7]);
     assert_eq!(retry.due(), Some(t0 + Retry::FIRST));
     assert!(!retry.take(t0), "not before it is due");
     assert!(retry.take(t0 + Retry::FIRST));
@@ -389,7 +389,7 @@ fn a_failed_read_is_retried_with_backoff_until_it_gives_up_and_a_good_read_reset
     let mut at = t0 + Retry::FIRST;
     let mut steps = Vec::new();
     loop {
-        retry.after_read(at, true);
+        retry.after_read(at, &[7]);
         let Some(next) = retry.due() else { break };
         steps.push(next - at);
         assert!(retry.take(next));
@@ -402,7 +402,64 @@ fn a_failed_read_is_retried_with_backoff_until_it_gives_up_and_a_good_read_reset
         at - t0
     );
     // A good read starts it over.
-    retry.after_read(at, false);
-    retry.after_read(at, true);
+    retry.after_read(at, &[]);
+    retry.after_read(at, &[7]);
     assert_eq!(retry.due(), Some(at + Retry::FIRST));
+}
+
+#[test]
+fn a_process_that_starts_failing_gets_its_own_retry_window() {
+    // An app (pid 7) that never answers: its retries give up after GIVE_UP.
+    let t0 = Instant::now();
+    let mut retry = Retry::default();
+    let mut at = t0;
+    retry.after_read(at, &[7]);
+    while let Some(next) = retry.due() {
+        assert!(retry.take(next));
+        at = next;
+        retry.after_read(at, &[7]);
+    }
+    assert!(at - t0 >= Retry::GIVE_UP);
+    // Still failing, nothing new: no retry.
+    let later = at + ms(500);
+    retry.after_read(later, &[7]);
+    assert_eq!(retry.due(), None, "the same process keeps its spent window");
+    // An app launched later (pid 8) fails too: the window starts over for it, from the first step.
+    retry.after_read(later, &[7, 8]);
+    assert_eq!(retry.due(), Some(later + Retry::FIRST));
+    assert!(retry.take(later + Retry::FIRST));
+    retry.after_read(later + Retry::FIRST, &[7, 8]);
+    assert_eq!(retry.due(), Some(later + Retry::FIRST + ms(1000)), "backing off as before");
+    // One of them answering isn't a new failure: the backoff goes on.
+    let t = later + Retry::FIRST + ms(1000);
+    assert!(retry.take(t));
+    retry.after_read(t, &[8]);
+    assert_eq!(retry.due(), Some(t + ms(2000)));
+}
+
+#[test]
+fn held_causes_go_with_the_next_diff_only_within_the_window() {
+    let t0 = Instant::now();
+    let one = |c: Cause| {
+        let mut causes = Causes::default();
+        causes.add(c);
+        causes
+    };
+    let switched = || Cause::accessibility(1021, None, None);
+    // A tap's read moved only what the wire leaves out; the next diff, soon after, carries it.
+    let mut held = HeldCauses::default();
+    held.hold(t0, one(tap()));
+    let got = held.take(t0 + ms(400), one(touches()));
+    assert_eq!(got.causes.iter().map(|c| c.cause.clone()).collect::<Vec<_>>(), [tap(), touches()]);
+    assert_eq!(held.take(t0 + ms(500), Causes::default()), Causes::default(), "taken once");
+    // Minutes later, an app_switched diff doesn't carry the tap.
+    held.hold(t0, one(tap()));
+    held.hold(t0 + HeldCauses::WINDOW, one(touches()));
+    let late = held.take(t0 + HeldCauses::WINDOW + ms(1), one(switched()));
+    assert_eq!(late.causes.iter().map(|c| c.cause.clone()).collect::<Vec<_>>(), [touches(), switched()], "the tap is past the window");
+    held.hold(t0, one(tap()));
+    assert_eq!(held.take(t0 + Duration::from_secs(180), one(switched())), one(switched()));
+    // A read with no causes holds nothing.
+    held.hold(t0, Causes::default());
+    assert_eq!(held, HeldCauses::default());
 }

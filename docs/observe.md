@@ -187,13 +187,15 @@ type for a dialog or the status bar, so `alert` and `status_bar` need more than 
 
 On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window showing an alert
 (SpringBoard's alert window, or an alert controller's view) is `alert`, the software keyboard's is
-`keyboard`, SpringBoard's others are `system`, and an app's are `app`. A window's `id` is FNV-1a of
+`keyboard`, SpringBoard's others are `system` (the home screen's widget renderer,
+`com.apple.chrono.WidgetRenderer-Default`, which RunningBoard lists as an app on screen, is
+SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
 The helper doesn't read window levels yet, so windows are ordered by kind (alerts, the keyboard,
 apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (the edited field's, else an alert, else the
-first app window). `title` is null and `pip` false.
+first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
 
 ## Nodes
 
@@ -533,7 +535,8 @@ seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibi
 drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
 change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
 watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
-diff. Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
+diff, unless that diff comes more than 2 s later (the debounce's longest hold), when they are
+dropped (`sim_core::a11y::watch::HeldCauses`). Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
 
 The one read without a trigger is a retry: after a read in which a process couldn't be read (its
 accessibility server not loaded yet, right after boot or launch), the watch reads again after
@@ -889,7 +892,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
-   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s). Until
+   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s from
+the read in which a process first failed; one that starts failing later starts the 30 s again). Until
    then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
    going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
