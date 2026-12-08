@@ -1743,6 +1743,8 @@ shell)
     "simee_start() "*) exec /bin/sh -c "$2";;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `key {android_keycode}`'s stock path (#2437).
+    "input keycombination "*) ;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)

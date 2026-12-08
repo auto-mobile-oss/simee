@@ -259,7 +259,7 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
   against `swiftshader_indirect`, so one tag and shape per API is enough.
 - **No image cache.** Ten images are 10 to 15 GB. That is past the repository's cache budget
-  ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` fails at 9.5 GB), so
+  ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` warns past 8 GB), so
   each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
   workflow only restores QEMU's entry (`actions/cache/restore`); the build job hands QEMU to the
   cells as an artifact.

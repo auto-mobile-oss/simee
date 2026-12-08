@@ -69,7 +69,13 @@ if ! fresh; then
   if [ -n "$held" ]; then
     status=0
     if ! fresh; then
-      codesign --sign - --force --entitlements "$ent" "$bin" 2>/dev/null || status=$?
+      # Its stderr stays: a launch whose emu never starts has only this to say why.
+      if [ ! -f "$bin" ]; then
+        echo "sign-run.sh: $bin does not exist (set SIMEE_EMU to an emu binary, or build it: cargo build --release -p simee-emu)" >&2
+        status=127
+      else
+        codesign --sign - --force --entitlements "$ent" "$bin" || status=$?
+      fi
       if [ "$status" -eq 0 ]; then
         state >"$stamp.$$"
         mv -f "$stamp.$$" "$stamp"

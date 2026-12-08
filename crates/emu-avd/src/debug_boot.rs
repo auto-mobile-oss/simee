@@ -273,6 +273,13 @@ pub fn lp_partitions(meta: &[u8]) -> std::result::Result<Vec<LogicalPartition>, 
 /// GPT disk holding a `super` partition (dynamic partitions), a GPT disk with a `system`
 /// partition, or the filesystem itself.
 pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> {
+    partition(file, "system", true)
+}
+
+/// Where partition `name` (or `name_a`) is in a system image: (byte offset, length), a GPT
+/// partition of that name or a logical one in its `super`. `whole` takes a disk that isn't GPT
+/// as the partition itself.
+pub fn partition(file: &File, name: &str, whole: bool) -> std::result::Result<(u64, u64), String> {
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let read = |off: u64, n: usize| -> std::result::Result<Vec<u8>, String> {
         let mut b = vec![0u8; n.min(len.saturating_sub(off) as usize)];
@@ -281,14 +288,14 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
     };
     let head = read(0, 64 << 10)?;
     let Some(parts) = gpt_partitions(&head)? else {
-        return Ok((0, len));
+        return if whole { Ok((0, len)) } else { Err(format!("the image isn't a GPT disk: no {name} partition")) };
     };
     let named = |want: &str| parts.iter().find(|(n, _, _)| n == want || n.strip_suffix("_a") == Some(want)).cloned();
-    if let Some((_, off, size)) = named("system") {
+    if let Some((_, off, size)) = named(name) {
         return Ok((off, size));
     }
     let (_, super_off, _) = named("super").ok_or_else(|| {
-        format!("no super or system partition (partitions: {})", parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
+        format!("no super or {name} partition (partitions: {})", parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     // The geometry says how big a metadata slot is; read through the primary one.
     let geo_off = super_off.checked_add(4096).ok_or_else(|| format!("super at byte {super_off} overflows"))?;
@@ -296,12 +303,12 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
     let max = geo.get(40..44).map_or(65536, |s| u32::from_le_bytes(s.try_into().expect("4 bytes"))) as usize;
     let meta = read(super_off, 4096 * 3 + max.min(1 << 20))?;
     let logical = lp_partitions(&meta)?;
-    let (_, runs) = logical.iter().find(|(n, _)| n == "system" || n == "system_a").ok_or_else(|| {
-        format!("no system partition in super (has {})", logical.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
+    let (_, runs) = logical.iter().find(|(n, _)| n == name || n.strip_suffix("_a") == Some(name)).ok_or_else(|| {
+        format!("no {name} partition in super (has {})", logical.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     match runs.as_slice() {
-        [(off, size)] => Ok((super_off.checked_add(*off).ok_or_else(|| format!("system at byte {off} in super overflows"))?, *size)),
-        _ => Err(format!("the system partition is in {} pieces; one is read", runs.len())),
+        [(off, size)] => Ok((super_off.checked_add(*off).ok_or_else(|| format!("{name} at byte {off} in super overflows"))?, *size)),
+        _ => Err(format!("the {name} partition is in {} pieces; one is read", runs.len())),
     }
 }
 

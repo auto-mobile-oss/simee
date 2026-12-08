@@ -1022,12 +1022,40 @@
         "readOnlyHint": false,
         "title": "key"
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "android_keycode": {
+            "description": "give one of `usage`, `android_keycode`",
+            "type": "string"
+          },
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "hold_ms": {
+            "description": "Android only; milliseconds",
+            "type": "integer"
+          },
+          "long_press": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "modifiers": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "platform": {
             "enum": [
@@ -1045,20 +1073,44 @@
             "type": "string"
           },
           "usage": {
+            "description": "give one of `usage`, `android_keycode`",
             "type": "integer"
           }
         },
         "required": [
-          "device",
-          "usage"
+          "device"
         ],
         "type": "object"
       },
       "name": "key",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "hold_ms": {
+            "type": "number"
+          },
+          "keycodes": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "long_press": {
             "type": "boolean"
           }
         },

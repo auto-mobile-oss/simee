@@ -198,7 +198,7 @@ impl Act {
         let args = match args {
             Value::Null => Map::new(),
             Value::Object(m) => m.clone(),
-            other => return Err(format!("`args` must be an object, not {other}")),
+            other => return Err(format!("`args` must be an object, not {}", json_type(other))),
         };
         let (performs, specs): (&str, &[ArgSpec]) = if action == CLEAR_TEXT {
             ("set_text", &[])
@@ -249,7 +249,7 @@ impl Act {
         let fields = match expect {
             Value::Null => return Ok(self),
             Value::Object(m) => m,
-            other => return Err(format!("`expect` must be an object of {}, not {other}", EXPECT_FIELDS.join(", "))),
+            other => return Err(format!("`expect` must be an object of {}, not {}", EXPECT_FIELDS.join(", "), json_type(other))),
         };
         if fields.is_empty() {
             return Err(format!("`expect` is empty: name one or more of {} as observe gave them", EXPECT_FIELDS.join(", ")));
@@ -276,8 +276,20 @@ impl Act {
     }
 }
 
+/// A JSON value's type name, for errors: a caller's value may be a secret and is never echoed.
+fn json_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
 fn arg_value(action: &str, spec: &ArgSpec, v: &Value) -> Result<Value, String> {
-    let bad = |want: &str| format!("`{action}`'s `args.{}` must be {want}, not {v}", spec.name);
+    let bad = |want: &str| format!("`{action}`'s `args.{}` must be {want}, not {}", spec.name, json_type(v));
     Ok(match spec.kind {
         ArgKind::Text | ArgKind::Str => Value::String(v.as_str().ok_or_else(|| bad("a string"))?.to_owned()),
         ArgKind::Int => {

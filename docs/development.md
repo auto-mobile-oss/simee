@@ -546,9 +546,10 @@ prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS job
 
 ## Coverage
 
-CI's `linux` job runs the tests once, instrumented, and fails under its `--fail-under-lines` floor
+CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job, and fails under its `--fail-under-lines` floor
 (raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
-`.profraw` that `llvm-profdata` can't read (#758). A child killed while its profile runtime writes
+`.profraw` that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU
+(a workspace run leaves about 7400). A child killed while its profile runtime writes
 at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
 the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
 the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
@@ -784,7 +785,7 @@ dependencies (#1768). The rules:
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
-  usage, the bytes per ref and the largest entries, warns past 8 GB and fails past 9.5 GB. Both
+  usage, the bytes per ref and the largest entries, and warns past 8 GB (it never fails on the size). Both
   read the entry list through `scripts/ci/cache-list.sh`, page by page (`gh api --paginate` can
   stop after the first page). `cache-usage.sh` sums that list rather than asking
   `actions/cache/usage`, which is refreshed only every few minutes: measured right after the

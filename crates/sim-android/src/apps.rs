@@ -359,6 +359,17 @@ impl Adb {
         Ok(parse_packages(&self.shell(if all { "pm list packages" } else { "pm list packages -3" }, self.deadlines.query)?))
     }
 
+    /// Presses Android keys with `adb shell input` (#2437): `command` is
+    /// [`sim_core::keys::stock_command`]'s, holding the keys for up to `hold`. `input` prints an
+    /// `Error:` line (and may still exit 0) for a key or option it doesn't take.
+    pub fn input_keys(&self, command: &str, hold: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + hold)?;
+        match out.lines().find(|l| l.contains("Error") || l.contains("Exception")) {
+            Some(line) => Err(format!("{command}: {}", line.trim())),
+            None => Ok(()),
+        }
+    }
+
     /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         let url = checked_url(url)?;

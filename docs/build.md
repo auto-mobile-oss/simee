@@ -93,6 +93,27 @@ and `lint-test`, are longer). `desktop-linux` took 257-336 s, `kvm-arm64-smoke` 
 So about 210 s of the job builds and links test binaries, about 190 s runs tests and about 160 s
 merges coverage. In `desktop-linux`, `cargo test` was 217 s, 55 s of it building and linking.
 
+## Splitting `linux` (2026-12-08)
+
+`linux` was the job every change waited for: 689-781 s on main's three green pushes before this
+change (runs 48019618245, 48023394385, 48034375095), each step after the last. Its steps, on
+48034375095: clippy 45 s, rustdoc 22 s, feature clippy 30 s, the two feature test runs 111 s and
+90 s, the instrumented run 211 s, `coverage-prune.sh` 129 s, the two coverage reports 91 s.
+
+- **Two jobs.** `linux` keeps the lints and the feature test runs (about 300 s of steps);
+  `linux-coverage` runs the instrumented tests, the prune and the report (about the same) on
+  another runner at the same time. The instrumented build is its own target directory
+  (`target/llvm-cov-target`), so the split recompiles nothing twice; `linux-coverage` saves its own
+  rust-cache entry.
+- **`coverage-prune.sh` in parallel.** It ran `llvm-profdata show` on each of 7423 profiles one
+  at a time; it now runs one batch per CPU through `xargs -P`.
+- **One coverage report.** Each `cargo llvm-cov report` merges every profile again: the summary
+  table and the `--fail-under-lines` floor now come from one call. The `lcov.info` artifact the
+  second call wrote had no reader and is gone.
+
+GitHub runner, not quiet-host. The after numbers are the first three warm main runs after the
+merge, compared as "Comparing a CI change" below says.
+
 ## CI linker
 
 The `linux`, `mediamtx` and `desktop-linux` jobs link with mold (`.github/actions/mold`). Rust
@@ -115,7 +136,9 @@ The linker's path is part of rust-cache's key (it hashes `CARGO*` variables), so
 run after the change saves new entries (`cache-prune.sh` deletes the old ones in the same run; the
 total doesn't grow), and a pull request that changes it builds cold: its own runs show that the
 linker works and what a cold build costs, not the warm saving. `linux` and `mediamtx` share an
-entry, so both set the same value.
+entry, so both set the same value. Cloud and Hive workers link with mold too:
+`scripts/cloud-env-setup.sh` installs it and names a wrapper as the host target's linker in
+`$CARGO_HOME/config.toml`, outside the checkout, so the Hive snapshot keeps it.
 
 sccache was not added. With rust-cache warm, a run recompiles only the workspace's crates, which
 a pull request changes and sccache would miss on too; it would help only on a key change (a

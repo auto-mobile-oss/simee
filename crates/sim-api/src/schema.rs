@@ -190,6 +190,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "backend" => Str,
         // settings (#2444): an Android user id or `current` (a number is taken too).
         "user" if method == "settings" => Str,
+        // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
+        // modifiers held first; whether to hold it as a long press.
+        "android_keycode" => Str,
+        "modifiers" => Strings,
+        "long_press" => Bool,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,
@@ -736,7 +741,7 @@ mod tests {
         let create = schema("create");
         assert_eq!(create["required"], json!(["name"]));
         assert_eq!(create["properties"]["device_type"]["description"], "iOS only");
-        assert_eq!(create["properties"]["system_image"]["description"], "Android only");
+        assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")));
         // #421: bundles on both platforms; `allow_mismatch` is Android's, a device set iOS's.
         let (export, import) = (schema("export"), schema("import"));
         assert_eq!((&export["required"], &export["properties"]["to"]["type"]), (&json!(["device", "to"]), &json!("string")));

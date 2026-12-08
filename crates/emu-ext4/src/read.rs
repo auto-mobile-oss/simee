@@ -247,11 +247,48 @@ impl<'a> Reader<'a> {
 
     /// The contents of regular file `path` (absolute, `/`-separated; symbolic links aren't followed).
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.contents(&self.regular(path)?)
+    }
+
+    /// Where `len` bytes of regular file `path` from byte `at` lie in the filesystem: (offset from
+    /// the filesystem's start, length) runs, one per block they touch, in file order. A caller
+    /// that changes a file in place writes there. Bytes in inline data, in an unwritten extent, in
+    /// a hole or past the file's end have no place of their own and are an error.
+    pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
+        let inode = self.regular(path)?;
+        let end =
+            at.checked_add(len).filter(|&e| e <= inode.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
+        if inode.flags & EXTENTS_FL == 0 || inode.flags & INLINE_DATA_FL != 0 {
+            return Err(bad(format!("{path} keeps its data inline or block-mapped, not in extents")));
+        }
+        let mut runs = Vec::new();
+        self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)?;
+        let mut out = Vec::new();
+        let mut pos = at;
+        while pos < end {
+            let n = pos / self.block;
+            let (logical, physical, _) = runs
+                .iter()
+                .find(|(logical, physical, count)| *physical != 0 && (*logical..logical + count).contains(&n))
+                .ok_or_else(|| bad(format!("{path}: byte {pos} is in a hole or an unwritten extent")))?;
+            let take = (self.block - pos % self.block).min(end - pos);
+            let off = (physical + (n - logical))
+                .checked_mul(self.block)
+                .and_then(|b| b.checked_add(pos % self.block))
+                .filter(|o| o.checked_add(take).is_some_and(|e| e <= self.len))
+                .ok_or_else(|| bad(format!("{path}: byte {pos} maps past the filesystem's end")))?;
+            out.push((off, take));
+            pos += take;
+        }
+        Ok(out)
+    }
+
+    fn regular(&self, path: &str) -> io::Result<Inode> {
         let inode = self.inode(self.lookup(path)?)?;
         if inode.mode & S_IFMT != S_IFREG {
             return Err(bad(format!("{path} is not a regular file")));
         }
-        self.contents(&inode)
+        Ok(inode)
     }
 }
 
@@ -349,6 +386,34 @@ pub(crate) mod tests {
         assert_eq!(r.list("/etc").expect("etc"), vec!["plat.cil"]);
         assert_eq!(r.read("/etc/plat.cil").expect("read"), data);
         assert_eq!(r.read("etc//plat.cil").expect("relative, doubled slash"), data);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn byte_runs_say_where_a_files_bytes_are_one_block_at_a_time() {
+        let (path, file) = image("runs");
+        let data = sample(5 * BS as usize + 123);
+        add_file(&file, &data, true);
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        let read_runs = |at: u64, len: u64| -> Vec<u8> {
+            let mut out = Vec::new();
+            for (off, n) in r.byte_runs("/etc/plat.cil", at, len).expect("runs") {
+                let mut b = vec![0u8; n as usize];
+                file.read_exact_at(&mut b, off).expect("read");
+                out.extend(b);
+            }
+            out
+        };
+        // Within one block, across the gap between the two extents, and up to the last byte.
+        assert_eq!(read_runs(10, 20), data[10..30]);
+        let (at, len) = (2 * BS + 100, 2 * BS);
+        assert_eq!(r.byte_runs("/etc/plat.cil", at, len).expect("runs").len(), 3, "a run per block touched");
+        assert_eq!(read_runs(at, len), data[at as usize..(at + len) as usize]);
+        assert_eq!(read_runs(data.len() as u64 - 3, 3), data[data.len() - 3..]);
+        let past = r.byte_runs("/etc/plat.cil", data.len() as u64 - 3, 4).expect_err("past the end");
+        assert!(past.to_string().contains("past its end"), "{past}");
+        assert!(r.byte_runs("/etc", 0, 1).is_err(), "a directory");
+        assert_eq!(r.byte_runs("/etc/nope", 0, 1).expect_err("missing").kind(), ErrorKind::NotFound);
         let _ = std::fs::remove_file(path);
     }
 

@@ -49,6 +49,7 @@ pub mod dropbox;
 pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
+pub mod emu_help;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
@@ -90,6 +91,7 @@ pub mod ios_golden;
 pub mod ios_memory;
 pub mod ivf;
 pub mod keyboard_layout;
+pub mod keys;
 pub mod launchd;
 pub mod launchd_profiles;
 pub mod link;
@@ -164,6 +166,7 @@ pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
+pub mod vendor_fix;
 pub mod vhal;
 pub mod vision;
 pub mod wav;
