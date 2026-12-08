@@ -248,22 +248,23 @@ impl Instance {
         let userdata = dir.join("userdata.img");
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         let first_boot = !userdata.exists();
-        if first_boot && let Err(e) = create_userdata(&userdata, avd.data_partition_bytes()) {
-            let _ = std::fs::remove_file(&userdata);
-            return Err(e);
-        }
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
-        // authorization's reboot relies on.
+        // authorization's reboot relies on. Decided before user data exists: its marker
+        // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
         let first_boot_key = if cfg!(hv) {
             let mut env = emu_avd::Env::from_env();
             if let Some(sdk) = &avd.sdk_root {
                 env.sdk_root = Some(sdk.clone());
             }
-            let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: sim_android::adb::key::android_dir() };
+            let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: emu_avd::adbkey::android_dir() };
             crate::authorize::decide(&avd.sysdir, &dir, first_boot, opts.read_only, opts.debug_boot, host)
         } else {
             None
         };
+        if first_boot && let Err(e) = create_userdata(&userdata, avd.data_partition_bytes()) {
+            let _ = std::fs::remove_file(&userdata);
+            return Err(e);
+        }
         emu_vmm::disk::ensure_sparse(&dir.join("cache.img"), CACHE_BYTES)?;
         let key_src = avd.sysdir.join("encryptionkey.img");
         if key_src.is_file() {
@@ -515,12 +516,15 @@ impl Instance {
                 let verbose = opts.verbose;
                 // This boot is the debug one of a first boot that authorizes the host's key: its
                 // completion starts that, and `boot completed` waits for the normal boot after it.
+                if let Some(f) = &self.first_boot_key {
+                    f.boot_built();
+                }
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
                         if let Some(a) = &authorize {
-                            a.on_boot_completed(serial.clone(), started.elapsed());
+                            let _ = a.on_boot_completed(serial.clone(), started.elapsed());
                             return;
                         }
                         // On stdout, like the launch line: tools can watch for it.
@@ -1323,8 +1327,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         bc.set(k, v);
     }
     // Pre-authorize the host's adb key, like the stock emulator.
-    if let Some(home) = std::env::var_os("HOME")
-        && let Ok(key) = std::fs::read_to_string(PathBuf::from(home).join(".android/adbkey.pub"))
+    if let Some(dir) = emu_avd::adbkey::android_dir()
+        && let Ok(key) = std::fs::read_to_string(dir.join("adbkey.pub"))
     {
         bc.set("androidboot.qemu.adb.pubkey", key.trim());
     }

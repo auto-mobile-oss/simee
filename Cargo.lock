@@ -2335,7 +2335,6 @@ name = "simee-android"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
- "getrandom 0.4.3",
  "png",
  "rsa",
  "serde_json",
@@ -2490,7 +2489,9 @@ dependencies = [
 name = "simee-emu-avd"
 version = "0.4.0"
 dependencies = [
+ "getrandom 0.4.3",
  "lz4_flex",
+ "rsa",
  "rustix",
  "simee-bundle",
  "simee-core",

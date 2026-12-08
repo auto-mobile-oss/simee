@@ -43,8 +43,6 @@ libc.workspace = true
 rustix.workspace = true
 sim-core.workspace = true
 sim-hostclock.workspace = true
-# `authorize`: the host's adb key (`adb::key::AdbKey`), made in adb's format when there is none.
-sim-android.workspace = true
 
 # Linux KVM: software mode runs the guest on it when the host's /dev/kvm is usable.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -53,6 +51,7 @@ emu-kvm.workspace = true
 [dev-dependencies]
 emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }
+sim-android.workspace = true
 
 # The display server's surface tests receive with simee's own Mach receiver.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

@@ -7,21 +7,27 @@
 //! the same process, and that boot's adbd knows the key.
 //!
 //! adb is the SDK's binary, as `golden.rs` drives it; the key is the host's `adbkey.pub`, or the
-//! pair sim-android's `AdbKey` makes in adb's format when there is none.
+//! pair `emu_avd::adbkey::AdbKey` makes in adb's format when there is none. Every step can run
+//! again: an interrupted first boot leaves `authorize-pending` in `<avd>/simee/`, and the next
+//! start debug-boots and authorizes once more (the push overwrites `adb_keys`, and its owner,
+//! mode and label are set again before it is read back).
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use emu_avd::debug_boot::{ADB_KEYS, FirstBootKey, HostKey};
+use emu_avd::debug_boot::{ADB_KEYS, AUTHORIZE_PENDING, FirstBootKey, HostKey, authorize_pending};
 
 /// How long the debug boot's adbd has to appear, and to come back as root after `adb root`.
 const ADBD_LIMIT: Duration = Duration::from_secs(120);
 /// One adb step (a push of one line, a shell, `root`, `reboot`).
 const STEP_LIMIT: Duration = Duration::from_secs(30);
+/// After `adb reboot` fails, how long the guest has to reset anyway before this boot is announced
+/// as the completed one.
+const RESET_GRACE: Duration = Duration::from_secs(10);
 
 /// A first boot that authorizes the host's key: debug-booted until the key is in.
 #[derive(Debug)]
@@ -29,30 +35,48 @@ pub struct FirstBoot {
     /// The boot being built is the debug one: cleared once the key is in (or the attempt
     /// failed), before the guest reboots.
     pending: AtomicBool,
+    /// An authorization is running: a second debug boot's completion (the guest reset before the
+    /// first finished) doesn't start another beside it.
+    running: AtomicBool,
+    /// Boots built so far ([`FirstBoot::boot_built`]): a rise after `adb reboot` is the reset.
+    boots: AtomicU32,
     adb: PathBuf,
     /// The `adbkey.pub` line adbd is given.
     key: String,
     /// Where the line is staged for `adb push` (in `<avd>/simee/`).
     staged: PathBuf,
+    /// [`AUTHORIZE_PENDING`]: removed once the key is read back from the device.
+    marker: PathBuf,
 }
 
 /// What [`decide`] needs from the host, given so a test needs no SDK or home directory.
 pub struct Host {
     /// The SDK's adb (`Env::sdk_adb`).
     pub adb: Option<PathBuf>,
-    /// adb's key directory, `~/.android`.
+    /// adb's key directory (`emu_avd::adbkey::android_dir`).
     pub android_dir: Option<PathBuf>,
 }
 
 /// Whether this boot authorizes the host's key ([`FirstBoot`]), from the policy for the image in
-/// `sysdir`. Prints why not when the image needs it and it can't be done; a read-only boot
-/// (user data thrown away at exit) and an explicit `-debug-boot` are left as asked.
+/// `sysdir`: on a `first_boot`, or on any boot of an AVD whose first boot didn't finish
+/// ([`AUTHORIZE_PENDING`] in `state_dir`). Runs before the first boot creates user data, so the
+/// marker is there before anything a retry depends on. Prints why not when the image needs it and
+/// it can't be done; a read-only boot (user data thrown away at exit) and an explicit
+/// `-debug-boot` are left as asked.
 pub fn decide(sysdir: &Path, state_dir: &Path, first_boot: bool, read_only: bool, debug_boot: bool, host: Host) -> Option<Arc<FirstBoot>> {
     if read_only || debug_boot {
         return None;
     }
-    match emu_avd::debug_boot::first_boot_key(sysdir, first_boot) {
-        FirstBootKey::NotNeeded => None,
+    let marker = state_dir.join(AUTHORIZE_PENDING);
+    let owed = authorize_pending(state_dir);
+    match emu_avd::debug_boot::first_boot_key(sysdir, first_boot || owed) {
+        FirstBootKey::NotNeeded => {
+            if owed {
+                // The image no longer needs it (a different system image now): nothing is owed.
+                let _ = std::fs::remove_file(&marker);
+            }
+            None
+        }
         FirstBootKey::NoUserdebug(why) => {
             eprintln!("emu: warning: {why}");
             None
@@ -71,7 +95,7 @@ pub fn decide(sysdir: &Path, state_dir: &Path, first_boot: bool, read_only: bool
             };
             let key = match emu_avd::debug_boot::host_key(&dir) {
                 HostKey::Public(line) => line,
-                HostKey::Make => match sim_android::adb::key::AdbKey::load_or_create(&dir) {
+                HostKey::Make => match emu_avd::adbkey::AdbKey::load_or_create(&dir) {
                     Ok(k) => {
                         eprintln!(
                             "emu: no {}: took the host's adb key from adbkey (made in adb's format if missing)",
@@ -85,10 +109,57 @@ pub fn decide(sysdir: &Path, state_dir: &Path, first_boot: bool, read_only: bool
                     }
                 },
             };
+            if let Err(e) = std::fs::create_dir_all(state_dir).and_then(|()| std::fs::write(&marker, b"")) {
+                eprintln!("emu: warning: {}: {e}; an interrupted first boot won't authorize on the next start", marker.display());
+            }
+            let again = if first_boot { "" } else { " (again: the last start stopped before the key was in)" };
             eprintln!(
-                "emu: first boot of an API 29/30 user image: a debug boot authorizes the host's adb key in {ADB_KEYS}, then the guest reboots normally (#2295)"
+                "emu: first boot of an API 29/30 user image{again}: a debug boot authorizes the host's adb key in {ADB_KEYS}, then the guest reboots normally (#2295)"
             );
-            Some(Arc::new(FirstBoot { pending: AtomicBool::new(true), adb, key, staged: state_dir.join("adb_keys.pub") }))
+            Some(Arc::new(FirstBoot {
+                pending: AtomicBool::new(true),
+                running: AtomicBool::new(false),
+                boots: AtomicU32::new(0),
+                adb,
+                key,
+                staged: state_dir.join("adb_keys.pub"),
+                marker,
+            }))
+        }
+    }
+}
+
+/// How the authorization thread ended.
+#[derive(Debug)]
+enum Outcome {
+    /// The key is in and `adb reboot` was accepted: the normal boot announces itself.
+    Rebooted,
+    /// The key is in but `adb reboot` failed or ran out of time, possibly after the guest began
+    /// resetting.
+    RebootFailed(String),
+    /// Authorizing failed before any reboot was asked for: the debug boot is the one running.
+    NotRebooted(String),
+}
+
+/// Whether the thread says `boot completed` for the debug boot: only when no reset is coming,
+/// since the normal boot after a reset says it too and a launcher acts on the first one.
+/// `reset_seen` says whether a boot was built after the debug one; after a failed `adb reboot` it
+/// is given `grace` to happen.
+fn announce_here(outcome: &Outcome, reset_seen: &dyn Fn() -> bool, grace: Duration) -> bool {
+    match outcome {
+        Outcome::Rebooted => false,
+        Outcome::NotRebooted(_) => true,
+        Outcome::RebootFailed(_) => {
+            let until = Instant::now() + grace;
+            loop {
+                if reset_seen() {
+                    return false;
+                }
+                if Instant::now() >= until {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100).min(grace));
+            }
         }
     }
 }
@@ -99,34 +170,67 @@ impl FirstBoot {
         self.pending.load(Ordering::SeqCst)
     }
 
+    /// A machine was built for a boot of this process (the first, or one after a guest reset).
+    pub fn boot_built(&self) {
+        self.boots.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// The debug boot completed after `took`: authorizes the key on device `serial` in a thread of
     /// its own, then reboots the guest. A failure says so, and says `boot completed` for the boot
-    /// that is running, so launchers waiting for it go on.
-    pub fn on_boot_completed(self: &Arc<Self>, serial: String, took: Duration) {
+    /// that is running when no reset is coming, so launchers waiting for it go on. Refused (None)
+    /// while an earlier authorization still runs.
+    pub fn on_boot_completed(self: &Arc<Self>, serial: String, took: Duration) -> Option<std::thread::JoinHandle<()>> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            eprintln!("emu: the debug boot completed again while the host's adb key is still being authorized; that one goes on");
+            return None;
+        }
         println!("emu: debug first boot completed in {:.1}s; authorizing the host's adb key", took.as_secs_f64());
         let me = self.clone();
         let started = Instant::now().checked_sub(took).unwrap_or_else(Instant::now);
         let spawned = std::thread::Builder::new().name("adb-authorize".into()).spawn(move || {
             let t = Instant::now();
+            let boot = me.boots.load(Ordering::SeqCst);
             let result = me.authorize(&serial);
             let _ = std::fs::remove_file(&me.staged);
+            if result.is_ok() {
+                // The key was read back: nothing is owed on the next start.
+                let _ = std::fs::remove_file(&me.marker);
+            }
             // Before the reboot: the next boot is built without the debug ramdisk.
             me.pending.store(false, Ordering::SeqCst);
-            match result.and_then(|()| run(&me.adb, &["-s", &serial, "reboot"], STEP_LIMIT).map(drop)) {
-                Ok(()) => eprintln!(
+            let outcome = match result {
+                Err(e) => Outcome::NotRebooted(e),
+                Ok(()) => match run(&me.adb, &["-s", &serial, "reboot"], STEP_LIMIT) {
+                    Ok(_) => Outcome::Rebooted,
+                    Err(e) => Outcome::RebootFailed(e),
+                },
+            };
+            match &outcome {
+                Outcome::Rebooted => eprintln!(
                     "emu: the host's adb key is in {ADB_KEYS} ({:.1}s after the debug boot completed); rebooting normally",
                     t.elapsed().as_secs_f64()
                 ),
-                Err(e) => {
-                    eprintln!("emu: warning: authorizing the host's adb key failed: {e}; this boot stays debuggable, and later boots are unauthorized (-wipe-data tries again)");
-                    println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                }
+                Outcome::RebootFailed(e) => eprintln!(
+                    "emu: warning: the host's adb key is in {ADB_KEYS}, but rebooting failed: {e}; this boot stays debuggable, and the next boot is authorized"
+                ),
+                Outcome::NotRebooted(e) => eprintln!(
+                    "emu: warning: authorizing the host's adb key failed: {e}; this boot stays debuggable, and the next start tries again"
+                ),
             }
+            if announce_here(&outcome, &|| me.boots.load(Ordering::SeqCst) > boot, RESET_GRACE) {
+                println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
+            }
+            me.running.store(false, Ordering::SeqCst);
         });
-        if let Err(e) = spawned {
-            self.pending.store(false, Ordering::SeqCst);
-            eprintln!("emu: warning: authorizing the host's adb key failed: {e}");
-            println!("emu: boot completed in {:.1}s", took.as_secs_f64());
+        match spawned {
+            Ok(h) => Some(h),
+            Err(e) => {
+                self.pending.store(false, Ordering::SeqCst);
+                self.running.store(false, Ordering::SeqCst);
+                eprintln!("emu: warning: authorizing the host's adb key failed: {e}; the next start tries again");
+                println!("emu: boot completed in {:.1}s", took.as_secs_f64());
+                None
+            }
         }
     }
 
@@ -252,7 +356,10 @@ mod tests {
         assert!(fb.pending(), "the first boot is the debug one");
         assert_eq!(fb.key, "QAAAAB== user@host");
         assert_eq!(fb.staged, sdk.join("adb_keys.pub"));
-        // Not again: a second boot, a read-only one, or one the user debug-boots themselves.
+        assert!(sdk.join(AUTHORIZE_PENDING).exists(), "marked before the boot");
+        // Not again once the key is in (the marker gone): a second boot, a read-only one, or
+        // one the user debug-boots themselves.
+        std::fs::remove_file(sdk.join(AUTHORIZE_PENDING)).expect("unmark");
         assert!(decide(&play, &sdk, false, false, false, host(&sdk, &android)).is_none());
         assert!(decide(&play, &sdk, true, true, false, host(&sdk, &android)).is_none());
         assert!(decide(&play, &sdk, true, false, true, host(&sdk, &android)).is_none());
@@ -282,6 +389,70 @@ mod tests {
         assert!(private.starts_with("-----BEGIN PRIVATE KEY-----"), "PKCS#8 PEM, as adb writes it");
         let public = std::fs::read_to_string(android.join("adbkey.pub")).expect("adbkey.pub made");
         assert_eq!(public.trim(), fb.key, "the line pushed is the one adb will sign with");
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn an_interrupted_first_boot_debug_boots_and_authorizes_on_the_next_start() {
+        let sdk = scratch("retry");
+        let play = image(&sdk, 30, "google_apis_playstore", "user");
+        image(&sdk, 30, "google_apis", "userdebug");
+        let android = sdk.join(".android");
+        std::fs::create_dir_all(&android).expect("android dir");
+        std::fs::write(android.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
+        let state = sdk.join("avd/simee");
+        drop(decide(&play, &state, true, false, false, host(&sdk, &android)).expect("first boot"));
+        // emu died in the debug boot: user data exists now, so this start isn't a first boot.
+        let retry = decide(&play, &state, false, false, false, host(&sdk, &android)).expect("retries");
+        assert!(retry.pending(), "debug-booted again");
+        assert!(state.join(AUTHORIZE_PENDING).exists(), "still owed until the key is read back");
+        // A read-only start or -debug-boot leaves what is owed alone.
+        assert!(decide(&play, &state, false, true, false, host(&sdk, &android)).is_none());
+        assert!(decide(&play, &state, false, false, true, host(&sdk, &android)).is_none());
+        assert!(state.join(AUTHORIZE_PENDING).exists());
+        // An image that needs nothing clears a stale marker.
+        let apis = sdk.join("system-images/android-30/google_apis/arm64-v8a");
+        assert!(decide(&apis, &state, false, false, false, host(&sdk, &android)).is_none());
+        assert!(!state.join(AUTHORIZE_PENDING).exists());
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn boot_completed_comes_from_the_thread_only_when_no_reset_is_coming() {
+        let never = || false;
+        let reset = || true;
+        let failed = || Outcome::RebootFailed("adb reboot: no answer within 30 s".into());
+        assert!(!announce_here(&Outcome::Rebooted, &never, Duration::ZERO), "the normal boot says it");
+        assert!(!announce_here(&failed(), &reset, Duration::ZERO), "the guest began resetting anyway");
+        assert!(announce_here(&failed(), &never, Duration::from_millis(50)), "no reset within the grace");
+        assert!(announce_here(&Outcome::NotRebooted("push".into()), &reset, Duration::ZERO), "nothing asked for a reboot");
+        // A reset that lands within the grace still counts.
+        let t = Instant::now();
+        let soon = move || t.elapsed() > Duration::from_millis(100);
+        assert!(!announce_here(&failed(), &soon, Duration::from_secs(5)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_authorize_is_refused_while_one_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = scratch("once");
+        let play = image(&sdk, 30, "google_apis_playstore", "user");
+        image(&sdk, 30, "google_apis", "userdebug");
+        let android = sdk.join(".android");
+        std::fs::create_dir_all(&android).expect("android dir");
+        std::fs::write(android.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
+        // An adb that is slow and then fails: no device, no root.
+        let adb = sdk.join("adb");
+        std::fs::write(&adb, "#!/bin/sh\nsleep 1\nexit 1\n").expect("fake adb");
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let fb = decide(&play, &sdk, true, false, false, Host { adb: Some(adb), android_dir: Some(android) }).expect("authorizes");
+        let first = fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).expect("starts");
+        // The guest reset before the first finished: its next debug boot's completion is refused.
+        assert!(fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).is_none(), "one at a time");
+        first.join().expect("thread");
+        assert!(!fb.pending(), "the next boot is the normal one");
+        assert!(sdk.join(AUTHORIZE_PENDING).exists(), "a failed authorization is still owed");
         let _ = std::fs::remove_dir_all(sdk);
     }
 

@@ -118,8 +118,21 @@ pub enum FirstBootKey {
     NoUserdebug(String),
 }
 
-/// The policy for the image in `sysdir` on a boot that is a `first_boot` (no user data yet): a
-/// user build at an SDK in [`KEYLESS_SDKS`] needs its key authorized from a debug boot.
+/// The marker in `<avd>/simee/` that a first boot's authorization hasn't finished: written before
+/// the first boot creates user data, removed only once [`ADB_KEYS`] is read back holding the key.
+/// A start that finds it (emu died in the debug boot or the push) is still a first boot for
+/// [`first_boot_key`], so it debug-boots and authorizes again.
+pub const AUTHORIZE_PENDING: &str = "authorize-pending";
+
+/// Whether the AVD whose simee state is `state_dir` still owes its first boot's authorization
+/// ([`AUTHORIZE_PENDING`]).
+pub fn authorize_pending(state_dir: &Path) -> bool {
+    state_dir.join(AUTHORIZE_PENDING).exists()
+}
+
+/// The policy for the image in `sysdir` on a boot that is a `first_boot` (no user data yet, or
+/// [`authorize_pending`]): a user build at an SDK in [`KEYLESS_SDKS`] needs its key authorized
+/// from a debug boot.
 pub fn first_boot_key(sysdir: &Path, first_boot: bool) -> FirstBootKey {
     if !first_boot {
         return FirstBootKey::NotNeeded;
