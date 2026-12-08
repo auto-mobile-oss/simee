@@ -11,6 +11,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's processes for one window of recomposition and skip counts; docs/research/compose-inspector.md)
 - `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers started and stopped by broadcast, `perfetto` over `adb exec-out`)
 - `files/app.rs` (`app_export` and `app_import` over adb: tar through `exec-out`, upload through the checked `write_file`, the destination's uid and `restorecon`)
+- `foreground.rs` (`foreground`'s stock path, #2447: one `adb shell` of `sim_core::foreground::ANDROID_COMMAND` (activities, window policy, power, displays), read by `sim_core::foreground::android`)
 - `forward.rs` (`adb forward` and `reverse`)
 - `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
 - `mem.rs` (one app's smaps, meminfo, unreachable scan and `am dumpheap` over adb)

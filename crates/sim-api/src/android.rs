@@ -758,6 +758,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
             (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
         ),
+        // What is in front (#2447). Two backends (#2428): native, emu's guest channel, is missing;
+        // stock is one `adb shell` of dumpsys.
+        "foreground" => crate::backend::run(
+            "foreground",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native foreground path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native foreground path yet".into()) },
+            ),
+            (|_: &mut ()| d.adb(&android), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
+        ),
         // The settings provider (#2444). Two backends (#2428): native, the guest channel's
         // provider call, is missing; stock is `adb shell settings`.
         "settings" => crate::backend::run(
@@ -1192,6 +1206,7 @@ mod tests {
             "screenshot" => json!({}),
             "settings" => json!({"action": "list", "namespace": "system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
+            "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" => json!({}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
@@ -1229,6 +1244,28 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `foreground` (#2447) has only a stock path: auto runs one `adb shell` of dumpsys and says why
+    /// it didn't run native; native is refused.
+    #[test]
+    fn foreground_reads_the_resumed_activity_and_keyguard_over_adb() {
+        let (mut s, root, adb, _emulator) = session("foreground");
+        let out = run(&mut s, "foreground", json!({})).expect("auto");
+        assert_eq!(
+            out,
+            json!({
+                "bundle_id": "com.android.settings", "pid": 1234, "activity": "com.android.settings.Settings", "task_id": 12,
+                "user": 0, "screen_on": true, "locked": false, "keyguard_showing": false, "secure": false, "rotation": null,
+                "orientation": null, "app_switcher": null, "backend_used": "stock",
+                "fallback_reason": out["fallback_reason"],
+            })
+        );
+        assert!(out["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{out}");
+        assert_eq!(adb.calls().iter().filter(|c| c.starts_with("shell dumpsys activity activities;")).count(), 1, "one shell");
+        let e = run(&mut s, "foreground", json!({"backend": "native"})).expect_err("native");
+        assert!(e.contains("backend native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

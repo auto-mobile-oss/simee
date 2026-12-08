@@ -554,7 +554,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again. \
          created_by tags the new device as `create`'s does (#1495), returned as `device.created_by`; the bundle's own tag never carries over",
     ),
-    ("shutdown", "device; iOS: set?", "Shut down"),
+    (
+        "shutdown",
+        "device; iOS: set?, force?",
+        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
+         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
+         service's call) and killed (of those, the ones that needed SIGKILL)",
+    ),
     (
         "erase",
         "device; iOS: set?",
@@ -1570,6 +1577,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
          nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
+    // What is in front (#2447): AutoMobile reads it around most observes and actions.
+    (
+        "foreground",
+        "device, backend?(auto|native|stock); iOS: set?",
+        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app \
+         is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in \
+         front: the keyguard shows and no app shows over it), and on Android keyguard_showing, secure (unlocking needs a \
+         credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A \
+         field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path is one `adb shell` of \
+         dumpsys activity, window policy, power and window displays (native, emu's guest channel, isn't built yet, so auto \
+         runs stock); iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 \
+         s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator (stock, simctl, isn't \
+         built yet)",
+    ),
     (
         "db_list",
         "device, bundle_id; iOS: set?",
@@ -2343,6 +2364,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
+    "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",

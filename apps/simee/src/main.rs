@@ -485,7 +485,13 @@ enum Cmd {
         created_by: Option<String>,
     },
     /// Shut a device down.
-    Shutdown { device: String },
+    Shutdown {
+        device: String,
+        /// iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
+        /// the state, then stop the device's own launchd_sim and its process tree (no other device's).
+        #[arg(long)]
+        force: bool,
+    },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
@@ -1200,6 +1206,17 @@ enum Cmd {
     GlobalAction(observe_cli::GlobalArgs),
     /// The node at a screen pixel, from one observe read: its window, key and fields
     HitTest(observe_cli::HitArgs),
+    /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
+    /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
+    /// App Switcher is up. Prints one `field: value` line per known field
+    Foreground {
+        device: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -2304,7 +2321,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {line}")?;
             }
         }
-        Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
+        Cmd::Shutdown { device, force } => {
+            let p = if force { json!({"device": device, "force": true}) } else { json!({"device": device}) };
+            let r = call("shutdown", p)?;
+            // A forced shutdown says how many of the device's processes it had to stop (#2381).
+            if let Some(swept) = r.get("swept").and_then(Value::as_u64).filter(|&n| n > 0) {
+                let killed = r.get("killed").and_then(Value::as_u64).unwrap_or(0);
+                writeln!(out, "stopped {swept} leftover processes of the device's tree ({killed} with SIGKILL)")?;
+            }
+        }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
@@ -2745,6 +2770,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
         Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
+        Cmd::Foreground { device, backend, json } => {
+            let r = call("foreground", json!({"device": device, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                write_foreground(&r, out)?;
+            }
+        }
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -3317,6 +3350,35 @@ fn text(v: &Value) -> String {
 }
 
 /// A JSON number as Rust prints an `f64` (`1206`, not `1206.0`).
+/// `foreground`'s result as `field: value` lines, in the result type's order, its unknown (null)
+/// fields left out.
+fn write_foreground(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
+    const FIELDS: [&str; 14] = [
+        "bundle_id",
+        "pid",
+        "activity",
+        "task_id",
+        "user",
+        "screen_on",
+        "locked",
+        "keyguard_showing",
+        "secure",
+        "rotation",
+        "orientation",
+        "app_switcher",
+        "backend_used",
+        "fallback_reason",
+    ];
+    for field in FIELDS {
+        match &r[field] {
+            Value::Null => {}
+            Value::String(s) => writeln!(out, "{field}: {s}")?,
+            v => writeln!(out, "{field}: {v}")?,
+        }
+    }
+    Ok(())
+}
+
 fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
@@ -4358,6 +4420,20 @@ mod tests {
     }
 
     #[test]
+    fn foreground_prints_the_known_fields_in_order() {
+        let r = json!({"bundle_id": "com.android.settings", "pid": 1234, "activity": "com.android.settings.Settings", "task_id": 12,
+            "user": 0, "screen_on": true, "locked": false, "keyguard_showing": null, "rotation": 90, "app_switcher": null,
+            "backend_used": "stock"});
+        let mut out = Vec::new();
+        write_foreground(&r, &mut out).expect("write");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            "bundle_id: com.android.settings\npid: 1234\nactivity: com.android.settings.Settings\ntask_id: 12\nuser: 0\n\
+             screen_on: true\nlocked: false\nrotation: 90\nbackend_used: stock\n"
+        );
+    }
+
+    #[test]
     fn numbers_print_like_f64() {
         assert_eq!(format!("{}x{} @{}x", number(&json!(1206.0)), number(&json!(2622)), number(&json!(3.0))), "1206x2622 @3x");
     }
@@ -4391,6 +4467,7 @@ mod tests {
             "window_mode",
             "memory_warning",
             "repair_input",
+            "foreground",
             "exec",
             "rotate",
             "fold",
