@@ -196,6 +196,9 @@ fn check_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("key is empty".into());
     }
+    if key.starts_with('-') {
+        return Err(format!("key `{}` starts with `-`, which the device's settings command reads as an option", key.escape_debug()));
+    }
     if let Some(c) = key.chars().find(|c| c.is_whitespace() || c.is_control() || *c == '=') {
         return Err(format!("key `{}` can't hold {c:?}", key.escape_debug()));
     }
@@ -209,16 +212,14 @@ pub fn command_line(args: &[String]) -> String {
     words.join(" ")
 }
 
-/// The command's own refusal in its output, if it printed one (it exits 255 for these too, but
-/// adb before protocol v2 drops the exit status).
+/// The command's own refusal in its output, for adb before protocol v2, which drops the exit
+/// status (a current adb reports the 255 and this is never needed). Only a whole output of one
+/// line that is exactly the command's usage message counts: a value (or a `list` row) that
+/// merely says `Error:` or `Exception:` is data.
 pub fn refusal(out: &str) -> Option<&str> {
-    out.lines().map(str::trim).find(|l| {
-        l.starts_with("Invalid namespace")
-            || l.starts_with("Invalid user")
-            || l.starts_with("Invalid command")
-            || l.starts_with("Error:")
-            || l.contains("Exception:")
-    })
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines.next().filter(|_| lines.next().is_none())?;
+    (line.starts_with("Invalid namespace '") || line.starts_with("Invalid user: ") || line.starts_with("Invalid command: ")).then_some(line)
 }
 
 /// A `get`'s value: what it printed less the newline it ends with; `null` (no row) is `None`.
@@ -323,11 +324,30 @@ mod tests {
     fn refusals_and_delete_counts_are_read() {
         assert_eq!(refusal("Invalid namespace 'bogus'\n"), Some("Invalid namespace 'bogus'"));
         assert_eq!(refusal("Invalid user: 10\n"), Some("Invalid user: 10"));
-        assert!(refusal("Security exception: java.lang.SecurityException: Permission denial\n").is_some());
+        // Values and rows that say `Error:` or `Exception:` are data, not refusals.
+        assert_eq!(refusal("Error: x\n"), None);
+        assert_eq!(refusal("a=java.lang.SecurityException: x\nb=1\n"), None);
+        assert_eq!(refusal("a=1\nInvalid user: 10\n"), None);
         assert_eq!(refusal("0\n"), None);
         assert_eq!(parse_deleted("Deleted 1 rows\n"), Some(1));
         assert_eq!(parse_deleted("Deleted 0 rows\n"), Some(0));
         assert_eq!(parse_deleted(""), None);
+    }
+
+    #[test]
+    fn list_and_get_keep_values_that_say_error_or_exception() {
+        let rows = parse_list("a=Error: x\nb=java.lang.RuntimeException: boom\nc=1\n");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows["a"].as_deref(), Some("Error: x"));
+        assert_eq!(rows["b"].as_deref(), Some("java.lang.RuntimeException: boom"));
+        assert_eq!(parse_get("Error: x\n"), Some("Error: x".into()));
+    }
+
+    #[test]
+    fn a_key_starting_with_a_dash_is_refused() {
+        assert!(check_key("-h").expect_err("refused").contains("option"));
+        assert!(check_key("--user").is_err());
+        assert!(check_key("a-b").is_ok());
     }
 
     #[test]

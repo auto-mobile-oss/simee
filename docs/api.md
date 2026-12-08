@@ -241,6 +241,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
+| `settings` | missing | `adb shell settings` | n/a | n/a |
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
