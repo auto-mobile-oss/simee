@@ -851,7 +851,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "app_compat",
         "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
          logging_only: boolean, overridable: boolean, override: boolean|null}]} | {action: string, bundle_id: string, \
-         changes: [{change: string, name: string|null, result: string}], app_killed: boolean}",
+         changes: [{change: string, name: string|null, result: string, already: boolean}], app_killed: boolean}",
     ),
     (
         "inspect_ca",

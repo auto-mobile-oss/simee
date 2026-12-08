@@ -920,7 +920,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
-        // Two backends (#2589): native is `cmd platform_compat` over simee's adb client, stock `am compat` through adb.
+        // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
         "app_compat" => crate::backend::run(
             "app_compat",
             sim_core::platform::Platform::Android,
@@ -1170,6 +1170,7 @@ mod tests {
         let out = run(&mut s, "app_compat", p).expect("enable");
         assert_eq!(out["backend_used"], "stock", "{out}");
         assert_eq!(out["changes"][0]["name"], "LOCAL_NETWORK", "{out}");
+        assert_eq!(out["changes"][0]["already"], false, "{out}");
         assert_eq!(out["changes"][0]["result"], "Enabled change 300 for com.example.app.", "{out}");
         assert_eq!(out["app_killed"], true);
         let listed =

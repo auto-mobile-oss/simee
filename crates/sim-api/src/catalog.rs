@@ -320,6 +320,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
     }
+    // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
+    if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
+        return Some(Effect::Read);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);

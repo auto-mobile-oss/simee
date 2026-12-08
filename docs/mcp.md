@@ -359,8 +359,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `memory_warning`
   - `notify`
   - `fault`
-  - `fault_state`
   - `app_compat`
+  - `fault_state`
   - `environment`
   - `device_finish`
   - `battery`
@@ -582,7 +582,7 @@ reverse):
 | `db_list`, `db_tables`, `db_query`, `db_exec` | Android, iOS (an app's SQLite databases through the platform's own `sqlite3 -json`: the host's on iOS, in the app's data and app-group containers; the guest's on Android, as the app through `run-as`, so a debuggable build on an API 34 or later image. `db_query` and `db_tables` are read-only, live through SQLite's own locking or with `snapshot: true` from a consistent copy of the database and its WAL, at most `limit` rows; `db_exec` writes beside the running app (Android: `stop_app: true` stops it first) and is marked destructive, so a read-only client is refused it; see [api.md](api.md#app-databases-db_)) |
 | `connections`, `traffic`, `network_shape`, `network_state`, `network_clear` | Android, iOS (Android: the emulator console's `network speed` and `network delay`, simee's `network loss` (not on the stock emulator; `loss_pct` is the percent of packets dropped in each direction, where on iOS it is the percent of new connections that time out), airplane mode for offline, and the guest's socket tables and per-uid counters over adb; rules, proxy and inject are iOS's) |
 | `port_reverse` | Android (`adb reverse` mappings from a device port to a host port, kept per AVD in its `simee/` directory so a boot through simee makes them again; iOS has none: a simulator shares the Mac's network) |
-| `app_compat` | Android (an app's compatibility changes: `dumpsys platform_compat` listed, and `am compat` / `cmd platform_compat` overrides enabled, disabled or reset per app, `target_sdk:N` for every change a target bump turns on; stock through adb, native through simee's adb client; iOS has no per-app equivalent) |
+| `app_compat` | Android (an app's compatibility changes: `dumpsys platform_compat` listed, and `am compat` / `cmd activity compat` overrides enabled, disabled or reset per app, `target_sdk:N` for every change a target bump turns on; stock through adb, native through simee's adb client; iOS has no per-app equivalent) |
 | `fault`, `fault_state` | Android (fault injection over adb's shell: Doze, an app's standby bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled `/data`, `am send-trim-memory` and `am kill`, and a reset that clears every condition; what simee set per app is kept in the AVD's `simee/fault.json`; iOS has none) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |

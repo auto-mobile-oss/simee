@@ -1549,12 +1549,14 @@ shell)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
       root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
-    # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd platform_compat`).
+    # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd activity compat`).
     "dumpsys platform_compat")
       printf '%s\n' 'ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)' \
         'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=36; packageOverrides={com.example.app=true})';;
-    "am compat "*|"cmd platform_compat "*)
+    "dumpsys package com.example.app") printf 'Packages:\n  Package [com.example.app] (1a2b):\n    versionCode=1 minSdk=24 targetSdk=35\n';;
+    "am compat "*|"cmd activity compat "*)
       set -- $2; shift 2
+      [ "$1" = compat ] && shift
       case "$1" in
         enable) printf 'Enabled change %s for %s.\n' "$2" "$3";;
         disable) printf 'Disabled change %s for %s.\n' "$2" "$3";;

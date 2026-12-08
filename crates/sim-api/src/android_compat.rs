@@ -1,6 +1,6 @@
 //! `app_compat` (#2589): list Android's compatibility changes, and enable, disable or reset them
 //! per app, over `dumpsys platform_compat` and the setters. Two paths (#2428): stock runs `am
-//! compat` through the `adb` binary, native runs the service's own `cmd platform_compat` through
+//! compat` through the `adb` binary, native runs `cmd activity compat`, the command `am compat` runs through
 //! simee's adb client. `target_sdk:N` expands to every change a target bump to N turns on, so a
 //! test previews "this app targeting N" without rebuilding it. The commands and the reading of
 //! their output are `sim_core::compat`'s.
@@ -68,6 +68,12 @@ fn change_json(c: &Change, package: Option<&str>) -> Value {
     })
 }
 
+/// The app's `targetSdk`, from `dumpsys package`: `None` when it can't be read (not installed).
+fn target_sdk(run: Runner<'_>, package: &str) -> Result<Option<u32>, String> {
+    let (_, out) = run(&vec!["dumpsys".to_owned(), "package".to_owned(), package.to_owned()])?;
+    Ok(compat::parse_target_sdk(&out))
+}
+
 fn dump(run: Runner<'_>) -> Result<Vec<Change>, String> {
     let (_, out) = run(&compat::dump())?;
     let all = compat::parse_changes(&out);
@@ -82,8 +88,16 @@ pub(crate) fn apply(run: Runner<'_>, tool: Tool, plan: &Plan) -> Result<Value, S
     match plan {
         Plan::List { package, filter } => {
             let all = dump(run)?;
+            // `target_sdk:N` with an app lists what bumping it from its own target to N turns on; with none, the step from N - 1.
             let shown: Vec<&Change> = match filter {
-                Some(f) => f.expand(&all),
+                Some(f @ Selector::TargetSdk(_)) => {
+                    let from = match package {
+                        Some(p) => target_sdk(run, p)?,
+                        None => None,
+                    };
+                    f.expand(&all, from)
+                }
+                Some(f) => f.expand(&all, None),
                 None => all.iter().collect(),
             };
             let changes: Vec<Value> = shown.iter().map(|c| change_json(c, package.as_deref())).collect();
@@ -94,10 +108,16 @@ pub(crate) fn apply(run: Runner<'_>, tool: Tool, plan: &Plan) -> Result<Value, S
             let targets: Vec<Target> = match change {
                 None => Vec::new(),
                 Some(sel @ Selector::TargetSdk(n)) => {
+                    let from = target_sdk(run, package)?.ok_or_else(|| format!("can't read {package}'s target SDK: is it installed?"))?;
+                    if *n <= from {
+                        return Err(format!(
+                            "{package} already targets SDK {from}: target_sdk:{n} turns nothing on (name a target above it)"
+                        ));
+                    }
                     let all = dump(run)?;
-                    let picked = sel.expand(&all);
+                    let picked = sel.expand(&all, Some(from));
                     if picked.is_empty() {
-                        return Err(format!("no change turns on at target SDK {n} on this device"));
+                        return Err(format!("no change turns on between target SDK {from} and {n} on this device"));
                     }
                     picked.iter().map(|c| (c.id.to_string(), c.name.clone())).collect()
                 }
@@ -114,8 +134,15 @@ pub(crate) fn apply(run: Runner<'_>, tool: Tool, plan: &Plan) -> Result<Value, S
                 match said {
                     Ok(result) => {
                         let id = target.as_ref().map_or("all", |t| t.0.as_str());
-                        journal_override(&format!("compat:{package}:{id}"), *action);
-                        done.push(json!({"change": id, "name": target.as_ref().and_then(|t| t.1.clone()), "result": result}));
+                        if result.changed {
+                            journal_override(&format!("compat:{package}:{id}"), *action);
+                        }
+                        done.push(json!({
+                            "change": id,
+                            "name": target.as_ref().and_then(|t| t.1.clone()),
+                            "result": result.message,
+                            "already": !result.changed,
+                        }));
                     }
                     Err(why) => {
                         let applied = done.len();
@@ -124,7 +151,8 @@ pub(crate) fn apply(run: Runner<'_>, tool: Tool, plan: &Plan) -> Result<Value, S
                 }
             }
             // The platform stops the app's process when an override changes: a running app must be launched again to see it.
-            Ok(json!({"action": action.word(), "bundle_id": package, "changes": done, "app_killed": true}))
+            let killed = done.iter().any(|c| c["already"] == false);
+            Ok(json!({"action": action.word(), "bundle_id": package, "changes": done, "app_killed": killed}))
         }
     }
 }
@@ -138,7 +166,7 @@ pub(crate) fn ready(android: &Android, d: &Device, transport: Transport, p: &Val
     Ok((adb, plan))
 }
 
-/// The native path: `cmd platform_compat` over simee's own adb client.
+/// The native path: `cmd activity compat` over simee's own adb client.
 pub(crate) fn native(adb: &Adb, plan: &Plan) -> Result<Value, String> {
     apply(&|argv| adb.shell_argv(Transport::Native, argv), Tool::Cmd, plan)
 }
@@ -156,6 +184,7 @@ mod tests {
 
     const DUMP: &str = "\
 ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)
+ChangeId(200; name=OLD_STEP; enableSinceTargetSdk=35)
 ChangeId(174042980; name=RESTRICT_STORAGE_ACCESS_FRAMEWORK; enableSinceTargetSdk=36; packageOverrides={com.example.app=false})
 ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=36)
 ChangeId(400; name=LOG_ONLY; enableSinceTargetSdk=36; loggingOnly)
@@ -165,30 +194,42 @@ ChangeId(400; name=LOG_ONLY; enableSinceTargetSdk=36; loggingOnly)
     struct Guest {
         ran: RefCell<Vec<String>>,
         refuse: Option<&'static str>,
+        /// The app's targetSdk.
+        target: u32,
+        /// A `reset` finds no override.
+        unset: bool,
     }
 
     impl Guest {
         fn new() -> Guest {
-            Guest { ran: RefCell::new(Vec::new()), refuse: None }
+            Guest { ran: RefCell::new(Vec::new()), refuse: None, target: 35, unset: false }
         }
         fn run(&self, argv: &Argv) -> Result<(bool, String), String> {
             let line = argv.join(" ");
             self.ran.borrow_mut().push(line.clone());
-            if argv[0] == "dumpsys" {
-                return Ok((true, DUMP.to_owned()));
+            match argv[0].as_str() {
+                "dumpsys" if argv[1] == "package" && self.target == 0 => {
+                    return Ok((true, format!("Unable to find package: {}\n", argv[2])));
+                }
+                "dumpsys" if argv[1] == "package" => {
+                    return Ok((true, format!("Packages:\n  Package [{}] (1):\n    targetSdk={}\n", argv[2], self.target)));
+                }
+                "dumpsys" => return Ok((true, DUMP.to_owned())),
+                _ => {}
             }
             if self.refuse.is_some_and(|r| line.contains(r)) {
                 return Ok((false, "Cannot override a change on a non-debuggable app\n".to_owned()));
             }
-            let verb = &argv[2];
-            let id = argv.get(3).filter(|_| verb != "reset-all");
+            let words = &argv[if argv[0] == "am" { 2 } else { 3 }..];
+            let (verb, rest) = (words[0].as_str(), &words[1..]);
             Ok((
                 true,
-                match (verb.as_str(), id) {
-                    ("enable", Some(id)) => format!("Enabled change {id} for {}.\n", argv[4]),
-                    ("disable", Some(id)) => format!("Disabled change {id} for {}.\n", argv[4]),
-                    ("reset", Some(id)) => format!("Reset change {id} for {}.\n", argv[4]),
-                    _ => format!("Reset all compat changes for {}.\n", argv[3]),
+                match verb {
+                    "enable" => format!("Enabled change {} for {}.\n", rest[0], rest[1]),
+                    "disable" => format!("Disabled change {} for {}.\n", rest[0], rest[1]),
+                    "reset" if self.unset => format!("No override exists for changeId {} and package {}\n", rest[0], rest[1]),
+                    "reset" => format!("Reset change {} for {}.\n", rest[0], rest[1]),
+                    _ => format!("Reset all compat changes for {}.\n", rest[0]),
                 },
             ))
         }
@@ -213,8 +254,8 @@ ChangeId(400; name=LOG_ONLY; enableSinceTargetSdk=36; loggingOnly)
     fn list_shows_each_change_and_the_apps_override() {
         let g = Guest::new();
         let out = go(&g, Tool::Cmd, json!({"action": "list", "bundle_id": "com.example.app"})).expect("list");
-        assert_eq!(out["count"], 4);
-        let rsa = &out["changes"][1];
+        assert_eq!(out["count"], 5);
+        let rsa = &out["changes"][2];
         assert_eq!((rsa["name"].as_str(), rsa["override"].as_bool()), (Some("RESTRICT_STORAGE_ACCESS_FRAMEWORK"), Some(false)));
         assert!(out["changes"][0]["override"].is_null());
         let one = go(&g, Tool::Cmd, json!({"action": "list", "change": "target_sdk:36"})).expect("filtered");
@@ -236,18 +277,42 @@ ChangeId(400; name=LOG_ONLY; enableSinceTargetSdk=36; loggingOnly)
         let out = go(&g, Tool::Cmd, json!({"action": "enable", "bundle_id": "com.a", "change": "target_sdk:36"})).expect("expand");
         assert_eq!(
             *g.ran.borrow(),
-            ["dumpsys platform_compat", "cmd platform_compat enable 174042980 com.a", "cmd platform_compat enable 300 com.a"]
+            [
+                "dumpsys package com.a",
+                "dumpsys platform_compat",
+                "cmd activity compat enable 174042980 com.a",
+                "cmd activity compat enable 300 com.a"
+            ],
+            "the change that turns on at the app's own target (35) is already on"
         );
+        assert_eq!(out["app_killed"], true);
         assert_eq!(out["changes"][1]["name"], "LOCAL_NETWORK");
-        let none = go(&g, Tool::Cmd, json!({"action": "disable", "bundle_id": "com.a", "change": "target_sdk:99"})).expect_err("refused");
-        assert!(none.contains("no change turns on at target SDK 99"), "{none}");
+        let none = go(&g, Tool::Cmd, json!({"action": "disable", "bundle_id": "com.a", "change": "target_sdk:99"})).expect("a far target");
+        assert_eq!(none["changes"].as_array().map(Vec::len), Some(2), "every change above 35");
+        for n in [35, 30] {
+            let e = go(&g, Tool::Cmd, json!({"action": "enable", "bundle_id": "com.a", "change": format!("target_sdk:{n}")}))
+                .expect_err("not a bump");
+            assert!(e.contains("already targets SDK 35"), "{e}");
+        }
+        let mut gone = Guest::new();
+        gone.target = 0;
+        let e = go(&gone, Tool::Cmd, json!({"action": "enable", "bundle_id": "com.a", "change": "target_sdk:36"})).expect_err("no app");
+        assert!(e.contains("can't read com.a's target SDK"), "{e}");
     }
 
     #[test]
     fn reset_without_a_change_clears_the_app() {
         let g = Guest::new();
         go(&g, Tool::Cmd, json!({"action": "reset", "bundle_id": "com.a"})).expect("reset");
-        assert_eq!(*g.ran.borrow(), ["cmd platform_compat reset-all com.a"]);
+        assert_eq!(*g.ran.borrow(), ["cmd activity compat reset-all com.a"]);
+    }
+
+    #[test]
+    fn a_reset_with_nothing_to_clear_is_already_done_and_kills_nothing() {
+        let mut g = Guest::new();
+        g.unset = true;
+        let out = go(&g, Tool::Am, json!({"action": "reset", "bundle_id": "com.a", "change": "DOWNSCALED"})).expect("idempotent");
+        assert_eq!((out["changes"][0]["already"].as_bool(), out["app_killed"].as_bool()), (Some(true), Some(false)), "{out}");
     }
 
     #[test]
