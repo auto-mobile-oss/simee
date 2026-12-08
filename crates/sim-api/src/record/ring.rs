@@ -4,7 +4,7 @@
 //!
 //! A ring is a recorder with the disk swapped for memory: a subscription to the device's shared
 //! encoder ([`sim_encode::hub`]) at the recorder's defaults, cut into segments by the take's own
-//! [`Cutter`], kept in a [`sim_core::recording::ring::Ring`] with the events and flows fed to the
+//! [`Cutter`], kept in a [`sim_recording::recording::ring::Ring`] with the events and flows fed to the
 //! device. It has no lease and no id, runs in the device's recorder owner (a long-lived process:
 //! a one-shot caller is refused rather than become an owner that exits and drops it), and is
 //! gone when that process exits. Nothing arms one implicitly.
@@ -27,17 +27,17 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_core::clock::{ClockMap, GuestClock, MonotonicPair, Snapshot};
 use sim_core::device::DeviceState;
-use sim_core::fmp4;
 use sim_core::platform::Platform;
-use sim_core::recording::events::Event;
-use sim_core::recording::ring::{self, DEFAULT_BUDGET, MAX_SECONDS, MIN_BUDGET, MIN_SECONDS, Ring, Track};
-use sim_core::recording::track::{DiskSink, TrackSink};
-use sim_core::recording::{
+use sim_encode::hub::{RecvError, Sharing, SubscriberConfig, Subscription, Want};
+use sim_encode::stream::AccessUnit;
+use sim_recording::fmp4;
+use sim_recording::recording::events::Event;
+use sim_recording::recording::ring::{self, DEFAULT_BUDGET, MAX_SECONDS, MIN_BUDGET, MIN_SECONDS, Ring, Track};
+use sim_recording::recording::track::{DiskSink, TrackSink};
+use sim_recording::recording::{
     Clock as RecordingClock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, OriginKind, PerfTrack, State, Transcode, Video,
     VideoState,
 };
-use sim_encode::hub::{RecvError, Sharing, SubscriberConfig, Subscription, Want};
-use sim_encode::stream::AccessUnit;
 
 use super::logs::{self, LogSource, Tap};
 use super::segments::{Cutter, write_saved};
@@ -247,7 +247,7 @@ impl DeviceRing {
             args: json!({"label": label}),
             ok: None,
         };
-        let line = sim_core::recording::events::encode(&event).map_err(|e| e.to_string())?;
+        let line = sim_recording::recording::events::encode(&event).map_err(|e| e.to_string())?;
         lock(&self.held).ring.append(Track::Events, event.t, &line);
         lock(&self.progress).markers += 1;
         Ok(t)

@@ -245,9 +245,9 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
 | `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `foreground` | missing | one `adb shell` of `dumpsys activity activities`, `window policy`, `power` and `window displays` | observe's helper and SpringBoard's notification states | missing |
-| `app_info` | missing (the APK over emu's guest channel) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host | `xcrun simctl get_app_container` (a booted device) |
 | `tasks` | missing (ActivityTaskManager from an `app_process` server) | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
+| `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host | `xcrun simctl get_app_container` (a booted device) |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
 | `intent` | missing ([#2617](https://github.com/kaeawc/simee/issues/2617)) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `app_links` | missing ([#2617](https://github.com/kaeawc/simee/issues/2617)) | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
@@ -377,7 +377,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `terminate` | Android, iOS | device, bundle_id; iOS: set? | Terminate an app (Android: `am force-stop`) |
 | `startup_time` | Android, iOS | device, bundle_id, kind?(cold\|warm\|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set? | Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's first content: the last change of the main screen before it held still for `settle_ms` (a launch screen held longer than that reads as the content, so raise it for an app that works that long), with `os_transition_median_ms`, the system's launch animation (the first change of the screen, about 150 ms whatever the app does), beside it; cold terminates first, warm and hot both front a backgrounded app (Home first), as iOS has one backgrounded state. Launches, terminates and presses Home on the device; the method is in [benchmarks.md](benchmarks.md#methods-app-start-timing) |
 | `apps` | Android, iOS | device; iOS: set?; Android: all? | Installed bundle ids (Android: third-party packages; all adds the system's) |
-| `app_info` | Android, iOS | device, bundle_id, backend?(auto\|native\|stock); iOS: set? | One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in `*`); adb only so far (`backend: native` is refused). iOS: the bundle's Info.plist (version, build, name, executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind adhoc\|certificate\|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks `simctl get_app_container` (a booted device) |
+| `app_info` | Android, iOS | device, bundle_id, backend?(auto\|native\|stock); iOS: set? | One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through the adb binary. iOS: the bundle's Info.plist (version, build, name, executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind adhoc\|certificate\|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, `https://` per applinks domain); native finds the bundle container on the host (not a system app's), stock asks `simctl get_app_container` (a booted device) |
 | `appearance` | Android, iOS | device, mode; iOS: set? | Light or dark UI |
 | `location` | Android, iOS | device, latitude, longitude; iOS: set? | Simulated location |
 | `location_route` | Android, iOS | device, action?(start\|pause\|resume\|stop\|status), gpx? \| kml? \| points?, speed? \| timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set? | Play a route as timed location updates (#191): gpx or kml (the document, or a path to it) or points ([[latitude, longitude, altitude?]] or {latitude, longitude, altitude?, time_s?} objects), paced at speed m/s or by the route's own timestamps (the default; rate scales them), an update every interval_ms (100-60000, 1000 by default) on deadlines, looped if loop. iOS: each update is `location`; Android: the console's `geo fix` with altitude and speed. Starting returns once the first update reached the device and replaces a route already playing there; the route then plays in this process (wait: true plays it in the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: playing\|paused\|finished\|stopped\|failed\|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix} |
@@ -2302,7 +2302,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   it takes the one whose first sample is the last at or before the time, decodes from the keyframe
   before the frame wanted and maps a sample's time as `tfdt - video.tfdt_base_ns`; from
   `video.webm` it follows the Cues to the Cluster at or before `t_ns - video.offset_ns`
-  (`sim_core::webm::time_of`) and has the host's ffmpeg decode from there. H.264 decodes in
+  (`sim_recording::webm::time_of`) and has the host's ffmpeg decode from there. H.264 decodes in
   process with OpenH264 in a Linux build with `--features openh264`, else through the host's
   ffmpeg (VideoToolbox's decoder here reports a picture's size, not its pixels); a host with
   neither answers `unsupported: ...` and says what to install. The last 8 decoded frames are kept
@@ -2335,7 +2335,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   recording began are left alone. `simee recording attach <id> --record <id> | --path <file>`.
 - **Export.** `recording_export {id, format, path, range?, reveal?}` (#1069) writes a recording
   out as a file and never changes the recording. The formats are a registry (`record/export.rs`);
-  `har` is the first: `network/flows.jsonl` as HAR 1.2 (`sim_core::recording::har`), one entry a
+  `har` is the first: `network/flows.jsonl` as HAR 1.2 (`sim_recording::recording::har`), one entry a
   flow in start order, `startedDateTime` the manifest's origin plus `t` through the clock's
   snapshots (so a host wall-clock step during the take doesn't shift it), `time` and `timings`
   from the flow's `t`, `end` and `ttfb_ms`, and `request.bodySize` and `response.bodySize` from its
@@ -2358,7 +2358,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `webm` (#1067, `record/export_webm.rs`) is the recording's video and audio as the WebM the transcode kept (#1048).
   No `range` copies the file byte for byte. A `range` is a stream copy by the host's ffmpeg at low
   priority (`-c copy`, never a re-encode) that starts at the Cue at or before `range.from_ns`
-  (`sim_core::webm`'s `time_of` applies `video.offset_ns` once and `seek_cue` finds the Cue), so the
+  (`sim_recording::webm`'s `time_of` applies `video.offset_ns` once and `seek_cue` finds the Cue), so the
   cut is keyframe-aligned and its first frame is at presentation time 0 (`-avoid_negative_ts make_zero`);
   the answer's `start_ns` is where it begins on the recording clock, `duration_ns` its length (to the last frame's presentation time, not the end of that frame) and
   `copied` whether it is the whole file. A range that starts after the last frame is an error. A
@@ -2367,7 +2367,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   answers `unsupported` with the install hint; no range needs none. Video is never redacted:
   `reveal` and `redact` do nothing to it, `redacted` is `false` and `warnings` has `video_unredacted`.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
-  `sim_core::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
+  `sim_recording::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:
   `input`, `device`, `app` and `marker` (an event with a span is a slice, any other an instant;
   arguments are annotations), `network` (a slice per flow, `METHOD url`, with status and byte
@@ -2385,7 +2385,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`warnings: ["truncated:<track>"]`), and the answer adds `rows` (counts per track). `bodies`
   joins when the recording keeps bodies.
   `bundle` (#1051, `record/export_bundle.rs`) is a new copy of the whole recording as one POSIX tar
-  archive (`sim_core::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
+  archive (`sim_recording::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
   (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, `t`
   first, no `.idx`: a reader rebuilds one), the video as it is (`video.webm`, or `video/`'s
   segments and index) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the

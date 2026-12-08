@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::path::PathBuf;
 
-use sim_core::apple_setup::{Tool, XcodeState};
+use sim_apple_tooling::apple_setup::{Tool, XcodeState};
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
 

@@ -1,7 +1,7 @@
 use rune::{Cx, Env, Runtime};
 use serde_json::{Value, json};
-use sim_core::timeline::lanes::{self, RULER_H};
-use sim_core::timeline::{Anchor, Cursor, Track};
+use sim_recording::timeline::lanes::{self, RULER_H};
+use sim_recording::timeline::{Anchor, Cursor, Track};
 
 use super::*;
 
@@ -214,7 +214,9 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
     };
     match method {
         "recording" => {
-            use sim_core::recording::manifest::{Attachment, Clock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, PerfTrack, Span};
+            use sim_recording::recording::manifest::{
+                Attachment, Clock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, PerfTrack, Span,
+            };
             let device = Device { id: "d".into(), ..Default::default() };
             let mut m = Manifest::new("r1".into(), device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 0));
             m.span = Span { t0_ns: 0, t1_ns: 100 };

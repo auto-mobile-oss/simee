@@ -1,7 +1,7 @@
 //! `--video FILE.mp4` encoded in process (#2164): Rune's headless [`rune::FrameSink`] hands every
 //! read-back frame, with its virtual time, to simee's own H.264 encoder (`sim-encode`:
 //! VideoToolbox on macOS, OpenH264 on Windows and on Linux with the `openh264` feature), and
-//! `sim_core::fmp4` writes the MP4. No ffmpeg, no PNG files in between.
+//! `sim_recording::fmp4` writes the MP4. No ffmpeg, no PNG files in between.
 //!
 //! `--video-encoder simee|ffmpeg|auto` picks it. `auto`, the default, keeps Rune's ffmpeg path
 //! when ffmpeg is on `PATH` and encodes in process when it isn't (for a `.mp4`, on a build that
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune::{CapturedFrame, FrameSink};
-use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 /// The desktop's own flag: which encoder `--video` uses. Taken out before Rune sees the flags.
 pub const FLAG: &str = "--video-encoder";
@@ -419,7 +419,7 @@ mod tests {
     fn frame_times_land_on_their_ticks() {
         assert_eq!(time_ns(0.199_999_999_999_999_98), 200_000_000);
         assert_eq!(time_ns(1.0 / 30.0), 33_333_334);
-        assert_eq!(sim_core::fmp4::tick_floor_ns(time_ns(1.0 / 30.0), TIMESCALE), 33_333_333);
+        assert_eq!(sim_recording::fmp4::tick_floor_ns(time_ns(1.0 / 30.0), TIMESCALE), 33_333_333);
         assert_eq!(time_ns(-1.0), 0);
         assert_eq!(VideoSink::fps_in(&args("--fps 30")), 30.0);
         assert_eq!(VideoSink::fps_in(&args("--fps=24")), 24.0);
@@ -463,9 +463,9 @@ mod tests {
         }
         sink.finish().expect("finish");
         let mp4 = std::fs::read(&path).expect("written");
-        let init = sim_core::fmp4_read::read_init(&mp4).expect("init");
+        let init = sim_recording::fmp4_read::read_init(&mp4).expect("init");
         assert_eq!((init.width, init.height, init.timescale), (64, 48, TIMESCALE));
-        let seg = sim_core::fmp4_read::read_segment(&mp4).expect("segment");
+        let seg = sim_recording::fmp4_read::read_segment(&mp4).expect("segment");
         let ticks: Vec<u64> = seg.samples.iter().map(|s| s.ticks).collect();
         assert_eq!(ticks, (0..12).map(|k| k * 3000).collect::<Vec<_>>(), "frame k at k/30 s");
         assert!(seg.samples[0].keyframe);
@@ -485,7 +485,7 @@ mod tests {
             sink.frame(frame(k, 60.0, (32, 32))).expect("frame");
         }
         sink.finish().expect("finish");
-        let seg = sim_core::fmp4_read::read_segment(&std::fs::read(&path).expect("written")).expect("segment");
+        let seg = sim_recording::fmp4_read::read_segment(&std::fs::read(&path).expect("written")).expect("segment");
         assert_eq!(seg.samples.len(), 4);
         assert!(seg.samples.iter().all(|s| s.keyframe));
         let _ = std::fs::remove_dir_all(&dir);

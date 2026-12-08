@@ -293,8 +293,10 @@ impl Safety {
         }
         let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
         // `perf_retention` with no limit named reads the settings; only a change can delete history.
-        let reads_only =
-            tool == "perf_retention" && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null));
+        // A `tooling_install` dry run installs nothing: it reports what would run, so it asks nobody.
+        let reads_only = (tool == "perf_retention"
+            && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null)))
+            || (tool == "tooling_install" && args.get("dry_run") == Some(&Value::Bool(true)));
         let asks = (CONFIRM.contains(&tool) && !reads_only) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());

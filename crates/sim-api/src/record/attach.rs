@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_core::perf::record::{self as perf_record, Records};
-use sim_core::recording::attach::{file_name, kind_of_record, overlaps_recording, record_range, resolve_range, unique_name, valid_kind};
-use sim_core::recording::{Attachment, Manifest, RecordingStore};
+use sim_recording::recording::attach::{
+    file_name, kind_of_record, overlaps_recording, record_range, resolve_range, unique_name, valid_kind,
+};
+use sim_recording::recording::{Attachment, Manifest, RecordingStore};
 
 use super::{Recorders, need_id};
 use crate::params::str_param;
