@@ -237,6 +237,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (
+        "tooling_install",
+        r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string}"#,
+    ),
+    (
         "tooling_stage",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),
@@ -877,6 +881,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
     ("fault_state", "{...@fault_state_fields}"),
+    (
+        "app_compat",
+        "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
+         logging_only: boolean, overridable: boolean, override: boolean|null}]} | {action: string, bundle_id: string, \
+         changes: [{change: string, name: string|null, result: string, already: boolean}], app_killed: boolean}",
+    ),
     (
         "inspect_ca",
         r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,

@@ -42,6 +42,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
+    // client. Stock: `am compat` through the `adb` binary.
+    ("app_compat", Platform::Android, Support::Since(30), Support::Since(30)),
     // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.

@@ -79,6 +79,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_install",
+        "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?",
+        "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
+         google_apis; `abi` default this host's: arm64-v8a, or x86_64 on x86_64 hosts), platform-tools and simee's renderer. `items` \
+         names `system-image` (needs `api`), `platform-tools` and `simee-renderer`; default: all three with `api`, the last two without. \
+         A package the SDK already has is `have` and never fetched again or replaced (`tooling_stage` and `tooling_apply` update). \
+         Goes through the policy's `download` class like `tooling_stage` (a pin or `never` refuses; `ask` needs `confirm: true`, which \
+         the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock names) and \
+         refuses with the numbers when the SDK's volume lacks room. Creates the SDK root when there is none. Per item `status`: \
+         `installed`, `have`, `needs_confirmation`, `refused`, `skipped` (no archive for this host), `would_install` (`dry_run`), \
+         `failed`, `canceled`. A long call: progress per item, and a cancel stops the download (a partial file stays to resume). iOS \
+         runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -1769,6 +1783,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
+        "app_compat",
+        "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
+        "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
+         turns on at, and, with bundle_id, the override set for that app (override: true, false or null); change filters it. enable, \
+         disable and reset set one app's override (bundle_id and change, a change id or name, are required; reset without change \
+         clears the app's every override). change `target_sdk:N` is every change that bumping the app from its own targetSdk (`dumpsys \
+         package`) T to N turns on, those with T < since <= N, not the logging-only or default-off ones, so an app can be run as \
+         if built for N without rebuilding it; N <= T is refused. In `list` without a bundle_id there is no T: it is the changes \
+         that turn on at N itself (the step from N - 1). Setting an override stops the app's process (app_killed: only when one changed; a reset with nothing to clear says already). \
+         Native: `cmd activity compat` over simee's own adb client; stock: `am compat` through adb. A release build's app can be \
+         overridden only for a debuggable one: the device's refusal is the error. Overrides persist until reset; reverting them on \
+         release as mutation-journal entries waits on the journal (#2462). iOS has no per-app equivalent",
+    ),
+    (
         "fault_state",
         "device",
         "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
@@ -2408,6 +2436,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
@@ -2434,6 +2463,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

@@ -1578,6 +1578,20 @@ shell)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
       root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
+    # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd activity compat`).
+    "dumpsys platform_compat")
+      printf '%s\n' 'ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)' \
+        'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=37; packageOverrides={com.example.app=true})';;
+    "am compat "*|"cmd activity compat "*)
+      set -- $2; shift 2
+      [ "$1" = compat ] && shift
+      case "$1" in
+        enable) printf 'Enabled change %s for %s.\n' "$2" "$3";;
+        disable) printf 'Disabled change %s for %s.\n' "$2" "$3";;
+        reset) printf 'Reset change %s for %s.\n' "$2" "$3";;
+        reset-all) printf 'Reset all compat changes for %s.\n' "$2";;
+        *) echo "Unknown command: $1";;
+      esac;;
     "getprop ro.build.version.sdk") if [ -e "$here/sdk" ]; then cat "$here/sdk"; elif [ -e "$here/api34" ]; then echo 34; else echo 36; fi;;
     # `cmd audio adj-mute` arrived in API 35. AOSP 13 and 14's AudioManagerShellCommand has no
     # default case: an unknown command prints nothing and exits 0.

@@ -162,6 +162,10 @@ impl ChannelApi {
             _ => return Err(Error::Unavailable("RenderChannelImpl: unrecognized size".into())),
         }
         let vtable: *const u8 = need!(h, "_ZTVN9gfxstream4host17RenderChannelImplE");
+        let cleanup = first_found(&CLEANUP_PROCESS, |name| {
+            // SAFETY: a live handle and a NUL-terminated literal.
+            unsafe { libc::dlsym(h, name.as_ptr().cast()) }
+        })?;
         Ok(ChannelApi {
             ctor: need!(h, "_ZN9gfxstream4host17RenderChannelImplC1EPNS_6StreamEj"),
             dtor: need!(h, "_ZN9gfxstream4host17RenderChannelImplD1Ev"),
@@ -173,9 +177,28 @@ impl ChannelApi {
             vptr: vtable as usize + 16,
             get_fb: need!(h, "_ZN9gfxstream4host11FrameBuffer5getFBEv"),
             create_process: need!(h, "_ZN9gfxstream4host11FrameBuffer30createGraphicsProcessResourcesEy"),
-            cleanup_process: need!(h, "_ZN9gfxstream4host11FrameBuffer20cleanupProcGLObjectsEy"),
+            // SAFETY: both candidates are `FrameBuffer` members taking `(this, uint64_t puid)`,
+            // the `ProcessCall` signature their mangled names fix.
+            cleanup_process: unsafe { std::mem::transmute::<*mut c_void, ProcessCall>(cleanup) },
         })
     }
+}
+
+/// What frees a dead guest process's GL objects, by renderer version. The SDK's renderer (37.2)
+/// exports `FrameBuffer::cleanupProcGLObjects`; simee's provisioned one (37.3) dropped it, and its
+/// own `RendererImpl::cleanupProcGLObjects` calls `FrameBuffer::signalGuestProcessDead` instead
+/// (#2657). Without either the opengles pipe has no channel and an API 29/30 guest never boots.
+const CLEANUP_PROCESS: [&str; 2] =
+    ["_ZN9gfxstream4host11FrameBuffer20cleanupProcGLObjectsEy\0", "_ZN9gfxstream4host11FrameBuffer22signalGuestProcessDeadEy\0"];
+
+/// The first of `names` (NUL-terminated) that `lookup` finds; when none is there, the error names
+/// the first.
+fn first_found(names: &[&'static str], lookup: impl Fn(&'static str) -> *mut c_void) -> Result<*mut c_void> {
+    names
+        .iter()
+        .map(|name| lookup(name))
+        .find(|p| !p.is_null())
+        .ok_or_else(|| Error::Symbol(names.first().map_or("", |n| n.trim_end_matches('\0'))))
 }
 
 /// What [`RenderChannel::read`] got.
@@ -344,7 +367,8 @@ impl Renderer {
     }
 
     /// The guest process `puid` is gone: frees the GL objects it left (contexts, surfaces,
-    /// images). May take a while; the renderer runs it on a cleanup thread of its own.
+    /// images). May take a while; the renderer runs it on a cleanup thread of its own. Calls
+    /// whichever of `CLEANUP_PROCESS` the renderer exports.
     pub fn graphics_process_dead(&self, puid: u64) -> Result<()> {
         self.process_call(|a| a.cleanup_process, puid)
     }
@@ -367,6 +391,24 @@ mod tests {
         b.release();
         assert!(!b.is_allocated());
         assert!(b.bytes().is_empty());
+    }
+
+    #[test]
+    fn process_cleanup_falls_back_to_the_newer_renderers_symbol() {
+        let mut sentinel = 0u8;
+        let found: *mut c_void = (&raw mut sentinel).cast();
+        // The SDK's 37.2 renderer: the first name.
+        let old = first_found(&CLEANUP_PROCESS, |n| if n.contains("cleanupProcGLObjects") { found } else { std::ptr::null_mut() });
+        assert_eq!(old.ok(), Some(found));
+        // simee's 37.3 renderer has only signalGuestProcessDead.
+        let new = first_found(&CLEANUP_PROCESS, |n| if n.contains("signalGuestProcessDead") { found } else { std::ptr::null_mut() });
+        assert_eq!(new.ok(), Some(found));
+        // Neither: the error names the first, without its NUL.
+        match first_found(&CLEANUP_PROCESS, |_| std::ptr::null_mut()) {
+            Err(Error::Symbol(name)) => assert_eq!(name, "_ZN9gfxstream4host11FrameBuffer20cleanupProcGLObjectsEy"),
+            other => panic!("expected a missing symbol, got {other:?}"),
+        }
+        assert!(CLEANUP_PROCESS.iter().all(|n| n.ends_with('\0')));
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod apps;
 pub mod audio;
 pub mod certs;
 mod clock;
+pub mod compat;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
