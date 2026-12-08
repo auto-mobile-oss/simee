@@ -400,7 +400,7 @@ mod tests {
         assert!(forced.shut_down, "stopping launchd_sim shut it down");
         assert_eq!(forced.swept, Swept { recorded: 3, swept: 3, killed: 0 });
         assert_eq!(host.log, ["table", "ask", "Term 100", "Term 110", "Term 120"]);
-        // No launchd_sim found: nothing recorded, nothing signalled, still asked.
+        // No launchd_sim found: nothing recorded, nothing signaled, still asked.
         let mut host = Fake::new(false);
         let forced = force_stop(&mut host, None);
         assert_eq!((forced.swept, forced.shut_down), (Swept::default(), false));

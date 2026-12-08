@@ -2784,7 +2784,7 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
 }
 
 /// `shutdown --force`'s host for an iOS device: the simulator service's calls and the host's
-/// process table, signalled through rustix.
+/// process table, signaled through rustix.
 struct ForceIos<'a>(&'a Device);
 
 impl sim_core::device_stuck::ForceHost for ForceIos<'_> {
