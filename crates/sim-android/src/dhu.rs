@@ -1486,13 +1486,16 @@ done
             }
         }
 
-        /// An `Xvfb` that makes its socket, as the real one does, and stays up.
+        /// An `Xvfb` that makes its socket, as the real one does, and stays up. Like the real one it
+        /// claims the first free display with an exclusive create of its lock file (`set -C` is
+        /// `O_EXCL`), and on SIGTERM it releases that claim once and exits: a process that kept
+        /// running after releasing it could be signaled again and release a later owner's claim.
         #[cfg(target_os = "linux")]
         const FAKE_XVFB: &str = r#"d=/tmp/.X11-unix
 mkdir -p $d
 n=300
-until mkdir "$d/lock$n" 2>/dev/null; do n=$((n+1)); done
-trap 'rm -rf "$d/X$n" "$d/lock$n"' TERM
+until (set -C; echo $$ > "$d/.X$n-lock") 2>/dev/null; do n=$((n+1)); done
+trap 'rm -f "$d/X$n" "$d/.X$n-lock"; exit 0' TERM
 : > "$d/X$n"
 echo "$*" > "$(dirname "$0")/xvfb.argv"
 echo "$n"
