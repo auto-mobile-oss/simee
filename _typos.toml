@@ -20,6 +20,9 @@ extend-exclude = [
   "crates/sim-core/testdata/a11y-axserver-*.json",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # AutoMobile's playground app, imported as it ships (#2487): British spellings, a minified
+  # script and base64 fixtures. The other fixtures are clean and stay checked.
+  "ondevice/android/playground/",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]
