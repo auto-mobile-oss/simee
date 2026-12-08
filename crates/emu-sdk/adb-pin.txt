@@ -1,0 +1,17 @@
+# The adb build simee provisions where Google ships none (arm64 Linux, #2238). One pin: the
+# release recipe (scripts/adb-build.sh, .github/workflows/adb-arm64.yml) and `emu -provision`
+# (crates/emu-sdk/src/adb.rs) both read this file; a version bump edits it and nothing else.
+#
+# version: the platform-tools revision (what `adb version` reports and source.properties says).
+# android_tools: the nmeum/android-tools tag whose submodules are AOSP's platform-tools-<version>
+#   sources (adb, fastboot and their third_party code), built with CMake.
+# release / asset: the simee release tag that holds the archive, and its file name.
+# size, sha256, sha1: of the archive, written by the workflow's summary. While sha256 is empty no
+#   build is published yet and `emu -provision` says so instead of fetching.
+version=37.0.3
+android_tools=37.0.3
+release=adb-37.0.3
+asset=platform-tools_r37.0.3-linux-arm64.zip
+size=
+sha256=
+sha1=

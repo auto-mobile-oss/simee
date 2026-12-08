@@ -9,6 +9,7 @@
 //! (see [`renderer`]). Other hosts (Linux, for preparing images and AVDs) use the `curl` and
 //! `unzip` on their `PATH`.
 
+pub mod adb;
 pub mod dhu;
 pub mod local;
 pub(crate) mod manifest;
