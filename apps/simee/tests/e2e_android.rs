@@ -157,6 +157,59 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
     }
 }
 
+/// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
+/// native is refused), and the original values are put back.
+#[test]
+fn system_and_clock_set_and_read_back() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let before = json(&["system", &avd, "--json"]);
+    let set = json(&[
+        "system",
+        &avd,
+        "--dnd",
+        "alarms",
+        "--animation-scale",
+        "0.5",
+        "--brightness",
+        "77",
+        "--screen-timeout-ms",
+        "120000",
+        "--json",
+    ]);
+    assert_eq!(
+        (&set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"], &set["backend_used"]),
+        (
+            &serde_json::json!("alarms"),
+            &serde_json::json!(0.5),
+            &serde_json::json!(77),
+            &serde_json::json!(120_000),
+            &serde_json::json!("stock")
+        ),
+        "{set}"
+    );
+    let off = json(&["system", &avd, "--dnd", "off", "--json"]);
+    assert_eq!(off["dnd"], "off");
+    let restore = |field: &str, key: &str| {
+        if let Some(v) = before[key].as_f64() {
+            ok(&["system", &avd, field, &v.to_string()]);
+        }
+    };
+    restore("--animation-scale", "animation_scale");
+    restore("--brightness", "brightness");
+    restore("--screen-timeout-ms", "screen_timeout_ms");
+    if let Some(dnd) = before["dnd"].as_str() {
+        ok(&["system", &avd, "--dnd", dnd]);
+    }
+    let read = json(&["clock", &avd, "--json"]);
+    let was = read["epoch_s"].as_i64().expect("epoch_s");
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--json"]);
+    assert!((moved["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
+    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--json"]);
+    assert!((back["epoch_s"].as_i64().expect("epoch_s") - was).abs() <= 10, "{back}");
+    assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -479,28 +532,60 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
 #[test]
 fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
-    let sent: serde_json::Value = serde_json::from_str(&ok(&[
-        "intent",
-        &avd,
-        "--kind",
-        "broadcast",
-        "--action",
-        "com.example.simee.PING",
-        "--extras",
-        r#"{"n": 3, "s": "x", "a": [1, 2]}"#,
-    ]))
-    .expect("json");
-    assert_eq!(
-        (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
-        (Some("broadcast"), Some(0), Some("stock"))
-    );
-    let view: serde_json::Value =
-        serde_json::from_str(&ok(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/"]))
-            .expect("json");
-    assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
-    let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone"]);
-    assert!(!refused.status.success(), "a service that doesn't exist is an error");
-    // The settings app declares no autoVerify domains, so its links read back with none.
-    let links: serde_json::Value = serde_json::from_str(&ok(&["app-links", &avd, "com.android.settings", "get"])).expect("json");
-    assert_eq!(links["links"]["package"], "com.android.settings", "{links}");
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
+    // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
+    let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
+    let broadcast_native = auto["backend_used"] == "native";
+    if !broadcast_native {
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("API 34")), "{auto}");
+    }
+    for backend in ["native", "stock"] {
+        let args = [
+            "intent",
+            &avd,
+            "--kind",
+            "broadcast",
+            "--action",
+            "com.example.simee.PING",
+            "--extras",
+            r#"{"n": 3, "s": "it's; x", "a": [1, 2]}"#,
+            "--backend",
+            backend,
+        ];
+        if backend == "native" && !broadcast_native {
+            let refused = sim(&args);
+            assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("API 34"), "{refused:?}");
+        } else {
+            let sent = json(&args);
+            assert_eq!(
+                (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
+                (Some("broadcast"), Some(0), Some(backend)),
+                "{sent}"
+            );
+            assert_eq!(sent["intent"], "Intent { act=com.example.simee.PING flg=0x400000 (has extras) }", "{sent}");
+        }
+        let view =
+            json(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/", "--backend", backend]);
+        assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+        let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone", "--backend", backend]);
+        assert!(!refused.status.success(), "a service that doesn't exist is an error");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("no service started"), "{refused:?}");
+    }
+    let auto = json(&["intent", &avd, "--component", "com.android.settings/.Settings"]);
+    assert_eq!(auto["backend_used"], "native", "auto prefers the agent: {auto}");
+    // Messages declares autoVerify domains on Google images; another image may lack it. App
+    // links start at API 31, which both paths say on an older image.
+    let messages = "com.google.android.apps.messaging";
+    let installed = ok(&["apps", &avd, "--all"]).contains(messages);
+    let old = String::from_utf8_lossy(&sim(&["app-links", &avd, messages, "get"]).stderr).contains("need API 31");
+    if installed && !old {
+        let native = json(&["app-links", &avd, messages, "get", "--user", "0", "--backend", "native"]);
+        let stock = json(&["app-links", &avd, messages, "get", "--user", "0", "--backend", "stock"]);
+        assert_eq!(native["links"], stock["links"], "both paths read the same links");
+        assert!(native["links"]["domains"].as_array().is_some_and(|d| !d.is_empty()), "{native}");
+        let sel = json(&["app-links", &avd, messages, "set", "--domain", "all", "--state", "unselected", "--user", "0"]);
+        assert_eq!(sel["backend_used"], "stock", "a user's selection is pm's alone: {sel}");
+        assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
+    }
 }

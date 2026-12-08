@@ -22,9 +22,12 @@ method table (#2121).
 - `observe {device, automation?}`: one read of every window, answered as an observe frame ([The
   envelope](#the-envelope)). There is no fallback reader in v1: when the reader can't run, `observe`
   fails with one of the [error codes](#errors).
-- `automation` (iOS, on `observe` and `watch`): `report`, the default, or `assert`, which turns the
-  device's automation mode on and holds it until `observe_stop` ([Automation
-  mode](#automation-mode-ios)). A call with `assert` is a set; Android refuses it.
+- `automation` (iOS, on `observe` and `watch`): left out, the call turns the device's automation
+  mode on (without it the helper reads no windows) and holds it until the reader stops, which puts
+  it back ([Automation mode](#automation-mode-ios)). Where another simee process already asserts
+  it, or the runtime can't set it, the call reads as it is. `assert` does the same but fails with
+  `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
+  never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
 - `watch {device, cursor?, wait_ms?, stop?, automation?}`: a long poll on a cursor, the way
   `prefs_watch` works (see [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
@@ -187,13 +190,15 @@ type for a dialog or the status bar, so `alert` and `status_bar` need more than 
 
 On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window showing an alert
 (SpringBoard's alert window, or an alert controller's view) is `alert`, the software keyboard's is
-`keyboard`, SpringBoard's others are `system`, and an app's are `app`. A window's `id` is FNV-1a of
+`keyboard`, SpringBoard's others are `system` (the home screen's widget renderer,
+`com.apple.chrono.WidgetRenderer-Default`, which RunningBoard lists as an app on screen, is
+SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
 The helper doesn't read window levels yet, so windows are ordered by kind (alerts, the keyboard,
 apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (the edited field's, else an alert, else the
-first app window). `title` is null and `pip` false.
+first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
 
 ## Nodes
 
@@ -533,7 +538,8 @@ seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibi
 drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
 change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
 watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
-diff. Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
+diff, unless that diff comes more than 3 s later (past the debounce's longest hold of 2 s and the read), when they are
+dropped (`sim_core::a11y::watch::HeldCauses`). Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
 
 The one read without a trigger is a retry: after a read in which a process couldn't be read (its
 accessibility server not loaded yet, right after boot or launch), the watch reads again after
@@ -582,7 +588,7 @@ reads: it adds plain container nodes (Settings went from 134 to 167 nodes in spi
 the settle actions only while it is on. Turning it on also turns `ApplicationAccessibilityEnabled` on;
 turning it off turns both off.
 
-simee reports it and, by default, never sets it:
+simee reports it on every frame and, on `observe` and `watch`, asserts it by default (#2228):
 
 - The iOS helper's observe and settle answers say whether it was on at the read (`automation`), and
   `sim_coresim::AxServer::automation` holds the last answer. Every iOS observe and diff frame
@@ -594,12 +600,17 @@ simee reports it and, by default, never sets it:
   isn't running (above); simee leaves that alone, because the value it last read may already be
   stale (another client's session may have ended since), and only the client that turned them on
   knows what they should be. A reader that only read changes nothing by exiting.
-- Asserting it is opt-in: `automation: "assert"` on `observe` or `watch` (`--automation assert` in
-  the CLI; `sim_coresim::AxServer::start_with` with `AutomationMode::Assert`, or
-  `AxServer::assert_automation` on a helper that reports). The device's helper in that process
-  asserts from then until it stops: `observe_stop`, the server's shutdown, a one-shot call's end,
-  or a helper that failed and was started again (reporting, unless the call that restarted it
-  asked). A call without `automation` uses the helper as it is. simee records both switches, writes a marker
+- Asserting it is the default: an `observe` or `watch` that leaves `automation` out, or passes
+  `assert` (`--automation assert` in the CLI; `sim_coresim::AxServer::start_with` with
+  `AutomationMode::Assert`, or `AxServer::assert_automation` on a helper that reports). The setting
+  is device-wide: XCUITest runners and other accessibility clients see it while simee asserts.
+  The device's helper in that process asserts from then until it stops: `observe_stop`, the
+  server's shutdown, a one-shot call's end, or a helper that failed and was started again
+  (reporting, unless it asserted or the call that restarted it asks). A watch that joins a running
+  feed asserts on its first call, not on each poll. Left out, the assert gives way: where another
+  simee process holds the device's assert (automation mode is on then), or the runtime can't set it,
+  the call reports instead of failing; `assert` answers that as an error. `automation: "off"`
+  (`--automation off`; `report` is its older name) uses the helper as it is. simee records both switches, writes a marker
   (`<state dir>/ios-automation/<UDID>.json`, written whole and read, replaced and removed only under
   `<UDID>.lock`), turns automation mode on, and turns it on again before any read or settle that
   finds it off. When the reader stops, simee puts the switches back after the reader has exited, so
@@ -889,7 +900,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
-   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s). Until
+   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s from
+the read in which a process first failed; one that first fails later starts the 30 s again, while one that answers once and fails again does not). Until
    then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
    going away and coming back; `observe` leaves them out. The observation's `errors` list isn't

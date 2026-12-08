@@ -224,6 +224,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
+        // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
+        "system" | "clock" => Set,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
@@ -319,13 +321,26 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         return Some(Effect::Set);
     }
     // `observe` and `watch` read; `automation: "assert"` turns the device's automation mode on and
-    // holds it until `observe_stop` (iOS, #2180).
+    // holds it until `observe_stop` (iOS, #2180). iOS's default asserts too (#2228), but gives way
+    // to another assert and is put back when the reader stops: a read, which Android's is.
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
+    }
+    // `system` and `clock` only read when no field or time is given (#2446).
+    let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null());
+    if method == "system" && !["dnd", "animation_scale", "brightness", "screen_timeout_ms"].iter().any(|k| given(k)) {
+        return Some(Effect::Read);
+    }
+    if method == "clock" && !given("time_s") && !given("offset_s") {
+        return Some(Effect::Read);
+    }
+    // A relative move lands somewhere else each time it is called.
+    if method == "clock" && given("offset_s") {
+        return Some(Effect::Act);
     }
     // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
     if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
@@ -490,7 +505,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Simulated conditions (#165).
         "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
-        "settings" => Settings,
+        "settings" | "system" | "clock" => Settings,
         "connectivity" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
@@ -594,6 +609,7 @@ mod tests {
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": true})), Some(Effect::Set));
         assert_eq!(call_effect("observe_stop", &json!({"device": "d"})), Some(Effect::Set));
         assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "report"})), Some(Effect::Read));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "off"})), Some(Effect::Read));
         assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "assert"})), Some(Effect::Set));
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "automation": "assert"})), Some(Effect::Set));
     }
