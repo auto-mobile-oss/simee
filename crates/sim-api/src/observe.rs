@@ -102,7 +102,10 @@ pub mod code {
     pub const EXTRACT: &str = "extract";
     /// `act`: the node's window or key is gone (#2115).
     pub const STALE: &str = "stale";
-    pub const ALL: [&str; 6] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT, STALE];
+    /// `act`: the connection failed after the action was sent, so it may or may not have run.
+    /// Observe before sending it again.
+    pub const AMBIGUOUS: &str = "ambiguous";
+    pub const ALL: [&str; 7] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT, STALE, AMBIGUOUS];
 }
 
 /// `why` as an error with `code`, unless it already starts with one.
@@ -117,7 +120,9 @@ pub fn coded(code: &str, why: impl Into<String>) -> String {
 /// A reader's own failure as a coded error: another UiAutomation client holding the connection is
 /// `busy`, a device below the reader's API level `unsupported`, anything else `extract`.
 pub fn reader_error(why: String) -> String {
-    let code = if why.contains("another UiAutomation client holds") || why.contains("(busy)") {
+    let code = if why.contains(sim_android::ui::MAY_HAVE_RUN) {
+        code::AMBIGUOUS
+    } else if why.contains("another UiAutomation client holds") || why.contains("(busy)") {
         code::BUSY
     } else if why.contains("(stale)") {
         code::STALE

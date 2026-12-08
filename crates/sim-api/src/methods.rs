@@ -1445,8 +1445,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list \
          that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row \
          is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
-         the device first and a node that differs is refused with stale. An action is never sent twice: an error that \
-         starts \"the action may or may not have run\" means the connection failed after it was sent, so observe \
+         the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
+         (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
          before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
     ),
     (
