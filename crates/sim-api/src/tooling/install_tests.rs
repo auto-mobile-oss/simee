@@ -64,6 +64,14 @@ fn status(out: &Value, i: usize) -> &str {
 }
 
 #[test]
+fn api_takes_a_number_and_tag_and_abi_are_checked() {
+    assert_eq!(opts(json!({"api": 36})).api.as_deref(), Some("36"));
+    assert!(options(&json!({"api": true})).expect_err("refused").contains("API level"));
+    assert!(options(&json!({"api": 36, "tag": "../x"})).expect_err("refused").contains("`tag`"));
+    assert!(options(&json!({"api": 36, "abi": 5})).expect_err("refused").contains("`abi`"));
+}
+
+#[test]
 fn the_defaults_name_the_image_only_when_an_api_is_given() {
     let o = opts(json!({}));
     assert_eq!(o.items, [PLATFORM_TOOLS, RENDERER_ID]);

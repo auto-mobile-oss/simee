@@ -104,8 +104,8 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let o = install::options(p)?;
             let env = s.android.backend().env.clone();
             let state = state_dir()?;
-            // The first install creates the SDK root: there may be none yet.
-            let mut sdk = emu_sdk::Sdk::new(env.sdk_or_default()).map_err(|e| e.to_string())?;
+            // The first install creates the SDK root when it writes: there may be none yet.
+            let mut sdk = emu_sdk::Sdk::at(env.sdk_or_default());
             sdk.quiet = true;
             sdk.history = state.join(registry::DIR).join("history.jsonl");
             sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };

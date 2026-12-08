@@ -52,12 +52,19 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
         Some(other) if other != "android" => return Err(format!("tooling_install installs Android's packages; '{other}' has none")),
         _ => {}
     }
-    let api = str_param(p, "api").map(|a| a.trim_start_matches("android-").to_owned()).filter(|a| !a.is_empty());
+    let api = match p.get("api") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(a)) => Some(a.trim_start_matches("android-").to_owned()).filter(|a| !a.is_empty()),
+        Some(Value::Number(n)) if n.is_u64() => Some(n.to_string()),
+        Some(other) => return Err(format!("`api` is an API level such as 36 (a number or a string), not {other}")),
+    };
     if let Some(a) = &api
         && !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     {
         return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17), not '{a}'"));
     }
+    let tag = word(p, "tag", DEFAULT_TAG)?;
+    let abi = word(p, "abi", host_abi())?;
     let items = match super::change::items_param(p)? {
         Some(items) => items,
         // Everything a first boot needs; the image only when one is asked for.
@@ -88,12 +95,23 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
     Ok(InstallOptions {
         items,
         api,
-        tag: str_param(p, "tag").unwrap_or(DEFAULT_TAG).to_owned(),
-        abi: str_param(p, "abi").unwrap_or(host_abi()).to_owned(),
+        tag,
+        abi,
         channel,
         confirm: opt_bool(p, "confirm")?.unwrap_or(false),
         dry_run: opt_bool(p, "dry_run")?.unwrap_or(false),
     })
+}
+
+/// A string parameter that names a package path part (`tag`, `abi`): letters, digits, `_`, `-`, `.`.
+fn word(p: &Value, key: &str, default: &str) -> Result<String, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default.to_owned()),
+        Some(Value::String(v)) if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) => {
+            Ok(v.clone())
+        }
+        Some(other) => Err(format!("`{key}` is a name such as {default}, not {other}")),
+    }
 }
 
 /// How an item is installed once its archive is known.
@@ -179,6 +197,8 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     let action = Action { class: Class::Download, id, revision: Some(&rev), in_use: None, unreferenced: false };
     match tooling_apply::gate(rules.decide(h.minute, &action), o.confirm) {
         Gate::Refused(why) => return result(item, "refused", json!({"reason": why, "package": d.path, "revision": rev})),
+        // A dry run installs nothing, so it has nobody to ask: it reports what would run.
+        Gate::NeedsPerson(_) if o.dry_run => {}
         Gate::NeedsPerson(why) => {
             let mut fields = ask_fields(why, info);
             fields["would"] = json!(format!("download {} and install {} into the SDK", tooling_apply::size(d.size), d.path));
@@ -193,19 +213,28 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     if o.dry_run {
         return result(item, "would_install", json!({"package": d.path, "revision": rev, "archive_bytes": d.size, "url": d.url}));
     }
+    // The SDK root is made on the first write, not for a dry run or a refusal.
+    if let Err(e) = std::fs::create_dir_all(h.sdk.root()) {
+        return result(item, "failed", json!({"reason": format!("can't create {}: {e}", h.sdk.root().display()), "revision": rev}));
+    }
     let mut sdk = h.sdk.clone();
     let name = item.to_owned();
     sdk.hooks = emu_sdk::Hooks {
         canceled: Some(std::sync::Arc::new(call_canceled)),
         progress: Some(std::sync::Arc::new(move |m| call_step("installing", step.0, step.1, format!("{name}: {m}")))),
     };
+    // The download can take minutes: a package that appeared meanwhile is `have`, never replaced.
     let installed = match &how {
-        How::Package => sdk.install(&d),
-        How::Adb(pin) => sdk.install_adb(&d, pin),
-        How::Renderer => sdk.install_renderer(&d).map(|i| i.dir),
+        How::Package => sdk.install_new(&d),
+        How::Adb(pin) => sdk.install_adb_new(&d, pin),
+        How::Renderer => match (h.have)(item, o) {
+            Some(_) => Ok(None),
+            None => sdk.install_renderer(&d).map(|i| Some(i.dir)),
+        },
     };
     match installed {
-        Ok(dir) => result(
+        Ok(None) => have(item, (h.have)(item, o).unwrap_or_else(|| d.path.clone())),
+        Ok(Some(dir)) => result(
             item,
             "installed",
             json!({"package": d.path, "revision": rev, "dir": dir, "bytes": d.size,

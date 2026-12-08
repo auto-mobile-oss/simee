@@ -2135,8 +2135,6 @@ const ALL_PLATFORMS: &[&str] = &[
     // Stage and apply what the check found: Android's packages (#862), Apple's runtimes (#867).
     "tooling_stage",
     "tooling_apply",
-    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
-    "tooling_install",
     // Hold a package or an iOS runtime build back from updates and cleanup (#863, #1980).
     "tooling_pin",
     // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
@@ -2386,6 +2384,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
