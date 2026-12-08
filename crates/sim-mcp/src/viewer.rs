@@ -1,5 +1,5 @@
 //! The device view's live video (#1175): `GET /stream.avcc?t=<ticket>` on `simee mcp --http`, a
-//! device's H.264 as `sim_core::avcc_stream` envelopes that the view decodes with WebCodecs. Over
+//! device's H.264 as `sim_recording::avcc_stream` envelopes that the view decodes with WebCodecs. Over
 //! stdio there is no stream, and the view polls `screenshot`.
 //!
 //! The view runs in the host's sandboxed frame, which holds no bearer token and whose origin is
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sim_api::video::Next;
-use sim_core::avcc_stream::{self, Framed, Framer};
+use sim_recording::avcc_stream::{self, Framed, Framer};
 
 use crate::backend::{Backend, Video};
 
@@ -236,7 +236,7 @@ mod tests {
 
     use serde_json::Value;
     use sim_api::video::AccessUnit;
-    use sim_core::avcc_stream::{Envelope, Reader};
+    use sim_recording::avcc_stream::{Envelope, Reader};
 
     use super::*;
 

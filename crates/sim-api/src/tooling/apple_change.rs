@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::apple_tooling::stage::{self as rt, Item, Wanted};
-use sim_core::tooling_apply::{self, Gate};
+use sim_apple_tooling::apple_tooling::stage::{self as rt, Item, Wanted};
+use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_policy::{Action, Class};
 
 use super::change::{Rules, Switch, Timing, ask_fields, clear_with, items_param, result, timing};

@@ -1,5 +1,5 @@
 //! `recording_export {format: "bundle"}` (#1051; design: docs/design/record-playback.md, section 8):
-//! a new, redacted copy of a recording as one ustar archive ([`sim_core::recording::tar`]), never
+//! a new, redacted copy of a recording as one ustar archive ([`sim_recording::recording::tar`]), never
 //! an edit of the recording.
 //!
 //! The archive holds `<id>/manifest.json`, the tracks and the video, under the recording's id:
@@ -20,10 +20,10 @@ use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
-#[cfg(not(unix))]
-use sim_core::recording::tar;
-use sim_core::recording::tar::Builder;
 use sim_core::redact;
+#[cfg(not(unix))]
+use sim_recording::recording::tar;
+use sim_recording::recording::tar::Builder;
 
 use super::attach::MAX_DEPTH;
 #[cfg(not(unix))]
@@ -194,7 +194,7 @@ mod at {
     use std::path::Path;
 
     use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat};
-    use sim_core::recording::tar;
+    use sim_recording::recording::tar;
 
     use super::{Item, MAX_DEPTH};
 

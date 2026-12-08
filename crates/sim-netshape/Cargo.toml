@@ -31,6 +31,8 @@ serde.workspace = true
 serde_json.workspace = true
 # `inspect`: the Android store name of the CA (`sim_core::cert::md5`).
 sim-core.workspace = true
+# `xcode_host::xcrun`: the injected shaper is built with simee's Xcode.
+sim-apple-tooling.workspace = true
 # `Flow::started_mono_ns`: the host's monotonic clock, the recording's.
 sim-hostclock.workspace = true
 rustls = { workspace = true, optional = true, features = ["tls12"] }

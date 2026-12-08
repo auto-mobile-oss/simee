@@ -10,8 +10,8 @@
 //! starts the first take on a device owns it, and every other process sends `record_start`,
 //! `record_stop`, `record_status`, `record_mark` and `recording_delete` to it. Events and flows
 //! from other processes reach it through `record_feed` ([`feed`]). Files are read and deleted
-//! through [`sim_core::recording::RecordingStore`]; the host's quota and transcode queue are
-//! [`sim_core::recording::queue`]'s, drained by [`worker`].
+//! through [`sim_recording::recording::RecordingStore`]; the host's quota and transcode queue are
+//! [`sim_recording::recording::queue`]'s, drained by [`worker`].
 //!
 //! The lease is the holder's: `record_start` answers with a random `lease_token`, and only
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
@@ -70,12 +70,12 @@ use serde_json::{Value, json};
 use sim_core::device::DeviceState;
 use sim_core::perf::valid_device;
 use sim_core::platform::Platform;
-use sim_core::recording::Clock as RecordingClock;
-use sim_core::recording::feed::gap_warning;
-use sim_core::recording::queue::{self, Limits};
-use sim_core::recording::{Device, Origin, OriginKind, RecordingStore, valid_id};
 use sim_encode::EncoderConfig;
 use sim_encode::hub::{Hubs, SubscriberConfig, Want};
+use sim_recording::recording::Clock as RecordingClock;
+use sim_recording::recording::feed::gap_warning;
+use sim_recording::recording::queue::{self, Limits};
+use sim_recording::recording::{Device, Origin, OriginKind, RecordingStore, valid_id};
 
 use crate::methods::Session;
 use crate::params::{need_str, opt_bool, str_param};
@@ -122,7 +122,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// A recording's directory and manifest, for a reader in this process that opens its files itself:
 /// the desktop's player builds its frame index there (#1054). A recording whose writer died is
 /// marked `partial` first, as `recording` does.
-pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_core::recording::Manifest), String> {
+pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
     global()?.open(id)
 }
 
@@ -752,8 +752,8 @@ impl Recorders {
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
         }
-        let events =
-            sim_core::recording::track::DiskSink::open(&dir.join("events.jsonl")).map_err(|e| discard(format!("events.jsonl: {e}")))?;
+        let events = sim_recording::recording::track::DiskSink::open(&dir.join("events.jsonl"))
+            .map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
         let open = hub_opener(self.media.clone(), target.clone(), encoder_config(&options));
         let sub = match self.hubs.subscribe(&target.udid, &options.want, subscriber, open) {
@@ -1020,13 +1020,13 @@ impl Recorders {
     /// The device and manifest of recording `id`. One that says it is live but that no process holds
     /// (its owner died) is first marked `partial`: the files read as far as they go.
     /// [`open_recording`] on these recorders.
-    fn open(&self, id: &str) -> Result<(std::path::PathBuf, sim_core::recording::Manifest), String> {
+    fn open(&self, id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
         let (device, manifest) = self.read(id)?;
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         Ok((dir, manifest))
     }
 
-    fn read(&self, id: &str) -> Result<(String, sim_core::recording::Manifest), String> {
+    fn read(&self, id: &str) -> Result<(String, sim_recording::recording::Manifest), String> {
         let device = self.store.locate(id).map_err(|e| e.to_string())?.ok_or_else(|| no_recording(id))?;
         let recording = self.store.open(&device, id).map_err(|e| e.to_string())?;
         let mut manifest = recording.manifest;
@@ -1039,11 +1039,11 @@ impl Recorders {
     /// Marks a recording whose owner died `partial`, under its manifest lock. Not
     /// `RecordingStore::recover`, which takes the whole device's recordings: a live one of this or
     /// another process would be marked too.
-    fn recover_one(&self, device: &str, id: &str) -> Result<sim_core::recording::Manifest, String> {
+    fn recover_one(&self, device: &str, id: &str) -> Result<sim_recording::recording::Manifest, String> {
         self.store
             .update(device, id, |m| {
                 if m.state.is_live() {
-                    m.state = sim_core::recording::State::Partial;
+                    m.state = sim_recording::recording::State::Partial;
                     let why = "crashed: the process writing it died".to_owned();
                     if !m.warnings.contains(&why) {
                         m.warnings.push(why);

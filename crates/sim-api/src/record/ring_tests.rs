@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sim_core::device::DeviceState;
-use sim_core::fmp4::TIMESCALE;
-use sim_core::fmp4_read::{read_init, read_segment};
-use sim_core::recording::{Manifest, OriginKind, State, VideoState};
+use sim_recording::fmp4::TIMESCALE;
+use sim_recording::fmp4_read::{read_init, read_segment};
+use sim_recording::recording::{Manifest, OriginKind, State, VideoState};
 
 use super::tests::CountingMedia;
 use super::*;
@@ -387,14 +387,14 @@ fn a_save_of_a_ring_that_ran_ten_minutes_starts_at_zero_and_shows_each_frame_at_
     let (m, lines) = check_saved(&rig, &saved);
     let base = m.video.as_ref().unwrap().tfdt_base_ns;
     // The oldest retained segment starts at an IDR (a multiple of 30 frames) well past the ring's start.
-    let first = (0..360).find(|&n| sim_core::fmp4::tick_floor_ns(at(n), TIMESCALE) == base).expect("the base is a frame's time");
+    let first = (0..360).find(|&n| sim_recording::fmp4::tick_floor_ns(at(n), TIMESCALE) == base).expect("the base is a frame's time");
     assert_eq!(first % 30, 0, "the clip starts at an IDR, frame {first}");
     assert!(first >= 90, "older segments were evicted: frame {first}");
     assert_eq!(lines[0]["t_ns"], 0);
     let id = saved["id"].as_str().unwrap();
     let path = rig.root.join("frame.png");
     for n in [first, first + 1, first + 29, first + 30, 300, 359] {
-        let t = sim_core::fmp4::tick_floor_ns(at(n), TIMESCALE) - base;
+        let t = sim_recording::fmp4::tick_floor_ns(at(n), TIMESCALE) - base;
         let out = rig.call("recording_frame", json!({"id": id, "t_ns": t, "path": path.to_str()})).unwrap();
         let frame = sim_core::frame::decode_png(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!((u64::from(frame.rgba[0]), out["t_ns"].as_u64()), (n % 256, Some(t)), "frame {n} at {t} ns");
@@ -498,7 +498,7 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
     assert_eq!(outcome, crate::transcode::Outcome::Committed, "{:?}", m.warnings);
     assert_eq!(m.video.as_ref().unwrap().state, VideoState::Webm);
     let dir = PathBuf::from(saved["dir"].as_str().unwrap());
-    let info = sim_core::webm::parse(std::io::BufReader::new(std::fs::File::open(dir.join("video.webm")).unwrap())).unwrap();
+    let info = sim_recording::webm::parse(std::io::BufReader::new(std::fs::File::open(dir.join("video.webm")).unwrap())).unwrap();
     assert_eq!(info.first_pts_ns, Some(0), "the WebM starts at the save's 0, not the ring's ten minutes");
     let last = info.last_pts_ns.unwrap();
     let span = m.span.t1_ns;
@@ -506,7 +506,7 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
 }
 
 impl Rig {
-    fn with_limits(limits: sim_core::recording::queue::Limits) -> Rig {
+    fn with_limits(limits: sim_recording::recording::queue::Limits) -> Rig {
         let rig = Rig::new();
         let rec = Recorders::with_limits(
             rig.root.join("recordings"),
@@ -538,7 +538,7 @@ impl Rig {
             .update("pixel", &id, |m| {
                 m.state = State::Complete;
                 m.keep = true;
-                m.video = Some(sim_core::recording::Video { state: video, codec: "h264".into(), ..Default::default() });
+                m.video = Some(sim_recording::recording::Video { state: video, codec: "h264".into(), ..Default::default() });
             })
             .unwrap();
         id
@@ -547,7 +547,7 @@ impl Rig {
 
 #[test]
 fn a_save_over_the_quota_is_refused_with_the_numbers_and_leaves_no_recording() {
-    let rig = Rig::with_limits(sim_core::recording::queue::Limits { quota: 2_048, backlog: 1 << 30 });
+    let rig = Rig::with_limits(sim_recording::recording::queue::Limits { quota: 2_048, backlog: 1 << 30 });
     rig.arm(10);
     rig.wait_segments(1);
     // Kept, so nothing can be pruned to make room.
@@ -561,7 +561,7 @@ fn a_save_over_the_quota_is_refused_with_the_numbers_and_leaves_no_recording() {
 
 #[test]
 fn a_save_over_the_transcode_backlog_is_refused_and_leaves_no_recording() {
-    let rig = Rig::with_limits(sim_core::recording::queue::Limits { quota: 1 << 30, backlog: 4_096 });
+    let rig = Rig::with_limits(sim_recording::recording::queue::Limits { quota: 1 << 30, backlog: 4_096 });
     rig.arm(10);
     rig.wait_segments(1);
     rig.seed(3_000, VideoState::Segments);

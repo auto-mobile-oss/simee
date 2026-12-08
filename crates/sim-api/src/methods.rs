@@ -1030,7 +1030,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime as the device prints them), the base APK's \
          v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
          activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
-         `*`); adb only so far (`backend: native` is refused). iOS: the bundle's Info.plist (version, build, name, \
+         `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through \
+         the adb binary. iOS: the bundle's Info.plist (version, build, name, \
          executable, minimum_os, sdk, URL schemes), its executable's signature (identifier, team_id, SHA-256 cdhash, kind \
          adhoc|certificate|unsigned) and entitlements (a simulator build's `__entitlements` section first), associated \
          domains, debuggable as get-task-allow, the bundle's modification time as install_time, and deep links (`scheme://`, \
@@ -4254,17 +4255,17 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 
 /// The iOS golden registry (#1100) for labeling `devices`: a test's state directory, else the
 /// process's; empty when it can't be read.
-fn golden_registry(s: &Session) -> sim_core::ios_golden::Registry {
+fn golden_registry(s: &Session) -> sim_apple_tooling::ios_golden::Registry {
     #[cfg(test)]
     if let Some(dir) = &s.fake_state_dir {
-        return sim_core::ios_golden::read(dir).unwrap_or_default();
+        return sim_apple_tooling::ios_golden::read(dir).unwrap_or_default();
     }
     let _ = s;
     crate::ios::golden_registry()
 }
 
 /// A golden's `golden` in its `devices` entry: what it was built from and when.
-fn put_golden(v: &mut Value, g: Option<&sim_core::ios_golden::Golden>) {
+fn put_golden(v: &mut Value, g: Option<&sim_apple_tooling::ios_golden::Golden>) {
     if let Some(g) = g {
         v["golden"] = json!({"runtime": g.runtime, "runtime_build": g.runtime_build, "xcode": g.xcode, "created_unix": g.created_unix});
     }
@@ -7171,7 +7172,7 @@ pub(crate) mod tests {
 
     #[test]
     fn goldens_are_labeled_and_their_options_checked() {
-        let g = sim_core::ios_golden::Golden {
+        let g = sim_apple_tooling::ios_golden::Golden {
             udid: "U-1".into(),
             name: "simee golden iPhone 17 iOS 27.2".into(),
             device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17".into(),
