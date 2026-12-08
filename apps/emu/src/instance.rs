@@ -1523,6 +1523,9 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
+    /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
+    /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
+    vk_bgra_broken: bool,
 }
 
 impl AngleImage {
@@ -1531,8 +1534,21 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
+            vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
+}
+
+/// The build IDs (`ro.build.id` in the image's `build.prop`) whose guest Vulkan driver refuses
+/// `vkCreateImage` for a BGRA_8888 buffer imported by external format (`AR24`), which aborts
+/// SurfaceFlinger on Vulkan once Glasses Core streams (#1476): android-37.0 `google_apis` r6.
+/// r7 and r8 (`CE2A.260420.051.A3`) and the canary images import it (docs/android.md, "Glasses
+/// Core's BGRA buffers abort SurfaceFlinger on Vulkan").
+const VK_BGRA_BROKEN_BUILDS: &[&str] = &["CE2A.260420.019"];
+
+/// Whether an image's `build.prop` names a build in [`VK_BGRA_BROKEN_BUILDS`].
+fn vk_bgra_broken(build: &std::collections::BTreeMap<String, String>) -> bool {
+    ["ro.build.id", "ro.system.build.id"].iter().filter_map(|k| build.get(*k)).any(|id| VK_BGRA_BROKEN_BUILDS.contains(&id.trim()))
 }
 
 /// The bootconfig keys [`guest_graphics`] adds for ANGLE guests: what the UI draws with and the
@@ -1544,10 +1560,13 @@ const ANGLE_UI_KEYS: [&str; 4] = [
     "androidboot.hardware.angle_feature_overrides_enabled",
 ];
 
-/// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia GL
-/// in its own thread, the images' default (`init.ranchu.rc`), since on Vulkan the BGRA_8888
-/// buffers Glasses Core posts abort it (#1476).
-const RENDERENGINE: &str = "skiaglthreaded";
+/// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia on
+/// Vulkan in its own thread, as stock gives a `GuestAngle` guest, except on a build in
+/// [`VK_BGRA_BROKEN_BUILDS`], which keeps the images' default (`init.ranchu.rc`), Skia GL, since
+/// there on Vulkan the BGRA_8888 buffers Glasses Core posts abort it (#1476, #2232).
+fn renderengine(image: AngleImage) -> &'static str {
+    if image.vk_bgra_broken { "skiaglthreaded" } else { "skiavkthreaded" }
+}
 
 /// The bootconfig entries for a guest GLES driver `egl` on `image`. Under ANGLE they are what
 /// stock 37.2 gives a `GuestAngle` guest on such an image (its `/proc/bootconfig` with
@@ -1555,14 +1574,12 @@ const RENDERENGINE: &str = "skiaglthreaded";
 /// - with `VulkanVirtualQueue`, the UI toolkit (HWUI) draws with Skia on the guest's Vulkan
 ///   (`skiavk`), not Skia GL on ANGLE on that Vulkan: Skia GL on ANGLE on MoltenVK leaves some
 ///   apps' buffers fully transparent (Gboard's keyboard was a blank panel; docs/android.md,
-///   "Gboard's blank keyboard"). The one departure from stock: SurfaceFlinger's RenderEngine
-///   stays on the image's default, Skia GL ([`RENDERENGINE`]), where stock gives
-///   `skiavkthreaded`. Skia's Vulkan import knows no BGRA_8888, so it imports such a buffer by
-///   its external format, and the images' guest Vulkan driver refuses an image of external
-///   format `AR24` (`vkCreateImage` gives `VK_ERROR_VALIDATION_FAILED_EXT` in the guest): on
-///   Vulkan SurfaceFlinger aborts ("Failed to create a valid texture ... format:5") on the BGRA
-///   buffers Glasses Core posts once it streams to paired glasses (#1476). Not every BGRA buffer
-///   takes that path: a test app's gralloc BGRA buffers composite on Vulkan;
+///   "Gboard's blank keyboard"). SurfaceFlinger's RenderEngine is Skia on Vulkan
+///   (`skiavkthreaded`) as stock's, except on the one build whose guest Vulkan driver refuses
+///   an image of external format `AR24` ([`renderengine`]): Skia's Vulkan import knows no
+///   BGRA_8888, so it imports such a buffer by its external format, and there SurfaceFlinger
+///   aborts ("Failed to create a valid texture ... format:5") on the BGRA buffers Glasses Core
+///   posts once it streams to paired glasses (#1476), so that build keeps Skia GL;
 /// - with `GuestAngle` alone, HWUI stays Skia GL (`skiagl`) and RenderEngine is the image's;
 /// - with either, ANGLE hides its non-conformant `exposeN*` extensions.
 ///
@@ -1575,9 +1592,9 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
     if egl != "angle" {
         return out;
     }
-    let [hwui, renderengine, overrides_disabled, overrides_enabled] = ANGLE_UI_KEYS;
+    let [hwui, renderengine_key, overrides_disabled, overrides_enabled] = ANGLE_UI_KEYS;
     if image.virtual_queue {
-        out.extend([(hwui, "skiavk".to_string()), (renderengine, RENDERENGINE.to_string())]);
+        out.extend([(hwui, "skiavk".to_string()), (renderengine_key, renderengine(image).to_string())]);
     } else if image.guest_angle {
         out.push((hwui, "skiagl".to_string()));
     } else {
@@ -1798,13 +1815,38 @@ mod tests {
             .set("androidboot.hardwareegl", "angle")
             .set("androidboot.qemu.adb.pubkey", "QAAAAB== user@host")
             .set("androidboot.vbmeta.size", "4352");
-        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, glasses: false }) {
+        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, ..AngleImage::default() }) {
             bc.set(k, v);
         }
         let line = legacy_cmdline(&bc, true);
         // No ANGLE on these images: neither its driver nor what the UI draws with under it.
         assert_eq!(line, "android.qemud=1 qemu.encrypt=1 qemu.gles=1 qemu.gltransport=pipe androidboot.vbmeta.size=4352");
         assert!(!legacy_cmdline(&bc, false).contains("qemu.gles"));
+    }
+
+    #[test]
+    fn renderengine_stays_on_gl_only_for_the_build_whose_vulkan_cant_import_bgra() {
+        let s = sdk("renderengine");
+        add_image(&s, "p37", 37, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
+        let dir = s.root.join("sdk/system-images/android-37/default/arm64-v8a");
+        let choice = |build_prop: Option<&str>| {
+            match build_prop {
+                Some(text) => std::fs::write(dir.join("build.prop"), text).expect("build.prop"),
+                None => {
+                    let _ = std::fs::remove_file(dir.join("build.prop"));
+                }
+            }
+            renderengine(AngleImage::of(&s.env.load("p37").expect("load")))
+        };
+        // android-37.0 google_apis r6: its guest Vulkan refuses BGRA by external format (#1476).
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.019\nro.build.id=CE2A.260420.019\n")), "skiaglthreaded");
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.019\n")), "skiaglthreaded");
+        // r7 and r8 import it: Skia on Vulkan, as stock gives a GuestAngle guest (#2232).
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.051.A3\nro.build.id=CE2A.260420.051.A3\n")), "skiavkthreaded");
+        // A build ID that only starts with r6's is another build.
+        assert_eq!(choice(Some("ro.build.id=CE2A.260420.0190\n")), "skiavkthreaded");
+        // No build.prop (an image that doesn't ship one beside system.img): stock's choice.
+        assert_eq!(choice(None), "skiavkthreaded");
     }
 
     #[test]
@@ -1815,8 +1857,12 @@ mod tests {
         // An API 36 image (VulkanVirtualQueue): stock's GuestAngle bootconfig on the same image.
         assert_eq!(get("angle", vvq, "androidboot.hardwareegl").as_deref(), Some("angle"));
         assert_eq!(get("angle", vvq, "androidboot.debug.hwui.renderer").as_deref(), Some("skiavk"));
-        // RenderEngine stays Skia GL, where stock's is Vulkan: Glasses Core's BGRA buffers abort that (#1476).
-        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiaglthreaded"));
+        // RenderEngine on Vulkan as stock's, except on the build whose Vulkan driver can't import
+        // BGRA by external format, where Glasses Core's buffers abort it (#1476, #2232).
+        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiavkthreaded"));
+        let r6 = AngleImage { vk_bgra_broken: true, ..vvq };
+        assert_eq!(get("angle", r6, "androidboot.debug.renderengine.backend").as_deref(), Some("skiaglthreaded"));
+        assert_eq!(get("angle", r6, "androidboot.debug.hwui.renderer").as_deref(), Some("skiavk"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_disabled").as_deref(), Some("exposeN*"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_enabled").as_deref(), Some(""));
         assert!(virtual_queue("angle", vvq));
@@ -1985,9 +2031,9 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware.gltransport"), Some("virtio-gpu-asg"));
         assert!(phone.bootconfig.get("androidboot.hardwareegl").is_some());
         if guest_egl(&s.env.load("phone").expect("load")) == "angle" {
-            // API 36 (VulkanVirtualQueue): HWUI on Vulkan, RenderEngine on GL (#1476).
+            // API 36 (VulkanVirtualQueue): HWUI and RenderEngine on Vulkan, as stock's (#2232).
             assert_eq!(phone.bootconfig.get(hwui), Some("skiavk"));
-            assert_eq!(phone.bootconfig.get(renderengine), Some("skiaglthreaded"));
+            assert_eq!(phone.bootconfig.get(renderengine), Some("skiavkthreaded"));
             assert_eq!(phone.bootconfig.get("androidboot.hardware.angle_feature_overrides_disabled"), Some("exposeN*"));
             // google-xr 34 (GuestAngle): Skia GL, as stock gives it.
             let headset = with("headset");
