@@ -45,6 +45,7 @@ parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 

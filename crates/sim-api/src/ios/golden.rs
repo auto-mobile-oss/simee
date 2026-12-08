@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
+use sim_core::boot_watch::{self, Watchdog};
 use sim_core::device::{DeviceState, RuntimeInfo};
 use sim_core::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_coresim::{Context, Device};
@@ -147,8 +148,26 @@ fn boot_once(d: &Device, p: &Value) -> Result<Value, String> {
     Ok(timed)
 }
 
-/// Deletes a device a build or a farm made and couldn't finish, shutting it down first.
+/// Why a device isn't deleted now: its boot call was abandoned at its deadline and is still
+/// blocked in the simulator service (#2380), and a device is never deleted under its own boot.
+fn kept_mid_boot(udid: &str, watchdog: &Watchdog) -> Option<String> {
+    watchdog.outstanding(&boot_watch::boot_call(udid)).then(|| {
+        format!(
+            "{KEPT}: {udid}'s boot call is still stuck in the simulator service, so it wasn't deleted under it; delete it with \
+             `simee delete {udid}` once the service answers"
+        )
+    })
+}
+
+/// How [`kept_mid_boot`]'s answer starts.
+const KEPT: &str = "kept";
+
+/// Deletes a device a build or a farm made and couldn't finish, shutting it down first; never one
+/// whose boot call is still outstanding ([`kept_mid_boot`]).
 fn discard(ctx: &Context, d: &Device) -> String {
+    if let Some(kept) = kept_mid_boot(&d.udid(), &boot_watch::WATCHDOG) {
+        return kept;
+    }
     if d.state() != DeviceState::Shutdown {
         let _ = shutdown_device(d);
     }
@@ -319,20 +338,50 @@ pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<Vec<V
 /// Deletes the clones `clones_for_boot` made, when the boot that was to use them failed.
 pub(crate) fn discard_clones(s: &mut Session, clones: &[Value]) -> String {
     let Ok(ctx) = s.ctx() else { return "the clones it made couldn't be reached to delete them".into() };
-    let mut gone = 0;
-    for udid in clones.iter().filter_map(|c| c["device"].as_str()) {
-        if let Ok(d) = ctx.device(udid)
-            && discard(ctx, &d) == "the device was deleted"
-        {
-            gone += 1;
-        }
+    let outcomes: Vec<String> =
+        clones.iter().filter_map(|c| c["device"].as_str()).filter_map(|udid| ctx.device(udid).ok()).map(|d| discard(ctx, &d)).collect();
+    clones_discarded(&outcomes, clones.len())
+}
+
+/// What [`discard_clones`] says, from each reachable clone's [`discard`] outcome: how many went,
+/// and each one kept because its boot was still outstanding.
+fn clones_discarded(outcomes: &[String], made: usize) -> String {
+    let gone = outcomes.iter().filter(|o| *o == "the device was deleted").count();
+    let mut said = format!("{gone} of the {made} clones it made were deleted");
+    for kept in outcomes.iter().filter(|o| o.starts_with(KEPT)) {
+        said.push_str("; ");
+        said.push_str(kept);
     }
-    format!("{gone} of the {} clones it made were deleted", clones.len())
+    said
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_whose_boot_call_is_still_outstanding_is_kept_not_deleted() {
+        static W: Watchdog = Watchdog::new();
+        assert_eq!(kept_mid_boot("C-1", &W), None, "nothing outstanding: deleted as before");
+        // A boot of C-1 abandoned at its deadline, still blocked in the service.
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let r = W.within("svc", &boot_watch::boot_call("C-1"), boot_watch::IfStuck::Refuse, Duration::from_millis(10), move || {
+            blocked.recv().ok();
+        });
+        assert_eq!(r, Err(boot_watch::Overran::Deadline));
+        let kept = kept_mid_boot("C-1", &W).expect("kept while its boot is outstanding");
+        assert!(kept.starts_with(KEPT) && kept.contains("simee delete C-1") && kept.contains("still stuck"), "{kept}");
+        assert_eq!(kept_mid_boot("C-2", &W), None, "only the clone whose boot is outstanding");
+        let said = clones_discarded(&["the device was deleted".into(), kept], 2);
+        assert!(said.starts_with("1 of the 2 clones it made were deleted; kept: C-1"), "{said}");
+        // Once the service answers, the clone can go.
+        release.send(()).expect("release");
+        let end = Instant::now() + Duration::from_secs(5);
+        while kept_mid_boot("C-1", &W).is_some() {
+            assert!(Instant::now() < end, "the boot call never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn boot_many_with_an_unreadable_registry_names_the_file() {

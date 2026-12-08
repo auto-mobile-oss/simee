@@ -49,6 +49,7 @@ impl Env {
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env("SIMEE_SOCKET", self.root.join("api.sock"))
             .env("SIMEE_STATE_DIR", self.root.join("state"))
+            .env("SIMEE_ANY_GUEST", "1")
             .env_remove("XDG_STATE_HOME")
             .env_remove("ANDROID_SDK_ROOT");
         c

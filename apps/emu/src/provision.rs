@@ -250,14 +250,18 @@ fn warm_renderer(_: &std::path::Path) {}
 /// renderer the SDK already has will do, including the SDK's own emulator package.
 fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
     let root = sdk.root();
-    let sdk_package = renderer::sdk_emulator_lib64(root);
+    let chosen = renderer::choose_from_env(root);
     let installed = renderer::installed(root);
-    let existing = sdk_package.clone().or_else(|| installed.first().map(renderer::Installed::lib64));
+    let existing = chosen.as_ref().map(|c| c.lib64.clone());
+    if let Some(why) = renderer::sdk_arch_mismatch(root) {
+        println!("note: skipped renderer: {why}");
+    }
     if !update
         && !opts.dry_run
         && let Some(lib64) = &existing
     {
-        println!("have renderer ({})", lib64.display());
+        let why = chosen.as_ref().map(|c| format!(": {}", c.reason)).unwrap_or_default();
+        println!("have renderer ({}{why})", lib64.display());
         return Ok(());
     }
     let d = sdk.manifest(&emu_sdk::repository_url())?.resolve(renderer::PACKAGE, renderer::host())?;
@@ -280,9 +284,6 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         println!("have renderer r{} ({})", d.revision, i.lib64().display());
         return Ok(());
     }
-    if let Some(lib64) = &sdk_package {
-        println!("note: the SDK's emulator package ({}) stays the renderer emu uses while it is installed", lib64.display());
-    }
     println!("installing renderer r{} (lib64 of the {} package)", d.revision, renderer::PACKAGE);
     let inst = sdk.install_renderer(&d)?;
     println!(
@@ -292,6 +293,9 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         emu_sdk::format_size(renderer::disk_usage(&inst.dir)),
         emu_sdk::format_size(d.size)
     );
+    if let Some(c) = renderer::choose_from_env(root) {
+        println!("emu will use {} ({})", c.lib64.display(), c.reason);
+    }
     Ok(())
 }
 

@@ -26,10 +26,12 @@ permissions:
 
 jobs:
   prune:
-    # Runs on main save entries; a pull request's run (even from a fork's `main`) saves none, a
-    # canceled one saved nothing, and a push's CI run pruned in its own `cache-usage` job.
+    # Runs on main save entries; a pull request's run (even from a fork's `main`) and a merge queue
+    # group's (its ref is the group's, never main) save none, a canceled one saved nothing, and a
+    # push's CI run pruned in its own `cache-usage` job.
     if: >-
       github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.event != 'merge_group' &&
       github.event.workflow_run.conclusion != 'cancelled' &&
       !(github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
