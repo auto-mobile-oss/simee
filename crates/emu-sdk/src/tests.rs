@@ -1921,3 +1921,18 @@ fn tee_progress_keeps_carriage_returns_and_the_last_line() {
     assert_eq!(out, input, "each fragment leaves with its own separator");
     assert_eq!(last, "curl: (22) The requested URL returned error: 404");
 }
+
+#[test]
+fn rollback_renderer_waits_for_the_renderer_lock() {
+    let work = scratch("renderer-rollback-lock");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let lock = sdk.lock_package(renderer::HISTORY_PACKAGE).expect("lock");
+    std::thread::scope(|s| {
+        let t = s.spawn(|| sdk.rollback_renderer("test"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!t.is_finished(), "a rollback took no lock");
+        drop(lock);
+        assert!(matches!(t.join().expect("thread"), Err(Error::NoPrevious(_))));
+    });
+    let _ = std::fs::remove_dir_all(&work);
+}
