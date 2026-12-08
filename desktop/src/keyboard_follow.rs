@@ -272,7 +272,7 @@ pub fn quit() {
         let left = f.quit(QUIT_WAIT);
         if !left.is_empty() {
             eprintln!(
-                "keyboard layout: quit before restoring {}: they keep the host's layout; `simee keyboard_layout <layout>` sets theirs",
+                "keyboard layout: quit before restoring {}: they keep the host's layout; `simee call keyboard_layout {{\"layout\":\"<layout>\"}}` sets theirs",
                 left.join(", ")
             );
         }

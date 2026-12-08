@@ -10,6 +10,8 @@
 //! [`Adb::not_responding`] reads the focus once, when the CPU has settled, and [`not_ready`] says
 //! why the device isn't ready. Nothing dismisses the dialog: the caller waits or answers it.
 
+use std::time::{Duration, Instant};
+
 use crate::apps::Adb;
 
 /// What one probe of a running device read.
@@ -106,6 +108,67 @@ fn parse_stat(line: &str) -> Option<ProcCpu> {
     })
 }
 
+/// The boot's ANR check (#2403): the window list, cut on the guest to the lines that can name an
+/// "Application Not Responding" dialog ([`sim_core::window::anr_dialog`]), so one short line or
+/// none crosses adb. The list, not the focus: at `sys.boot_completed` a starved boot's dialog is
+/// often listed but not shown yet, the launcher still focused. `true`: grep's no-match is no failure.
+pub const ANR_DIALOG: &str = "dumpsys window windows | grep -F 'Application Not Responding'; true";
+
+/// How long a boot waits for an "isn't responding" dialog it finds on a booted device to clear
+/// (#2403), at most what is left of the boot's own timeout. A starved first boot's System UI ANR
+/// often clears once the boot's burst of work is over.
+pub const BOOT_ANR_WAIT: Duration = Duration::from_secs(60);
+/// How often a boot looks again at an "isn't responding" dialog it is waiting out.
+pub const BOOT_ANR_POLL: Duration = Duration::from_secs(1);
+
+/// A booted device's readiness past `sys.boot_completed` (#2403): `dialog` (the process of the ANR
+/// dialog listed, shown or about to be: `Some(None)` for none, `None` when it couldn't be read, see
+/// [`ANR_DIALOG`]) is asked once, and
+/// no dialog, or no answer, is `Ok(None)`: the device is ready. A dialog is asked about again every
+/// `poll` for up to `wait`: one that clears is `Ok(Some(note))` saying the boot waited it out, one
+/// still up is the error saying so ([`boot_anr_up`]). Nothing dismisses the dialog.
+pub fn wait_out_anr(mut dialog: impl FnMut() -> Option<Option<String>>, wait: Duration, poll: Duration) -> Result<Option<String>, String> {
+    let Some(Some(mut process)) = dialog() else { return Ok(None) };
+    let started = Instant::now();
+    let until = started + wait;
+    loop {
+        let now = Instant::now();
+        if now >= until {
+            return Err(boot_anr_up(&process, started.elapsed().as_secs_f64()));
+        }
+        std::thread::sleep(poll.min(until - now));
+        match dialog() {
+            Some(None) => return Ok(Some(boot_anr_waited(&process, started.elapsed().as_secs_f64()))),
+            Some(Some(p)) => process = p,
+            None => {}
+        }
+    }
+}
+
+/// What an ANR dialog is called in a boot's note or error: "System UI ANR" for System UI's.
+fn anr_name(process: &str) -> String {
+    if process == "com.android.systemui" { "System UI ANR".to_owned() } else { format!("ANR in {process}") }
+}
+
+/// The note of a boot that waited out `process`'s ANR dialog, which cleared after `waited_s`.
+pub fn boot_anr_waited(process: &str, waited_s: f64) -> String {
+    format!(
+        "{} after boot: waited it out; its \"isn't responding\" dialog cleared after {waited_s:.1}s (the host was likely CPU-starved during boot)",
+        anr_name(process)
+    )
+}
+
+/// The error of a boot whose `process` ANR dialog was still up after waiting `waited_s`:
+/// the device is running, but the dialog takes its input.
+pub fn boot_anr_up(process: &str, waited_s: f64) -> String {
+    format!(
+        "{} after boot: host was CPU-starved; its \"isn't responding\" dialog was still up after waiting {waited_s:.0}s. \
+         The device is running, but the dialog takes every tap and key: answer it (Wait keeps {process} running), or shut the \
+         device down and boot it on a less loaded host",
+        anr_name(process)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +224,34 @@ mod tests {
         // A torn line (a process that exited mid-read) is skipped, not fatal.
         let torn = format!("{PROBE_OUT}8000 (gone) S 1\n");
         assert_eq!(parse_sample(&torn).expect("sample").procs.len(), 5);
+    }
+
+    #[test]
+    fn a_boot_with_no_dialog_or_no_answer_is_ready_at_once() {
+        let t = Instant::now();
+        assert_eq!(wait_out_anr(|| Some(None), Duration::from_secs(60), Duration::from_secs(1)), Ok(None));
+        assert_eq!(wait_out_anr(|| None, Duration::from_secs(60), Duration::from_secs(1)), Ok(None), "the window list unreadable");
+        assert!(t.elapsed() < Duration::from_millis(500), "one look, no wait");
+    }
+
+    #[test]
+    fn a_boot_waits_out_a_system_ui_anr_that_clears_and_says_so() {
+        let answers = std::cell::RefCell::new(vec![Some(None), None, Some(Some("com.android.systemui".to_owned()))]);
+        let dialog = || answers.borrow_mut().pop().expect("asked too often");
+        let note = wait_out_anr(dialog, Duration::from_secs(5), Duration::from_millis(5)).expect("cleared").expect("a note");
+        assert!(note.starts_with("System UI ANR after boot: waited it out;"), "{note}");
+        assert!(answers.borrow().is_empty(), "asked until it cleared, an unreadable answer skipped");
+    }
+
+    #[test]
+    fn a_boot_reports_an_anr_still_up_after_the_wait() {
+        let t = Instant::now();
+        let e = wait_out_anr(|| Some(Some("com.android.systemui".to_owned())), Duration::from_millis(40), Duration::from_millis(5))
+            .expect_err("still up");
+        assert!(t.elapsed() >= Duration::from_millis(40) && t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
+        assert!(e.contains("device is running") && e.contains("Wait keeps com.android.systemui running"), "{e}");
+        assert!(boot_anr_up("com.example.app", 60.0).starts_with("ANR in com.example.app after boot"));
+        assert!(boot_anr_waited("com.example.app", 2.04).contains("cleared after 2.0s"));
     }
 }

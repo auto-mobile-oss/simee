@@ -1524,7 +1524,7 @@ mod tests {
         let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
-        let held = sim_android::Device { info: off.clone(), avd: Some(avd), running: None };
+        let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };
 
         let row = body_with(&off, Some(&held)).expect("a body");
         assert_eq!(row.id, "pixel_9", "not running: the row, though the window holds its AVD");
