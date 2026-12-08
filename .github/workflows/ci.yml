@@ -644,8 +644,10 @@ jobs:
       - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
         timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
-      # mold links Rune's test binaries (docs/build.md "CI linker").
-      - uses: ./.github/actions/mold
+      # mold links Rune's test binaries (docs/build.md "CI linker"). The action is x86_64 only, so
+      # the arm64 leg links with the default linker.
+      - if: runner.arch == 'X64'
+        uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
