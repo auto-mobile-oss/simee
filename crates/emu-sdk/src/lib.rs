@@ -711,7 +711,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 /// (`d.size` less the `have` bytes already downloaded) and its unpacked copy. An unknown `free`
 /// passes: the download fails by itself if the disk fills.
 fn check_free_space(free: Option<u64>, d: &Download, have: u64, sdk: &Path) -> Result<()> {
-    let need = sim_core::tooling_apply::space_needed(d.size).saturating_sub(have);
+    let need = sim_apple_tooling::tooling_apply::space_needed(d.size).saturating_sub(have);
     match free {
         Some(free) if free < need => Err(Error::Command(format!(
             "not enough disk space to install {}: it needs about {} free (the archive, the unpacked package and a margin) and {} is free, {} short; free that on the volume holding the SDK ({}) and rerun",

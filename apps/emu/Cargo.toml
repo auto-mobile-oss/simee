@@ -42,6 +42,8 @@ emu-hvf.workspace = true
 libc.workspace = true
 rustix.workspace = true
 sim-core.workspace = true
+# `tooling_apply`: the golden rebuild plan and its throwaway AVD's name prefix.
+sim-apple-tooling.workspace = true
 sim-hostclock.workspace = true
 
 # Linux KVM: software mode runs the guest on it when the host's /dev/kvm is usable.

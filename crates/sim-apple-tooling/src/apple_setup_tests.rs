@@ -240,14 +240,6 @@ fn requests_parse() {
 }
 
 #[test]
-fn quoting_is_posix() {
-    assert_eq!(quote("/opt/homebrew/bin/brew"), "/opt/homebrew/bin/brew");
-    assert_eq!(quote("a b"), "'a b'");
-    assert_eq!(quote("it's"), r"'it'\''s'");
-    assert_eq!(quote(""), "''");
-}
-
-#[test]
 fn outputs_are_classified() {
     assert!(sudo_needs_password("sudo: a password is required\n"));
     assert!(sudo_needs_password("sudo: a terminal is required to read the password"));

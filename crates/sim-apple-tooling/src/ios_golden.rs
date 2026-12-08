@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_family = "wasm"))]
-use crate::perf::{private_dir, private_file, replace_file};
+use sim_core::perf::{private_dir, private_file, replace_file};
 
 /// The registry's file in the state directory.
 pub const FILE: &str = "ios-goldens.json";

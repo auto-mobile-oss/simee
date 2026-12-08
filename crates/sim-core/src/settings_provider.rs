@@ -208,7 +208,7 @@ fn check_key(key: &str) -> Result<(), String> {
 /// The guest shell line that runs `settings` with exactly `args`.
 pub fn command_line(args: &[String]) -> String {
     let mut words = vec!["settings".to_owned()];
-    words.extend(args.iter().map(|a| crate::apple_setup::quote(a)));
+    words.extend(args.iter().map(|a| crate::shell::quote(a)));
     words.join(" ")
 }
 

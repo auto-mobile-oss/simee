@@ -4294,6 +4294,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "simee-android",
+ "simee-apple-tooling",
  "simee-audio",
  "simee-bundle",
  "simee-camera",
@@ -4312,11 +4313,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-apple-tooling"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "simee-core",
+]
+
+[[package]]
 name = "simee-audio"
 version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "simee-apple-tooling",
  "simee-core",
 ]
 
@@ -4380,6 +4392,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
  "thiserror 2.0.21",
@@ -4456,6 +4469,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
+ "simee-apple-tooling",
  "simee-core",
  "simee-emu-sparse",
  "thiserror 2.0.21",
@@ -4510,6 +4524,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
  "webpki-roots",

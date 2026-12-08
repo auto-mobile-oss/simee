@@ -147,6 +147,8 @@ incremental = false
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-apple-tooling]
+opt-level = 0
 [profile.ci.package.simee-audio]
 opt-level = 0
 [profile.ci.package.simee-bundle]
