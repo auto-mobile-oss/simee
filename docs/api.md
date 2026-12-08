@@ -224,22 +224,25 @@ HID and the framebuffer, simee's on-device helpers). A method that has both take
 
 - `auto` (the default) runs native, and runs stock instead where native isn't implemented for the
   platform, isn't supported on the device's OS version, or failed. A method that changes the device
-  falls back only when the native path ran nothing (the tool or channel couldn't be reached), never
-  after it may have run, so it can't run twice.
+  (anything the catalog doesn't call read-only, as the MCP annotations say) falls back only when
+  native's check refused before anything reached the device (the tool or channel missing, an option
+  that path lacks), never after its work started, so it can't run twice.
 - `native` and `stock` run only that path; one that can't run is an error saying why.
 - Any other value, or `backend` on a method with one path, is refused before anything runs.
 
 The result says which path ran: `backend_used` (`native` or `stock`), plus `fallback_reason` when
-`auto` didn't run native (`"native failed: ..."`, or why native was passed over). A result that
-would be `null` becomes `{"backend_used": ...}`. `help` lists each such method's paths per platform
-under `backends` (`{"android": {"native": "all", "stock": "all"}}`; `since <n>` is an OS major
-version minimum, `missing` a path that has an issue and no code yet).
+`auto` didn't run native (`"native failed: ..."`, or why native was passed over). These fields are
+added to object results only: a result's shape never changes, and every method with two backends
+answers an object. `help` lists each such method's paths per platform under `backends`
+(`{"android": {"native": "all", "stock": "all"}}`; `{"since": 17}` is an OS major version minimum,
+`"missing"` a path that has an issue and no code yet). A route of a method that has one path
+refuses `backend`: Android's `screenshot` with `display: car` is the head unit's.
 
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
 
-The stock screenshot shows the main display only. A method's two paths are checked against each
+The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
 the results, leaving out the fields that legitimately differ (`sim_api::backend::parity_ignored`).
 The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::backend`.

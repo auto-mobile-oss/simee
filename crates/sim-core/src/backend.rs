@@ -138,33 +138,27 @@ pub fn plan(requested: Requested, declared: &Declared, os: Option<u32>) -> Resul
     }
 }
 
-/// How a path that didn't produce a result ended.
+/// How a path that didn't produce a result ended. Only [`run`] makes one: a path's `check`
+/// failing is [`Attempt::NotRun`], its `act` failing is [`Attempt::Failed`], so a path can't claim
+/// that nothing ran after it touched the device.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Attempt {
-    /// Nothing ran on the device (the tool is missing, the channel unreachable, an option this
-    /// path doesn't offer): the other path may run.
+enum Attempt {
+    /// The check refused before anything reached the device: the other path may run.
     NotRun(String),
-    /// It started and then failed: a mutating method doesn't fall back, as it may have run.
+    /// The work started and failed: a mutating method doesn't fall back, as it may have run.
     Failed(String),
 }
 
 impl Attempt {
-    pub fn message(&self) -> &str {
+    fn message(&self) -> &str {
         match self {
             Attempt::NotRun(m) | Attempt::Failed(m) => m,
         }
     }
 
     /// Whether the other path may run after this.
-    pub fn may_fall_back(&self, mutating: bool) -> bool {
+    fn may_fall_back(&self, mutating: bool) -> bool {
         matches!(self, Attempt::NotRun(_)) || !mutating
-    }
-}
-
-impl From<String> for Attempt {
-    /// A plain error is a failure that may have run.
-    fn from(why: String) -> Attempt {
-        Attempt::Failed(why)
     }
 }
 
@@ -176,36 +170,44 @@ pub struct Report {
 }
 
 impl Report {
-    /// Puts `backend_used` (and `fallback_reason` after a fallback) on a result. A result that is
-    /// no object (`null`) becomes one; any other value is kept under `value`.
+    /// Puts `backend_used` (and `fallback_reason` after a fallback) on an object result. Any other
+    /// result is returned as it is: the report never changes a result's shape, so a method with
+    /// two backends answers an object (`sim-api`'s dispatch test checks each declared one does).
     pub fn stamp(&self, result: Value) -> Value {
-        let mut out = match result {
-            Value::Object(_) => result,
-            Value::Null => Value::Object(Default::default()),
-            other => serde_json::json!({ "value": other }),
-        };
-        out["backend_used"] = Value::from(self.used.as_str());
+        let Value::Object(mut fields) = result else { return result };
+        fields.insert("backend_used".into(), Value::from(self.used.as_str()));
         if let Some(why) = &self.fallback_reason {
-            out["fallback_reason"] = Value::from(why.as_str());
+            fields.insert("fallback_reason".into(), Value::from(why.as_str()));
         }
-        out
+        Value::Object(fields)
     }
 }
 
-/// Runs `plan` with `ctx`: `native` and `stock` are the two paths. The first path's result wins;
-/// when it doesn't work and its [`Attempt`] allows it, the plan's second path runs and the report
-/// says why. An error carries both paths' messages.
-pub fn run<C, T>(
+/// Runs `plan` with `ctx`. Each path is a pair: `check`, which looks before anything reaches the
+/// device (the tool is there, the device and options suit this path) and hands what it found to
+/// `act`, which does the work. A check's error means nothing ran, so the plan's other path may
+/// run; an act's error may have run, so a `mutating` method stops there. The first path's result
+/// wins; after a fallback the report says why. An error carries both paths' messages.
+#[allow(clippy::type_complexity)]
+pub fn run<C, T, N, S>(
     plan: &Plan,
     mutating: bool,
     ctx: &mut C,
-    native: impl FnOnce(&mut C) -> Result<T, Attempt>,
-    stock: impl FnOnce(&mut C) -> Result<T, Attempt>,
+    native: (impl FnOnce(&mut C) -> Result<N, String>, impl FnOnce(&mut C, N) -> Result<T, String>),
+    stock: (impl FnOnce(&mut C) -> Result<S, String>, impl FnOnce(&mut C, S) -> Result<T, String>),
 ) -> Result<(T, Report), String> {
+    fn step<C, T, P>(
+        ctx: &mut C,
+        way: Option<(impl FnOnce(&mut C) -> Result<P, String>, impl FnOnce(&mut C, P) -> Result<T, String>)>,
+    ) -> Result<T, Attempt> {
+        let (check, act) = way.ok_or_else(|| Attempt::NotRun("this path ran already".into()))?;
+        let found = check(ctx).map_err(Attempt::NotRun)?;
+        act(ctx, found).map_err(Attempt::Failed)
+    }
     let (mut native, mut stock) = (Some(native), Some(stock));
     let mut go = |path: Path, ctx: &mut C| match path {
-        Path::Native => native.take().map_or_else(|| Err(Attempt::NotRun("native ran already".into())), |f| f(ctx)),
-        Path::Stock => stock.take().map_or_else(|| Err(Attempt::NotRun("stock ran already".into())), |f| f(ctx)),
+        Path::Native => step(ctx, native.take()),
+        Path::Stock => step(ctx, stock.take()),
     };
     let first = match go(plan.first, ctx) {
         Ok(value) => return Ok((value, Report { used: plan.first, fallback_reason: plan.skipped.clone() })),
@@ -277,26 +279,34 @@ mod tests {
 
     const BOTH: Declared = Declared { native: Support::All, stock: Support::All, mutating: false };
 
+    /// Runs `plan` with paths that end as given: `Attempt::NotRun` fails the path's check,
+    /// `Attempt::Failed` its act. `ran` lists the paths whose check was reached.
     fn run_with(
         plan: &Plan,
         mutating: bool,
         native: Result<&str, Attempt>,
         stock: Result<&str, Attempt>,
     ) -> (Vec<Path>, Result<(String, Report), String>) {
+        #[allow(clippy::type_complexity)]
+        fn way(
+            path: Path,
+            outcome: Result<&str, Attempt>,
+        ) -> (
+            impl FnOnce(&mut Vec<Path>) -> Result<Result<String, String>, String>,
+            impl FnOnce(&mut Vec<Path>, Result<String, String>) -> Result<String, String>,
+        ) {
+            let check = move |ran: &mut Vec<Path>| {
+                ran.push(path);
+                match outcome {
+                    Err(Attempt::NotRun(why)) => Err(why),
+                    Err(Attempt::Failed(why)) => Ok(Err(why)),
+                    Ok(v) => Ok(Ok(v.to_owned())),
+                }
+            };
+            (check, |_: &mut Vec<Path>, found: Result<String, String>| found)
+        }
         let mut ran = Vec::new();
-        let out = run(
-            plan,
-            mutating,
-            &mut ran,
-            |ran: &mut Vec<Path>| {
-                ran.push(Path::Native);
-                native.map(str::to_owned)
-            },
-            |ran: &mut Vec<Path>| {
-                ran.push(Path::Stock);
-                stock.map(str::to_owned)
-            },
-        );
+        let out = run(plan, mutating, &mut ran, way(Path::Native, native), way(Path::Stock, stock));
         (ran, out)
     }
 
@@ -388,16 +398,16 @@ mod tests {
         let (ran, out) = run_with(&p, true, Err(Attempt::NotRun("adbd unreachable".into())), Ok("s"));
         assert_eq!(ran, [Path::Native, Path::Stock], "nothing ran: safe to try stock");
         assert_eq!(out.expect("ran").1.fallback_reason.as_deref(), Some("native failed: adbd unreachable"));
-        assert!(Attempt::from("x".to_owned()) == Attempt::Failed("x".into()), "a plain error may have run");
     }
 
     #[test]
-    fn the_report_stamps_objects_and_wraps_the_rest() {
+    fn the_report_stamps_objects_and_leaves_every_other_shape_alone() {
         let r = Report { used: Path::Native, fallback_reason: None };
         assert_eq!(r.stamp(json!({"width": 1})), json!({"width": 1, "backend_used": "native"}));
-        assert_eq!(r.stamp(Value::Null), json!({"backend_used": "native"}));
+        assert_eq!(r.stamp(Value::Null), Value::Null, "a result's shape never changes");
         let fell = Report { used: Path::Stock, fallback_reason: Some("native failed: x".into()) };
-        assert_eq!(fell.stamp(json!(3)), json!({"value": 3, "backend_used": "stock", "fallback_reason": "native failed: x"}));
+        assert_eq!(fell.stamp(json!({})), json!({"backend_used": "stock", "fallback_reason": "native failed: x"}));
+        assert_eq!(fell.stamp(json!([3])), json!([3]));
     }
 
     #[test]
