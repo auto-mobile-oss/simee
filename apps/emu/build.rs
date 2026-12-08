@@ -9,6 +9,9 @@
 // `emu -provision-renderer` keeps under simee/renderer/current. The renderer's @rpath
 // dependencies are preloaded by emu-gfxstream and don't need these; libraries gfxstream
 // dlopens by bare name (libshadertranslator.dylib) do.
+#[path = "src/sdk_root.rs"]
+mod sdk_root;
+
 fn main() {
     backend_cfg();
     println!("cargo:rerun-if-env-changed=ANDROID_HOME");
@@ -24,9 +27,11 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/lib64");
     // Host GLES is ANGLE on Metal; gfxstream dlopens libEGL/libGLESv2 by bare name.
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/lib64/gles_angle");
-    let sdk = std::env::var("ANDROID_SDK_ROOT")
-        .or_else(|_| std::env::var("ANDROID_HOME"))
-        .unwrap_or_else(|_| format!("{}/Library/Android/sdk", std::env::var("HOME").unwrap_or_default()));
+    let var = |k: &str| std::env::var(k).ok();
+    let sdk =
+        sdk_root::choose(var("ANDROID_HOME").as_deref(), var("ANDROID_SDK_ROOT").as_deref(), &var("HOME").unwrap_or_default(), &|p| {
+            std::path::Path::new(p).is_dir()
+        });
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{sdk}/emulator/lib64");
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{sdk}/simee/renderer/current/lib64");
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{sdk}/emulator/lib64/gles_angle");
