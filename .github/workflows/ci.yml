@@ -56,6 +56,7 @@ jobs:
       streaming: ${{ steps.scope.outputs.streaming }}
       kvm: ${{ steps.scope.outputs.kvm }}
       arm64: ${{ steps.scope.outputs.arm64 }}
+      ondevice: ${{ steps.scope.outputs.ondevice }}
       tests: ${{ steps.scope.outputs.tests }}
     steps:
       # A pull request's checkout is its merge commit; its first parent is the base branch. A
@@ -76,7 +77,7 @@ jobs:
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true macos=true tests=all > scope.txt
+            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true ondevice=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -361,6 +362,39 @@ jobs:
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # The on-device Android build (ondevice/android, #2453): the debug APKs, on the runner image's
+  # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
+  # on pull requests and saved only on main (docs/development.md "CI cache").
+  ondevice-android:
+    needs: changes
+    if: needs.changes.outputs.ondevice == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ondevice-gradle-
+      - name: Build the debug APKs
+        run: scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+      - name: Save the Gradle cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
@@ -403,7 +437,7 @@ jobs:
   # service's cold start) are skipped.
   lint-test:
     needs: [changes, mac-route]
-    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true')
+    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -503,6 +537,14 @@ jobs:
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' }}
         run: cd desktop && cargo test --locked --profile ci
+      # The on-device iOS project (ondevice/ios, #2453): xcodegen, then build-for-testing for the
+      # simulator. A step of this job, not a job of its own, so a pull request still runs one
+      # macOS job; the Android half is the Linux `ondevice-android` job.
+      - name: On-device iOS build
+        if: ${{ !cancelled() && needs.changes.outputs.ondevice == 'true' }}
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" ios
       - if: always() && runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
         with:
@@ -749,7 +791,7 @@ jobs:
   # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
