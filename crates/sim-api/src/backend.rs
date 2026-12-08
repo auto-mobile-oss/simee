@@ -41,6 +41,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `install` options (#2441). Native: the files pushed over simee's own adb client and one `pm`
+    // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
+    // `pm install-existing`. iOS has one path.
+    ("install", Platform::Android, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
