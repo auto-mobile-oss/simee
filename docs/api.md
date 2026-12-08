@@ -714,7 +714,7 @@ SystemUI, keyboard or background-kill policy. Overlay categories and force dark 
 older guest the fields read `null` and asking for one is an error. `rotate` with `lock` (true turns
 auto-rotate off: `accelerometer_rotation 0`) or `user_rotation` (0 upright, 1 90°, 2 180°, 3 270°
 clockwise: the side a locked display holds) sets those settings over adb instead of turning, and
-returns `{locked, user_rotation, commands}` as read back. Only the stock path exists (#2428): `native`,
+returns `{locked, user_rotation}` as read back. Only the stock path exists (#2428): `native`,
 the same over the guest channel, is missing, so `auto` runs stock. `simee display-profile <device>
 [--cutout ..] [--nav-mode ..] [--oem ..] [--force-dark true|false] [--backend ..]` and `simee rotate
 <device> [--lock true|false] [--user-rotation 0-3]` call them.

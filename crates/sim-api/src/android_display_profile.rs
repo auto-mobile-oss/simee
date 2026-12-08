@@ -113,8 +113,14 @@ fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
 /// `nav_mode` has a `default`): what `default` puts back. Kept in the device's simee state directory until `default` restores it.
 type Baseline = BTreeMap<String, Vec<String>>;
 
-fn load_baseline(path: Option<&Path>) -> Baseline {
-    path.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+fn load_baseline(path: Option<&Path>) -> Result<Baseline, String> {
+    let Some(path) = path else { return Ok(Baseline::new()) };
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{} isn't simee's display profile record ({e}); delete it, or fix it, to go on", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Baseline::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn save_baseline(path: Option<&Path>, baseline: &Baseline) -> Result<(), String> {
@@ -125,6 +131,10 @@ fn save_baseline(path: Option<&Path>, baseline: &Baseline) -> Result<(), String>
             .map_err(|e| format!("{}: {e}", path.display()));
     }
     let text = serde_json::to_vec(baseline).map_err(|e| e.to_string())?;
+    // An AVD only the stock emulator has run has no simee state directory yet.
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -141,7 +151,7 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, settle: Du
     }
     let mut ran = Vec::new();
     let before = if api >= dp::API_OVERLAYS { overlays(sh)? } else { Vec::new() };
-    let mut baseline = load_baseline(record);
+    let mut baseline = load_baseline(record)?;
     // `default` with nothing recorded: simee hasn't changed the group, so what is there is the image's own.
     let groups = [(Group::Cutout, &req.cutout), (Group::Nav, &req.nav_mode)]
         .map(|(g, want)| (g, want.as_ref().filter(|v| *v != "default" || baseline.contains_key(g.name()))));
@@ -248,7 +258,7 @@ pub(crate) fn rotation(sh: &impl Shell, lock: Option<bool>, user: Option<u8>) ->
     {
         return Err(format!("user_rotation reads {side:?} after setting it {want}"));
     }
-    Ok(json!({"locked": locked, "user_rotation": side, "commands": ran}))
+    Ok(json!({"locked": locked, "user_rotation": side}))
 }
 
 #[cfg(test)]
@@ -409,6 +419,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_avd_gets_its_state_directory_and_a_corrupt_record_is_an_error() {
+        let root = std::env::temp_dir().join(format!("simee-display-profile-{}-fresh", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let record = root.join("simee").join("display_profile.json");
+        let g = Guest::new();
+        go_recorded(&g, json!({"nav_mode": "threebutton"}), &record).expect("a directory that doesn't exist yet");
+        assert!(record.exists(), "the baseline is recorded");
+        std::fs::write(&record, "not json").expect("corrupt it");
+        let e = go_recorded(&g, json!({"nav_mode": "default"}), &record).expect_err("corrupt");
+        assert!(e.contains("display_profile.json isn't simee's display profile record"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_bad_value_is_refused_before_the_device() {
         assert!(parse(&json!({"cutout": "notch"})).expect_err("name").starts_with("`cutout` must be one of"));
         assert!(parse(&json!({"cutout": 3})).is_err());
@@ -446,7 +470,7 @@ mod tests {
         let g = Guest::new();
         let r = rotation(&g, Some(true), Some(1)).expect("lock");
         assert_eq!((&r["locked"], &r["user_rotation"]), (&json!(true), &json!(1)));
-        assert_eq!(r["commands"], json!(["settings put system user_rotation 1", "settings put system accelerometer_rotation 0"]));
+        assert_eq!(g.log.borrow().clone(), ["settings put system user_rotation 1", "settings put system accelerometer_rotation 0"]);
         let r = rotation(&g, Some(false), None).expect("unlock");
         assert_eq!((&r["locked"], &r["user_rotation"]), (&json!(false), &json!(1)));
     }
