@@ -1822,35 +1822,23 @@ mod tests {
 
     /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
     /// `launch`) instead of failing, and follows another app coming to the front when no
-    /// `bundle_id` is given.
+    /// `bundle_id` is given. The fake changes with the number of questions asked, not the clock.
     #[test]
     fn wait_idle_stock_waits_for_a_first_frame_and_follows_the_front_app() {
         let (mut s, root, adb, _emulator) = session("idlelate");
-        let late = std::thread::scope(|scope| {
-            let drawn = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                adb.put("late.drawn", b"");
-            });
-            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}));
-            drawn.join().expect("thread");
-            r
-        })
-        .expect("waits for the first frame");
-        assert!(late["waited_ms"].as_u64().is_some_and(|w| w >= 150 + 40), "{late}");
+        // `late` has no report for two reads: the wait sees it appear, then reads it again.
+        let late = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}))
+            .expect("waits for the first frame");
         assert_eq!(late["bundle_id"], "com.example.late", "{late}");
+        assert!(late["frames"].as_u64().is_some_and(|f| f >= 1), "{late}");
+        let asked = adb.calls().iter().filter(|c| c.contains("dumpsys gfxinfo com.example.late")).count();
+        assert!(asked >= 4, "two reads with a report: {asked}");
 
-        let front = std::thread::scope(|scope| {
-            let switched = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                adb.put("foreground", b"com.example.other");
-            });
-            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 300, "backend": "stock"}));
-            switched.join().expect("thread");
-            r
-        })
-        .expect("follows the front app");
+        // The front app changes after the third question: followed, and counted as activity.
+        adb.put("foreground.switch", b"3 com.example.other");
+        let front = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("follows the front app");
         assert_eq!(front["bundle_id"], "com.example.other", "{front}");
-        assert!(front["waited_ms"].as_u64().is_some_and(|w| w >= 150 + 300), "{front}");
+        assert!(front["frames"].as_u64().is_some_and(|f| f >= 1), "{front}");
         // Pinned to a `bundle_id`, a change in front is not followed.
         let pinned = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.app"})).expect("pinned");
         assert_eq!(pinned["bundle_id"], "com.example.app", "{pinned}");

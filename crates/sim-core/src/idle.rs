@@ -52,10 +52,13 @@ pub struct Still {
 pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, hash_every: Duration) -> Result<Still, String> {
     let start = probe.now();
     let (mut seed, mut hash) = probe.hash()?;
+    // The picture is known from the first read, which may itself have taken a while: the quiet
+    // window starts after it, and a later read always comes before the wait can end.
+    let first = probe.now();
     let (mut frames, mut hashes) = (0u64, 1u64);
     // When the picture last changed (as far as is known), when the seed last moved, and whether it
     // moved since the last hash.
-    let (mut still_since, mut moved_at, mut dirty, mut hashed_at) = (start, start, false, start);
+    let (mut still_since, mut moved_at, mut dirty, mut hashed_at) = (first, first, false, first);
     loop {
         let now = probe.now();
         if dirty && now.duration_since(hashed_at) >= hash_every {
@@ -116,9 +119,10 @@ impl Clock for HostClock {
     }
 }
 
-/// A count as a [`Probe`] seed: both halves, so a change in either moves it.
+/// A count as a [`Probe`] seed: mixed, so a change in any bit moves it (but for a 1 in 2^32
+/// chance), and no two fields packed in a count cancel out.
 fn fold(n: u64) -> u32 {
-    (n ^ (n >> 32)) as u32
+    (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
 }
 
 /// The stock path's count (`dumpsys gfxinfo`, #2622) made honest about what a bare count can't
@@ -451,6 +455,47 @@ mod tests {
         let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), ms(200));
         let still = wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED).expect("idle");
         assert!(still.waited >= switch + QUIET, "{still:?}");
+    }
+
+    #[test]
+    fn a_first_read_as_slow_as_the_quiet_period_does_not_end_the_wait_alone() {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut stock = StockCount::default();
+        // Each read costs a whole quiet period; no report until the third, then it stays at 3.
+        let mut reads = 0;
+        let read = || {
+            at.set(at.get() + QUIET);
+            reads += 1;
+            Ok(stock.count((reads >= 3).then_some(3)))
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), POLL);
+        let still = wait_idle(&mut probe, QUIET, Duration::from_secs(10), COUNTED).expect("idle");
+        let reads = probe.reads;
+        assert!(reads >= 4, "two reads with a report before it is still: {reads} reads, {still:?}");
+        assert!(still.frames >= 1, "the report appearing was seen: {still:?}");
+
+        // A report that was there at once is read twice too, not once.
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let read = || {
+            at.set(at.get() + QUIET);
+            Ok(7)
+        };
+        let mut probe = Counted::new(read, || None, Virtual(at.clone(), Instant::now()), POLL);
+        wait_idle(&mut probe, QUIET, Duration::from_secs(10), COUNTED).expect("idle");
+        assert!(probe.reads >= 2, "{}", probe.reads);
+    }
+
+    #[test]
+    fn a_missed_read_then_a_first_report_never_reads_as_the_count_before() {
+        // Whatever the counts, each step to a new generation gives a new value and a new seed.
+        let mut stock = StockCount::default();
+        let before = stock.count(Some(3));
+        let missed = stock.count(None);
+        let after = stock.count(Some(3));
+        assert!(before != missed && missed != after && before != after, "{before} {missed} {after}");
+        assert!(fold(before) != fold(after));
+        stock.switched();
+        assert_ne!(stock.count(Some(3)), after);
     }
 
     #[test]
