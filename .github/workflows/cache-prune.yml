@@ -1,10 +1,13 @@
 name: Cache prune
 
-# Deletes the rust-cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
+# Deletes the cache entries a newer save on main has replaced (scripts/ci/cache-prune.sh,
 # #1977) right after each run on main of a workflow that saves one, so a key holds two entries for
-# minutes, not until CI's next `cache-usage` run. CI's `cache-usage` job prunes its own run's saves
-# before it measures; CI is listed here too for a run canceled after some jobs saved (a newer push
-# to main cancels a pending run, not a running one, so this is rare). docs/development.md "CI cache".
+# minutes, not until CI's next `cache-usage` run. A push's CI run is skipped here: its
+# `cache-usage` job prunes its own run's saves before it measures (the nightly and manual CI runs,
+# whose macOS jobs save, have no `cache-usage` and prune here). A canceled run (a pending run a
+# newer push replaced) never started and saved nothing. So a push gets one run here per other
+# saving workflow, not one per completion (nine for one commit on 2026-12-08); the pruning is
+# global, so a later run catches anything one of the skipped runs left. docs/development.md "CI cache".
 on:
   workflow_run:
     workflows: [CI, Windows, Software mode]
@@ -23,8 +26,14 @@ permissions:
 
 jobs:
   prune:
-    # Runs on main save entries; a pull request's run (even from a fork's `main`) saves none.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event != 'pull_request'
+    # Runs on main save entries; a pull request's run (even from a fork's `main`) and a merge queue
+    # group's (its ref is the group's, never main) save none, a canceled one saved nothing, and a
+    # push's CI run pruned in its own `cache-usage` job.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.event != 'merge_group' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      !(github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -34,7 +43,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci/cache-prune.sh
+          sparse-checkout: |
+            scripts/ci/cache-prune.sh
+            scripts/ci/cache-list.sh
           sparse-checkout-cone-mode: false
       - env:
           GH_TOKEN: ${{ github.token }}

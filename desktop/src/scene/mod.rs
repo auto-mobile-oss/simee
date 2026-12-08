@@ -60,7 +60,7 @@ use sim_core::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::rotation::Rotation;
 
-pub use camera::{Camera, Preset, Turn};
+pub use camera::{Camera, Preset, Studio, Turn};
 use gpu::Mate;
 pub use gpu::Scene;
 #[cfg(test)]
@@ -87,8 +87,8 @@ pub const UNAVAILABLE: &str = "The 3D view needs the scene's compositor, which l
 /// What ⌘3 says once the view is on, in this host's keys: "⌘0 face on" on macOS, "Ctrl+0 face
 /// on" on Windows (#2015).
 pub fn on() -> String {
-    use crate::shortcut_label::{FACE_ON, FLIP, host, label, modifier_on};
-    let (shift, alt) = (modifier_on(host(), "shift"), modifier_on(host(), "alt"));
+    use crate::shortcut_label::{FACE_ON, FLIP, label, modifier_on, shown};
+    let (shift, alt) = (modifier_on(shown(), "shift"), modifier_on(shown(), "alt"));
     let views = ["mod+1", "mod+2", "mod+4", "mod+5"].map(label).join(" ");
     let (face, flip, left, right) = (FACE_ON.label(), FLIP.label(), label("mod+["), label("mod+]"));
     format!(
@@ -377,6 +377,8 @@ pub struct View {
     /// The device's [`Turn`], a track each: turned over, and rolled about the view axis.
     pub flip: Motion<f32>,
     pub spin: Motion<f32>,
+    /// The studio light (#2157): the scene's, eased like the camera.
+    pub studio: Motion<Studio>,
     pub clock: f64,
     /// A motion was on its way at the last step, so the next one draws its end.
     moving: bool,
@@ -407,6 +409,11 @@ impl View {
     }
 
     /// The camera and the turn as of the last step.
+    /// The studio light at the view's clock.
+    pub fn studio_now(&self) -> Studio {
+        self.studio.at(self.clock)
+    }
+
     pub fn camera_now(&self) -> Camera {
         self.camera.at(self.clock)
     }
@@ -1524,7 +1531,7 @@ mod tests {
         let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
-        let held = sim_android::Device { info: off.clone(), avd: Some(avd), running: None };
+        let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };
 
         let row = body_with(&off, Some(&held)).expect("a body");
         assert_eq!(row.id, "pixel_9", "not running: the row, though the window holds its AVD");

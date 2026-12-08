@@ -129,7 +129,8 @@ pub(crate) fn options(p: &Value) -> Result<(bool, u32), String> {
     Ok((opt_bool(p, "refresh")?.unwrap_or(false), long_edge(p)?))
 }
 
-/// `thumbnail`: the kept frame, captured first with `refresh` when the device runs.
+/// `thumbnail`: the kept frame, captured first when the device runs and `refresh` asks for a new
+/// one or none was kept yet ([`thumb::captures`]).
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (refresh, long) = options(p)?;
     let t = target(s, p)?;
@@ -138,7 +139,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let mut refresh_error = None;
     if refresh && !t.live {
         refresh_error = Some(format!("{} isn't running: the kept frame, never a boot", t.udid));
-    } else if refresh {
+    } else if thumb::captures(refresh, t.live, path.is_file()) {
         match capture(s, &t, long).and_then(|f| save(&path, &f)) {
             Ok(()) => refreshed = true,
             Err(e) => refresh_error = Some(e),
@@ -159,6 +160,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     r["device"] = json!(t.udid);
     r["platform"] = json!(t.platform);
     r["refreshed"] = json!(refreshed);
+    r["running"] = json!(t.live);
     if let Some(e) = refresh_error {
         r["refresh_error"] = json!(e);
     }
@@ -247,14 +249,21 @@ mod tests {
         assert!(off["refresh_error"].as_str().is_some_and(|e| e.contains("isn't running")), "{off}");
         assert_eq!(off["platform"], "android");
 
+        let off = crate::methods::call(&mut s, "thumbnail", &json!({"device": "keep"})).expect("off, no refresh");
+        assert_eq!((&off["label"], &off["running"], &off["refreshed"]), (&json!("no frame yet"), &json!(false), &json!(false)));
+
         let fake = fake_emulator(&android, "keep");
+        // Running with nothing kept: taken now, without asking for a refresh, never "no frame yet".
+        let first = crate::methods::call(&mut s, "thumbnail", &json!({"device": "keep", "max_size": 16})).expect("first");
+        assert_eq!((&first["refreshed"], &first["running"], &first["label"]), (&json!(true), &json!(true), &json!("just now")), "{first}");
+        let file = root.join("avd/keep.avd/simee").join(thumb::FILE);
+        std::fs::remove_file(&file).expect("remove");
         let kept = crate::methods::call(&mut s, "thumbnail", &json!({"device": "keep", "refresh": true, "max_size": 16})).expect("on");
         assert_eq!(
             (&kept["refreshed"], &kept["width"], &kept["height"], &kept["label"]),
             (&json!(true), &json!(4), &json!(2), &json!("just now"))
         );
         assert!(kept["png"].as_str().is_some_and(|b| !b.is_empty()) && kept["captured_ms"].as_u64().is_some());
-        let file = root.join("avd/keep.avd/simee").join(thumb::FILE);
         assert!(file.is_file(), "kept beside the AVD");
         assert!(!fake.console.lock().expect("console").iter().any(|l| l.starts_with("screenshot")), "no full-size screenshot");
 

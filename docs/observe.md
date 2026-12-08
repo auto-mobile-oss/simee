@@ -11,28 +11,35 @@ The first cut is Android's reader (#2104, PR #2124), which speaks this format it
 holds the typed frames, the hash and the receiver that applies diffs. [The Android reader
 protocol](#the-android-reader-protocol-first-cut) describes the transport between them; [Gaps in the
 first cut](#gaps-in-the-first-cut) lists what still differs from this page.
+On iOS the helper answers in its own JSON (`sim_core::a11y::ios_ax`), and simee builds the v1 frames
+on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::diff`).
 
 ## Commands
 
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device}`: one read of every window, answered as an observe frame ([The
+- `observe {device, automation?}`: one read of every window, answered as an observe frame ([The
   envelope](#the-envelope)). There is no fallback reader in v1: when the reader can't run, `observe`
   fails with one of the [error codes](#errors).
-- `watch {device, cursor?, wait_ms?}`: a long poll on a cursor, the way `prefs_watch` works (see
-  [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
+- `automation` (iOS, on `observe` and `watch`): `report`, the default, or `assert`, which turns the
+  device's automation mode on and holds it until `observe_stop` ([Automation
+  mode](#automation-mode-ios)). A call with `assert` is a set; Android refuses it.
+- `watch {device, cursor?, wait_ms?, stop?, automation?}`: a long poll on a cursor, the way
+  `prefs_watch` works (see [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
   client that didn't ask.
 - `observe_stop {device}`: stops the device's reader and gives back what it holds (on Android, the
   device's one UiAutomation connection, so `uiautomator dump`, instrumentation tests and AutoMobile
-  can connect). The device's watch feed ends: its cursor answers `ended: true`, with no `error`.
+  can connect; on iOS the helper, which puts back the switches an assert changed before the call
+  answers). The device's watch feed ends: its cursor answers `ended: true`, with no `error`.
   It answers `{stopped, watch_ended}`, whether a reader and a feed were running; the next `observe`
   or `watch` starts the reader again. A set: repeating it stops nothing more.
-- Node actions are their own methods (#2115): `act {device, window, key, action, args}` runs an
-  accessibility action on the node `key` of window `window`, and `global_action {device, action}`
-  runs a global action (back, home, recents, notifications). They are specified for Android; what they
-  do on iOS is not decided yet.
+- Node actions are their own methods (#2115): `act {device, window, key, action, args?}` runs an
+  accessibility action on the node `key` of window `window`, `global_action {device, action}` runs a
+  global action (back, home, recents, notifications...), and `hit_test {device, x, y, display?}`
+  finds the node at a pixel. See [Actions](#actions). `act` and `global_action` are Android's (on iOS they answer
+  `unsupported`; what `act` does there is not decided yet); `hit_test` also works on iOS.
 
 ### Errors
 
@@ -41,13 +48,73 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 
 | Code | Meaning |
 | --- | --- |
-| `busy` | Another client holds the platform's accessibility connection (on Android, another UiAutomation client such as uiautomator or an AutoMobile accessibility service). |
+| `busy` | Another client holds the platform's accessibility connection (on Android, another UiAutomation client such as uiautomator or an AutoMobile accessibility service; on iOS, another simee process asserts the device's automation mode). |
 | `not_booted` | The device isn't running, or hasn't finished booting. |
-| `not_built` | The reader isn't built or can't be put on the device (on Android, its dex is missing or stale). |
+| `not_built` | The reader isn't built or can't be put on the device (on Android, its dex is missing or stale; on iOS, the helper can't be compiled for the device's SDK). |
 | `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
 | `extract` | The reader ran but the read failed. The message carries the reader's reason. |
+| `stale` | `act` only: the window or the node key it names is gone, and nothing was performed. Observe again. |
+| `ambiguous` | `act` only: the connection failed after the action was sent, so it may or may not have run. Observe before sending it again; never retry blindly. |
 
 Bad parameters are the API's usual refusal and carry no code.
+
+## Actions
+
+`act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection
+`observe` keeps, so UiAutomation's nodes act without an accessibility service.
+
+- `act {device, window, key, action, args?, expect?}`: `window` is a window's `id` and `key` a node's
+  [key](#keys), as an observe frame or a diff gives them. `action` is a name the node's `actions`
+  lists ([Android native fields](#android-native-fields)): `click`, `long_click`, `focus`,
+  `clear_focus`, `select`, `accessibility_focus`, `scroll_forward`, `scroll_backward`, `set_text`,
+  `set_selection`, `expand`, `collapse`, `dismiss`, `copy`, `paste`, `cut`, `show_on_screen`,
+  `scroll_up`/`down`/`left`/`right`, `page_up`/`down`/`left`/`right`, `ime_enter` and the rest;
+  `custom:<label>` or `custom:<id>` for a custom action (by its label first, then its numeric id,
+  which never names a standard action: `custom:16` is not `click`);
+  or `clear_text`, which is `set_text` with an empty text. Arguments, checked before anything is
+  sent (`sim_core::a11y::act`): `set_text {text}`, `set_selection {start, end}`,
+  `scroll_to_position {row, column}`, `set_progress {value}`, `next_at_movement_granularity` and
+  `previous_at_movement_granularity {granularity: character|word|line|paragraph|page,
+  extend_selection?}`, `next_html_element` and `previous_html_element {element?}`,
+  `scroll_in_direction {direction: up|down|left|right|forward|backward}`, `press_and_hold
+  {duration_ms?}`, `move_window {x, y}`. Any other argument is refused.
+- The answer is `{accepted, offered, window, key, action}`: `accepted` is what
+  `AccessibilityNodeInfo.performAction` returned (the framework took the action), `offered` whether
+  the node listed it. A standard action the node doesn't list is still tried and usually answers
+  `accepted: false`; a custom action the node doesn't have answers `accepted: false, offered: false`.
+- Stale keys: the reader finds the node by walking the window's tree in the order an observe read
+  does and giving keys the same way. When the window is gone, or the window has no node with that
+  key, `act` fails with `stale: ...` and performs nothing. A key names a View, not what it shows:
+  a list that recycles its rows (RecyclerView, ListView, Compose's lazy lists) keeps a row's View,
+  and so its key, when it rebinds the row to other data, so after a scroll the key a caller saw on
+  "Battery" can name the same row now showing "Network". **Without `expect`, `act` acts on that
+  recycled row.** A path key (`p0.1.2`, used when the source node id can't be read) names a
+  position, so it has the same limit for any replaced node.
+- `expect {label?, value?, identifier?}`: what the node must still show, each field a string or
+  null exactly as the observe frame gave it (null: the node has none). The reader compares each
+  named field with the node the key names now, before performing, and answers `stale: ...` when
+  any differs; nothing is performed. Pass the node's `label` (or `identifier` for an id-unique
+  view) when acting on a row of a list that scrolls.
+- `global_action {device, action}`: `back`, `home`, `recents`, `notifications`, `quick_settings`,
+  `power_dialog`, `toggle_split_screen`, `lock_screen` (API 28), `take_screenshot` (28),
+  `keycode_headsethook`, `accessibility_button`, `accessibility_button_chooser`,
+  `accessibility_shortcut`, `accessibility_all_apps`, `dismiss_notification_shade` (31), `dpad_up`,
+  `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center` (33), `menu`, `media_play_pause` (36),
+  through `UiAutomation.performGlobalAction`. It answers `{accepted, action}`; a device older than
+  the action answers `accepted: false`.
+- `hit_test {device, x, y, display?}`: one observe read, then the topmost window (highest `layer`)
+  on the display (0 unless given) whose bounds hold the pixel, then its deepest node holding it
+  whose `native.flags` has `visible_to_user`, the later of overlapping siblings on top. It answers
+  `{hit, window, key, node, seq}`, the node without its children, or `hit: false` with nulls.
+- An action is never sent twice. A `ping` on the kept connection goes first: when it fails (the
+  reader went away), the action was never written and is sent on a new connection. Once the action
+  is written, every failure, a closed connection included, is the call's and is never retried,
+  because the reader may have performed it before it closed (another client's `observe_stop`, a
+  restart, a crash before its answer). That error has the code `ambiguous` (`ambiguous: the action may or may not have run: ...`):
+  observe the screen before sending it again.
+- The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON] [--expect JSON]`, `simee
+  global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing
+  the method's answer as one JSON line.
 
 ## The envelope
 
@@ -62,10 +129,10 @@ Every observe frame is one envelope:
 | `epoch` | string | The reader instance: a value the reader picks when it starts, different on every start. `seq` is only meaningful within one `epoch`. |
 | `seq` | integer | The reader's read counter. It grows by one per read within an epoch; a diff's `base_seq` names one. |
 | `captured_ns` | integer | When simee received the read, on the host's raw monotonic clock (`sim_hostclock::mono_ns()`). |
-| `device_uptime_ms` | integer | The device's uptime when the read ended (Android `SystemClock.uptimeMillis()`). |
+| `device_uptime_ms` | integer | The device's uptime when the read ended (Android `SystemClock.uptimeMillis()`; iOS the host's uptime clock, `CLOCK_UPTIME_RAW`, which a simulator's processes read as theirs, taken when simee received the read). |
 | `source` | string | The reader: `uiautomation` (Android) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
-| `automation` | boolean | iOS only, once iOS frames are built (#2180; today the helper's own observe answer carries it): whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android. |
+| `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
@@ -117,7 +184,16 @@ On Android the kind comes from `AccessibilityWindowInfo.getType()`: `TYPE_APPLIC
 `TYPE_INPUT_METHOD` is `keyboard`, `TYPE_SYSTEM` and `TYPE_SPLIT_SCREEN_DIVIDER` are `system`,
 `TYPE_ACCESSIBILITY_OVERLAY` and `TYPE_MAGNIFICATION_OVERLAY` are `overlay`. Android has no window
 type for a dialog or the status bar, so `alert` and `status_bar` need more than the type (see the gaps).
-On iOS the helper's window levels decide it (#2118).
+
+On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window showing an alert
+(SpringBoard's alert window, or an alert controller's view) is `alert`, the software keyboard's is
+`keyboard`, SpringBoard's others are `system`, and an app's are `app`. A window's `id` is FNV-1a of
+its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
+the same on every read while the window lives; a clash within one frame takes the next free id.
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, the keyboard,
+apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
+`focused` are both the window that holds the focus (the edited field's, else an alert, else the
+first app window). `title` is null and `pip` false.
 
 ## Nodes
 
@@ -142,8 +218,14 @@ in a diff or hashed; a receiver derives both from the tree it holds. Bounds are 
   16 digits starting `ffffffff` (`ffffffff0000002a`); a virtual child's is shorter (`30000002a`). When
   the id can't be read, the key is `p` and the node's path (`p0.1.2`). A key already used in the
   window gets `#1`, `#2`, ... appended.
-- iOS: the accessibility element's identity if spike S3 (#2117) shows it stays stable across reads;
-  otherwise the node's path, its role and its identifier together. This page is updated when S3 lands.
+- iOS: the node's structural path from its window down (`sim_core::a11y::ios_ax`): the window's
+  key, then per level `<role>#<identifier>` when the identifier is unique among its siblings of that
+  role, else `<role>[n]`, the n-th sibling of that role (`/`, `[`, `#` and `%` in a segment are
+  percent-escaped): `com.apple.Preferences/UIWindow[0]/group[0]/list[0]/list_item#General`. The AX
+  element's own identity isn't stable (a rebuilt SwiftUI row gets a new one, and one element can be
+  reached from two parents), so it isn't the key and isn't sent. A key already used in the window
+  gets `#1`, `#2`, ... appended. A row inserted above its siblings of the same role shifts the
+  `[n]` of those below it; an identifier keeps a node's key across that.
 
 ### Android text and content description
 
@@ -171,6 +253,15 @@ each when not empty. A client that needs both reads them there.
 | `collection` | `{rows, columns, hierarchical, selection_mode}` |
 | `collection_item` | `{row, row_span, column, column_span, heading, selected}` |
 | `input_type`, `live_region`, `max_text_length`, `drawing-order` | the numbers Android gives, when not 0 |
+
+### iOS native fields
+
+`native.traits` is the element's `UIAccessibilityTraits`, public and private bits, as one number;
+`native.automation_type` its `XCUIElementType` (1 the application, 2 a window); `native.class` and
+`native.base_class` its class and its UIKit base class. The others, when the helper read them:
+`placeholder`, `view_controller`, `view_controller_title`, `url`, `window_context`,
+`window_display`, `native_focus`, `user_interaction_enabled`, `pid` (content another process
+draws, under a remote element), `remote` and `remote_error`.
 
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
@@ -267,6 +358,9 @@ A diff frame:
 - `epoch`, `seq`, `captured_ns`, `device_uptime_ms`, `read_ms` and (iOS) `automation` describe the
   read the diff leads to, as in the envelope; `base_seq` is the read it starts from, in the same
   epoch. `automation` is on every iOS diff, changed or not, and isn't a change by itself.
+- `causes` (iOS): what led to the read, each once with its count, in the order first seen (see
+  [iOS triggers and settling](#ios-triggers-and-settling)). It describes the read and isn't applied;
+  a receiver may ignore it.
 - `windows.removed`: ids of windows that closed. Each window's nodes go with it.
 - `windows.added`: whole windows, in the shape of the envelope's `windows`. An id the receiver already
   holds is a window sent whole again: it replaces the old one entirely.
@@ -324,7 +418,7 @@ Applying a diff to its base gives exactly the target frame.
 
 ## Watching
 
-`watch {device, cursor?, wait_ms?, stop?}` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?,
+`watch {device, cursor?, wait_ms?, stop?, automation?}` mirrors `prefs_watch`'s answer, `{cursor, frames, reset?,
 ended?, error?}`. The feed lives in the process that serves the call (`simee serve`, `simee mcp`, or
 one CLI command), one per device, shared by every caller:
 
@@ -344,7 +438,7 @@ one CLI command), one per device, shared by every caller:
 - `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
   and answers `stopped: true` and `ended: true`. A cursor whose feed had already ended, or that
   names no feed this process runs (another process's, or garbage), stops nothing: `stopped: false`
-  and a `note` saying which. On iOS `stop` answers `unsupported`, as `watch` does.
+  and a `note` saying which.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
   reset.
 
@@ -360,6 +454,19 @@ shutdown closes them all. A one-shot `simee observe` with no server running keep
 connection and its `adb forward` close when the command ends. Calls on one device take turns (one
 reader, one UiAutomation connection), so a read on a device whose reader hangs makes the next wait:
 up to about 30 s, one answer limit on the kept connection and one on a fresh one.
+
+On iOS the kept connection is the device's helper, and the device's watch feed reads through the
+same helper (`sim_coresim::Watch::shared`): each settle and read takes the helper's lock, so an
+`observe` during a watch waits for the read under way. A diff frame is sent only when the frame on
+the wire changed: a read the watch counts as a change but that only moved what isn't sent (an AX
+identity) sends nothing, and the next diff's `base_seq` is the last frame sent. A read that finds
+only `automation` changed is a change: an `automation: "assert"` that joins a running feed pokes
+its watch, and the next diff carries `automation: true`. When a read on the kept helper fails, the
+call restarts it in place: the old helper stops (an assert's switches and marker go back) before
+the new one starts, so the device never runs two and an assert never meets this process's own
+marker. The feed then watches the new helper and answers `reset: true` with a whole frame under its
+new epoch; a restart that fails ends the feed (`ended: true` with the error). `observe_stop` ends
+the feed, waits for its thread to let go of the helper, then stops the helper.
 
 A cursor is opaque: a client passes it back and never reads it. A client tells the two kinds of frame
 apart by `frame`.
@@ -416,10 +523,33 @@ earlier settle doesn't end the wait for the next app. simee never turns
 automation mode on for this: toggled per settle it was unreliable, and it adds container nodes (spike
 S4: Settings 134 to 167).
 
+The feed's thread waits on the watch in steps of 250 ms. A read that is already due when a step
+starts runs even if the step's time is up (`Watch::next(Instant::now())` reads a due change, #2180),
+so a caller polling with `wait_ms: 0` gets a change that came due, not `frames: []` forever.
+
 A change carries its causes: each trigger the read answered, once with its count, in the order first
 seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibility",
 "notification": 1021, "name": "app_switched", "pid": 812, "count": 1}`). A read that found nothing
-drops its causes. A static screen gets no read: there is no idle poll.
+drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
+change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
+watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
+diff. Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
+
+The one read without a trigger is a retry: after a read in which a process couldn't be read (its
+accessibility server not loaded yet, right after boot or launch), the watch reads again after
+0.5 s, backing off to every 4 s, and stops 30 s after the first failed read in a row; a good read
+resets it (`sim_core::a11y::watch::Retry`, cause `{"source": "retry"}`). The kept windows of the
+failed process ([`keep_failed`](#gaps-in-the-first-cut)) are replaced once it answers.
+
+### iOS app order
+
+The helper lists the apps on screen in RunningBoard's order, which doesn't say which is in front.
+While two apps are on screen (an app switch under way, two apps side by side), the one that came on
+screen last is taken to be in front (`sim_core::a11y::ios_ax::AppOrder`): its windows come first
+among the apps', and it has the focus when no field is being edited and no alert is up. The order
+is remembered per device by the process that keeps the helper (`simee serve`, `simee mcp`), across
+`observe` and the feed; an app that leaves the screen is forgotten, so it is newest again when it
+comes back. A one-shot `observe` has no history and keeps the helper's order.
 
 Seen on iPhone 17 simulators, iOS 26.5 and 27.2, automation off: a static Settings screen made no read
 in 60 s; a tap through simee was a change; a tap and a home button press over HID
@@ -455,17 +585,21 @@ turning it off turns both off.
 simee reports it and, by default, never sets it:
 
 - The iOS helper's observe and settle answers say whether it was on at the read (`automation`), and
-  `sim_coresim::AxServer::automation` holds the last answer. No iOS observe or diff frame is built
-  yet: the frames carry `automation` once #2180 builds them, and Android frames never do. A receiver
-  that compares trees across a change of `automation` sees containers come and go that aren't a
-  change to the screen.
+  `sim_coresim::AxServer::automation` holds the last answer. Every iOS observe and diff frame
+  carries it; Android frames never do. A diff that changes nothing else but `automation` is still
+  sent. A receiver that compares trees across a change of `automation` sees containers come and go
+  that aren't a change to the screen.
 - A reporting reader never writes the switches, when it stops or at any other time. One that
   watched (or settled with automation mode on) still turns both off by exiting while testmanagerd
   isn't running (above); simee leaves that alone, because the value it last read may already be
   stale (another client's session may have ended since), and only the client that turned them on
   knows what they should be. A reader that only read changes nothing by exiting.
-- Asserting it is opt-in (`sim_coresim::AxServer::start_with`, `AutomationMode::Assert`; the API
-  and MCP surface it with #2180). simee records both switches, writes a marker
+- Asserting it is opt-in: `automation: "assert"` on `observe` or `watch` (`--automation assert` in
+  the CLI; `sim_coresim::AxServer::start_with` with `AutomationMode::Assert`, or
+  `AxServer::assert_automation` on a helper that reports). The device's helper in that process
+  asserts from then until it stops: `observe_stop`, the server's shutdown, a one-shot call's end,
+  or a helper that failed and was started again (reporting, unless the call that restarted it
+  asked). A call without `automation` uses the helper as it is. simee records both switches, writes a marker
   (`<state dir>/ios-automation/<UDID>.json`, written whole and read, replaced and removed only under
   `<UDID>.lock`), turns automation mode on, and turns it on again before any read or settle that
   finds it off. When the reader stops, simee puts the switches back after the reader has exited, so
@@ -694,11 +828,16 @@ reader's own replies are internal.
 - Transport: the abstract socket `simee-ui`, reached by `adb forward tcp:0 localabstract:simee-ui`.
   A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, both ways; a client
   refuses a frame over 64 MiB.
-- Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`.
+- Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`, and the actions
+  (#2115): `{"op": "act", "window", "key", "action", "bundle": [{key, type, value}]}`, the
+  arguments as the `Bundle` entries the framework reads (`type` `chars`, `string`, `int`, `float`
+  or `bool`), and `{"op": "global", "action", "id"}` with `AccessibilityService`'s action id. A
+  request is at most 1 MiB.
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
-  apart by `t`: `pong {up}`, `unwatched`, `released`, and `error {code, msg}` with `code` `busy`
-  (another UiAutomation client holds the connection), `extract`, `timeout` (the watch thread didn't
-  take a `watch`) or `bad_request`.
+  apart by `t`: `pong {up}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
+  `global`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the
+  connection), `extract`, `timeout` (the watch thread didn't take a `watch`), `stale` (to `act`:
+  the window or key is gone) or `bad_request`.
 - The server fills every envelope field but the two only the host knows: the client stamps `device`
   (the emulator's serial) on each observe frame and `captured_ns` (`sim_hostclock::mono_ns()` when the
   frame arrived) on each observe and diff frame.
@@ -746,12 +885,15 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    message text, not a code it sends: the client reports the server's start failure as text.
    `not_built` is decided at the reader's start only: a connect or first frame that fails after
    the server started keeps its own code (#2173).
-6. iOS: the helper (#2118) and the watch loop (#2119) produce `ios_ax::Observation`s and changes
-   with causes, not v1 frames yet; `source: "axserver"`, `native.traits` and the iOS key rule are
-   unimplemented, and nothing calls the watch from the API yet (#2180). A read whose process failed (an
-   app or SpringBoard whose accessibility server isn't loaded yet) is read again only at the next
-   trigger. Until then the watch keeps that process's last good windows
+6. iOS (#2180): `rotation` is always 0 and the display's `width` and `height` are the portrait
+   screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
+   by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
+   process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
+   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s). Until
+   then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
-   going away and coming back. The failure is still listed in the observation's `errors`.
-7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`); `act` and
-   `global_action` are #2115's work.
+   going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
+   sent in the frame yet.
+7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Actions are
+   Android's only: iOS's `act` and `global_action` answer `unsupported`, and what `act` does there
+   is undecided. `hit_test` reads an observe frame, so it works on iOS as it does on Android.

@@ -194,18 +194,27 @@ fn write_config(data_path: &str, plan: Option<carplay::Plan>) -> Result<()> {
 
 /// `-[SimDevice enableCarPlay:error:]`: CoreSimulator's own CarPlay switch for a booted device. It
 /// starts CarPlayApp; without it the car display is tagged but stays black (#831). A shut-down
-/// device refuses it ("Unable to lookup in current state: Shutdown").
+/// device refuses it ("Unable to lookup in current state: Shutdown"). The device counts the
+/// switches instead of keeping a state, so it is driven through [`carplay::set_session`]: `off`
+/// with CarPlay already off is a no-op, and a count an earlier `off` left below zero recovers.
 fn enable_carplay(device: &AnyObject, on: bool) -> Result<()> {
     let sel = sel!(enableCarPlay:error:);
     rt::require(device, sel)?;
-    let mut error: *mut NSError = std::ptr::null_mut();
-    // SAFETY: the device responds to the selector (checked above), which takes (BOOL, NSError **)
-    // and returns BOOL; `error` outlives the call.
-    let ok: bool = unsafe { objc2::msg_send![device, enableCarPlay: on, error: &mut error] };
-    if !ok {
-        return Err(rt::raw_error("enable CarPlay", error));
-    }
-    Ok(())
+    let op = if on { "enable CarPlay" } else { "disable CarPlay" };
+    carplay::set_session(on, |to| {
+        let mut error: *mut NSError = std::ptr::null_mut();
+        // SAFETY: the device responds to the selector (checked above), which takes (BOOL, NSError **)
+        // and returns BOOL; `error` outlives the call.
+        let ok: bool = unsafe { objc2::msg_send![device, enableCarPlay: to, error: &mut error] };
+        if ok {
+            return Ok(());
+        }
+        match rt::raw_error(op, error) {
+            Error::Service { message, .. } => Err(message),
+            other => Err(other.to_string()),
+        }
+    })
+    .map_err(|message| Error::Service { op, message })
 }
 
 /// Attaches (or detaches) the car display. The HID service for its touches is the caller's

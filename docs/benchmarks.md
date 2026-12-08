@@ -57,6 +57,9 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms, screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
+| [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
+| [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
+| [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
 | [Emulator internals](#emulator-internals) | before/after rows | | various | see the section |
 | [`launch` with and without restart](#launch-with-and-without-restart) | 17–136 ms | | M3 Max, 2026-11-27 | `scripts/bench/ios-api.py --suite launch` |
 | [Per-call device lookup](#per-call-device-lookup-on-a-crowded-host) | 0.66 / 0.04 ms | simee before: 1.54 / 0.34 ms | M3 Max, 2026-11-26 | `ios-api.py --suite lookup` |
@@ -275,6 +278,31 @@ need a build from before the Vulkan-only renderer (2026-11-25) as the emu arm.
 Both display at 60 Hz. The stock emulator's tablet rendered about 1350 frames over the swipes and
 emu's about 530; emu with the guest on stock's GLES driver (`EMU_GUEST_EGL=emulation`) rendered
 1254, so the count follows the guest's driver. On the phone both render about 790.
+
+#### Frame-path priority role
+
+[#1641](https://github.com/kaeawc/simee/issues/1641): emu gives itself the foreground application
+role at startup so the vCPU and frame-path threads keep their UserInteractive and UserInitiated
+priority when started from a shell (`SIMEE_EMU_ROLE=0` turns it off). The same phone AVD and
+swipes as above, the two arms differing only in that variable, 5 rounds of 3 runs, order
+alternated, 60 s settle, on an otherwise quiet host (no other load but the swipes): M3 Max
+(Mac15,9), macOS 26.6.2, simee ac2a535b, 2026-12-07, quiet gate passed, AC power. Median of 15
+runs:
+
+| Measure | role on (default) | role off |
+| --- | --- | --- |
+| janky frames | 0% (one run at 0.35%) | 0% (two runs at 0.25%) |
+| frame time p50 / p90 | 5 / 5 ms | 5 / 5 ms |
+| frame time p99 | 5 ms (every run) | 8 ms (6 to 8 ms) |
+| frames rendered | 793 | 794 |
+| host CPU during the swipes | 18% of a core | 18% |
+
+With nothing else competing for the cores the role moves only the p99 frame time (5 against 8
+ms); janky frames and CPU don't differ. It was not measured under host load, which is where the
+issue expects it to matter. Reproduce: `scripts/bench/android-frames.sh --device phone --arms
+"emu:SIMEE_EMU_ROLE=1 emu:SIMEE_EMU_ROLE=0" --runs 3 --rounds 5`, then `python3 -I
+scripts/bench/summarize.py check <result.json>` (publishable). A first run of the same command was
+refused as noisy (p99 spread from two early runs), and is not used.
 
 ## Android: software mode on KVM (GitHub's x86_64 runner)
 
@@ -828,6 +856,77 @@ process (`SIMEE_IN_PROCESS=1`) 173 ms, `xcrun simctl io <udid> screenshot` 601 m
 `scripts/bench/ios-command.sh --rounds 7 --calls 1`, which also times `simee tap` both ways
 ([farm.md](farm.md#forwarding-to-simee-serve)'s 321 against 83 ms).
 
+### Screenshot as a command, Android
+
+One screenshot as a command (a new process per call, timed from spawn to exit with the PNG written
+to a file) on one API 36 `google_apis` AVD (1080x2400@420, 4 vCPUs, 2 GB, created fresh with
+`-no-golden`), warm-booted under each tool in turn and given 30 s to settle. M3 Max (Mac15,9),
+macOS 26.6.2, simee ac2a535b, 2026-12-07, quiet gate passed (1-minute load 5.9 to 8.0), AC power.
+Median of 50 calls (5 rounds of 10); the SDK emulator booted with `-no-snapshot-load`:
+
+| Command | Median |
+| --- | --- |
+| `simee screenshot` forwarded to `simee serve` (emu) | 20.1 ms |
+| `simee screenshot` in its own process, `SIMEE_IN_PROCESS=1` (emu) | 18.3 ms |
+| `adb exec-out screencap -p` (emu) | 514.3 ms |
+| `adb exec-out screencap -p` (SDK emulator) | 562.7 ms |
+
+simee reads emu's display socket, which the SDK emulator doesn't have, so the SDK emulator's only
+command is `adb screencap`. Reproduce: `scripts/bench/android-command.sh --rounds 5 --calls 10`,
+then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
+
+### Frame pacing, iOS
+
+Launcher jank on a simulator booted by simee: the home button, then 10 swipes up and down the
+home screen (250 ms each, 1 s apart), counted by simee's frame monitor (`frames`, the framebuffer's
+frame callback). A janky frame is an interval over 1.5 vsyncs (25 ms) while the screen kept
+changing. One iPhone 17 (1206x2622) on iOS 27.2 (24B8117), shut down and warm-booted each round
+with `simee boot`, 60 s to settle, 3 swipe runs per round. M3 Max (Mac15,9), macOS 26.6.2, simee
+ac2a535b, 2026-12-07, quiet gate passed after 249 s, AC power. Median of 15 runs (5 rounds):
+
+| Measure | simee |
+| --- | --- |
+| janky frames | 7.5% (one outlier run at 20.8%; the other 14 between 7.1% and 8.6%) |
+| long frames per run | 110 |
+| frames presented per run | 1493 |
+| frame interval p95 | 30.8 ms |
+| still screen | 0 fps (iOS 27.2 presents no frames on a still screen) |
+
+There is no stock counterpart: Xcode 27 ships no Simulator.app, and its DeviceHub exposes no frame
+stats. Reproduce: `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime
+com.apple.CoreSimulator.SimRuntime.iOS-27-2` (`--runtime` is needed here because the newest runtime
+is an iPhone19,4-only build that `simctl create` refuses for an iPhone 17), then
+`python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
+
+### HTTPS inspection, per request
+
+What inspecting HTTPS adds per request ([#712](https://github.com/kaeawc/simee/issues/712)), on
+loopback in one process (no device): a TLS origin with its own CA, the shaping proxy (default
+profile, no limits) and a client, reached direct, through the proxy as a CONNECT tunnel
+(inspection off) and with inspection on (the proxy ends the client's TLS with a leaf from the
+simee CA and starts its own to the origin). Medians of 5 rounds, 200 new connections per name
+case, 2000 requests on an open connection, one 64 MiB response per round. M3 Max (Mac15,9), macOS
+26.6.2, simee ac2a535b, 2026-12-07, quiet gate passed after 149 s (1-minute load 7.6 to 7.8), AC
+power. Tunnel minus direct is the proxy without inspection; inspected minus tunnel is what
+inspection adds.
+
+| Measure | direct | tunnel | inspected |
+| --- | --- | --- | --- |
+| new connection to a host the proxy hasn't seen (a leaf is made), to the first byte, p50 | 0.312 ms | 0.423 ms | 0.711 ms |
+| the same, p95 | 0.420 ms | 0.452 ms | 0.748 ms |
+| new connection to a host it has seen (leaf cached), to the first byte, p50 | 0.301 ms | 0.420 ms | 0.657 ms |
+| the same, p95 | 0.317 ms | 0.446 ms | 0.687 ms |
+| a 1 KiB request on an open connection, p50 | 19.3 us | 33.0 us | 40.3 us |
+| the same, p95 | 23.0 us | 39.8 us | 46.9 us |
+| 64 MiB response, total | 15.1 ms | 17.6 ms | 49.3 ms |
+| 64 MiB response, throughput | 4236 MB/s | 3643 MB/s | 1299 MB/s |
+| 64 MiB response, process CPU per MB (client and origin included) | 0.469 ms | 0.781 ms | 1.562 ms |
+
+The 1 KiB response time equals the first-byte time in every row (the response fits one segment).
+Reproduce: `scripts/bench/proxy-tls.sh --rounds 5`, then `python3 -I scripts/bench/summarize.py check
+<result.json>` (publishable). This is not the MCP server's TLS cost ([#338](https://github.com/kaeawc/simee/issues/338)),
+which is `docs/mcp.md`'s "TLS cost" test and has no quiet-gate result file yet.
+
 ## Emulator internals
 
 These explain the table above. Each is a before and after of emu itself, with the mechanism
@@ -1342,6 +1441,40 @@ measure them under the quiet-host protocol, and [build.md](build.md) (#258) foun
 it" did not allow for. They are under [Not yet measured](benchmarks-pending.md) until a quiet-host
 run publishes them. The clean-build wins are what a fresh checkout, a CI cache miss or a Rune bump
 pays; the incremental loop is what an edit pays.
+
+### Shared sccache across worktrees (internal)
+
+An internal measurement of a local dev build, not a published comparison and not quiet-gated:
+the shared lane Mac (Apple M3 Max, 16 CPUs, 128 GB, macOS 26.6.2) on 2026-12-08, with other
+lanes building throughout (1-minute load average 6 to 21), rustc 1.99.1, sccache 0.21.0 with
+a local-disk cache. Each row is `cargo build -q -p simee-core -p simee-api`, `hyperfine --runs 3`,
+median, with `--prepare` emptying the target dir (`--prepare` also emptied the cache for the cold
+rows). How to opt in and the recommendation: [development.md](development.md#shared-sccache).
+It stays under [Not yet measured](benchmarks-pending.md) for a quiet-host run.
+
+| Build | Wall (median of 3) | sccache hits | Environment |
+|---|---|---|---|
+| Empty target, no sccache | 30.3 s and 31.6 s (two sets) | | `RUSTC_WRAPPER=` |
+| Empty target, no sccache, incremental off | 21.8 s | | `CARGO_INCREMENTAL=0` |
+| Empty target, cold cache | 26.4 s | 0 of 151 | `RUSTC_WRAPPER=sccache` |
+| Empty target, cold cache, incremental off | 25.1 s | 0 of 169 | `scripts/sccache-env.sh --lane` |
+| Empty target, warm cache | 22.8 s | 150 of 151 (54 not cacheable, 18 of them incremental) | `RUSTC_WRAPPER=sccache` |
+| Empty target, warm cache, incremental off | 3.7 s | 168 of 169 | `--lane` |
+| Another checkout path, its own target, warm cache, incremental off | 5.2 s (one run) | 168 of 169 | `--lane` |
+| The same without `SCCACHE_BASEDIRS` | 24.3 s (one run) | 141 of 169 | `--lane`, `SCCACHE_BASEDIRS=` |
+| Seeded target (APFS clone, workspace units stripped as `worktree-init.sh` does), no sccache | 22.4 s | | `RUSTC_WRAPPER=` |
+| Seeded, no sccache, incremental off | 18.8 s | | `CARGO_INCREMENTAL=0` |
+| Seeded, warm cache | 21.4 s | none requested (dependencies fresh) | `RUSTC_WRAPPER=sccache` |
+| Seeded, warm cache, incremental off | 2.0 s (first run 20.0 s) | 18 of 18 | `--lane` |
+| Edit loop: a comment appended to `sim-core`'s `lib.rs`, warm target | 4.0 s | | no sccache |
+| The same with sccache | 3.7 s | | `RUSTC_WRAPPER=sccache` |
+| The same, incremental off | 20.2 s | | `CARGO_INCREMENTAL=0` |
+
+Disk: one build of this set stores 113 MiB in the cache with incremental kept and 179 MiB with it
+off; the target dir is 1.8 GB and 964 MB. Reproduce a row with
+`hyperfine --runs 3 --prepare 'rm -rf $T' "scripts/sccache-env.sh --lane run -- env CARGO_TARGET_DIR=$T cargo build -q -p simee-core -p simee-api"`
+(drop `--lane` or the script for the other rows; `sccache --zero-stats` in `--prepare` and
+`sccache --show-stats` after give the hits).
 
 ## iOS: the slim profile's jobs (62 against 74)
 

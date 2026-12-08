@@ -151,7 +151,7 @@ impl Adb {
     pub fn exec(&self, program: &str, args: &[String], env: &[(String, String)], limits: ExecLimits) -> Result<Executed, String> {
         let line = exec_line(program, args, env)?;
         let what = format!("adb -s {} shell {program}", self.serial);
-        let mut command = std::process::Command::new(&self.adb);
+        let mut command = std::process::Command::new(self.binary()?);
         command.args(["-s", &self.serial, "shell", &line]);
         // stderr's cap leaves room for the pid line, which isn't the program's; what is past
         // `max_bytes` once it is taken off is cut below.

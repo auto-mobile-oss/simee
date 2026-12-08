@@ -6,7 +6,8 @@
 //!   ways ([`FrameReader`], [`encode_frame`]). Requests are `{"op": ...}` ([`Request`]).
 //! - What the reader answers ([`Message`]): v1 frames, told apart by `frame`: an observe frame
 //!   (the envelope, [`ObserveFrame`]) or a diff frame ([`DiffFrame`]); and the reader's own
-//!   replies, told apart by `t`: `error {code, msg}`, `pong {up}`, `unwatched`, `released`. The
+//!   replies, told apart by `t`: `error {code, msg}`, `pong {up}`, `unwatched`, `released`, and
+//!   `acted {accepted, offered?}` (the answer to `act` and `global`, [`super::act`]). The
 //!   reader fills every envelope field but the two only the host knows, `device` and
 //!   `captured_ns`, which the client stamps on receipt.
 //! - Hashing ([`window_hash`]): each window's structural hash, FNV-1a 64 over the byte stream
@@ -155,7 +156,8 @@ pub enum Message {
     Observe(Value),
     Diff(Box<DiffFrame>),
     /// `code`: `busy` (another UiAutomation client holds the connection), `extract`, `timeout`
-    /// (the watch thread didn't take a `watch`) or `bad_request`.
+    /// (the watch thread didn't take a `watch`), `bad_request`, or (to `act`) `stale`: the window
+    /// or the node key is gone.
     Error {
         code: String,
         msg: String,
@@ -165,6 +167,8 @@ pub enum Message {
     },
     Unwatched,
     Released,
+    /// The answer to an `act` or a `global` request ([`super::act`]).
+    Acted(super::act::Acted),
 }
 
 #[derive(Deserialize)]
@@ -174,6 +178,7 @@ enum Reply {
     Pong { up: u64 },
     Unwatched,
     Released,
+    Acted { accepted: bool, offered: Option<bool> },
 }
 
 impl Message {
@@ -196,6 +201,7 @@ impl Message {
             Reply::Pong { up } => Message::Pong { up },
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
+            Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
         })
     }
 }
@@ -391,6 +397,10 @@ pub struct DiffFrame {
     /// iOS: whether automation mode was on at the read, on every diff as on every observe frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<bool>,
+    /// iOS: what led to the read (`watch::Causes`'s entries, each with its `source` and `count`);
+    /// absent when the reader doesn't say. Not a change by itself, and not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causes: Option<Vec<Value>>,
     pub windows: WindowChanges,
     /// Every window id, topmost first; present when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -982,6 +992,7 @@ impl Frame {
             device_uptime_ms: num("device_uptime_ms"),
             read_ms: num("read_ms"),
             automation: next.head.get("automation").and_then(Value::as_bool),
+            causes: None,
             windows,
             order: (self.order != next.order).then(|| next.order.clone()),
             displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),
@@ -993,3 +1004,7 @@ impl Frame {
 #[cfg(test)]
 #[path = "wire_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automobile_fixture_tests.rs"]
+mod automobile_fixture_tests;

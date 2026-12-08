@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "sdk", "emulator", "provisioning"]
 categories = ["emulators", "development-tools"]
-include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata", "/adb-pin.txt"]
 
 [lib]
 doctest = false
@@ -25,6 +25,9 @@ sha1_smol.workspace = true
 sha2.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

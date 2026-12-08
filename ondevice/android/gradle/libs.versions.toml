@@ -1,0 +1,13 @@
+# Version catalog for the on-device Android modules (ondevice/android): every module's plugins
+# and dependencies are named here, so a version changes in one place.
+
+[versions]
+android-agp = "9.5.1"
+android-compileSdk = "36"
+android-minSdk = "24"
+android-targetSdk = "36"
+java-target = "21"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "android-agp" }
+android-library = { id = "com.android.library", version.ref = "android-agp" }

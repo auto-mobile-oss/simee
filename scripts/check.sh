@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What CI checks, fastest first, stopping at the first failure; each step prints its time.
+# What CI checks, fastest first; each step prints its time. A failed step doesn't stop the rest: every failure is
+# listed at the end and the exit status is 1.
 #
 #   scripts/check.sh            # everything the change needs (the pre-push hook runs this)
 #   scripts/check.sh --quick    # linters, fmt, host clippy and tests only
@@ -9,7 +10,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
+# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
@@ -42,6 +44,7 @@ changed=$( (
 touches() { [[ $mode == all ]] || command grep -qE "$1" <<<"$changed"; }
 
 total=$(date +%s)
+failed_steps=()
 # What to do when a step fails, where its own output doesn't say (xtask's `fix_hint`, kept equal by a test).
 fix_hint() {
   case $1 in
@@ -65,8 +68,19 @@ step() {
     local fix
     fix=$(fix_hint "$name")
     [[ -z $fix ]] || printf '  fix: %s\n' "$fix"
+    failed_steps+=("$name")
+  fi
+}
+# The end of the run: the failed steps, if any, else the all-passed line.
+finish() {
+  if [[ ${#failed_steps[@]} -gt 0 ]]; then
+    printf 'check: FAILED: %d step(s): %s\n' "${#failed_steps[@]}" "$(printf '%s, ' "${failed_steps[@]}" | sed 's/, $//')" >&2
+    missing_linters
     exit 1
   fi
+  echo "check: all passed in $(($(date +%s) - total))s"
+  missing_linters
+  exit 0
 }
 
 # How to install each linter CI runs (its docs-scripts job).
@@ -92,34 +106,50 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
     skipped+=("$bin")
   fi
 done
-# The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
-step "xcode-env test" bash scripts/test-xcode-env.sh
-# The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
-if command -v jq >/dev/null 2>&1; then
-  step "mac pool test" bash scripts/ci/test-mac-pool.sh
+# The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
+# or git can't say what did: CI runs all but two of them on every pull request
+# (docs/development.md "What a pull request runs").
+stub_tests() {
+  [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
+}
+if stub_tests; then
+  # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
+  step "xcode-env test" bash scripts/test-xcode-env.sh
+  # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
+  if command -v jq >/dev/null 2>&1; then
+    step "mac pool test" bash scripts/ci/test-mac-pool.sh
+  else
+    printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
+  fi
+  # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
+  step "desktop-app test" bash scripts/test-desktop-app.sh
+  # The bench summary that flags starved runs, on synthetic result lines.
+  step "bench-summary test" bash scripts/test-android-bench-summary.sh
+  # The environment effects bench and its frame-log reader, against a fake desktop.
+  step "environment bench test" bash scripts/bench/test-environment.sh
+  # The bench partial results and round budget (lib.sh), on a run killed between rounds.
+  step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
+  step "release-changelog test" bash scripts/test-release-changelog.sh
+  step "check-new-crates test" bash scripts/test-check-new-crates.sh
+  # The crate maps checker, on a fixture tree (needs python3 like the step below).
+  step "crate maps test" bash scripts/test-check-map.sh
+  # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
+  step "qemu-build test" bash scripts/test-qemu-build.sh
+  # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
+  step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
+  step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
+  # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
+  step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
+  step "golden-cache test" bash scripts/ci/test-golden-complete.sh
+  # CI's bounded apt installs (#1716), with a stub apt-get.
+  step "apt-install test" bash scripts/ci/test-apt-install.sh
+  # The Actions cache usage check (#1768), against saved API answers.
+  step "cache-usage test" bash scripts/ci/test-cache-usage.sh
+  # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
+  step "ci-scope test" bash scripts/test-ci-scope.sh
 else
-  printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
+  printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
 fi
-# The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
-step "desktop-app test" bash scripts/test-desktop-app.sh
-# The bench summary that flags starved runs, on synthetic result lines.
-step "bench-summary test" bash scripts/test-android-bench-summary.sh
-# The environment effects bench and its frame-log reader, against a fake desktop.
-step "environment bench test" bash scripts/bench/test-environment.sh
-step "release-changelog test" bash scripts/test-release-changelog.sh
-step "check-new-crates test" bash scripts/test-check-new-crates.sh
-# The crate maps checker, on a fixture tree (needs python3 like the step below).
-step "crate maps test" bash scripts/test-check-map.sh
-# The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
-step "qemu-build test" bash scripts/test-qemu-build.sh
-# The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
-step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
-step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
-step "golden-cache test" bash scripts/ci/test-golden-complete.sh
-# CI's bounded apt installs (#1716), with a stub apt-get.
-step "apt-install test" bash scripts/ci/test-apt-install.sh
-# The Actions cache usage check (#1768), against saved API answers.
-step "cache-usage test" bash scripts/ci/test-cache-usage.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
   printf 'check: WARNING: %d linter(s) CI runs were skipped here: %s\n' "${#skipped[@]}" "${skipped[*]}" >&2
@@ -133,8 +163,7 @@ fi
 
 if [[ $mode == changed && -n $changed ]] && ! command grep -qvE '\.md$|^docs/|\.png$' <<<"$changed"; then
   echo "check: only docs changed; nothing to build"
-  missing_linters
-  exit 0
+  finish
 fi
 
 # Without zip and unzip, the tests that install or provision from an archive (emu-sdk's installer
@@ -231,7 +260,7 @@ fi
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
   # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
-  # from Linux (#1557): its tests still run only on a Mac (CI's emu-desktop). clang assembles
+  # from Linux (#1557): its tests still run only on a Mac (CI's lint-test). clang assembles
   # psm's `.s` (Rune's stacker) for the target; nothing here needs an Apple SDK.
   if [[ $(uname -s) == Linux ]]; then
     mac=aarch64-apple-darwin
@@ -247,8 +276,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
-    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
+    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
 fi
-echo "check: all passed in $(($(date +%s) - total))s"
-missing_linters
+finish

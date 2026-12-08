@@ -1,0 +1,685 @@
+//! Adding a file to an existing EROFS filesystem without writing it: the edit is a set of whole
+//! blocks ([`Editor::writes`]) the caller lays over the image, as emu lays a CA over its in-memory
+//! copy of a Play Store image's read-only `system` partition (#2279). The image file is only read.
+//!
+//! EROFS has no free-space map to allocate from: the filesystem is exactly its `blocks`. New
+//! blocks go in a range past them that the caller says is unused ([`Editor::open`]'s `free`; in
+//! an Android logical partition, the zeros between the AVB footer's vbmeta and the footer), and
+//! each is checked to read as zeros before it is taken. The superblock's `blocks` grows to cover
+//! them, and its checksum (`SB_CHKSUM`) is computed again.
+//!
+//! A new file is a new inode in a block of its own (EROFS addresses an inode by its offset from
+//! the metadata area, so any block past it will do): its header and extended attributes (the
+//! SELinux label, often a shared one) copied from a regular file already in the directory (or the
+//! directory's own, mode 0644), and its data inline after them when it fits, else in blocks of
+//! its own. The directory gets all of its entries again, sorted as EROFS's lookup requires, in new
+//! blocks, and its inode (left where it is) points at them (`FLAT_PLAIN`).
+//!
+//! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
+//! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
+//! directories. Compressed and chunked files can be listed but not read. Features that change
+//! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
+//! refused.
+
+use crate::edit::crc32c;
+use crate::hostfs::FileExt;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Error, ErrorKind};
+use std::ops::Range;
+
+/// `EROFS_SUPER_MAGIC_V1`, at byte 1024.
+pub const MAGIC: u32 = 0xE0F5_E1E2;
+const SUPERBLOCK: usize = 1024;
+const COMPAT_SB_CHKSUM: u32 = 0x1;
+/// `LZ4_0PADDING`, `COMPR_CFGS`/`BIG_PCLUSTER`, `CHUNKED_FILE`, `DEVICE_TABLE`/`COMPR_HEAD2` (bit 0x8:
+/// only extra devices matter, see `open`), `ZTAILPACKING`,
+/// `FRAGMENTS`/`DEDUPE`, `XATTR_PREFIXES`: what changes only files this never writes.
+const INCOMPAT_KNOWN: u32 = 0x7F;
+/// The xattr name index of `security.*`, and the one name this copies to a new file.
+const XATTR_INDEX_SECURITY: u8 = 6;
+const SELINUX: &[u8] = b"selinux";
+const LAYOUT_FLAT_PLAIN: u16 = 0;
+const LAYOUT_FLAT_INLINE: u16 = 2;
+/// `i_format`'s bits: the version (compact or extended) and the data layout.
+const FORMAT_KNOWN: u16 = 0xF;
+const NULL_ADDR: u32 = u32::MAX;
+const FT_REG: u8 = 1;
+const FT_DIR: u8 = 2;
+const DIRENT: usize = 12;
+const S_IFMT: u16 = 0o170000;
+const S_IFDIR: u16 = 0o040000;
+const S_IFREG: u16 = 0o100000;
+const MAX_FILE: u64 = 64 << 20;
+
+fn bad(what: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidData, what.into())
+}
+
+fn unsupported(what: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Unsupported, what.into())
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"))
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"))
+}
+
+/// Whether the partition at `base` in `file` holds EROFS (its magic at byte 1024).
+pub fn is_erofs(file: &File, base: u64) -> io::Result<bool> {
+    let mut m = [0u8; 4];
+    match file.read_exact_at(&mut m, base + SUPERBLOCK as u64) {
+        Ok(()) => Ok(u32::from_le_bytes(m) == MAGIC),
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// One inode read: where it is and what its header says.
+#[derive(Clone, Debug)]
+struct Inode {
+    /// Byte offset in the filesystem.
+    at: u64,
+    format: u16,
+    mode: u16,
+    size: u64,
+    /// `i_u`: the first data block of a flat layout.
+    raw: u32,
+    /// The header's length: 32 (compact) or 64 (extended).
+    head: usize,
+    /// The extended attributes' length after the header.
+    xattrs: usize,
+}
+
+impl Inode {
+    fn layout(&self) -> u16 {
+        (self.format >> 1) & 7
+    }
+    fn is_dir(&self) -> bool {
+        self.mode & S_IFMT == S_IFDIR
+    }
+}
+
+/// A directory entry: name, inode number (`nid`) and file type.
+type Entry = (Vec<u8>, u64, u8);
+
+/// An EROFS filesystem being edited: reads see the edits so far.
+pub struct Editor<'a> {
+    file: &'a File,
+    base: u64,
+    len: u64,
+    block: u64,
+    /// The metadata area's byte offset: inode `nid` is 32 × nid past it.
+    meta: u64,
+    root: u64,
+    /// The shared extended attributes' area's byte offset.
+    xattr_area: u64,
+    /// The next block a new file or directory takes, and the end of the free range.
+    next: u64,
+    end: u64,
+    staged: BTreeMap<u64, Vec<u8>>,
+}
+
+impl<'a> Editor<'a> {
+    /// The filesystem of `len` bytes at `base` in `file`, with new blocks taken from the byte
+    /// range `free` of it (rounded in to whole blocks, and never before the filesystem's end); an
+    /// error when it isn't EROFS or uses a feature this can't edit through.
+    pub fn open(file: &'a File, base: u64, len: u64, free: Range<u64>) -> io::Result<Editor<'a>> {
+        let mut sb = vec![0u8; 128];
+        file.read_exact_at(&mut sb, base + SUPERBLOCK as u64)?;
+        if u32_at(&sb, 0) != MAGIC {
+            return Err(bad(format!("no EROFS superblock (magic {MAGIC:#x})")));
+        }
+        let bits = sb[12];
+        if !(12..=16).contains(&bits) {
+            return Err(unsupported(format!("EROFS block size 2^{bits}: 4–64 KiB are edited")));
+        }
+        let incompat = u32_at(&sb, 80);
+        // Bit 0x8 is `DEVICE_TABLE` and `COMPR_HEAD2` both: only extra devices (which own block
+        // ranges past the primary's, so new blocks would land on the wrong one) are refused.
+        if u16_at(&sb, 86) != 0 {
+            return Err(unsupported(format!(
+                "EROFS multi-device image ({} extra devices, incompatible features {incompat:#x}): new blocks would land on the wrong device",
+                u16_at(&sb, 86)
+            )));
+        }
+        if incompat & !INCOMPAT_KNOWN != 0 {
+            return Err(unsupported(format!("EROFS incompatible features {:#x}", incompat & !INCOMPAT_KNOWN)));
+        }
+        let block = 1u64 << bits;
+        let blocks = u64::from(u32_at(&sb, 36));
+        let meta = u64::from(u32_at(&sb, 40)) * block;
+        let root = u64::from(u16_at(&sb, 14));
+        let xattr_area = u64::from(u32_at(&sb, 44)) * block;
+        if blocks * block > len || meta >= len {
+            return Err(bad(format!("EROFS of {blocks} blocks is bigger than its partition ({len} bytes)")));
+        }
+        let next = free.start.max(blocks * block).div_ceil(block);
+        let end = free.end.min(len) / block;
+        Ok(Editor { file, base, len, block, meta, root, xattr_area, next, end, staged: BTreeMap::new() })
+    }
+
+    /// The writes that make the image hold the edits: (byte offset in the filesystem, whole
+    /// blocks), the superblock's block included when anything changed.
+    pub fn writes(&self) -> Vec<(u64, Vec<u8>)> {
+        // The checksum is the last word on block 0, whatever else was written into it.
+        let mut staged = self.staged.clone();
+        if let Some(first) = staged.get_mut(&0) {
+            sb_checksum(first);
+        }
+        staged.into_iter().map(|(b, data)| (b * self.block, data)).collect()
+    }
+
+    /// The names in the directory `path` (absolute), `.` and `..` left out.
+    pub fn list(&self, path: &str) -> io::Result<Vec<String>> {
+        let dir = self.lookup(path)?;
+        if !dir.is_dir() {
+            return Err(Error::new(ErrorKind::NotADirectory, format!("{path} is not a directory")));
+        }
+        Ok(self
+            .entries(&dir)?
+            .into_iter()
+            .filter(|(n, _, _)| n != b"." && n != b"..")
+            .map(|(n, _, _)| String::from_utf8_lossy(&n).into_owned())
+            .collect())
+    }
+
+    /// The contents of the regular file `path` (absolute; uncompressed layouts only).
+    pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("{path} is not a regular file")));
+        }
+        self.data(&ino)
+    }
+
+    /// Adds the regular file `dir/name` holding `data`.
+    pub fn add_file(&mut self, dir: &str, name: &str, data: &[u8]) -> io::Result<()> {
+        if name.is_empty() || name.len() > 255 || name.contains('/') || name == "." || name == ".." {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{name:?} is not a file name")));
+        }
+        if data.len() as u64 > MAX_FILE {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{name}: {} bytes is too big", data.len())));
+        }
+        let parent = self.lookup(dir)?;
+        if !parent.is_dir() {
+            return Err(Error::new(ErrorKind::NotADirectory, format!("{dir} is not a directory")));
+        }
+        let mut entries = self.entries(&parent)?;
+        if entries.iter().any(|(n, _, _)| n == name.as_bytes()) {
+            return Err(Error::new(ErrorKind::AlreadyExists, format!("{dir}/{name} exists")));
+        }
+        // The owner, mode and label of a regular file beside it, or the directory's own.
+        let mut like = None;
+        for (_, nid, ft) in &entries {
+            if *ft == FT_REG {
+                let i = self.inode(*nid)?;
+                if i.mode & S_IFMT == S_IFREG {
+                    like = Some(i);
+                    break;
+                }
+            }
+        }
+        let regular = like.is_some();
+        let like = like.unwrap_or(parent.clone());
+        if like.format & !FORMAT_KNOWN != 0 {
+            return Err(unsupported(format!("inode format {:#x} in {dir}", like.format)));
+        }
+        let mut head = self.read_at(like.at, like.head)?;
+        let label = self.selinux_only(&like)?;
+        head[2..4].copy_from_slice(&(if label.is_empty() { 0 } else { 1 + (label.len() - 12) / 4 } as u16).to_le_bytes());
+        head.extend(label);
+        if !regular {
+            head[4..6].copy_from_slice(&(S_IFREG | 0o644).to_le_bytes());
+        }
+        let extended = like.format & 1 != 0;
+        let inline = head.len() + data.len() <= self.block as usize;
+        let data_blocks = if inline { 0 } else { (data.len() as u64).div_ceil(self.block) };
+        let at = self.alloc(1 + data_blocks)?;
+        let nid = (at * self.block - self.meta) / 32;
+        let layout = if inline { LAYOUT_FLAT_INLINE } else { LAYOUT_FLAT_PLAIN };
+        head[0..2].copy_from_slice(&((like.format & 1) | (layout << 1)).to_le_bytes());
+        if extended {
+            head[8..16].copy_from_slice(&(data.len() as u64).to_le_bytes());
+            head[44..48].copy_from_slice(&1u32.to_le_bytes());
+        } else {
+            head[8..12].copy_from_slice(&u32::try_from(data.len()).map_err(|_| bad("too big for a compact inode"))?.to_le_bytes());
+            head[6..8].copy_from_slice(&1u16.to_le_bytes());
+        }
+        let raw = if inline { NULL_ADDR } else { u32::try_from(at + 1).map_err(|_| bad("block address past 32 bits"))? };
+        head[16..20].copy_from_slice(&raw.to_le_bytes());
+        let ino = self.bump_inos()?;
+        head[20..24].copy_from_slice(&ino.to_le_bytes());
+        let mut first = vec![0u8; self.block as usize];
+        first[..head.len()].copy_from_slice(&head);
+        if inline {
+            first[head.len()..head.len() + data.len()].copy_from_slice(data);
+        } else {
+            for (i, chunk) in data.chunks(self.block as usize).enumerate() {
+                let mut b = vec![0u8; self.block as usize];
+                b[..chunk.len()].copy_from_slice(chunk);
+                self.staged.insert(at + 1 + i as u64, b);
+            }
+        }
+        self.staged.insert(at, first);
+        entries.push((name.as_bytes().to_vec(), nid, FT_REG));
+        self.rewrite_dir(&parent, entries)
+    }
+
+    /// `like`'s extended attributes cut down to `security.selinux` (shared or inline): the xattr
+    /// body as stored after the header, or nothing when it has no label. Others, such as
+    /// `security.capability`, belong to the sibling's binary and not to a new file.
+    fn selinux_only(&self, like: &Inode) -> io::Result<Vec<u8>> {
+        if like.xattrs == 0 {
+            return Ok(Vec::new());
+        }
+        let body = self.read_at(like.at + like.head as u64, like.xattrs)?;
+        let shared = body[4] as usize;
+        let is_label = |e: &[u8]| {
+            e.len() >= 4 + SELINUX.len()
+                && e[0] as usize == SELINUX.len()
+                && e[1] == XATTR_INDEX_SECURITY
+                && &e[4..4 + SELINUX.len()] == SELINUX
+        };
+        let mut ids = Vec::new();
+        for i in 0..shared {
+            let id = body.get(12 + i * 4..16 + i * 4).ok_or_else(|| bad("shared xattr ids past the inode's xattrs"))?;
+            let at = self.xattr_area + u64::from(u32_at(id, 0)) * 4;
+            if is_label(&self.read_at(at, 4 + SELINUX.len())?) {
+                ids.extend_from_slice(id);
+            }
+        }
+        let mut inline = Vec::new();
+        let mut at = 12 + shared * 4;
+        while at + 4 <= body.len() {
+            let len = (4 + body[at] as usize + u16_at(&body, at + 2) as usize).next_multiple_of(4);
+            let e = body.get(at..at + len).ok_or_else(|| bad("an inline xattr past the inode's xattrs"))?;
+            if is_label(e) {
+                inline.extend_from_slice(e);
+            }
+            at += len;
+        }
+        if ids.is_empty() && inline.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = body[..12].to_vec();
+        out[4] = (ids.len() / 4) as u8;
+        out.extend(ids);
+        out.extend(inline);
+        Ok(out)
+    }
+
+    /// The directory `dir`'s entries written again into new blocks, and its inode pointed at them.
+    fn rewrite_dir(&mut self, dir: &Inode, mut entries: Vec<Entry>) -> io::Result<()> {
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let (blocks, size) = pack_dir(&entries, self.block as usize)?;
+        let at = self.alloc(blocks.len() as u64)?;
+        for (i, b) in blocks.into_iter().enumerate() {
+            self.staged.insert(at + i as u64, b);
+        }
+        let mut head = self.read_at(dir.at, dir.head)?;
+        head[0..2].copy_from_slice(&((dir.format & !(7 << 1)) | (LAYOUT_FLAT_PLAIN << 1)).to_le_bytes());
+        if dir.head == 64 {
+            head[8..16].copy_from_slice(&size.to_le_bytes());
+        } else {
+            head[8..12].copy_from_slice(&u32::try_from(size).map_err(|_| bad("directory too big"))?.to_le_bytes());
+        }
+        head[16..20].copy_from_slice(&u32::try_from(at).map_err(|_| bad("block address past 32 bits"))?.to_le_bytes());
+        self.write_at(dir.at, &head)
+    }
+
+    /// `n` free blocks in a row: the first one's number.
+    fn alloc(&mut self, n: u64) -> io::Result<u64> {
+        let at = self.next;
+        if at + n > self.end {
+            return Err(Error::new(
+                ErrorKind::StorageFull,
+                format!("no room past the EROFS filesystem for {n} more blocks (blocks {at}..{} are free)", self.end),
+            ));
+        }
+        for b in at..at + n {
+            let data = self.read_at(b * self.block, self.block as usize)?;
+            if data.iter().any(|&x| x != 0) {
+                return Err(bad(format!("block {b} past the EROFS filesystem isn't free (it isn't zeros)")));
+            }
+        }
+        self.next = at + n;
+        self.grow_to(self.next)?;
+        Ok(at)
+    }
+
+    /// The superblock's `blocks` raised to `blocks`, its checksum kept.
+    fn grow_to(&mut self, blocks: u64) -> io::Result<()> {
+        let mut sb = self.read_at(SUPERBLOCK as u64, 128)?;
+        let new = u32::try_from(blocks).map_err(|_| bad("block count past 32 bits"))?;
+        if new > u32_at(&sb, 36) {
+            sb[36..40].copy_from_slice(&new.to_le_bytes());
+            self.write_at(SUPERBLOCK as u64, &sb)?;
+        }
+        self.checksum()
+    }
+
+    /// The superblock's `inos` raised by one: the new inode's number (`i_ino`).
+    fn bump_inos(&mut self) -> io::Result<u32> {
+        let mut sb = self.read_at(SUPERBLOCK as u64, 128)?;
+        let inos = u64_at(&sb, 16) + 1;
+        sb[16..24].copy_from_slice(&inos.to_le_bytes());
+        self.write_at(SUPERBLOCK as u64, &sb)?;
+        self.checksum()?;
+        u32::try_from(inos).map_err(|_| bad("inode count past 32 bits"))
+    }
+
+    /// `SB_CHKSUM`: CRC-32C (seed !0, no final inversion) of the first block from the superblock
+    /// on, its checksum field zero.
+    fn checksum(&mut self) -> io::Result<()> {
+        let mut first = self.read_at(0, self.block as usize)?;
+        sb_checksum(&mut first);
+        self.write_at(SUPERBLOCK as u64 + 4, &first[SUPERBLOCK + 4..SUPERBLOCK + 8])
+    }
+
+    fn lookup(&self, path: &str) -> io::Result<Inode> {
+        if !path.starts_with('/') {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{path} is not absolute")));
+        }
+        let mut ino = self.inode(self.root)?;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            if !ino.is_dir() {
+                return Err(Error::new(ErrorKind::NotFound, format!("{path}: {part}'s parent is not a directory")));
+            }
+            let (_, nid, _) = self
+                .entries(&ino)?
+                .into_iter()
+                .find(|(n, _, _)| n == part.as_bytes())
+                .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{path}: no {part}")))?;
+            ino = self.inode(nid)?;
+        }
+        Ok(ino)
+    }
+
+    fn inode(&self, nid: u64) -> io::Result<Inode> {
+        let at = nid
+            .checked_mul(32)
+            .and_then(|o| o.checked_add(self.meta))
+            .filter(|&a| a + 64 <= self.len)
+            .ok_or_else(|| bad(format!("inode {nid} is past the partition")))?;
+        let h = self.read_at(at, 64)?;
+        let format = u16_at(&h, 0);
+        let extended = format & 1 != 0;
+        let icount = u16_at(&h, 2) as usize;
+        let xattrs = if icount == 0 { 0 } else { 12 + (icount - 1) * 4 };
+        let (size, head) = if extended { (u64_at(&h, 8), 64) } else { (u64::from(u32_at(&h, 8)), 32) };
+        Ok(Inode { at, format, mode: u16_at(&h, 4), size, raw: u32_at(&h, 16), head, xattrs })
+    }
+
+    fn data(&self, ino: &Inode) -> io::Result<Vec<u8>> {
+        if ino.size > MAX_FILE {
+            return Err(bad(format!("{} bytes is too big to read", ino.size)));
+        }
+        let size = ino.size as usize;
+        let block = self.block as usize;
+        match ino.layout() {
+            LAYOUT_FLAT_PLAIN => self.read_at(u64::from(ino.raw) * self.block, size),
+            LAYOUT_FLAT_INLINE => {
+                let full = size / block * block;
+                let mut out = if full > 0 { self.read_at(u64::from(ino.raw) * self.block, full)? } else { Vec::new() };
+                let tail_at = ino.at + (ino.head + ino.xattrs) as u64;
+                if (tail_at % self.block) as usize + (size - full) > block {
+                    return Err(bad("an inline tail crosses a block"));
+                }
+                out.extend(self.read_at(tail_at, size - full)?);
+                Ok(out)
+            }
+            other => Err(unsupported(format!("EROFS data layout {other} (compressed or chunked)"))),
+        }
+    }
+
+    fn entries(&self, dir: &Inode) -> io::Result<Vec<Entry>> {
+        let data = self.data(dir)?;
+        let mut out = Vec::new();
+        for blk in data.chunks(self.block as usize) {
+            out.extend(parse_dir_block(blk)?);
+        }
+        Ok(out)
+    }
+
+    /// `n` bytes at `off` in the filesystem, the staged blocks laid over the file's.
+    fn read_at(&self, off: u64, n: usize) -> io::Result<Vec<u8>> {
+        if off + n as u64 > self.len {
+            return Err(bad(format!("bytes {off}..{} are past the partition", off + n as u64)));
+        }
+        let mut out = vec![0u8; n];
+        self.file.read_exact_at(&mut out, self.base + off)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let (first, last) = (off / self.block, (off + n as u64 - 1) / self.block);
+        for (b, data) in self.staged.range(first..=last) {
+            let start = b * self.block;
+            let (from, to) = (start.max(off), (start + self.block).min(off + n as u64));
+            out[(from - off) as usize..(to - off) as usize].copy_from_slice(&data[(from - start) as usize..(to - start) as usize]);
+        }
+        Ok(out)
+    }
+
+    /// Stages `data` at `off`: each block it touches, read (with earlier edits) and changed.
+    fn write_at(&mut self, off: u64, data: &[u8]) -> io::Result<()> {
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let at = off + pos as u64;
+            let b = at / self.block;
+            if !self.staged.contains_key(&b) {
+                let cur = self.read_at(b * self.block, self.block as usize)?;
+                self.staged.insert(b, cur);
+            }
+            let within = (at % self.block) as usize;
+            let n = (self.block as usize - within).min(data.len() - pos);
+            self.staged.get_mut(&b).expect("staged")[within..within + n].copy_from_slice(&data[pos..pos + n]);
+            pos += n;
+        }
+        Ok(())
+    }
+}
+
+/// `first` (block 0) with its `SB_CHKSUM` computed again, when the filesystem has one.
+fn sb_checksum(first: &mut [u8]) {
+    if u32_at(first, SUPERBLOCK + 8) & COMPAT_SB_CHKSUM == 0 {
+        return;
+    }
+    first[SUPERBLOCK + 4..SUPERBLOCK + 8].fill(0);
+    let crc = crc32c(!0, &first[SUPERBLOCK..]);
+    first[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// The entries of one directory block (or the last block's used part): 12-byte dirents, then
+/// their names, each ending where the next begins (the last at a NUL or the block's end).
+fn parse_dir_block(blk: &[u8]) -> io::Result<Vec<Entry>> {
+    if blk.len() < DIRENT {
+        return Err(bad("a directory block shorter than one entry"));
+    }
+    let first = u16_at(blk, 8) as usize;
+    if first < DIRENT || !first.is_multiple_of(DIRENT) || first >= blk.len() {
+        return Err(bad(format!("a directory block's first name at {first}")));
+    }
+    let n = first / DIRENT;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let d = &blk[i * DIRENT..(i + 1) * DIRENT];
+        let start = u16_at(d, 8) as usize;
+        let end = if i + 1 < n { u16_at(blk, (i + 1) * DIRENT + 8) as usize } else { blk.len() };
+        if start < first || start > end || end > blk.len() {
+            return Err(bad("a directory entry's name is out of its block"));
+        }
+        let name = &blk[start..end];
+        let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+        out.push((name.to_vec(), u64_at(d, 0), d[10]));
+    }
+    Ok(out)
+}
+
+/// `entries` (sorted) packed into directory blocks of `block` bytes: the blocks and the
+/// directory's size (the last block's used part counted).
+fn pack_dir(entries: &[Entry], block: usize) -> io::Result<(Vec<Vec<u8>>, u64)> {
+    let mut groups: Vec<&[Entry]> = Vec::new();
+    let (mut start, mut used) = (0usize, 0usize);
+    for (i, (name, _, _)) in entries.iter().enumerate() {
+        let need = DIRENT + name.len();
+        if need > block {
+            return Err(bad("a directory entry bigger than a block"));
+        }
+        if used + need > block {
+            groups.push(&entries[start..i]);
+            (start, used) = (i, 0);
+        }
+        used += need;
+    }
+    groups.push(&entries[start..]);
+    let mut blocks = Vec::with_capacity(groups.len());
+    for g in &groups {
+        let mut b = vec![0u8; block];
+        let mut name_at = g.len() * DIRENT;
+        for (i, (name, nid, ft)) in g.iter().enumerate() {
+            let d = &mut b[i * DIRENT..(i + 1) * DIRENT];
+            d[0..8].copy_from_slice(&nid.to_le_bytes());
+            d[8..10].copy_from_slice(&(name_at as u16).to_le_bytes());
+            d[10] = *ft;
+            b[name_at..name_at + name.len()].copy_from_slice(name);
+            name_at += name.len();
+        }
+        blocks.push(b);
+    }
+    let last: usize = groups.last().map_or(0, |g| g.iter().map(|(n, _, _)| DIRENT + n.len()).sum());
+    Ok((blocks, ((groups.len() - 1) * block + last) as u64))
+}
+
+/// A small EROFS image for tests, laid out as `mkfs.erofs` lays Android's: compact inodes, each
+/// directory and file `FLAT_INLINE` with its SELinux label inline, `SB_CHKSUM` set.
+pub mod fixture {
+    use super::*;
+
+    /// A node of the tree: a directory of children, or a file's bytes; each with a label.
+    pub enum Node {
+        Dir(&'static str, Vec<(String, Node)>),
+        File(&'static str, Vec<u8>),
+    }
+
+    const BLOCK: usize = 4096;
+
+    /// The image: `size` bytes (the filesystem first, zeros after), the filesystem's length.
+    pub fn image(root: Node, size: usize) -> (Vec<u8>, usize) {
+        image_with(root, size, Opts::default())
+    }
+
+    /// Variations of the image.
+    #[derive(Default, Clone, Copy)]
+    pub struct Opts {
+        /// The metadata area starts at block 0, and the root's inode is in it (byte 2048).
+        pub meta_in_block0: bool,
+        /// Every inode also carries a `security.capability` xattr, after its label.
+        pub capability: bool,
+    }
+
+    pub fn image_with(root: Node, size: usize, opts: Opts) -> (Vec<u8>, usize) {
+        // Each inode gets a block of its own from block 1 (the metadata area), its full data
+        // blocks after all of them.
+        let mut flat: Vec<(Option<usize>, &Node)> = Vec::new();
+        fn walk<'n>(n: &'n Node, parent: Option<usize>, flat: &mut Vec<(Option<usize>, &'n Node)>) {
+            let me = flat.len();
+            flat.push((parent, n));
+            if let Node::Dir(_, kids) = n {
+                for (_, k) in kids {
+                    walk(k, Some(me), flat);
+                }
+            }
+        }
+        walk(&root, None, &mut flat);
+        let at_of = |i: usize| if opts.meta_in_block0 && i == 0 { 2048 } else { (1 + i) * BLOCK };
+        let nid = |i: usize| if opts.meta_in_block0 { (at_of(i) / 32) as u64 } else { (i * BLOCK / 32) as u64 };
+        let mut img = vec![0u8; size];
+        let mut next = 1 + flat.len();
+        // Each directory's children, by name and index: a depth-first walk meets them in order.
+        let mut kids_of: Vec<Vec<(String, usize)>> = vec![Vec::new(); flat.len()];
+        for (i, (parent, _)) in flat.iter().enumerate() {
+            if let (Some(p), Node::Dir(_, k)) = (parent, flat[parent.unwrap_or(0)].1) {
+                let name = k[kids_of[*p].len()].0.clone();
+                kids_of[*p].push((name, i));
+            }
+        }
+        for (i, (parent, node)) in flat.iter().enumerate() {
+            let (label, data, mode) = match node {
+                Node::Dir(label, _) => {
+                    let mut e: Vec<Entry> = vec![(b".".to_vec(), nid(i), FT_DIR), (b"..".to_vec(), nid(parent.unwrap_or(i)), FT_DIR)];
+                    for (name, k) in &kids_of[i] {
+                        let ft = if matches!(flat[*k].1, Node::Dir(..)) { FT_DIR } else { FT_REG };
+                        e.push((name.as_bytes().to_vec(), nid(*k), ft));
+                    }
+                    e.sort_by(|a, b| a.0.cmp(&b.0));
+                    let (blocks, size) = pack_dir(&e, BLOCK).expect("pack");
+                    let mut d: Vec<u8> = blocks.concat();
+                    d.truncate(size as usize);
+                    (*label, d, S_IFDIR | 0o755)
+                }
+                Node::File(label, data) => (*label, data.clone(), S_IFREG | 0o644),
+            };
+            // security.selinux, inline: the body header, one entry, its name and value.
+            let value = format!("{label}\0");
+            let mut x = vec![0u8; 12];
+            x.extend([7u8, XATTR_INDEX_SECURITY]);
+            x.extend((value.len() as u16).to_le_bytes());
+            x.extend(b"selinux");
+            x.extend(value.as_bytes());
+            if opts.capability {
+                x.resize(x.len().next_multiple_of(4), 0);
+                x.extend([10u8, XATTR_INDEX_SECURITY, 20, 0]);
+                x.extend(b"capability");
+                x.extend([0xCAu8; 20]);
+            }
+            while !x.len().is_multiple_of(4) {
+                x.push(0);
+            }
+            let icount = 1 + (x.len() - 12) / 4;
+            let full = data.len() / BLOCK * BLOCK;
+            let raw = if full > 0 {
+                let at = next;
+                next += full / BLOCK;
+                img[at * BLOCK..at * BLOCK + full].copy_from_slice(&data[..full]);
+                at as u32
+            } else {
+                NULL_ADDR
+            };
+            let at = at_of(i);
+            let h = &mut img[at..at + 32];
+            h[0..2].copy_from_slice(&(LAYOUT_FLAT_INLINE << 1).to_le_bytes());
+            h[2..4].copy_from_slice(&(icount as u16).to_le_bytes());
+            h[4..6].copy_from_slice(&mode.to_le_bytes());
+            h[6..8].copy_from_slice(&1u16.to_le_bytes());
+            h[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            h[16..20].copy_from_slice(&raw.to_le_bytes());
+            h[20..24].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            img[at + 32..at + 32 + x.len()].copy_from_slice(&x);
+            let tail = &data[full..];
+            assert!(32 + x.len() + tail.len() <= BLOCK, "a fixture tail that doesn't fit");
+            img[at + 32 + x.len()..at + 32 + x.len() + tail.len()].copy_from_slice(tail);
+        }
+        let sb = &mut img[SUPERBLOCK..SUPERBLOCK + 128];
+        sb[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        sb[8..12].copy_from_slice(&COMPAT_SB_CHKSUM.to_le_bytes());
+        sb[12] = 12;
+        sb[14..16].copy_from_slice(&(nid(0) as u16).to_le_bytes());
+        sb[16..24].copy_from_slice(&(flat.len() as u64).to_le_bytes());
+        sb[36..40].copy_from_slice(&(next as u32).to_le_bytes());
+        sb[40..44].copy_from_slice(&u32::from(!opts.meta_in_block0).to_le_bytes());
+        let crc = crc32c(!0, &img[SUPERBLOCK..BLOCK]);
+        img[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
+        (img, next * BLOCK)
+    }
+}
+
+#[cfg(test)]
+mod tests;

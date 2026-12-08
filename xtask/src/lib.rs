@@ -203,26 +203,37 @@ pub fn docs_only(changed: &[String]) -> bool {
     !changed.is_empty() && changed.iter().all(|f| f.ends_with(".md") || f.starts_with("docs/") || f.ends_with(".png"))
 }
 
+/// Whether the stub tests of the scripts can see the change: a script, a workflow or a hook
+/// changed, or git couldn't say what changed. They take about 45 s together, and CI's
+/// `docs-scripts` and `fmt` jobs run all but two of them on every pull request (docs/development.md
+/// "What a pull request runs" names the two).
+pub fn touches_scripts(changed: &[String]) -> bool {
+    changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
+}
+
 fn touches_desktop(changed: &[String]) -> bool {
     changed.iter().any(|f| f.starts_with("desktop/"))
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 27] = [
+pub const SHARED_LABELS: [&str; 30] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
+    "bench checkpoint test",
     "release-changelog test",
     "check-new-crates test",
     "crate maps test",
     "qemu-build test",
     "ios-safe-areas test",
     "farm-bench-ios test",
+    "windows-matrix test",
     "golden-cache test",
     "apt-install test",
     "cache-usage test",
+    "ci-scope test",
     "fmt",
     "fmt (desktop)",
     "desktop lockfile",
@@ -238,6 +249,9 @@ pub const SHARED_LABELS: [&str; 27] = [
     "desktop tests",
 ];
 
+/// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
+const STUB_TESTS: usize = 17;
+
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 /// The target the website builds sim-core for (`website/`, CI's website `build` job).
@@ -246,7 +260,7 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
 
 /// What a desktop check off macOS says about the tests only a Mac runs (#1557).
-const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's emu-desktop runs them";
+const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's lint-test runs them";
 /// The macOS cross-lint from Linux, which has no Apple SDK (#1523): `--cfg simee_no_apple_sdk` swaps
 /// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
 /// CryptoKit shim for no DTLS backend). Nothing shipped sets it.
@@ -272,22 +286,18 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(skip(tool, &why));
         }
     }
-    // The stub tests need bash only, not any linter.
-    if !have.bash {
-        steps.push(skip("xcode-env test", "bash not installed"));
-        steps.push(skip("mac pool test", "bash not installed"));
-        steps.push(skip("desktop-app test", "bash not installed"));
-        steps.push(skip("bench-summary test", "bash not installed"));
-        steps.push(skip("environment bench test", "bash not installed"));
-        steps.push(skip("release-changelog test", "bash not installed"));
-        steps.push(skip("check-new-crates test", "bash not installed"));
-        steps.push(skip("crate maps test", "bash not installed"));
-        steps.push(skip("qemu-build test", "bash not installed"));
-        steps.push(skip("ios-safe-areas test", "bash not installed"));
-        steps.push(skip("farm-bench-ios test", "bash not installed"));
-        steps.push(skip("golden-cache test", "bash not installed"));
-        steps.push(skip("apt-install test", "bash not installed"));
-        steps.push(skip("cache-usage test", "bash not installed"));
+    // The stub tests need bash only, not any linter; a change no script can see skips them.
+    let stub_skip = if !have.bash {
+        Some("bash not installed")
+    } else if mode == Mode::Changed && !touches_scripts(changed) {
+        Some("no script, workflow or hook changed (CI runs it)")
+    } else {
+        None
+    };
+    if let Some(why) = stub_skip {
+        for label in &SHARED_LABELS[..STUB_TESTS] {
+            steps.push(skip(label, why));
+        }
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
         // Needs jq, like scripts/check.sh's step: with none it says so and passes.
@@ -303,6 +313,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
+        // Needs python3 too, like the one above.
+        steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -310,9 +322,12 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
+        steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
+        // Needs python3 too: with none it says it skipped and passes.
+        steps.push(step("ci-scope test", "bash", &["scripts/test-ci-scope.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -519,6 +534,8 @@ pub fn labels(steps: &[Planned]) -> Vec<&str> {
 
 fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
+    // A failed step doesn't stop the rest (scripts/check.sh does the same): the list is the end of the run.
+    let mut failed: Vec<&str> = Vec::new();
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
@@ -538,11 +555,11 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         Ok(_) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
                             print_fix(step);
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                         Err(e) => {
                             println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
-                            return Err(Failure::Check);
+                            failed.push(&step.label);
                         }
                     }
                     continue;
@@ -556,15 +573,19 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                         println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
                         println!("\n  rerun: {}", rerun(step));
                         print_fix(step);
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                     Err(e) => {
                         println!("FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.program, rerun(step));
-                        return Err(Failure::Check);
+                        failed.push(&step.label);
                     }
                 }
             }
         }
+    }
+    if !failed.is_empty() {
+        println!("check: FAILED: {} step(s): {}", failed.len(), failed.join(", "));
+        return Err(Failure::Check);
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
@@ -684,15 +705,18 @@ mod tests {
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",
+                "bench checkpoint test",
                 "release-changelog test",
                 "check-new-crates test",
                 "crate maps test",
                 "qemu-build test",
                 "ios-safe-areas test",
                 "farm-bench-ios test",
+                "windows-matrix test",
                 "golden-cache test",
                 "apt-install test",
                 "cache-usage test",
+                "ci-scope test",
                 "build",
             ]
         );
@@ -746,6 +770,27 @@ mod tests {
         assert!(without.iter().all(|run| !run), "no bash skips every stub test: {without:?}");
         let steps = plan(Mode::Quick, &linux(), &Tools { linters: vec![], bash: true, ..all_tools() }, &[]);
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "shellcheck not installed"));
+    }
+
+    #[test]
+    fn the_stub_tests_run_when_a_script_workflow_or_hook_changed() {
+        let ran = |mode, changed: &[&str]| {
+            plan(mode, &linux(), &all_tools(), &files(changed))
+                .iter()
+                .filter(|s| matches!(s, Planned::Run(s) if s.label.ends_with(" test")))
+                .count()
+        };
+        // A Rust-only or docs-only change skips all of them, and says why; every label stays.
+        assert_eq!(ran(Mode::Changed, &["crates/sim-core/src/lib.rs"]), 0);
+        assert_eq!(ran(Mode::Changed, &["README.md"]), 0);
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "ci-scope test" && why.contains("CI runs it"))));
+        for changed in [&["scripts/check.sh"][..], &[".github/workflows/ci.yml"], &[".githooks/pre-push"], &[]] {
+            assert_eq!(ran(Mode::Changed, changed), STUB_TESTS, "{changed:?}");
+        }
+        assert_eq!(ran(Mode::Quick, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
+        assert_eq!(ran(Mode::All, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
+        assert!(SHARED_LABELS[..STUB_TESTS].iter().all(|l| l.ends_with(" test")) && !SHARED_LABELS[STUB_TESTS].ends_with(" test"));
     }
 
     #[test]
@@ -828,9 +873,7 @@ mod tests {
         let order = labels(&steps);
         let at = |l: &str| order.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}"));
         assert!(at("desktop clippy") < at(mac_lint) && at(mac_lint) < at("desktop tests"), "{order:?}");
-        assert!(
-            steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("emu-desktop")))
-        );
+        assert!(steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("lint-test"))));
         let skipped = |have: &Tools| {
             desktop(&linux(), have).into_iter().find_map(|s| match s {
                 Planned::Skip { label, why } if label == mac_lint => Some(why),

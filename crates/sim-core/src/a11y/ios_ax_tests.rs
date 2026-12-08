@@ -156,6 +156,34 @@ fn a_window_that_reports_pixels_is_not_scaled_again() {
 }
 
 #[test]
+fn a_window_reports_pixels_by_its_frame_alone_whatever_its_class() {
+    // The status bar window above is 402 x 874 points, ordinary 3x scaling, so only the root scene
+    // window there needs the heuristic. Here the frame decides: windows of one class whose frames
+    // are the whole screen in pixels (either orientation) are not scaled again, a window that is
+    // merely screen-sized in points is, and so is one a pixel off the screen's size.
+    let window = |frame: [f64; 4]| json!({"class": "UIWindow", "type": 2, "frame": frame, "children": [{"class": "UIView", "frame": [10.0, 20.0, 30.0, 40.0]}]});
+    let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+    "class": "App", "type": 1, "children": [
+        window([0.0, 0.0, 1206.0, 2622.0]),
+        window([0.0, 0.0, 2622.0, 1206.0]),
+        window([0.0, 0.0, 402.0, 874.0]),
+        window([0.0, 0.0, 1206.0, 2300.0]),
+    ]}}]});
+    let o = match parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let sizes: Vec<(i32, i32)> = o.windows.iter().map(|w| w.bounds.map(|b| (b.width, b.height)).expect("bounds")).collect();
+    assert_eq!(sizes, [(1206, 2622), (2622, 1206), (1206, 2622), (3618, 6900)]);
+    // The nodes inside follow their window's scale: 1 in a pixel window, 3 in the others.
+    let child: Vec<Bounds> = o.windows.iter().map(|w| w.root.children[0].bounds.expect("bounds")).collect();
+    assert_eq!(child[0], Bounds { x: 10, y: 20, width: 30, height: 40 });
+    assert_eq!(child[1], child[0]);
+    assert_eq!(child[2], Bounds { x: 30, y: 60, width: 90, height: 120 });
+    assert_eq!(child[3], child[2]);
+}
+
+#[test]
 fn edges_round_half_away_from_zero() {
     let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
     "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0, 0, 402, 874], "children": [
@@ -276,4 +304,55 @@ fn an_observation_says_whether_automation_mode_was_on() {
     // A helper from before #2120 doesn't say; the captured fixtures are from one.
     assert_eq!(with(Value::Null), None);
     assert_eq!(observe(KEYBOARD).automation, None);
+}
+
+/// A read of SpringBoard (pid 1) and the apps `apps` (pid, bundle), in that order, one window each.
+fn apps_on_screen(apps: &[(i32, &str)]) -> Observation {
+    let window = |label: &str| {
+        format!(
+            r#"{{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":[{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}"#
+        )
+    };
+    let mut processes = vec![format!(r#"{{"pid":1,"bundle":"com.apple.springboard","role":"springboard","tree":{}}}"#, window("home"))];
+    for (pid, bundle) in apps {
+        processes.push(format!(r#"{{"pid":{pid},"bundle":"{bundle}","role":"app","tree":{}}}"#, window(bundle)));
+    }
+    observe(&format!(r#"{{"t":"observe","v":1,"ms":1,"processes":[{}]}}"#, processes.join(",")))
+}
+
+fn pids(o: &Observation) -> Vec<i32> {
+    o.windows.iter().map(|w| w.pid).collect()
+}
+
+#[test]
+fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
+    let mut order = AppOrder::default();
+    let mut one = apps_on_screen(&[(10, "a.settings")]);
+    order.apply(&mut one);
+    assert_eq!(pids(&one), [1, 10]);
+    // Safari comes on screen while Settings is still there (an app switch), listed after it.
+    let mut both = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    order.apply(&mut both);
+    assert_eq!(pids(&both), [1, 11, 10], "SpringBoard keeps its place; Safari is in front");
+    let focus = both.focus.as_ref().expect("focus");
+    assert_eq!(both.windows[focus.window].pid, 11, "the frontmost app's window has the focus");
+    assert!(both.windows[focus.window].focused && !both.windows[2].focused);
+    // Listed the other way around next time, the order holds.
+    let mut again = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut again);
+    assert_eq!(pids(&again), [1, 11, 10]);
+    // Settings leaves the screen, then comes back: it is the newest again.
+    let mut alone = apps_on_screen(&[(11, "a.safari")]);
+    order.apply(&mut alone);
+    let mut back = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut back);
+    assert_eq!(pids(&back), [1, 10, 11]);
+}
+
+#[test]
+fn without_history_the_helpers_order_stands() {
+    let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    let before = o.clone();
+    AppOrder::default().apply(&mut o);
+    assert_eq!(o, before);
 }

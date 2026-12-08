@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "scene_fields",
         r#"revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
-            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, views: [string]"#,
+            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, ease: string|null, views: [string]"#,
     ),
     ("scene", "{...@scene_fields}"),
     (
@@ -222,9 +222,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "devices",
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
-            golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
+            boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
-    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
+    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
@@ -377,12 +377,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
         r#"{state?: "planned"|"finished"|"stopped", name?: string, steps?: number, calls?: number, played?: number, total_ms?: number,
             devices?: [string], timeline?: [{at_ms: number, step: number, set: object}], running?: boolean, done?: number,
+            stopping?: boolean, stopped?: boolean}"#,
+    ),
+    (
+        "scene_record",
+        r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
     ("scene_locate", "@scene_point"),
@@ -478,14 +485,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
-        "{device: string, platform: string, refreshed: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
+        "{device: string, platform: string, refreshed: boolean, running: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
          height?: number, png?: string, path?: string, refresh_error?: string}",
     ),
-    ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
+    (
+        "wait_idle",
+        r#"{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string,
+            backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
+    ),
     (
         "frames",
         "{device: string, platform: string, source: string, fps: number, frames: number, window_s: number, interval_p50_ms: number|null, \
@@ -563,7 +574,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("touch", "null"),
     ("button", "null"),
     ("type", "null"),
-    ("key", "null"),
+    // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
+    (
+        "key",
+        r#"null|{keys: [string], keycodes: [number], long_press: boolean, hold_ms?: number, backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
     (
         "repair_input",
         r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string},
@@ -579,6 +595,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),
     ("apps", "[string]"),
+    (
+        "app_info",
+        r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
+            install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,
+            min_sdk?: number|null, target_sdk?: number|null, update_time?: string|null, apk?: string|null,
+            launcher_activities?: [string], intent_filters?: [{activity: string, actions: [string], categories: [string],
+            schemes: [string], authorities: [string], paths: [string], mime_types: [string], auto_verify: boolean}],
+            name?: string|null, executable?: string|null, minimum_os?: string|null, sdk?: string|null, entitlements?: object,
+            url_schemes?: [string], associated_domains?: [string],
+            signing: {scheme?: string|null, certificates?: [{sha256: string}], kind?: "adhoc"|"certificate"|"unsigned",
+            identifier?: string|null, team_id?: string|null, cdhash?: string|null}}"#,
+    ),
     ("appearance", "null"),
     ("location", "null"),
     (
@@ -601,6 +629,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "display_density",
         "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
          physical_resolution: string|null, override_resolution: string|null, commands: [string]}",
+    ),
+    (
+        "settings",
+        r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
+            count?: number, settings?: {*: string|null}}"#,
+    ),
+    (
+        "connectivity",
+        r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
+            location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
@@ -732,10 +770,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "observe",
         "{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
-            device_uptime_ms: number, source: string, read_ms: number, displays: [object], focus: object|null, windows: [object]}",
+            device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
+            windows: [object]}",
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
+    ("global_action", "{accepted: boolean, action: string}"),
+    ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

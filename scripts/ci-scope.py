@@ -6,6 +6,8 @@
                                          # software-mode.yml's PR paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py range            # `<base> <head>` the running Actions event's change
+                                         # spans, or nothing: scope everything
 
 The `linux` job runs the whole workspace's tests; the macOS `lint-test` job lints the whole
 workspace (cfg(macos) code only compiles there) but tests only the crates in
@@ -22,17 +24,21 @@ name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` prof
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu`, `streaming`, `kvm`, `arm64` and `macos` (desktop or emu) as true/false: whether
+`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
 the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
 that fetch MediaMTX and Chrome, Cargo.lock, and what every job reads), the `kvm-x86` job (what
 `simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
-lints and tests the rest the same way). It also prints `tests`: the workspace crates whose
+lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
+the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), and `linux`:
+the x86_64 `linux` job (every workspace file some Linux build can compile, what that code names or
+includes, the scripts ci.yml runs, the lockfile and `.config/`). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
 dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
-them; the `linux` job still tests the whole workspace on every change.
+them; the `linux` and `linux-coverage` jobs still test the whole workspace on every change that
+reaches it.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -41,8 +47,9 @@ is evaluated three-valued: a predicate the target doesn't fix (a feature, `test`
 Each path is judged in this tree and in the --base tree (the diff's other side) and the answers
 are OR-ed, so a deleted, renamed or newly gated file counts by what it was too. Scoping fails
 safe: a path it doesn't know, a path in neither tree, a name a job uses that points at no file,
-or anything it can't read or parse (a tree, a cfg, an argument) affects all. Stdlib only; runs
-on Python 3.8+.
+or anything it can't read or parse (a tree, a cfg, an argument) affects all. `check` fails on a
+name a job uses that points at no file, so that fail-safe never becomes every pull request's
+scope unnoticed. Stdlib only; runs on Python 3.8+.
 """
 
 import io
@@ -70,6 +77,7 @@ BUILD_CFGS = {
     "hv": (True, False),
     "hv_hvf": (True, False),
     "hv_kvm": (False, False),
+    "hv_whpx": (False, False),
     "soft": (False, True),
     "boots": (True, True),
 }
@@ -684,6 +692,12 @@ def cmd_check():
     for k in JOBS + (TESTS,):
         if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
             errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
+    # The merge queue: ci-ok is the required check, so a merge group must run CI, scoped by the
+    # group's own range (`range`), not by everything or by nothing.
+    if not re.search(r"(?m)^  merge_group:", ci):
+        errors.append(".github/workflows/ci.yml: no `merge_group:` trigger, so the merge queue never gets its `ci-ok`")
+    if "python3 scripts/ci-scope.py range" not in ci:
+        errors.append(".github/workflows/ci.yml: the `changes` job doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
     for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
@@ -694,6 +708,12 @@ def cmd_check():
     errors += build_cfg_errors(crates)
     profile_errors, local = desktop_profile_errors(crates)
     errors += profile_errors
+    # `changes` runs every job when a name a job uses points at no file (or an include can't be
+    # read); every pull request ran everything that way from late November to 2026-12-08, so
+    # it fails here.
+    need, _ = tree_scopes([])
+    errors += ["`changes` can't resolve a name a job uses, so it runs every job on every change: %s"
+               % u[len("(unresolved: "):-1] for u in need["lint"]]
     for e in errors:
         print("ci-scope: " + e, file=sys.stderr)
     if not errors:
@@ -923,31 +943,36 @@ def desktop_profile_errors(crates):
 
 REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 
-# Paths no job here reads: docs, other workflows, the website (its own workspace and workflow,
-# website.yml), local tooling, the script and docs linters' configs, and scripts nothing below
-# names.
-NONE = re.compile(r"^(docs/|website/|\.github/workflows/(?:software-mode|release|website)\.yml$|\.githooks/|\.local/|LICENSE$|\.gitignore$"
+# Paths no job here reads: docs, the rest of .github (other workflows, templates, configs: only
+# its actions and this workflow run here, and the linters that read them all run on every
+# change), the website (its own workspace and workflow, website.yml), local tooling, the script
+# and docs linters' configs, and scripts nothing below names.
+NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
-                  r"|lychee\.toml$|_typos\.toml$)|\.md$|^scripts/")
+                  r"|lychee\.toml$|_typos\.toml$|ondevice/)|\.md$|^scripts/")
 # Scripts only the docs-scripts job runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
+# The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
+ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$)")
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")
 # What runs scripts in these jobs: the workflow and its actions (every job), and cargo's config
 # (its runner, scripts/sign-run.sh, runs the macOS tests and the desktop's).
-SCRIPT_USERS = ((".github/workflows/ci.yml", {"lint", "desktop", "emu", "kvm", "arm64"}),
-                (".github/actions", {"lint", "desktop", "emu", "kvm", "arm64"}), (".cargo/config.toml", {"lint", "desktop"}))
+SCRIPT_USERS = ((".github/workflows/ci.yml", {"lint", "desktop", "emu", "kvm", "arm64", "linux"}),
+                (".github/actions", {"lint", "desktop", "emu", "kvm", "arm64", "linux"}), (".cargo/config.toml", {"lint", "desktop"}))
 SCRIPT_REF = re.compile(r"(?<![\w./-])scripts/[\w.-]+(?:/[\w.-]+)*")
 SHELL = re.compile(r"#!\s*/\S*(sh|bash)\b|#!\s*/usr/bin/env\s+(sh|bash)\b")
-# A shell variable holding the script's own directory (sign-run.sh's `here="$(cd "$(dirname "$0")" && pwd)"`).
-HERE = re.compile(r"(?m)^\s*(?:local\s+|readonly\s+)?(\w+)=.*\bdirname\b.*\$\{?0\b")
+# A shell variable holding the script's own directory (sign-run.sh's `here="$(cd "$(dirname "$0")" && pwd)"`),
+# not one that steps out of it (`repo=$(cd "$(dirname "$0")/.." && pwd)`: `$repo/target` is a build
+# output, not a file the script needs beside it).
+HERE = re.compile(r"(?m)^\s*(?:local\s+|readonly\s+)?(\w+)=.*\bdirname\b\s+\"?\$\{?0\}?\"?\)(?!/\.\.)")
 
 
-def script_scopes(rust_refs):
+def script_scopes(rust_refs, linux_refs=None):
     """({scripts/<file>: jobs}, [unresolved]) for the scripts a job runs: those the workflow, its
-    actions or cargo's config name, those the tests name (rust_refs), and those a used script
-    names in turn (sign-run.sh's hypervisor.entitlements). A name that points at no file in this
-    tree is unresolved."""
+    actions or cargo's config name, those the tests name (rust_refs on macOS, linux_refs on
+    Linux), and those a used script names in turn (sign-run.sh's hypervisor.entitlements). A
+    name that points at no file in this tree is unresolved."""
     scripts = [f for f in walk_files("scripts") if os.path.isfile(os.path.join(ROOT, f))]
     named = lambda text, f: re.search(r"(?<![\w.-])%s(?![\w.-])" % re.escape(os.path.basename(f)), text)
     exists = lambda f: os.path.lexists(os.path.join(ROOT, f))
@@ -959,18 +984,19 @@ def script_scopes(rust_refs):
                 continue
             for m in SCRIPT_REF.finditer(read(u)):
                 ref = m.group(0).rstrip(".")
-                if ref in LINT_ONLY:
+                if ref in LINT_ONLY or ONDEVICE.match(ref):
                     continue
                 if exists(ref):
                     out.setdefault(ref, set()).update(jobs)
                 else:
                     unresolved.append("%s names %s" % (u, ref))
-    for f in sorted(rust_refs):
-        if f.startswith("scripts/"):
-            if exists(f):
-                out.setdefault(f, set()).add("lint")
-            else:
-                unresolved.append("%s names %s" % (sorted(rust_refs[f])[0], f))
+    for refs, job in ((rust_refs, "lint"), (linux_refs or {}, "linux")):
+        for f in sorted(refs):
+            if f.startswith("scripts/"):
+                if exists(f):
+                    out.setdefault(f, set()).add(job)
+                else:
+                    unresolved.append("%s names %s" % (sorted(refs[f])[0], f))
     shell = lambda f: os.path.isfile(os.path.join(ROOT, f)) and SHELL.match(read(f))
     grew = True
     while grew:
@@ -996,7 +1022,7 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64")
+JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 
@@ -1043,18 +1069,30 @@ def tree_scopes(paths):
             for env in (MAC, LINUX):
                 for f, on in compiled(c, env, kinds=("lib", "build"), overrides={"test": False}).items():
                     desk_build[f] = desk_build.get(f, False) or on
+    # The `linux` job lints, documents and tests the whole workspace on x86_64 Linux: a file
+    # counts there unless the module trees show it can't compile on Linux on any architecture
+    # even with its own #![cfg] edited (a file under a gated `mod`, so a macOS-only backend's).
+    on_linux, linux_refs = {}, {}
+    for c in crates.values():
+        for f, on in compiled(c, LINUX_ANY, own_gate=False).items():
+            on_linux[f] = on_linux.get(f, False) or on
     for f, on in on_mac.items():
         if on:
             for m in REFERENCED.finditer(scan(f)[2]):
                 refs.setdefault(m.group(1), set()).add(f)
-    used_scripts, unresolved = script_scopes(refs)
+    for f, on in on_linux.items():
+        if on and f.endswith(".rs"):
+            for m in REFERENCED.finditer(scan(f)[2]):
+                linux_refs.setdefault(m.group(1), set()).add(f)
+    used_scripts, unresolved = script_scopes(refs, linux_refs)
     # What the code a job builds include_str!s or include_bytes!s counts for that job, whatever
     # the file is (a .md included is read like a source); an include it can't resolve, all jobs.
     included, includers = {}, {}
     for job, files, envs in (("lint", on_mac, ((MAC, None), (MAC_X86, None))), ("emu", release, ((MAC, {"test": False}),)),
                              ("desktop", desk_build, ((MAC, {"test": False}), (LINUX, {"test": False}))),
                              ("kvm", linux_build["kvm"], ((LINUX_ANY, None),)),
-                             ("arm64", linux_build["arm64"], ((LINUX_ANY, None),))):
+                             ("arm64", linux_build["arm64"], ((LINUX_ANY, None),)),
+                             ("linux", on_linux, ((LINUX_ANY, None),))):
         for f, on in files.items():
             if not on or not f.endswith(".rs"):
                 continue
@@ -1081,13 +1119,17 @@ def tree_scopes(paths):
             tested |= users.get(crate_of(f), set())
         if p in refs:
             hit.add("lint")
+        if p in linux_refs:
+            hit.add("linux")
         if STREAMING_PATHS.match(p):
             hit.add("streaming")
+        if ONDEVICE.match(p):
+            hit.add("ondevice")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
             tested = None
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu", "streaming", "kvm", "arm64"} if p == "Cargo.lock" else {"lint", "streaming"}
+            hit |= {"lint", "emu", "streaming", "kvm", "arm64", "linux"} if p == "Cargo.lock" else {"lint", "streaming", "linux"}
             tested = None
         elif p in used_scripts:
             hit |= used_scripts[p]
@@ -1109,6 +1151,8 @@ def tree_scopes(paths):
                     hit.add("streaming")
                 # A Rust file the module trees know counts only if some Linux build compiles it.
                 hit |= {job for job in linux if owner in linux[job] and linux_build[job].get(p, True)}
+                if on_linux.get(p, True):
+                    hit.add("linux")
                 rel = p[len(crates[owner].dir) + 1:]
                 outside_build = rel.split("/")[0] in ("tests", "examples", "benches")
                 # A Rust file no module tree reaches (not declared yet) counts; one the trees
@@ -1212,6 +1256,35 @@ def cmd_changes(args):
     return 0
 
 
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def event_range(event, payload):
+    """(base, head) revisions an Actions event's change spans, or None: scope everything."""
+    if event == "pull_request":
+        return ("HEAD^1", "HEAD")
+    if event == "merge_group":
+        group = (payload or {}).get("merge_group") or {}
+        base, head = group.get("base_sha"), group.get("head_sha")
+        if isinstance(base, str) and isinstance(head, str) and SHA.match(base) and SHA.match(head):
+            return (base, head)
+    return None
+
+
+def cmd_range():
+    event, payload = os.environ.get("GITHUB_EVENT_NAME", ""), None
+    if event == "merge_group":
+        try:
+            with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+                payload = json.load(f)
+        except (KeyError, OSError, ValueError) as e:
+            print("ci-scope: can't read the merge_group payload (%s): running everything" % e, file=sys.stderr)
+    r = event_range(event, payload)
+    if r:
+        print("%s %s" % r)
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -1223,6 +1296,8 @@ def main(argv):
         return cmd_check()
     if cmd == "changes":
         return cmd_changes(args)
+    if cmd == "range":
+        return cmd_range()
     print("ci-scope: unknown command %s" % cmd, file=sys.stderr)
     return 2
 

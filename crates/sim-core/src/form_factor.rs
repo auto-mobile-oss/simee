@@ -210,6 +210,17 @@ pub enum Density {
     Scale(u32),
 }
 
+impl Density {
+    /// Pixels per density-independent unit: an Android dp (dots per inch over 160) or an Apple
+    /// point.
+    pub fn scale(self) -> f64 {
+        match self {
+            Self::Dpi(dpi) => f64::from(dpi) / 160.0,
+            Self::Scale(n) => f64::from(n),
+        }
+    }
+}
+
 /// The visible outline of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -528,6 +539,13 @@ pub fn runtime_order(platform: Platform, a: &str, b: &str, host_abi: &str) -> st
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_density_scales_dp_and_points_to_pixels() {
+        assert_eq!(Density::Dpi(420).scale(), 2.625);
+        assert_eq!(Density::Dpi(160).scale(), 1.0);
+        assert_eq!(Density::Scale(3).scale(), 3.0);
+    }
 
     #[test]
     fn every_supported_pair_has_the_right_sub_platform() {

@@ -405,7 +405,7 @@ fn palette(s: &State, t: Theme) -> El {
         .fill(Color::BLACK.alpha(0.35))
         .items_center()
         .modal(true, |s: &mut State| close(s))
-        .child(el().h(crate::panes::TITLE_H + 24.0))
+        .child(el().h(crate::panes::title_h() + 24.0))
         .child(card)
 }
 
@@ -418,9 +418,33 @@ pub fn sheet_button(key: &str, label: &str, fill: Color, color: Color) -> El {
         .h(28.0)
         .px(12.0)
         .center_y()
-        .radius(radius::SM)
+        .radius(crate::host_look::control_radius())
         .fill(fill)
         .child(text(label.to_owned()).font(type_::LABEL).color(color))
+}
+
+/// The layer a dialog's `card` sits on, keyed `{key}-scrim`, modal, a press outside the card
+/// `dismiss` (#2021, `docs/design/desktop-windows.md` "Dialogs, focus and controls"):
+///
+/// - **macOS:** a sheet from the top of the dimmed window, as ever.
+/// - **Windows:** a content dialog, centered in the window below the title band over Windows'
+///   smoke layer (`{key}-smoke`, `SmokeFillColorDefault`); the band stays clear.
+///
+/// The scrim keeps a title band of its own either way (`{key}-drag-band`): a modal blocks the
+/// columns' `.window_drag()` beneath it, so without it the window couldn't be moved or zoomed
+/// while a dialog is up (#588, #607).
+pub fn dialog_layer<S: 'static>(key: &str, card: El, dismiss: fn(&mut S)) -> El {
+    let band = crate::panes::title_h();
+    let scrim = col().key(format!("{key}-scrim")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).modal(false, dismiss);
+    let drag = crate::panes::drag_band(row().key(format!("{key}-drag-band")).w_full().h(band).min_h(band));
+    if crate::host_look::windows_controls() {
+        let smoke = crate::host_look::neutrals::SMOKE.get(crate::host_look::current().dark);
+        scrim
+            .child(drag)
+            .child(col().key(format!("{key}-smoke")).w_full().grow(1.0).fill(smoke).items_center().justify_center().child(card))
+    } else {
+        scrim.fill(Color::BLACK.alpha(0.45)).items_center().child(drag).child(el().h(8.0)).child(card)
+    }
 }
 
 /// A dialog's buttons as the host lays them out (#2021, `docs/design/desktop-windows.md`
@@ -455,8 +479,8 @@ pub fn dialog_buttons(buttons: Vec<El>, default: Option<usize>) -> Vec<El> {
 }
 
 /// A question over the window: `title`, `body` and `buttons` (right-aligned, in the host's order
-/// from macOS's, [`dialog_buttons`], `default` focused) on a card, keys starting with `key`; a
-/// press outside it is `dismiss`.
+/// from macOS's, [`dialog_buttons`], `default` focused) on a card, keys starting with `key`, on
+/// the host's [`dialog_layer`]; a press outside it is `dismiss`.
 pub fn alert<S: 'static>(
     key: &str,
     title: String,
@@ -481,15 +505,7 @@ pub fn alert<S: 'static>(
         .child(text(title).key(format!("{key}-title")).font(type_::TITLE).color(t.text).wrap())
         .children(body)
         .child(row_of);
-    col()
-        .key(format!("{key}-scrim"))
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .items_center()
-        .modal(false, dismiss)
-        .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
-        .child(el().h(8.0))
-        .child(card)
+    dialog_layer(key, card, dismiss)
 }
 
 /// What a tool that asks first asks, over the window: Cancel focused (and Return's, on Windows),
@@ -999,6 +1015,108 @@ mod tests {
             }
             assert!(inside.iter().all(|k| seen.iter().any(|s| s == k)), "both buttons visited: {seen:?}");
             assert!(rt.state.palette.pending.is_some(), "Tab answers nothing");
+        }
+
+        /// `scene` in the window's root view, which draws the admission sheet too.
+        fn root(scene: fn(&mut State)) -> rune::Runtime<State> {
+            let mut s = crate::init();
+            scene(&mut s);
+            let mut rt = rune::Runtime::new(s, crate::admission::view, (1240.0, 870.0), rune::Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.on_key = Some(crate::on_key);
+            crate::registry::testing::settle(&mut rt);
+            rt
+        }
+
+        fn rect(rt: &rune::Runtime<State>, key: &str) -> [f32; 4] {
+            info(rt, key).unwrap_or_else(|| panic!("{key} is on screen")).rect
+        }
+
+        /// Windows: a content dialog, centered in the window below the title band over Windows'
+        /// smoke layer (`SmokeFillColorDefault`), the band itself left clear. The tool's, the
+        /// device menu's and the quit confirmations all share it.
+        #[test]
+        fn windows_centers_the_dialog_over_smoke_below_the_title_band() {
+            let _host = as_host(Host::Windows);
+            for (scene, key) in [
+                (confirm_scene as fn(&mut State), "tool-confirm"),
+                (crate::device_menu::confirm_scene, "confirm"),
+                (crate::admission::scene, "admission"),
+            ] {
+                let rt = root(scene);
+                let band = crate::panes::title_h();
+                let smoke = info(&rt, &format!("{key}-smoke")).unwrap_or_else(|| panic!("{key}: a smoke layer"));
+                assert_eq!(smoke.fill, crate::host_look::neutrals::SMOKE.get(rt.state.dark), "{key}: Windows' smoke");
+                let [_, scrim_y, _, _] = rect(&rt, &format!("{key}-scrim"));
+                assert!((smoke.rect[1] - (scrim_y + band)).abs() < 0.5, "{key}: the smoke starts below the band: {:?}", smoke.rect);
+                let card = rect(&rt, &format!("{key}-sheet"));
+                let (card_mid, smoke_mid) = (card[1] + card[3] / 2.0, smoke.rect[1] + smoke.rect[3] / 2.0);
+                assert!((card_mid - smoke_mid).abs() < 1.0, "{key}: centered: card {card:?}, smoke {:?}", smoke.rect);
+            }
+        }
+
+        /// macOS keeps its sheets: from the top over the dimmed window, no smoke layer.
+        #[test]
+        fn macos_keeps_the_sheet_at_the_top_of_the_window() {
+            let _host = as_host(Host::Macos);
+            for (scene, key) in [
+                (confirm_scene as fn(&mut State), "tool-confirm"),
+                (crate::device_menu::confirm_scene, "confirm"),
+                (crate::admission::scene, "admission"),
+            ] {
+                let rt = root(scene);
+                assert!(info(&rt, &format!("{key}-smoke")).is_none(), "{key}: no smoke on macOS");
+                let scrim = info(&rt, &format!("{key}-scrim")).expect("scrim");
+                assert_eq!(scrim.fill, Color::BLACK.alpha(0.45), "{key}: macOS's dimming");
+                let card = rect(&rt, &format!("{key}-sheet"));
+                assert!((card[1] - (scrim.rect[1] + crate::panes::title_h() + 8.0)).abs() < 0.5, "{key}: at the top: {card:?}");
+            }
+        }
+
+        /// Windows' 4-pt control corners on a dialog's buttons; macOS keeps Rune's 6.
+        #[test]
+        fn dialog_buttons_have_windows_corners_on_windows_only() {
+            for (host, r) in [(Host::Windows, 4.0), (Host::Macos, radius::SM)] {
+                let _host = as_host(host);
+                for (scene, button) in [
+                    (confirm_scene as fn(&mut State), "tool-confirm-yes"),
+                    (crate::device_menu::confirm_scene, "confirm-yes"),
+                    (crate::admission::scene, "admission-cancel"),
+                ] {
+                    let rt = root(scene);
+                    assert_eq!(info(&rt, button).expect(button).radius, r, "{host:?} {button}");
+                }
+                let rt = root(confirm_scene);
+                assert_eq!(info(&rt, "tool-confirm-sheet").expect("card").radius, radius::MD, "8 pt dialogs on both");
+            }
+        }
+
+        /// A dialog's primary button is in the look's accent: Windows' under the Windows look,
+        /// macOS's blue under macOS's, as before.
+        #[test]
+        fn the_primary_button_is_in_the_looks_accent() {
+            for windows in [true, false] {
+                let look = if windows { crate::host_look::Look::Windows } else { crate::host_look::Look::Host };
+                for (scene, button) in
+                    [(crate::admission::many_scene as fn(&mut State), "admission-boot-some"), (crate::record::quit_scene, "quit-save-yes")]
+                {
+                    let mut rt = root(scene);
+                    rt.update(move |s, _| s.settings_ui.look = look);
+                    crate::registry::testing::settle(&mut rt);
+                    let dark = rt.state.dark;
+                    let want = if windows {
+                        crate::host_look::current().accent()
+                    } else if button == "quit-save-yes" {
+                        tok::accent(0, dark)
+                    } else {
+                        tok::accent(0, true)
+                    };
+                    if windows {
+                        assert_ne!(want, tok::accent(0, true), "the Windows accent differs from macOS's");
+                    }
+                    assert_eq!(info(&rt, button).expect(button).fill, want, "{look:?} {button}");
+                }
+            }
         }
 
         /// The focus rectangle is keyboard focus's: shown after Tab, not after a click.

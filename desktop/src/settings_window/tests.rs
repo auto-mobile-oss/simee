@@ -581,7 +581,7 @@ fn the_native_window_and_the_main_window_trade_edits_and_facts() {
     let mut main = demo_window();
     let hub = main.state.settings_ui.hub.clone();
     let facts = super::facts(&main.state);
-    let mut w = Window { hub: hub.clone(), model: Model::new(facts) };
+    let mut w = Window { hub: hub.clone(), model: Model::new(facts), inactive: false };
     w.model.policy = Policy::with_call(fake);
     let mut rt = Runtime::new(w, window_view, SIZE, Env::new(true, 2.0));
     rt.poll = Some(poll_window);
@@ -680,11 +680,41 @@ fn the_native_window_draws_a_title_band_on_windows_only() {
             assert!(band.is_none(), "{h:?}: no band of its own");
             continue;
         }
-        assert_eq!(size, (SIZE.0, SIZE.1 + crate::panes::TITLE_H));
+        assert_eq!(size, (SIZE.0, SIZE.1 + crate::panes::title_h()));
         let band = band.expect("a title band on Windows");
-        assert_eq!(band, [0.0, 0.0, SIZE.0, crate::panes::TITLE_H]);
+        assert_eq!(band, [0.0, 0.0, SIZE.0, crate::panes::title_h()]);
         let title = at(&rt, "settings-window-title").expect("the title");
         assert!((title[0] - 16.0).abs() < 0.5 && title[0] + title[2] <= SIZE.0 - 138.0, "{title:?}");
         crate::panes::assert_top_area_moves_window(&mut rt, "settings-window-band");
     }
+}
+
+/// #2017: an inactive Settings window on Windows dims its title (and Rune's caption glyphs) to
+/// `TextFillColorTertiary`, as Windows dims an inactive window's title bar, and gaining focus
+/// brings the title's ink back; macOS and Linux keep the native title bar, which shows the state.
+#[test]
+fn an_inactive_settings_window_dims_its_title_on_windows() {
+    use crate::host_terms::Host;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _h = crate::shortcut_label::as_host(Host::Windows);
+    let w = Window { model: Model::new(super::facts(&demo_window().state)), ..Window::default() };
+    let dark = w.model.facts.dark;
+    let mut rt = Runtime::new(w, window_view, window_size(Host::Windows), Env::new(true, 2.0));
+    rt.set_chrome_insets(crate::window_frame::insets_on(Host::Windows));
+    let ink = |rt: &mut Runtime<Window>| {
+        // Past the color's transition.
+        for _ in 0..5 {
+            rt.frame(0.5);
+        }
+        let all = rt.elements();
+        let path = all.iter().find(|e| e.key.as_deref() == Some("settings-window-title")).map(|e| e.path.clone()).expect("the title");
+        all.iter().find(|e| e.path.starts_with(&path) && e.text_color.is_some()).and_then(|e| e.text_color)
+    };
+    let active = ink(&mut rt);
+    let dim = crate::host_look::neutrals::TEXT_TERTIARY.get(dark);
+    assert_ne!(active, Some(dim));
+    rt.update(|w, tx| on_window_focus(w, false, tx));
+    assert_eq!(ink(&mut rt), Some(dim), "the title dims");
+    rt.update(|w, tx| on_window_focus(w, true, tx));
+    assert_eq!(ink(&mut rt), active, "and comes back");
 }

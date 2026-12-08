@@ -14,7 +14,7 @@ for both is to match the stock tools exactly and then exceed them.
   `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/openh264.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (on macOS, one call each: `clock_gettime(CLOCK_UPTIME_RAW)` for the uptime clock, `clock_gettime(CLOCK_MONOTONIC_RAW)` for the continuous clock, and `mach_timebase_info`), `crates/emu-sparse`'s `src/macos.rs` (one
-  `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
+  `fcntl(F_PUNCHHOLE)` call) and `src/windows.rs` (`DeviceIoControl` and `GetFileInformationByHandleEx`: `FSCTL_SET_SPARSE`, `FSCTL_SET_ZERO_DATA` and `FILE_STANDARD_INFO`'s allocation size; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture), `mf.rs` (Windows Media Foundation capture, device notifications and the camera privacy keys: COM and registry calls) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
@@ -48,6 +48,17 @@ for both is to match the stock tools exactly and then exceed them.
   Callers gate their use the same way (`sim-api`'s `ios.rs` vs `ios_unavailable.rs`).
 - The CLI is a thin front over `sim-api`'s method table: a new device command is an API method
   first, then a CLI subcommand that calls it.
+- Two backends per device capability (owner decision, milestone 21). Every method that does platform
+  work has both:
+  - a stock-tool path: `adb` on Android, `xcrun simctl` on iOS simulators, `devicectl` on physical
+    iOS. It stays working through yearly platform releases.
+  - a native path that needs none of them: emu's console and guest channels, CoreSimulator
+    directly, HID and the framebuffer, simee's own on-device helpers. It gives control and speed.
+
+  Both sit behind one method with `backend: auto|native|stock`. `auto` prefers native and falls
+  back to stock where native is unavailable on that device or OS version. The result says which
+  path ran. A test runs the method both ways and checks they agree. A method missing one path says
+  so in its `help` and has an issue for the other.
 - The MCP server (`crates/sim-mcp`) is another thin front over the method table: a new API method
   is a tool with no code in `sim-mcp`. Give a new parameter name its type in `sim-api`'s
   `schema.rs` (a test names the ones missing), put a method that can run for many seconds in
@@ -113,7 +124,7 @@ checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/deve
 "Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
 platform's target, the tests,
 the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` makes it the
-pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
+pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's `linux-coverage` job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
 code (no linking needed): `rustup target add aarch64-apple-darwin` once, then
 `cargo clippy --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --all-targets -- -D warnings`
@@ -170,19 +181,21 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
-- `crates/emu-ext4`: the ext4 formatter, reader and editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
+- `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
 - `crates/sim-api`: the JSON-lines socket API: method table, dispatcher and every backend method; modules in [crates/sim-api/MAP.md](crates/sim-api/MAP.md).
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
+- `ondevice`: what runs inside a device: the Android Gradle build and the iOS xcodegen project, MIT; modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
 - `scripts`: build, check, bench and harness scripts; modules in [scripts/MAP.md](scripts/MAP.md).
-- `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
+- `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `icon-lift.md` (home-screen icon drags, XCUITest against simee; its UI tests in `icon-lift/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
-  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).
+  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),
+  `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`).
   Android: `docs/android.md` (status, provisioning, benchmarks, performance notes),
   `docs/reference/stock-board.md`, `docs/design/desktop-and-display.md`, `docs/roadmap-android.md`.

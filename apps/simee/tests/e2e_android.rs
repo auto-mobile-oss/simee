@@ -58,6 +58,86 @@ fn input_commands_succeed() {
     assert!(ok(&["console", &avd, "ping"]).contains("I am alive"));
 }
 
+/// `wait_idle` (#2448) on both paths: a still screen is idle one quiet period after the call,
+/// and a fling of Settings' list keeps it waiting until the list stops (the frames seen say so).
+#[test]
+fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
+    use std::time::Instant;
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, params: serde_json::Value| {
+        let mut p = params;
+        p["device"] = serde_json::json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    // Settings draws twice after a launch, about a second apart (its home page's cards load late):
+    // a 2 s quiet period outlasts the gap.
+    call("launch", serde_json::json!({"bundle_id": "com.android.settings"}));
+    call("wait_idle", serde_json::json!({"quiet_ms": 2000, "timeout_ms": 20000}));
+    for backend in ["native", "stock"] {
+        let start = Instant::now();
+        let still = call("wait_idle", serde_json::json!({"backend": backend}));
+        let wall = start.elapsed().as_millis();
+        assert_eq!((still["backend_used"].as_str(), still["frames"].as_u64()), (Some(backend), Some(0)), "{still}");
+        assert!(wall < 1000, "a still screen is idle after its 300 ms quiet period, not later: {wall} ms ({still})");
+        call("swipe", serde_json::json!({"x1": 540, "y1": 1800, "x2": 540, "y2": 500, "duration_ms": 80}));
+        let fling = call("wait_idle", serde_json::json!({"backend": backend}));
+        assert!(fling["frames"].as_u64().is_some_and(|f| f > 0), "the fling's frames were seen: {fling}");
+        assert!(fling["waited_ms"].as_u64().is_some_and(|w| w > 400), "waited for the list to stop: {fling}");
+        call("wait_idle", serde_json::json!({"quiet_ms": 2000, "timeout_ms": 20000}));
+    }
+}
+
+/// The settings provider (#2444): put, get, list and delete round-trip in each table, as the
+/// default user and as `--user 0` and `current`, through adb's `settings` (auto runs stock).
+#[test]
+fn settings_round_trip_in_each_namespace() {
+    let Some(avd) = avd() else { return };
+    let key = format!("simee_e2e_{}", std::process::id());
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    for ns in ["system", "secure", "global"] {
+        let value = format!("{ns} value");
+        let put = json(&["settings", &avd, "put", ns, &key, &value, "--json"]);
+        assert_eq!((put["value"].as_str(), put["backend_used"].as_str()), (Some(value.as_str()), Some("stock")), "{put}");
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "0"]).trim_end(), value);
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "current"]).trim_end(), value);
+        let list = json(&["settings", &avd, "list", ns, "--json"]);
+        assert_eq!(list["settings"][&key].as_str(), Some(value.as_str()), "{ns} lists it");
+        let del = json(&["settings", &avd, "delete", ns, &key, "--json"]);
+        assert_eq!((&del["deleted"], &del["value"]), (&serde_json::json!(true), &serde_json::Value::Null), "{del}");
+        assert_eq!(ok(&["settings", &avd, "get", ns, &key]).trim_end(), "null");
+    }
+    assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `connectivity` (#2445) on a real guest, by each backend: toggles Wi-Fi, mobile data and
+/// airplane mode, reads all six back, agrees with `network_state`, and puts everything back.
+#[test]
+fn connectivity_sets_and_reads_back_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["connectivity", avd.as_str()];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    for backend in ["native", "stock"] {
+        let on = run(&["--airplane", "true", "--backend", backend]);
+        assert_eq!((on["airplane"].clone(), on["backend_used"].clone()), (true.into(), backend.into()), "{on}");
+        let state = sim_api::call_method(&mut sim_api::Session::default(), "network_state", &serde_json::json!({"device": avd}))
+            .expect("network_state");
+        assert_eq!(state["offline"], true, "airplane mode reads as offline: {state}");
+        let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
+        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
+    }
+    for radio in ["wifi", "data", "bluetooth", "nfc", "airplane", "location"] {
+        if let Some(was) = before[radio].as_bool() {
+            let flag = format!("--{radio}");
+            run(&[flag.as_str(), if was { "true" } else { "false" }]);
+        }
+    }
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -203,4 +283,176 @@ fn observe_and_watch_read_every_window() {
     drop(again);
     drop(client);
     assert!(adb.ui_stop().expect("stop"), "the server was running");
+}
+
+/// Node and global actions (#2115): Settings driven by node actions alone, through the simee CLI.
+/// Scroll the home list and back, open search with a click, set text in its field, then go back
+/// with a global action; a key the window no longer holds is refused as `stale`.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all settings_by_node_actions`
+#[test]
+#[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
+fn settings_by_node_actions() {
+    use serde_json::Value;
+    use sim_core::a11y::wire::{Node, ObserveFrame};
+
+    let Some(avd) = avd() else { return };
+    let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
+    // The first node of an app's window that `pick` takes, with its window id.
+    let find = |frame: &ObserveFrame, app: &str, pick: &dyn Fn(&Node) -> bool| -> Option<(i64, Node)> {
+        frame
+            .windows
+            .iter()
+            .filter(|w| w.app.as_deref() == Some(app))
+            .find_map(|w| w.root.as_ref().and_then(|r| r.walk().into_iter().find(|n| pick(n)).map(|n| (w.id, n.clone()))))
+    };
+    let act = |window: i64, key: &str, action: &[&str]| -> Value {
+        let mut args = vec!["act", &avd];
+        let window = window.to_string();
+        args.extend([window.as_str(), key]);
+        args.extend(action);
+        serde_json::from_str(&ok(&args)).expect("JSON")
+    };
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(1500));
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb for the device");
+    let shell = |cmd: &str| Command::new(&adb.adb).args(["-s", &adb.serial, "shell", cmd]).output().expect("adb shell");
+    shell("am force-stop com.android.settings; am force-stop com.google.android.settings.intelligence");
+    shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -a android.settings.SETTINGS");
+    let settings = "com.android.settings";
+    // Settings' home, once its list is drawn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let home = loop {
+        let f = observe();
+        if find(&f, settings, &|n| n.label.as_deref() == Some("Battery")).is_some() || std::time::Instant::now() > deadline {
+            break f;
+        }
+        settle();
+    };
+    let battery_y =
+        |f: &ObserveFrame| find(f, settings, &|n| n.label.as_deref() == Some("Battery")).and_then(|(_, n)| n.bounds).map(|b| b.y);
+    let (w, scroller) = find(&home, settings, &|n| n.actions.iter().any(|a| a == "scroll_forward")).expect("a scrollable list");
+    let before = battery_y(&home);
+    assert_eq!(act(w, &scroller.key, &["scroll_forward"])["accepted"], true);
+    settle();
+    let scrolled = observe();
+    assert_ne!(battery_y(&scrolled), before, "the list moved");
+    assert_eq!(act(w, &scroller.key, &["scroll_backward"])["accepted"], true);
+    // Search: a click on the search bar, then text in its field.
+    let (w, bar) =
+        find(&home, settings, &|n| n.identifier.as_deref() == Some("com.android.settings:id/search_action_bar")).expect("search bar");
+    assert_eq!(act(w, &bar.key, &["click"])["accepted"], true);
+    settle();
+    let search = observe();
+    let (fw, field) = search
+        .windows
+        .iter()
+        .find_map(|win| {
+            win.root.as_ref()?.walk().into_iter().find(|n| n.actions.iter().any(|a| a == "set_text")).map(|n| (win.id, n.clone()))
+        })
+        .expect("a text field");
+    assert_eq!(act(fw, &field.key, &["set_text", "--text", "wifi"])["accepted"], true);
+    settle();
+    let typed = observe();
+    let value = typed
+        .windows
+        .iter()
+        .find(|x| x.id == fw)
+        .and_then(|x| x.root.as_ref())
+        .and_then(|r| r.walk().into_iter().find(|n| n.key == field.key).and_then(|n| n.value.clone()));
+    assert_eq!(value.as_deref(), Some("wifi"));
+    // Back twice to Settings' home, then home: the search window and its keys are gone.
+    for _ in 0..2 {
+        let back: Value = serde_json::from_str(&ok(&["global-action", &avd, "back"])).expect("JSON");
+        assert_eq!(back["accepted"], true);
+        settle();
+    }
+    let gone = sim(&["act", &avd, &fw.to_string(), &field.key, "click"]);
+    assert!(!gone.status.success() && String::from_utf8_lossy(&gone.stderr).contains("stale: "), "{gone:?}");
+    let home: Value = serde_json::from_str(&ok(&["global-action", &avd, "home"])).expect("JSON");
+    assert_eq!(home["accepted"], true);
+    assert!(sim(&["observe-stop", &avd]).status.success());
+}
+
+/// #2130: a watch whose reader stalls while the screen changes in a burst. The server queues each
+/// watcher's diffs on its own writer thread; one 16 diffs behind has them dropped and gets the
+/// whole screen once it reads again (`docs/observe.md`, "Watching"). Nothing here may hang, other
+/// readers must not be starved, and the frame the slow reader ends up holding must hash as sent
+/// and be the screen the server reads now.
+///
+/// The adb forward and the socket buffers absorb a lot, so the burst is large (Settings scrolled
+/// up and down on the guest, bursts repeated) and the test reports what it saw: diffs read, resets
+/// read. It fails only when the watch hangs, errors, or ends on a frame that doesn't verify; the
+/// overflow itself shows as a reset after the stall (`eprintln` says whether it did).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all slow_watcher`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn a_slow_watcher_is_resynced_and_nothing_hangs() {
+    use std::time::{Duration, Instant};
+
+    use sim_android::ui::Update;
+
+    let Some(avd) = avd() else { return };
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb for the device");
+    let sdk = android.env.sdk_root.clone();
+    let shell = |cmd: &str| Command::new(&adb.adb).args(["-s", &adb.serial, "shell", cmd]).output().expect("adb shell");
+    shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; input keyevent KEYCODE_HOME");
+    shell("am start -W -a android.settings.SETTINGS");
+    std::thread::sleep(Duration::from_secs(1));
+    adb.ui_start(sdk.as_deref()).expect("server starts");
+
+    // A second, prompt watcher: the slow one must not hold it up.
+    let mut prompt = adb.ui_connect().expect("connect").watch().expect("watch");
+    let mut slow = adb.ui_connect().expect("connect").watch().expect("watch");
+    while prompt.next(Duration::from_millis(500)).expect("settle").is_some() {}
+    while slow.next(Duration::from_millis(500)).expect("settle").is_some() {}
+
+    // The burst, while `slow` doesn't read. `prompt` reads as it goes (in the loop below).
+    let burst = Instant::now();
+    let script = "i=0; while [ $i -lt 400 ]; do input swipe 540 1900 540 500 40; input swipe 540 500 540 1900 40; i=$((i+1)); done";
+    let mut guest = Command::new(&adb.adb).args(["-s", &adb.serial, "shell", script]).spawn().expect("burst");
+    let mut prompt_diffs = 0usize;
+    let mut prompt_resets = 0usize;
+    while guest.try_wait().expect("wait").is_none() {
+        match prompt.next(Duration::from_millis(200)).expect("the prompt watcher keeps reading") {
+            Some(Update::Diff(_)) => prompt_diffs += 1,
+            Some(Update::Reset(_)) => prompt_resets += 1,
+            None => {}
+        }
+    }
+    let burst_took = burst.elapsed();
+    std::thread::sleep(Duration::from_secs(1));
+
+    // Now the slow reader reads everything the server kept for it.
+    let drain = Instant::now();
+    let (mut diffs, mut resets) = (0usize, 0usize);
+    while let Some(u) = slow.next(Duration::from_secs(2)).expect("the slow watcher drains without an error") {
+        match u {
+            Update::Diff(_) => diffs += 1,
+            Update::Reset(_) => resets += 1,
+        }
+        assert!(drain.elapsed() < Duration::from_secs(120), "draining a slow watcher must end");
+    }
+    slow.frame().verify().expect("the frame the slow watcher ends on hashes as sent");
+    eprintln!(
+        "smoke: burst {burst_took:?}; prompt watcher {prompt_diffs} diffs {prompt_resets} resets; slow watcher read {diffs} diffs and {resets} resets in {:?} ({})",
+        drain.elapsed(),
+        if resets > 0 { "overflowed: dropped and resynced" } else { "no overflow: socket buffers held the burst" }
+    );
+    assert!(prompt_diffs > 0, "the prompt watcher saw the burst");
+
+    // Both end on the screen the server reads now: the slow one after its reset caught up.
+    let mut fresh = adb.ui_connect().expect("connect");
+    let now = fresh.observe().expect("observe");
+    let held = slow.frame().observe().expect("typed");
+    assert_eq!(held.windows.len(), now.windows.len(), "the slow watcher's frame has the screen's windows");
+
+    // Nothing leaked: the watches stop, and the server stops.
+    drop(slow.stop().expect("unwatch"));
+    drop(prompt.stop().expect("unwatch"));
+    drop(fresh);
+    assert!(adb.ui_stop().expect("stop"), "the server was running");
+    shell("input keyevent KEYCODE_HOME");
 }

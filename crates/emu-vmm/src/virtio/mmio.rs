@@ -3,46 +3,27 @@ use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
 
-use super::queue::QueueConfig;
+use super::transport::Core;
+pub use super::transport::F_VERSION_1;
 use super::{Interrupt, VirtioDevice};
 use crate::bus::{MmioDevice, le_value, set_le};
 
 const MAGIC: u32 = 0x7472_6976; // "virt"
 const VENDOR: u32 = 0x554d_4551; // "QEMU", what guests expect from emulated boards
 
-const STATUS_ACKNOWLEDGE: u32 = 1;
-const STATUS_DRIVER: u32 = 2;
-const STATUS_DRIVER_OK: u32 = 4;
-const STATUS_FEATURES_OK: u32 = 8;
-const STATUS_FAILED: u32 = 0x80;
-
 /// QueueNotify: the driver writes a queue index here when it adds buffers.
 pub const QUEUE_NOTIFY: u64 = 0x050;
 
-pub const F_VERSION_1: u64 = 1 << 32;
 pub const F_RING_INDIRECT_DESC: u64 = 1 << 28;
 pub const F_RING_EVENT_IDX: u64 = 1 << 29;
 
-#[derive(Clone, Copy, Default)]
-struct QueueRegs {
-    num: u32,
-    ready: bool,
-    desc: u64,
-    driver: u64,
-    device: u64,
-}
-
 struct State {
-    dev: Option<Box<dyn VirtioDevice>>,
+    core: Core,
     device_features_sel: u32,
     driver_features_sel: u32,
-    driver_features: u64,
     queue_sel: u32,
     shm_sel: u32,
-    queues: Vec<QueueRegs>,
-    status: u32,
     config_generation: u32,
-    activated: bool,
 }
 
 /// One virtio-mmio slot. An empty slot (no device) answers with device ID 0, which guests
@@ -55,19 +36,14 @@ pub struct MmioTransport {
 
 impl MmioTransport {
     pub fn new(dev: Option<Box<dyn VirtioDevice>>, irq: Arc<Interrupt>, mem: Arc<GuestRam>) -> MmioTransport {
-        let nq = dev.as_ref().map_or(0, |d| d.num_queues());
         MmioTransport {
             state: Mutex::new(State {
-                dev,
+                core: Core::new(dev),
                 device_features_sel: 0,
                 driver_features_sel: 0,
-                driver_features: 0,
                 queue_sel: 0,
                 shm_sel: 0,
-                queues: vec![QueueRegs::default(); nq],
-                status: 0,
                 config_generation: 0,
-                activated: false,
             }),
             irq,
             mem,
@@ -77,68 +53,17 @@ impl MmioTransport {
     /// How many queues the device has (0 for an empty slot): the QueueNotify values that mean
     /// something.
     pub fn queue_count(&self) -> usize {
-        self.lock().queues.len()
+        self.lock().core.queues.len()
     }
 
     /// The driver's QueueNotify of `queue`, arriving some other way than an MMIO store (an
     /// ioeventfd the hypervisor completed in the kernel): the same as the store.
     pub fn queue_notify(&self, queue: u32) {
-        Self::notify_locked(&mut self.lock(), queue);
-    }
-
-    fn notify_locked(s: &mut State, queue: u32) {
-        if s.activated
-            && let Some(d) = s.dev.as_mut()
-        {
-            d.notify(queue as u16);
-        }
+        self.lock().core.notify(queue);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn reset(s: &mut State, irq: &Interrupt) {
-        if let Some(d) = s.dev.as_mut() {
-            d.reset();
-        }
-        s.status = 0;
-        s.driver_features = 0;
-        s.activated = false;
-        for q in &mut s.queues {
-            *q = QueueRegs::default();
-        }
-        irq.ack(u32::MAX);
-    }
-
-    fn try_activate(&self, s: &mut State) {
-        if s.activated || s.status & STATUS_DRIVER_OK == 0 {
-            return;
-        }
-        let feats = s.driver_features;
-        let configs: Vec<Option<QueueConfig>> = s
-            .queues
-            .iter()
-            .map(|q| q.ready.then_some(QueueConfig { size: q.num as u16, desc: q.desc, avail: q.driver, used: q.device }))
-            .collect();
-        let ready: Vec<u16> = configs.iter().enumerate().filter_map(|(i, c)| c.is_some().then_some(i as u16)).collect();
-        if let Some(d) = s.dev.as_mut() {
-            match d.activate(super::Activation { mem: self.mem.clone(), irq: self.irq.clone(), queues: configs, features: feats }) {
-                Ok(()) => {
-                    s.activated = true;
-                    // Drivers queue buffers and kick before DRIVER_OK (Linux's balloon stats, a
-                    // console's control queue), and those kicks were dropped: serve what each
-                    // ready queue holds now, once (#921).
-                    for q in ready {
-                        d.notify(q);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("emu: virtio device {} failed to activate: {e}", d.device_id());
-                    s.status |= STATUS_FAILED;
-                }
-            }
-        }
     }
 }
 
@@ -151,29 +76,22 @@ impl MmioDevice for MmioTransport {
         }
         let s = self.lock();
         if offset >= 0x100 {
-            match s.dev.as_ref() {
+            match s.core.dev.as_ref() {
                 Some(d) => d.read_config(offset - 0x100, data),
                 None => data.fill(0),
             }
             return;
         }
-        let q = s.queues.get(s.queue_sel as usize).copied();
+        let q = s.core.queues.get(s.queue_sel as usize).copied();
         let v: u32 = match offset {
             0x000 => MAGIC,
             0x004 => 2,
-            0x008 => s.dev.as_ref().map_or(0, |d| d.device_id()),
+            0x008 => s.core.dev.as_ref().map_or(0, |d| d.device_id()),
             0x00c => VENDOR,
-            0x010 => {
-                let f = s.dev.as_ref().map_or(0, |d| d.features() | F_VERSION_1);
-                match s.device_features_sel {
-                    0 => f as u32,
-                    1 => (f >> 32) as u32,
-                    _ => 0,
-                }
-            }
+            0x010 => s.core.offered_word(s.device_features_sel),
             0x034 => {
                 if q.is_some() {
-                    u32::from(s.dev.as_ref().map_or(0, |d| d.queue_max_size()))
+                    u32::from(s.core.queue_max_size())
                 } else {
                     0
                 }
@@ -181,7 +99,7 @@ impl MmioDevice for MmioTransport {
             0x044 => u32::from(q.is_some_and(|q| q.ready)),
             0x0b0..=0x0bc => {
                 // Shared memory region: length then base, low/high words; absent = all ones.
-                match s.dev.as_ref().and_then(|d| d.shm_region(s.shm_sel as u8)) {
+                match s.core.dev.as_ref().and_then(|d| d.shm_region(s.shm_sel as u8)) {
                     Some((base, len)) => {
                         let v = if offset < 0x0b8 { len } else { base };
                         if offset & 4 == 0 { v as u32 } else { (v >> 32) as u32 }
@@ -189,7 +107,7 @@ impl MmioDevice for MmioTransport {
                     None => u32::MAX,
                 }
             }
-            0x070 => s.status,
+            0x070 => s.core.status,
             0x0fc => s.config_generation,
             _ => 0,
         };
@@ -204,55 +122,44 @@ impl MmioDevice for MmioTransport {
         }
         let mut s = self.lock();
         if offset >= 0x100 {
-            if let Some(d) = s.dev.as_mut() {
+            if let Some(d) = s.core.dev.as_mut() {
                 d.write_config(offset - 0x100, data);
             }
             return;
         }
         let v = le_value(data) as u32;
         let sel = s.queue_sel as usize;
-        let max = s.dev.as_ref().map_or(0, |d| d.queue_max_size());
+        let max = s.core.queue_max_size();
         match offset {
             0x014 => s.device_features_sel = v,
             0x020 => {
-                let offered = s.dev.as_ref().map_or(0, |d| d.features() | F_VERSION_1);
-                match s.driver_features_sel {
-                    0 => s.driver_features = (s.driver_features & !0xffff_ffff) | u64::from(v),
-                    1 => s.driver_features = (s.driver_features & 0xffff_ffff) | (u64::from(v) << 32),
-                    _ => {}
-                }
-                s.driver_features &= offered;
+                let sel = s.driver_features_sel;
+                s.core.write_driver_features(sel, v);
             }
             0x024 => s.driver_features_sel = v,
             0x030 => s.queue_sel = v,
             0x0ac => s.shm_sel = v,
             0x038 => {
-                if let Some(q) = s.queues.get_mut(sel) {
+                if let Some(q) = s.core.queues.get_mut(sel) {
                     q.num = if v.is_power_of_two() && v <= u32::from(max) { v } else { 0 };
                 }
             }
             0x044 => {
-                if let Some(q) = s.queues.get_mut(sel) {
+                if let Some(q) = s.core.queues.get_mut(sel) {
                     q.ready = v == 1 && q.num != 0;
                 }
             }
-            QUEUE_NOTIFY => Self::notify_locked(&mut s, v),
+            QUEUE_NOTIFY => s.core.notify(v),
             0x070 => {
                 if v == 0 {
-                    let irq = self.irq.clone();
-                    Self::reset(&mut s, &irq);
+                    s.core.reset();
+                    self.irq.ack(u32::MAX);
                 } else {
-                    // Drivers must not clear bits; FEATURES_OK sticks only if we accept them.
-                    let mut new = v;
-                    if new & STATUS_FEATURES_OK != 0 && s.driver_features & F_VERSION_1 == 0 {
-                        new &= !STATUS_FEATURES_OK;
-                    }
-                    s.status = new | (s.status & (STATUS_ACKNOWLEDGE | STATUS_DRIVER));
-                    self.try_activate(&mut s);
+                    s.core.write_status(v, &self.mem, &self.irq);
                 }
             }
             0x080 | 0x084 | 0x090 | 0x094 | 0x0a0 | 0x0a4 => {
-                if let Some(q) = s.queues.get_mut(sel) {
+                if let Some(q) = s.core.queues.get_mut(sel) {
                     let field = match offset {
                         0x080 | 0x084 => &mut q.desc,
                         0x090 | 0x094 => &mut q.driver,
@@ -276,6 +183,8 @@ mod tests {
 
     use super::*;
     use crate::irq::TestLine;
+    use crate::virtio::queue::QueueConfig;
+    use crate::virtio::transport::{STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FAILED, STATUS_FEATURES_OK};
 
     /// What the transport told the device, for assertions.
     #[derive(Default)]

@@ -383,7 +383,7 @@ fn compactable_bytes(dir: &Path) -> u64 {
         }
         let Ok(file) = std::fs::File::open(&path) else { continue };
         let Ok(scan) = emu_sparse::compact(&file, true) else { continue };
-        let allocated = sim_core::hostfs::allocated_bytes(&meta);
+        let allocated = emu_sparse::allocated_bytes(&file).unwrap_or(0);
         total += allocated.saturating_sub(scan.len - scan.zero_bytes);
     }
     total
@@ -692,7 +692,7 @@ fn compact(c: &Candidate) -> Value {
             Ok(f) => f,
             Err(e) => return result(c, "failed", json!({"reason": format!("{}: {e}", path.display())})),
         };
-        before += sim_core::hostfs::allocated_bytes(&meta);
+        before += emu_sparse::allocated_bytes(&file).unwrap_or(0);
         match emu_sparse::compact(&file, false) {
             Ok(_) => {}
             Err(e) if emu_sparse::is_unsupported(&e) => {
@@ -702,7 +702,7 @@ fn compact(c: &Candidate) -> Value {
             Err(e) => return result(c, "failed", json!({"reason": format!("{}: {e}", path.display())})),
         }
         files += 1;
-        after += file.metadata().map_or(0, |m| sim_core::hostfs::allocated_bytes(&m));
+        after += emu_sparse::allocated_bytes(&file).unwrap_or(0);
     }
     if unsupported {
         return result(c, "skipped", json!({"reason": "this filesystem has no holes: the images stay as they are"}));

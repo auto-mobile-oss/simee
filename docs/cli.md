@@ -9,6 +9,7 @@ alias simee=target/debug/simee
 
 simee list                                   # every device, grouped by runtime, labeled
 simee list --platform android --form-factor watch
+simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
 simee doctor                                 # chip, macOS, Xcode, hypervisor; each feature on or off and why (--json)
 ```
@@ -182,7 +183,8 @@ simee screenshot <device> out.png            # full-resolution PNG
 simee screenshot <device> out.jpg --scale 0.5  # half size; a .jpg path is JPEG (--format that disagrees with
                                               # the extension is written as asked, with a note on stderr)
 simee thumbnail <device> thumb.png [--refresh]  # its last kept frame, at most 240 px on the long side, and
-                                              # its age; a device that is off shows what it last looked like
+                                              # its age (a running device with none kept is captured now);
+                                              # a device that is off shows what it last looked like
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
 simee scroll <device> 540 1200 --dy 300 [--dx N]  # scroll what is at (540, 1200) down 300 px; prints the strokes,

@@ -759,6 +759,7 @@ esac"#;
             bundletool: None,
             pid_wait: std::time::Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         let on = apply(&adb, None, &Plan::BatterySaver(true)).expect("battery saver");
         assert_eq!(on["commands"], json!(["dumpsys battery unplug", "settings put global low_power 1"]));

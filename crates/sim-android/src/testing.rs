@@ -141,6 +141,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
 }
 
 fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bool) -> FakeEmulator {
+    // The fake runs no adbd: its tests use the fake adb binary, never the native client.
+    crate::adb::Mode::pin(crate::adb::Mode::Binary);
     let running = android.running_dir.clone().expect("running dir");
     // The process [`fake_exiting_emulator`] advertises, and its advertisement: ended by `kill`.
     let exiting: Exiting = Arc::new(Mutex::new(exits.then(|| {
@@ -593,7 +595,7 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// `-15`); an `exec` line, and its stop, run on the host's `sh`; and the audio commands keep a
 /// media stream (index 5 of 0..25, unmuted at first) that `dumpsys audio` reports
 /// ([`FakeAdb::image`] makes it an API 34 or an API 29 image). Airplane mode is a file
-/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads; the
+/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads, and `settings list` lists two rows of any table; the
 /// network listings (`sim_android::net`) answer with a root listing of the kernel's socket tables
 /// and an eBPF per-uid stats dump. The settle probe
 /// (`sim_android::settle::PROBE`) answers a booted guest whose uptime moves 1 s per probe and whose
@@ -614,6 +616,9 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     let dir = android.env.sdk_root.as_ref().expect("sdk root").join("platform-tools");
     std::fs::create_dir_all(&dir).expect("platform-tools");
     write_script(&dir.join("adb"), FAKE_ADB);
+    // `exec-out screencap -p`'s screen: the fake emulator's 2x1 screenshot.
+    let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+    std::fs::write(dir.join("screencap.png"), sim_core::frame::encode_png(&frame).expect("png")).expect("screencap.png");
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -644,6 +649,7 @@ impl AdbRig {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: crate::apps::Deadlines::default(),
+            native: None,
         }
     }
 }
@@ -1178,8 +1184,12 @@ d="$(dirname "$0")"
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$1" in
 # `exec-out uiautomator dump ...` (sim_android::a11y): the file `uiautomator.xml` beside the script, else one TextView.
+# `exec-out screencap -p` (screenshot's stock path): `screencap.png` beside the script.
 exec-out)
   case "$2" in
+    screencap) cat "$d/screencap.png";;
+    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script.
+    "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;
@@ -1411,10 +1421,31 @@ shell)
     # Device state (#418): settings and SystemUI's demo broadcasts succeed, com.example.app is in
     # the foreground, and a trim-memory signal reaches it.
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
-    "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+    # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
+    "dumpsys package com.example.app")
+      if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
+      else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
+    "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
+    "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
+    # from the nth question on, and nothing else changes with time.
+    "dumpsys activity activities | grep "*)
+      n=$(( $(cat "$d/fg.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/fg.n"
+      pkg=com.example.app
+      if [ -e "$d/foreground.switch" ]; then read at to < "$d/foreground.switch"; [ $n -ge $at ] && pkg=$to; fi
+      echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+    # wait_idle's stock count (#2448): a still app, two processes.
+    "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
+    "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
+    # An app that hasn't drawn: no report until its third question.
+    "dumpsys gfxinfo com.example.late | grep -F 'Total frames rendered:'; true")
+      n=$(( $(cat "$d/late.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/late.n"
+      if [ $n -ge 3 ]; then printf 'Total frames rendered: 3\n'; fi;;
+    # An app that isn't running: gfxinfo says "No process found", which the grep drops.
+    "dumpsys gfxinfo com.example.gone | grep -F 'Total frames rendered:'; true") ;;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
@@ -1696,6 +1727,10 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
+    # guest refuses it (exit 255).
+    "settings list bogus") echo "Invalid namespace 'bogus'"; exit 255;;
+    "settings list "*|"settings --user "*" list "*) printf 'accelerometer_rotation=1\nfont_scale=1.0\n';;
     "am broadcast -a android.intent.action.AIRPLANE_MODE"*) echo "Broadcast completed: result=0";;
     # sim_android::notify: com.example.app has an FCM receiver; the broadcast goes as root unless
     # `noroot` is beside the script (no su); BOOT_COMPLETED is a protected broadcast.
@@ -1731,6 +1766,8 @@ shell)
     "simee_start() "*) exec /bin/sh -c "$2";;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `key {android_keycode}`'s stock path (#2437).
+    "input keycombination "*) ;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)

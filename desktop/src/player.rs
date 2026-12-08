@@ -457,6 +457,8 @@ pub struct PlaybackSession {
     pub shown: Option<usize>,
     /// The frame last asked of the decoder, and when.
     asked: Option<(usize, Instant)>,
+    /// The last frame the decoder couldn't give: a capture waits for it no longer.
+    failed: Option<usize>,
     decoder: Option<Decoder>,
     /// The window's time at the last tick while playing.
     played_at: Option<f64>,
@@ -484,6 +486,7 @@ impl PlaybackSession {
             pixels: Pixels::new(),
             shown: None,
             asked: None,
+            failed: None,
             decoder: None,
             played_at: None,
             frame_times: Vec::new(),
@@ -530,13 +533,17 @@ impl PlaybackSession {
             changed = true;
             match event {
                 Event::Opened(Ok(o)) => {
+                    // A session told to play before it opened (a scene's) plays from the start.
+                    let playing = self.cursor.playing;
                     self.cursor = Cursor::new(o.duration_ns);
+                    self.cursor.playing = playing;
                     self.opened = Some(o);
                 }
                 Event::Opened(Err(e)) => self.error = Some(format!("Can't open the recording: {e}")),
                 Event::Frame { index, frame } => {
                     self.pixels.set(frame.width, frame.height, frame.rgba.clone());
                     self.shown = Some(index);
+                    self.failed = None;
                     self.error = None;
                     if let Some((asked, at)) = self.asked.filter(|(i, _)| *i == index) {
                         self.frame_times.push(at.elapsed());
@@ -545,15 +552,19 @@ impl PlaybackSession {
                 }
                 Event::Failed { index, error } => {
                     self.error = Some(format!("Can't show that frame: {error}"));
+                    self.failed = Some(index);
                     if self.asked.is_some_and(|(i, _)| i == index) {
                         self.asked = None;
                     }
                 }
             }
         }
-        if self.cursor.playing {
+        if self.cursor.playing && self.opened.is_some() {
+            // Rounded, not cut: the capture clock adds `1/fps` a frame, so a step comes a rounding
+            // error short (0.4 - 0.30000000000000004), and cut it would leave a playing cursor a
+            // nanosecond before the frame it should show.
             if let Some(before) = self.played_at {
-                changed |= self.cursor.advance(((t - before).max(0.0) * 1e9) as u64);
+                changed |= self.cursor.advance(((t - before).max(0.0) * 1e9).round() as u64);
             }
             self.played_at = Some(t);
         } else {
@@ -571,6 +582,20 @@ impl PlaybackSession {
         }
         decoder.want(want);
         self.asked = Some((want, Instant::now()));
+    }
+
+    /// Whether the frame for the cursor's time is what the canvas draws (#2163): opened, and the
+    /// cursor's frame on screen or known not to decode. A session with no decoder (a fixed scene's)
+    /// is always settled. A headless `--settle` capture holds each frame on this
+    /// ([`Player::settled`]), so frame N shows the recording at time N however long it decodes.
+    pub fn settled(&self) -> bool {
+        if self.decoder.is_none() {
+            return true;
+        }
+        if self.opened.is_none() {
+            return self.error.is_some();
+        }
+        self.wanted().is_none_or(|w| self.shown == Some(w) || self.failed == Some(w))
     }
 
     /// Whether the window should keep ticking on its own: while playing. (A decode in flight
@@ -660,6 +685,12 @@ impl Player {
     /// Whether the stage shows a recording.
     pub fn showing(&self) -> bool {
         self.shown().is_some()
+    }
+
+    /// Whether what the stage draws is settled: the shown session's frame is the cursor's
+    /// ([`PlaybackSession::settled`]), or no recording is shown. Sessions not shown don't count.
+    pub fn settled(&self) -> bool {
+        self.shown().is_none_or(PlaybackSession::settled)
     }
 }
 
@@ -920,6 +951,60 @@ fn scene_state(s: &mut State) {
     s.player.show(session);
 }
 
+/// The `playback-late` scene's frame colors (#2163): frame `n` is filled with `LATE_COLORS[n % 6]`,
+/// so a capture shows which frame is on screen. `tests/settle_frames.rs` reads them back.
+pub const LATE_COLORS: [[u8; 3]; 6] = [[230, 30, 30], [30, 200, 60], [40, 70, 230], [240, 220, 30], [220, 40, 220], [30, 210, 220]];
+
+/// How long the `playback-late` scene's source takes to decode frame `n`, ms: uneven, and longer
+/// than a headless frame takes to render, so a capture that doesn't wait shows an older frame.
+const LATE_DELAYS_MS: [u64; 5] = [70, 25, 55, 40, 85];
+
+/// A recording decoded late on the session's own decoder thread: it opens after a delay, then
+/// decodes each frame in [`LATE_DELAYS_MS`] as a solid [`LATE_COLORS`] fill. 4 s at 10 fps, every
+/// frame a keyframe.
+struct LateSource {
+    size: (u32, u32),
+    kind: Option<Kind>,
+}
+
+impl Source for LateSource {
+    fn open(&mut self) -> Result<Opened, String> {
+        std::thread::sleep(Duration::from_millis(LATE_DELAYS_MS[0]));
+        let frames = (0..40u64)
+            .map(|n| playback::FrameRef { t_ns: n * 100_000_000, keyframe: true, loc: playback::Loc::Webm { pts_ns: n * 100_000_000 } })
+            .collect();
+        Ok(Opened {
+            title: "Late decode".into(),
+            kind: self.kind,
+            duration_ns: 4_000_000_000,
+            index: FrameIndex::new(frames),
+            events: Vec::new(),
+            markers: Vec::new(),
+        })
+    }
+
+    fn decode(&mut self, _: &FrameIndex, from: usize, to: usize, _: bool, out: &mut dyn FnMut(usize, Frame)) -> Result<(), String> {
+        for n in from..=to {
+            std::thread::sleep(Duration::from_millis(LATE_DELAYS_MS[n % LATE_DELAYS_MS.len()]));
+            let (width, height) = self.size;
+            let rgba = LATE_COLORS[n % LATE_COLORS.len()].into_iter().chain([255]).cycle().take((width * height * 4) as usize).collect();
+            out(n, Frame { width, height, rgba });
+        }
+        Ok(())
+    }
+}
+
+/// `playback-late` (#2163): a recording playing from 0 s whose frames decode late on a thread of
+/// their own, as a real recording's do. A `--frames` or `--video` capture shows frame N's color in
+/// frame N only because `--settle` waits on [`Player::settled`].
+fn late_scene(s: &mut State) {
+    crate::android_scene(s);
+    let kind = s.selected_info().and_then(|d| d.kind());
+    let mut session = PlaybackSession::open("late-decode", Box::new(LateSource { size: s.offline_size, kind }), Box::new(|| {}));
+    session.cursor.playing = true;
+    s.player.show(session);
+}
+
 macro_rules! scenes {
     ($($name:literal => $platform:ident, $light:literal;)*) => {
         /// The playback scenes: an Android phone, a foldable and a watch, dark and light.
@@ -939,6 +1024,9 @@ scenes! {
     "playback-watch" => watch_scene, false;
     "playback-watch-light" => watch_scene, true;
 }
+
+/// The scene whose frames decode late (#2163).
+pub static LATE_SCENES: &[crate::Scene] = &[("playback-late", late_scene)];
 
 #[cfg(test)]
 mod tests {

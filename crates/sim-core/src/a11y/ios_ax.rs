@@ -396,6 +396,54 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     Some(Focus { window, key })
 }
 
+/// The apps on screen front to back, remembered across reads of one device (#2118). The helper
+/// lists the apps on screen in RunningBoard's order, which says nothing about which is in front;
+/// while two are on screen (an app switch under way, or two apps side by side), the one that came
+/// on screen last is taken to be in front. An app that leaves the screen is forgotten, so it is the
+/// newest again when it comes back. A one-shot read has no history: the helper's order stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppOrder {
+    /// The pids of the apps on screen at the last read, frontmost first.
+    front: Vec<i32>,
+}
+
+impl AppOrder {
+    /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
+    /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
+    /// then the others as they were. SpringBoard's windows keep their places. The focus is found
+    /// again when the order moved, so "the first app's window" is the frontmost app's.
+    pub fn apply(&mut self, o: &mut Observation) {
+        let mut apps: Vec<i32> = Vec::new();
+        for w in &o.windows {
+            if w.kind == WindowKind::Application && !apps.contains(&w.pid) {
+                apps.push(w.pid);
+            }
+        }
+        let mut front: Vec<i32> = apps.iter().copied().filter(|p| !self.front.contains(p)).collect();
+        front.extend(self.front.iter().copied().filter(|p| apps.contains(p)));
+        self.front = front;
+        let rank = |pid: i32| self.front.iter().position(|&p| p == pid);
+        let slots: Vec<usize> = (0..o.windows.len()).filter(|&i| rank(o.windows[i].pid).is_some()).collect();
+        let mut moved: Vec<(usize, usize)> = slots.iter().map(|&i| (rank(o.windows[i].pid).unwrap_or(usize::MAX), i)).collect();
+        // Stable: a process's own windows keep their order.
+        moved.sort_by_key(|&(r, _)| r);
+        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) {
+            return;
+        }
+        let mut old: Vec<Option<Window>> = std::mem::take(&mut o.windows).into_iter().map(Some).collect();
+        let mut taken: Vec<Window> = moved.iter().filter_map(|&(_, i)| old[i].take()).collect();
+        taken.reverse();
+        for &slot in &slots {
+            old[slot] = taken.pop();
+        }
+        o.windows = old.into_iter().flatten().collect();
+        for w in &mut o.windows {
+            w.focused = false;
+        }
+        o.focus = focus(&mut o.windows);
+    }
+}
+
 fn focused_key(n: &A11yNode) -> Option<String> {
     if n.focused == Some(true) {
         return n.native.get("key").and_then(Value::as_str).map(str::to_string);

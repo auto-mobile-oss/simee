@@ -15,7 +15,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use sim_core::device_groups::{self as groups, Fit, Kind, Member, Tab};
 
-use crate::panes::TITLE_H;
+use crate::panes::title_h;
 use crate::{Scene, State};
 
 /// The tabs layout's live state: what the strip laid out, its menus and a group's rename.
@@ -286,8 +286,8 @@ fn strip(s: &State, tabs: &[Tab], fit: &Fit, open: Option<usize>, t: Theme, lead
         .key("group-tabs")
         .on_layout(move |s: &mut State, r: [f32; 4]| s.tabs.strip = Some((r[2], ends)))
         .w_full()
-        .h(TITLE_H)
-        .min_h(TITLE_H)
+        .h(title_h())
+        .min_h(title_h())
         .pl(leading.max(0.0) + 12.0)
         .pr(12.0 + crate::window_frame::trailing())
         .gap(GAP)
@@ -633,13 +633,13 @@ mod tests {
     }
 
     /// #2017: the strip on each host, as its window reports its frame: the first tab past the
-    /// traffic lights on macOS and at the edge elsewhere, the layout's switch 12 pt from the right
+    /// traffic lights on macOS, past the app icon on Windows and at the edge on Linux, the layout's switch 12 pt from the right
     /// edge on macOS and Linux and before the caption buttons on Windows (every button in the band
     /// ends before them), the blank part moving the window where simee draws the band.
     #[test]
     fn the_strip_clears_each_hosts_window_controls() {
         use crate::host_terms::Host;
-        use crate::window_frame::{assert_band_on, leading_on, report, trailing_on};
+        use crate::window_frame::{assert_band_on, band_leading_on, report, trailing_on};
         let size = (1340.0, 870.0);
         for h in [Host::Macos, Host::Windows, Host::Linux] {
             let _h = crate::shortcut_label::as_host(h);
@@ -649,7 +649,7 @@ mod tests {
             report(&mut rt, h);
             settle(&mut rt);
             let first = rect(&rt, "group-tab:group:1").expect("the first tab");
-            assert!((first[0] - (leading_on(h) + 12.0)).abs() < 0.5, "{h:?}: the first tab: {first:?}");
+            assert!((first[0] - (band_leading_on(h) + 12.0)).abs() < 0.5, "{h:?}: the first tab: {first:?}");
             let switch = rect(&rt, "layout-switch").expect("the layout's switch");
             let end = size.0 - 12.0 - trailing_on(h);
             assert!((switch[0] + switch[2] - end).abs() < 0.5, "{h:?}: the switch ends at {end}: {switch:?}");

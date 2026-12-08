@@ -1,0 +1,163 @@
+name: Windows x86 boot
+
+# The x86 machine's first boot (#2249, step 5 of docs/design/x86-machine-model.md): emu's own x86
+# board on the Windows Hypervisor Platform (`hv_whpx`, which the #2235 probe found working on
+# hosted `windows-latest` runners) boots the API 36 google_apis x86_64 system image's
+# `kernel-ranchu` with the probe initramfs (`x86::probe`: an `/init` that opens /dev/console,
+# prints `simee-x86-boot-ok` and waits). The job fails unless that line and the kernel's
+# `ttyS0 at I/O 0x3f8` registration line (logged as `00:00: ttyS0 at I/O 0x3f8 (irq = 4, ...)`,
+# the PNP device's prefix) both reach the 16550 console before the deadline (#2277: the second
+# shows the DSDT's COM1 made the kernel register `ttyS0`; the first, written from userspace to
+# /dev/console, shows /dev/console is that port and not `ttynull`). The lines prove the kernel decompressed, took the e820 map, the ACPI tables
+# and the zero page, ran on the platform's local APIC with emu's IOAPIC, PIT, HPET and PM timer,
+# unpacked the initramfs and ran pid 1 in userspace; it says nothing about Android's own
+# userspace, which needs the virtio-pci disks (step 6).
+#
+# The summary also lists the boot stages the console log shows (`scripts/x86-boot-stage.sh`: kernel,
+# ACPI, PCI root bridge, ttyS0, pid 1, the probe's line, then the virtio disk, Android's first and
+# second stage init and `sys.boot_completed`) and the furthest one reached, so a step toward #2250
+# shows up in the run without reading the console. It reports; only `--expect` fails the job.
+#
+# The log has the serial console as it arrived and `x86_boot:` lines with the times from launch
+# (first console output, the line itself) and the vCPU's exit counts. A hosted-runner time: not a
+# docs/benchmarks.md number until a run meets the quiet-host rules (docs/research/bench-protocol.md).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/emu-vmm/src/x86/**"
+      - "crates/emu-vmm/src/hv/**"
+      - "crates/emu-vmm/src/vcpu.rs"
+      - "crates/emu-vmm/src/bus.rs"
+      - "crates/emu-vmm/src/devices/pci.rs"
+      - "crates/emu-vmm/examples/x86_boot.rs"
+      - "crates/emu-vmm/build.rs"
+      - "crates/emu-whpx/**"
+      - "crates/emu-hvf/**"
+      - "scripts/x86-boot-stage.sh"
+      - "scripts/test-x86-boot-stage.sh"
+      - ".github/workflows/windows-x86-boot.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/emu-vmm/src/x86/**"
+      - "crates/emu-vmm/src/hv/**"
+      - "crates/emu-vmm/src/vcpu.rs"
+      - "crates/emu-vmm/src/bus.rs"
+      - "crates/emu-vmm/src/devices/pci.rs"
+      - "crates/emu-vmm/examples/x86_boot.rs"
+      - "crates/emu-vmm/build.rs"
+      - "crates/emu-whpx/**"
+      - "crates/emu-hvf/**"
+      - "scripts/x86-boot-stage.sh"
+      - "scripts/test-x86-boot-stage.sh"
+      - ".github/workflows/windows-x86-boot.yml"
+
+concurrency:
+  group: windows-x86-boot-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  boot:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # An SDK of the job's own (the runner's preinstalled one is at ANDROID_HOME otherwise).
+      - name: SDK location
+        shell: bash
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP\\sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP\\sdk"
+          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-x86-boot
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The image is about 1.5 GB; only the kernel is read, but emu's provisioning verifies and
+      # installs the whole package, and the cache keeps the next run from downloading it again.
+      # Only main saves it (docs/development.md "CI cache"): a pull request's own 1.8 GB copy put
+      # the Actions cache over its budget.
+      - id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64
+          key: windows-sysimg-android-36-google_apis-x86_64-v1
+      - name: Provision the system image (emu -provision, no Java)
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo build --locked --release -p simee-emu
+          target/release/emu.exe -provision 36 -tag google_apis -abi x86_64 -no-renderer
+      - name: Save the system image
+        if: steps.image-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sdk\system-images\android-36\google_apis\x86_64
+          key: windows-sysimg-android-36-google_apis-x86_64-v1
+      - name: Build x86_boot
+        shell: bash
+        run: cargo build --locked --release -p simee-emu-vmm --example x86_boot
+      - name: Boot kernel-ranchu to the probe's line
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -o pipefail
+          image="$(cygpath -u "$RUNNER_TEMP")/sdk/system-images/android-36/google_apis/x86_64"
+          kernel="$image/kernel-ranchu"
+          grep -h '^Pkg.Revision\|^AndroidVersion.ApiLevel\|^SystemImage.TagId' "$image/source.properties" || true
+          ls -l "$kernel"
+          target/release/examples/x86_boot.exe "$kernel" --timeout 120 --mem 1024 \
+            --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' 2>&1 | tee x86-boot.log
+      - name: Boot stage script test
+        shell: bash
+        run: bash scripts/test-x86-boot-stage.sh
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          {
+            echo "## x86 first boot (WHPX, windows-latest)"
+            echo
+            if [ -f x86-boot.log ]; then
+              echo "### Furthest boot stage"
+              echo
+              echo '```'
+              bash scripts/x86-boot-stage.sh x86-boot.log
+              echo '```'
+              echo
+              echo '```'
+              grep '^x86_boot:' x86-boot.log || echo "(no x86_boot lines)"
+              echo '```'
+              echo
+              echo "<details><summary>Serial console</summary>"
+              echo
+              echo '```'
+              grep -v '^x86_boot:' x86-boot.log | tail -n 400
+              echo '```'
+              echo "</details>"
+            else
+              echo "x86_boot didn't run."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-boot-log
+          path: x86-boot.log
+          if-no-files-found: ignore

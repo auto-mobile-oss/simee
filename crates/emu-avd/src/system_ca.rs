@@ -9,9 +9,10 @@
 //! ([`declared`]) and builds a [`Patch`] for the system image ([`patch`]), which it lays over the
 //! image's in-memory copy (the system disk is ephemeral: guest writes never reach the file):
 //!
-//! - the files [`sim_core::ca_image::image_files`] names, added to the `system` ext4 filesystem in
-//!   the image's super partition through [`emu_ext4::edit`] (the CA in the system store and, on API
-//!   34+, the init script that has Conscrypt read it);
+//! - the files [`sim_core::ca_image::image_files`] names, added to the `system` filesystem in the
+//!   image's super partition (the CA in the system store and, on API 34+, the init script that has
+//!   Conscrypt read it): ext4 through [`emu_ext4::edit`], EROFS (Play Store images from API 34,
+//!   #2279) through [`emu_ext4::erofs`];
 //! - the `HASHTREE_DISABLED` flag in the top-level vbmeta, so first-stage init sets up no
 //!   dm-verity over the changed partition (`fs_mgr`'s `AvbHandle::Open`), and [`BOOTCONFIG`]:
 //!   `androidboot.verifiedbootstate=orange`, without which init refuses a vbmeta whose signature
@@ -125,10 +126,14 @@ impl Patch {
 /// The patch that makes `system_img` (a GPT disk with `vbmeta` and `super`, an SDK image of API
 /// level `api`) trust `certs`. Empty when the image has each already, through API 33. An error says why the
 /// image can't take them: no vbmeta to turn verity off in, no system store, no room.
+///
+/// The `system` filesystem is ext4 (`google_apis` images) or EROFS (Play Store images from API
+/// 34, #2279); an EROFS edit takes its new blocks from the zeros between the partition's AVB
+/// vbmeta and its footer ([`erofs_free`]).
 pub fn patch(system_img: &Path, api: u32, certs: &[Cert]) -> Result<Patch, String> {
     let file = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
     let (base, len) = system_partition(&file)?;
-    let mut ed = emu_ext4::edit::Editor::open(&file, base, len).map_err(|e| format!("the system partition: {e}"))?;
+    let mut ed = Fs::open(&file, base, len).map_err(|e| format!("the system partition: {e}"))?;
     // System-as-root images keep the store under /system; older ones mount the partition there.
     let root = if ed.list(ca_image::INIT_DIR).is_ok() || ed.list(sim_core::ca_trust::SYSTEM_STORE).is_ok() { "" } else { "/system" };
     let at = |path: &str| path.strip_prefix(root).unwrap_or(path).to_owned();
@@ -154,6 +159,77 @@ pub fn patch(system_img: &Path, api: u32, certs: &[Cert]) -> Result<Patch, Strin
     let mut writes: Vec<(u64, Vec<u8>)> = ed.writes().into_iter().map(|(off, b)| (base + off, b)).collect();
     writes.push(hashtree_off(&file)?);
     Ok(Patch { writes, added })
+}
+
+/// The patch a boot of `avd` lays over its system image for `certs`, or why it can't: what emu's
+/// boot plan takes, and what `network_inspect` checks before it declares a CA, so an image that
+/// can't take one is refused up front instead of after a reboot. Software mode (an x86_64 image)
+/// hands QEMU the image itself; an image that doesn't say its API level is taken as new.
+pub fn for_avd(avd: &crate::Avd, certs: &[Cert]) -> Result<Patch, String> {
+    if avd.is_x86_64() {
+        return Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into());
+    }
+    let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
+    patch(&avd.system_image(), api, certs)
+}
+
+/// The system filesystem being edited: ext4 or EROFS, told apart by EROFS's magic.
+enum Fs<'a> {
+    Ext4(emu_ext4::edit::Editor<'a>),
+    Erofs(emu_ext4::erofs::Editor<'a>),
+}
+
+impl<'a> Fs<'a> {
+    fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Fs<'a>> {
+        if !emu_ext4::erofs::is_erofs(file, base)? {
+            return emu_ext4::edit::Editor::open(file, base, len).map(Fs::Ext4);
+        }
+        let mut tail = [0u8; 64];
+        file.read_exact_at(&mut tail, base + len - 64)?;
+        emu_ext4::erofs::Editor::open(file, base, len, erofs_free(&tail, len)).map(Fs::Erofs)
+    }
+    fn list(&self, path: &str) -> std::io::Result<Vec<String>> {
+        match self {
+            Fs::Ext4(e) => e.list(path),
+            Fs::Erofs(e) => e.list(path),
+        }
+    }
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        match self {
+            Fs::Ext4(e) => e.read(path),
+            Fs::Erofs(e) => e.read(path),
+        }
+    }
+    fn add_file(&mut self, dir: &str, name: &str, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Fs::Ext4(e) => e.add_file(dir, name, data),
+            Fs::Erofs(e) => e.add_file(dir, name, data),
+        }
+    }
+    fn writes(&self) -> Vec<(u64, Vec<u8>)> {
+        match self {
+            Fs::Ext4(e) => e.writes(),
+            Fs::Erofs(e) => e.writes(),
+        }
+    }
+}
+
+/// Where in a logical partition of `len` bytes, whose last 64 bytes are `tail`, an EROFS edit may
+/// put new blocks: past the vbmeta that AVB's footer (`AvbFooter`: big-endian
+/// `original_image_size`, `vbmeta_offset`, `vbmeta_size` at 12, 20 and 28) names, which avbtool
+/// writes after the hashtree and FEC data, and before the footer's own block. A partition with no
+/// footer has nothing after its filesystem: the whole range past it (the editor starts at the
+/// filesystem's end either way).
+pub fn erofs_free(tail: &[u8; 64], len: u64) -> std::ops::Range<u64> {
+    if &tail[..4] != b"AVBf" {
+        return 0..len;
+    }
+    let be = |at: usize| u64::from_be_bytes(tail[at..at + 8].try_into().expect("8 bytes"));
+    let (image, vbmeta, vbmeta_len) = (be(12), be(20), be(28));
+    let start = image.max(vbmeta.saturating_add(vbmeta_len));
+    // The footer sits in the partition's last 4 KiB block.
+    let end = (len.saturating_sub(64) / 4096) * 4096;
+    start.min(end)..end
 }
 
 /// The write that sets `HASHTREE_DISABLED` in the image's top-level vbmeta (its GPT `vbmeta`
@@ -346,6 +422,69 @@ wpI3ow==
         assert!(!p.is_empty(), "the CA isn't trusted on API 34+ without the script");
         assert_eq!(p.added, [format!("{INIT_DIR}/{RC_NAME}")]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Play Store image's EROFS system (#2279): the CA and the init script added in new blocks
+    /// past AVB's vbmeta, never over the hashtree, the vbmeta or the footer, and verity off.
+    #[test]
+    fn an_erofs_system_takes_the_ca_past_avbs_data() {
+        let dir = scratch("erofs");
+        let (img, base, len) = crate::testing::system_img_erofs(&dir, true);
+        let before = std::fs::read(&img).expect("read");
+        let root = Cert::parse(ROOT.as_bytes()).expect("root");
+        let p = patch(&img, 36, std::slice::from_ref(&root)).expect("patch");
+        assert_eq!(p.added, [format!("{SYSTEM_STORE}/0297e8ef.0"), format!("{INIT_DIR}/{RC_NAME}")]);
+        assert_eq!(std::fs::read(&img).expect("read"), before, "the image is only read");
+        // What AVB keeps after the filesystem: from its end through the vbmeta, and the footer.
+        let mut tail = [0u8; 64];
+        tail.copy_from_slice(&before[(base + len - 64) as usize..(base + len) as usize]);
+        let free = erofs_free(&tail, len);
+        let fs_end = u64::from_be_bytes(tail[12..20].try_into().expect("8"));
+        for (off, b) in &p.writes {
+            if *off < base {
+                continue; // vbmeta's flags
+            }
+            let (from, to) = (off - base, off - base + b.len() as u64);
+            assert!(to <= fs_end || (from >= free.start && to <= free.end), "a write at {from}..{to} of the partition");
+        }
+        let out = patched(&img, &p);
+        let file = File::open(&out).expect("open");
+        let ed = emu_ext4::erofs::Editor::open(&file, base, len, 0..0).expect("erofs");
+        assert_eq!(ed.list(SYSTEM_STORE).expect("store"), ["0297e8ef.0", "aaaaaaaa.0"]);
+        assert_eq!(ed.read(&format!("{SYSTEM_STORE}/0297e8ef.0")).expect("CA"), ca_image::store_file(&root).into_bytes());
+        assert_eq!(String::from_utf8(ed.read(&format!("{INIT_DIR}/{RC_NAME}")).expect("rc")).expect("utf8"), ca_image::rc_file());
+        let mut flags = [0u8; 4];
+        file.read_exact_at(&mut flags, 34 * 512 + 120).expect("flags");
+        assert_eq!(u32::from_be_bytes(flags), HASHTREE_DISABLED);
+        // Through API 33, patched again, the store has it: nothing to add.
+        assert!(patch(&out, 33, &[root]).expect("again").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// No AVB footer: new blocks go right after the filesystem.
+    #[test]
+    fn an_erofs_system_without_a_footer_grows_past_its_end() {
+        let dir = scratch("erofs-nofooter");
+        let (img, _, _) = crate::testing::system_img_erofs(&dir, false);
+        let p = patch(&img, 33, &[Cert::parse(ROOT.as_bytes()).expect("root")]).expect("patch");
+        assert_eq!(p.added, [format!("{SYSTEM_STORE}/0297e8ef.0")]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn erofs_free_starts_past_avbs_vbmeta_and_ends_before_the_footer() {
+        let mut tail = [0u8; 64];
+        assert_eq!(erofs_free(&tail, 1 << 20), 0..1 << 20, "no footer");
+        tail[..4].copy_from_slice(b"AVBf");
+        // The Play image's own: android-36 google_apis_playstore, system's footer.
+        tail[12..20].copy_from_slice(&514_727_936u64.to_be_bytes());
+        tail[20..28].copy_from_slice(&522_891_264u64.to_be_bytes());
+        tail[28..36].copy_from_slice(&1664u64.to_be_bytes());
+        assert_eq!(erofs_free(&tail, 643_555_328), 522_892_928..643_551_232);
+        // A footer naming more than the partition holds leaves no room.
+        tail[20..28].copy_from_slice(&u64::MAX.to_be_bytes());
+        let r = erofs_free(&tail, 1 << 20);
+        assert!(r.is_empty(), "{r:?}");
     }
 
     #[test]

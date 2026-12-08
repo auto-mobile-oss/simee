@@ -216,10 +216,11 @@ def script_version(script):
         return os.path.basename(script)
 
 
-def record(name, host_start, host_end, rounds, args, gate, script, noisy):
-    """The host record: the machine, its state around the run, what ran, whether it is publishable."""
+def record(name, host_start, host_end, rounds, args, gate, script, noisy, failed=()):
+    """The host record: the machine, its state around the run, what ran, whether it is publishable.
+    `failed` names the measures that no round gave a number for (every round says why instead)."""
     h, e = host_start, host_end
-    reasons = []
+    reasons = [f'no number: {f}' for f in failed]
     if not gate or gate.startswith('disabled'):
         reasons.append(f'the quiet gate did not run ({gate or "not recorded"})')
     if rounds < MIN_ROUNDS or '--quick' in args.split():
@@ -245,6 +246,20 @@ def record(name, host_start, host_end, rounds, args, gate, script, noisy):
     }
 
 
+def write_json(path, data):
+    """Writes `data` to `path` whole or not at all: a temp file beside it, then a rename, so a run
+    killed mid-write (a checkpoint between rounds) never leaves a truncated result."""
+    tmp = f'{path}.tmp{os.getpid()}'
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=1)
+            f.write('\n')
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''):
     """Writes the JSON result to `out` and returns the Markdown table. `samples` are dicts with
     round, arm, metric, value (a number or a word) and load1."""
@@ -267,19 +282,21 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
     noisy = [f"{m} ({arm}) IQR/p50 {sp['rel_iqr']:.2f} over its budget {sp['budget']:.2f}" if sp['rel_iqr'] is not None
              else f"{m} ({arm}) IQR over a median of 0"
              for arm, ms in spread_by_arm.items() for m, sp in ms.items() if sp['noisy']]
+    failed = []
+    for arm in order_arms:
+        for m in order_metrics:
+            words = [str(s['value']) for s in samples if s['arm'] == arm and s['metric'] == m]
+            if words and m not in medians.get(arm, {}):
+                failed.append(f"{m} ({arm}) every round {', '.join(sorted(set(words)))}")
     rounds = max((int(s['round']) for s in samples), default=0)
     rec = record(name, host_start, host_end, rounds, args, os.environ.get('BENCH_GATE_STATUS', ''),
-                 os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy)
+                 os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed)
     rec['noisy'] = noisy
     result = {'benchmark': name, 'args': args, 'note': note, 'host_start': host_start, 'host_end': host_end,
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    with open(out, 'w') as f:
-        json.dump(result, f, indent=1)
-        f.write('\n')
-    with open(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', 'w') as f:
-        json.dump(rec, f, indent=1)
-        f.write('\n')
+    write_json(out, result)
+    write_json(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', rec)
     lines = [f'| Measure | {" | ".join(order_arms)} |', '| --- |' + ' --- |' * len(order_arms)]
     for m in order_metrics:
         cells = []

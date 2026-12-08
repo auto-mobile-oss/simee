@@ -58,7 +58,7 @@ export BENCH_QUIET_PROC="$work/proc" BENCH_QUIET_SYS="$work/sys" BENCH_QUIET_SEL
 export BENCH_QUIET_WAIT=1 BENCH_QUIET_POLL=0.2
 
 reset_host() { # a quiet Linux host with 8 CPUs, no sensors, no battery
-  rm -rf "$work/sys" "$work/proc"
+  rm -rf "${work:?}/sys" "${work:?}/proc"
   mkdir -p "$work/sys/class" "$work/proc"
   echo "0.20 0.30 0.40 1/200 999" >"$work/proc/loadavg"
   cat >"$FAKE_PS" <<'EOF'
@@ -538,6 +538,14 @@ check "and its record says it is not publishable" "$(python3 -I -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert r["publishable"] is False and r["noisy"] and "noisy" in r["not_publishable"][0], r
+print("ok")' "$rec")"
+check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
+
+FAKE_VALUES="exited exited exited" fake
+check "a run where every round failed is not publishable, and says why" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["publishable"] is False and any("no number: boot, s (a) every round exited" in w for w in r["not_publishable"]), r
 print("ok")' "$rec")"
 check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
 

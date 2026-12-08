@@ -262,6 +262,22 @@ before.** Each is ready to paste.
    Replace the SDK's broadcasts to CtrlProxy (`EVENT_BATCH`, `ANR`) with a socket that works without
    CtrlProxy installed; needs a matching simee design issue.
 
-The fixtures named in item 2 (one Android envelope, one iOS envelope and a diff, with a sim-core test
-that projects each into AutoMobile's shape) are part of #2123 and land with the v1 codec in
-`crates/sim-core/src/a11y/wire.rs`.
+The fixtures named in item 2 live in `crates/sim-core/testdata/observe/`, and the sim-core test
+`a11y/automobile_fixture_tests.rs` parses each with the v1 types and checks its hashes:
+
+- `android-settings-api36.json` is `simee observe` on an API 36 AVD showing Settings, cut to the search bar
+  and two rows; the test checks the Android mapping above (text, resource id, class, pixel bounds, string
+  booleans).
+- `ios-settings-26.5.json` is `simee observe --automation assert` on an iPhone 17 (iOS 26.5, scale 3) showing
+  Settings, cut to the title, two rows and the search field; the test checks the iOS mapping above (label as
+  `text`, class and role from simee's role, bounds in whole-or-fractional points through `scale`, string
+  booleans, `value` on the text field).
+- `ios-settings-26.5-search.json` and `ios-settings-26.5-search.diff.json` are the frame after a tap on the
+  search field and the diff to it: the keyboard window is added, the app window changes and the field takes
+  focus. `simee watch --automation assert` produced the real pair; the fixtures are cut like the others, and
+  the trimmed diff is `Frame::diff` of the two trimmed frames, because the real diff's window hashes cover
+  the whole untrimmed window. The test applies it to the first frame, checks the hashes after it, and checks
+  the result equals the second frame.
+
+Each fixture has its ids and order renumbered, its window hash recomputed, the device blanked and no user
+data. AutoMobile's tests copy the directory.

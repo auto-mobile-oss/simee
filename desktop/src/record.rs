@@ -658,7 +658,8 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
     let buttons = if s.record.quit.saving {
         vec![text("Saving…").key("quit-save-saving").font(type_::LABEL).color(t.text_secondary)]
     } else {
-        let accent = rune::tok::accent(0, s.dark);
+        // The look's accent: Windows' under the Windows look (#2021), macOS's as ever.
+        let accent = if crate::host_look::current().windows() { crate::host_look::accent() } else { rune::tok::accent(0, s.dark) };
         vec![
             crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
@@ -1012,7 +1013,6 @@ static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How many strokes a test has had noted for `device`.
 #[cfg(test)]
-#[cfg(unix)]
 pub fn noted_strokes(device: &str) -> usize {
     NOTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|d| *d == device).count()
 }

@@ -40,7 +40,7 @@ impl Adb {
     /// [`LogcatStream::reader`] (a guest's log may hold invalid UTF-8: read bytes) and calls
     /// [`LogcatHandle::stop`] when done.
     pub fn logcat_stream(&self) -> Result<LogcatStream, String> {
-        let mut child = Command::new(&self.adb)
+        let mut child = Command::new(self.binary()?)
             .args(["-s", &self.serial, "logcat", "-v", "threadtime", "-T", &LOGCAT_BACKLOG.to_string(), LOGCAT_FILTER])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

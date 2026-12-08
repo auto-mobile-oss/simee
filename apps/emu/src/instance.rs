@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
-use emu_vmm::{DiskMode, DiskSpec};
+use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
@@ -154,6 +154,10 @@ pub struct Instance {
     console_log: File,
     /// Where logcat's stream goes (`-logcat`, `-logcat-output`), for the life of the process.
     pub logcat: Option<emu_vmm::virtio::console::Spool>,
+    /// The first boot of an API 29/30 user image, which authorizes the host's adb key from a
+    /// debug boot (#2295, [`crate::authorize`]).
+    #[cfg_attr(not(hv), allow(dead_code))]
+    first_boot_key: Option<std::sync::Arc<crate::authorize::FirstBoot>>,
 }
 
 /// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
@@ -244,6 +248,19 @@ impl Instance {
         let userdata = dir.join("userdata.img");
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
         let first_boot = !userdata.exists();
+        // Only the hypervisor's boots rebuild their machine on a guest reset, which the
+        // authorization's reboot relies on. Decided before user data exists: its marker
+        // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
+        let first_boot_key = if cfg!(hv) {
+            let mut env = emu_avd::Env::from_env();
+            if let Some(sdk) = &avd.sdk_root {
+                env.sdk_root = Some(sdk.clone());
+            }
+            let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: emu_avd::adbkey::android_dir() };
+            crate::authorize::decide(&avd.sysdir, &dir, first_boot, opts.read_only, opts.debug_boot, host)
+        } else {
+            None
+        };
         if first_boot && let Err(e) = create_userdata(&userdata, avd.data_partition_bytes()) {
             let _ = std::fs::remove_file(&userdata);
             return Err(e);
@@ -281,17 +298,13 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far: there the boot has no
-        // host graphics.
-        let gpu_lib64 = if cfg!(boots) { renderer(avd, opts) } else { None };
-        if cfg!(hv_kvm) && !gpu_off(opts) {
-            eprintln!("emu: no host GPU renderer on this host yet; booting without graphics");
-        }
-        if cfg!(boots) && gpu_lib64.is_none() && !gpu_off(opts) {
-            eprintln!(
-                "emu: no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without graphics \
-                 (install it with emu -provision-renderer)"
-            );
+        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
+        // has no host graphics, and Android doesn't finish booting without them (#2270).
+        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
+        if cfg!(hv_kvm) {
+            eprintln!("emu: {NO_RENDERER_KVM}");
+        } else if cfg!(boots) && gpu_lib64.is_none() {
+            eprintln!("emu: {NO_RENDERER_SDK}");
         }
         if opts.verbose
             && let Some(lib64) = &gpu_lib64
@@ -396,11 +409,14 @@ impl Instance {
             _port_claim: port_claim,
             console_log,
             logcat,
+            first_boot_key,
         })
     }
 
     pub fn plan(&self, opts: &Opts) -> BootPlan {
-        let mut plan = BootPlan::new(&self.avd, opts, self.gpu_lib64.clone());
+        // The first boot that authorizes the host's adb key is a debug boot until the key is in.
+        let debug = opts.debug_boot || self.first_boot_key.as_ref().is_some_and(|f| f.pending());
+        let mut plan = BootPlan::with_debug_boot(&self.avd, opts, self.gpu_lib64.clone(), debug);
         for (k, v) in &mut plan.boot_props {
             if k == WIFI_MAC_PREFIX {
                 *v = self.console_port.to_string();
@@ -443,6 +459,14 @@ impl Instance {
         if let Some(Err(why)) = &plan.system_ca {
             eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
         }
+        if let Some(Err(why)) = &plan.vendor_fix {
+            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
+        }
+        if hda_ignores_host_audio(plan.hda, opts) {
+            eprintln!(
+                "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
+            );
+        }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
@@ -477,6 +501,7 @@ impl Instance {
             profiler: self.profiler.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
+            uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             net_segment: opts.net_segment.clone(),
@@ -487,13 +512,29 @@ impl Instance {
                 input: opts.allow_host_audio && !opts.no_audio,
                 verbose: opts.verbose,
             }),
+            hda: plan.hda.then_some(emu_vmm::audio::Options {
+                output: !opts.no_audio,
+                input: opts.allow_host_audio && !opts.no_audio,
+                verbose: opts.verbose,
+            }),
             sound_tap: self.audio_tap.clone(),
             sound_inject: self.audio_inject.clone(),
             on_guest_event: {
                 let started = std::time::Instant::now();
                 let verbose = opts.verbose;
+                // This boot is the debug one of a first boot that authorizes the host's key: its
+                // completion starts that, and `boot completed` waits for the normal boot after it.
+                if let Some(f) = &self.first_boot_key {
+                    f.boot_built();
+                }
+                let authorize = self.first_boot_key.clone().filter(|f| f.pending());
+                let serial = format!("emulator-{}", self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        if let Some(a) = &authorize {
+                            let _ = a.on_boot_completed(serial.clone(), started.elapsed());
+                            return;
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
@@ -578,6 +619,7 @@ impl Instance {
             gps: self.gps.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
+            uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             car: self.car.clone(),
@@ -844,13 +886,36 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-fn gpu_off(opts: &Opts) -> bool {
-    matches!(opts.gpu.as_deref(), Some("off" | "none"))
+/// Why a KVM boot has no graphics, and what that means for the guest.
+#[cfg(boots)]
+const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics (-no-renderer), so Android \
+     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
+
+/// Why a boot with no renderer installed has no graphics, and the fix.
+#[cfg(boots)]
+const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
+     graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
+     emu -provision-renderer";
+
+/// Refuses a boot that can't reach `sys.boot_completed` for want of the renderer
+/// ([`emu_avd::gpu::renderer_gap`]), before anything is created, unless `-no-renderer` asks for
+/// one that stops short (#2363). The error is the last line launchers show.
+#[cfg(boots)]
+pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
+    if opts.no_renderer {
+        return Ok(());
+    }
+    let has = cfg!(any(hv_hvf, soft)) && renderer(avd).is_some();
+    match emu_avd::gpu::renderer_gap(has, cfg!(hv_kvm), avd.sdk_root.as_deref()) {
+        Some(why) => bail!(why),
+        None => Ok(()),
+    }
 }
 
-/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off`.
-pub fn renderer(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
-    if gpu_off(opts) { None } else { avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64) }
+/// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
+/// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
+pub fn renderer(avd: &Avd) -> Option<PathBuf> {
+    avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
 fn is_xr(avd: &Avd) -> bool {
@@ -876,8 +941,12 @@ pub struct BootPlan {
     pub screen: (u32, u32, u32),
     /// The gfxstream renderer's `lib64`; None boots without graphics.
     pub renderer: Option<PathBuf>,
+    /// Why that `lib64` was chosen (`emu_sdk::renderer::Choice::reason`), for the plan line.
+    pub renderer_why: Option<String>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
+    /// Intel HDA as card 0 instead (API 29 and 30, #2269).
+    pub hda: bool,
     /// `qemud:xr_service`.
     pub xr: bool,
     /// The vehicle HAL channel, `qemud:car`.
@@ -906,10 +975,26 @@ pub struct BootPlan {
     /// The CAs simee declared for the image (#713, [`system_ca`]): the patch laid over the system
     /// disk, or why this boot goes without it. None when nothing is declared.
     pub system_ca: Option<std::result::Result<emu_avd::system_ca::Patch, String>>,
+    /// The fixes to the image's prebuilt vendor files (`sim_core::vendor_fix`, #1542), laid over
+    /// the system disk with [`Self::system_ca`]'s writes, or why this boot goes without them. None
+    /// when no fix is for the image's API level.
+    pub vendor_fix: Option<std::result::Result<emu_avd::vendor_fix::Patch, String>>,
 }
 
 impl BootPlan {
     pub fn new(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>) -> BootPlan {
+        BootPlan::with_debug_boot(avd, opts, renderer, opts.debug_boot)
+    }
+
+    /// [`BootPlan::new`], debug-booted when `debug_boot` (`-debug-boot`, or a first boot that
+    /// authorizes the host's adb key, [`crate::authorize`]).
+    pub fn with_debug_boot(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool) -> BootPlan {
+        Self::with_overrides(avd, opts, renderer, debug_boot, std::env::var("EMU_INTEL_HDA").ok().as_deref())
+    }
+
+    /// [`BootPlan::with_debug_boot`] with the `EMU_INTEL_HDA` override passed in (tests inject it
+    /// instead of reading the shell's).
+    fn with_overrides(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool, hda_override: Option<&str>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
         let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
@@ -924,6 +1009,7 @@ impl BootPlan {
             cmdline.push_str(&extra);
         }
         let (xr, car) = (is_xr(avd), avd.is_car());
+        let virtio_snd = sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false));
         let mut plan = BootPlan {
             avd: avd.name.clone(),
             kind: avd.profile().kind.label(),
@@ -942,8 +1028,13 @@ impl BootPlan {
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
+            renderer_why: renderer.as_ref().and_then(|r| {
+                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_from_env)?;
+                (&c.lib64 == r).then_some(c.reason)
+            }),
             renderer,
-            sound: sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false)),
+            sound: virtio_snd,
+            hda: intel_hda(avd, virtio_snd, hda_override),
             xr,
             car,
             sensor_mask: avd.sensor_mask(),
@@ -954,10 +1045,14 @@ impl BootPlan {
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
-            debug_boot: opts.debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
+            debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             system_ca: system_ca(avd),
+            vendor_fix: emu_avd::vendor_fix::for_avd(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if simulated_mic(avd.api_level(), plan.hda) {
+            bc.set(SIMULATE_INPUT, "1");
+        }
         if plan.wifi {
             // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
             // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
@@ -972,12 +1067,12 @@ impl BootPlan {
             bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
         }
+        if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
+            system.patch = system_patch(plan.system_ca.as_ref(), plan.vendor_fix.as_ref());
+        }
         if let Some(Ok(patch)) = &plan.system_ca
             && !patch.is_empty()
         {
-            if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
-                system.patch = Some(std::sync::Arc::new(patch.writes.clone()));
-            }
             // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
             // changed signature accepts) only on an unlocked device.
             for (k, v) in emu_avd::system_ca::BOOTCONFIG {
@@ -1081,6 +1176,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.hda {
+            out.push("Intel HDA (ICH6, QEMU's duplex codec) at 00:01.0");
+        }
         if self.wifi {
             out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
         }
@@ -1120,10 +1218,18 @@ impl std::fmt::Display for BootPlan {
             Some(Ok(p)) => writeln!(f, "system CA + {} (in memory; dm-verity off, verifiedbootstate orange)", p.added.join(", "))?,
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
+        match &self.vendor_fix {
+            Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
+            Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
+            _ => {}
+        }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
-            Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
-            None => writeln!(f, "graphics  none: no renderer (-gpu off, or none installed: emu -provision-renderer)")?,
+            Some(lib64) => match &self.renderer_why {
+                Some(why) => writeln!(f, "graphics  gfxstream from {} ({why})", lib64.display())?,
+                None => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
+            },
+            None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
@@ -1187,6 +1293,40 @@ fn sound(xr: bool, car: bool, feature: bool) -> bool {
     }
 }
 
+/// The ranchu audio HAL's switch (`ro.boot.audio.tinyalsa.simulate_input`) that makes the
+/// built-in mic a generated tone instead of ALSA card 0's capture PCM.
+const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
+
+/// Whether the guest's mic is the HAL's generated tone ([`SIMULATE_INPUT`]): API 30 without Intel
+/// HDA (`EMU_INTEL_HDA=0`), its only sound driver, so it has no card 0. Without it the HAL asserts
+/// (`!mSource`) and restarts each time something opens the mic, about every 5 s, leaving a
+/// tombstone each time (#2094); playback already falls back to a null sink. With the card (the
+/// default, #2269) the mic is card 0's capture, as on stock. API 29's HAL is the older
+/// `audio.primary.goldfish`, which doesn't read the switch, and API 31 and later are left alone.
+fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
+    api == Some(30) && !hda
+}
+
+/// Whether `-allow-host-audio` asks for something the Intel HDA card can't do yet: its capture
+/// stream has no host microphone source (#2269), only injected audio or silence.
+#[cfg(any(hv, test))]
+fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
+    hda && opts.allow_host_audio && !opts.no_audio
+}
+
+/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
+/// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
+/// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
+/// it out, `1` adds it to any other arm64 image without virtio-snd.
+fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
+    let fits = !avd.is_x86_64() && !virtio_snd;
+    match hda_override {
+        Some("0" | "off" | "no") => false,
+        Some("1" | "on" | "yes") => fits,
+        _ => fits && matches!(avd.api_level(), Some(29 | 30)),
+    }
+}
+
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let (w, h, _density) = avd.lcd();
     let mut bc = BootConfig::new();
@@ -1242,8 +1382,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         bc.set(k, v);
     }
     // Pre-authorize the host's adb key, like the stock emulator.
-    if let Some(home) = std::env::var_os("HOME")
-        && let Ok(key) = std::fs::read_to_string(PathBuf::from(home).join(".android/adbkey.pub"))
+    if let Some(dir) = emu_avd::adbkey::android_dir()
+        && let Ok(key) = std::fs::read_to_string(dir.join("adbkey.pub"))
     {
         bc.set("androidboot.qemu.adb.pubkey", key.trim());
     }
@@ -1258,12 +1398,18 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
     if certs.is_empty() {
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
-    if avd.is_x86_64() {
-        return Some(Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into()));
-    }
-    // An image that doesn't say its level is taken as new (as `takes_bootconfig` takes it).
-    let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
-    Some(emu_avd::system_ca::patch(&avd.system_image(), api, &certs))
+    Some(emu_avd::system_ca::for_avd(avd, &certs))
+}
+
+/// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
+/// the image's vendor fixes. None when neither has any.
+fn system_patch(
+    ca: Option<&std::result::Result<emu_avd::system_ca::Patch, String>>,
+    vendor: Option<&std::result::Result<emu_avd::vendor_fix::Patch, String>>,
+) -> Option<std::sync::Arc<DiskPatch>> {
+    let mut writes: DiskPatch = ca.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default();
+    writes.extend(vendor.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default());
+    (!writes.is_empty()).then(|| std::sync::Arc::new(writes))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -1378,6 +1524,22 @@ pub fn unsupported(avd: &Avd) -> Option<String> {
     ))
 }
 
+/// Why the hypervisor (arm64 guests only) can't run this AVD's image, if it can't: an x86_64
+/// image would otherwise fail at the kernel load as "not an arm64 kernel Image" (#2366). Names
+/// the `emu -provision` that fetches the same API level and tag for arm64.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub fn wrong_arch(avd: &Avd) -> Option<String> {
+    if !avd.is_x86_64() {
+        return None;
+    }
+    let fix = crate::provision::provision_command(&avd.sysdir.with_file_name("arm64-v8a").to_string_lossy())
+        .map_or_else(|| "create it from an arm64-v8a image".to_owned(), |c| format!("fetch an arm64 image with `{c}`"));
+    Some(format!(
+        "{}: x86_64 images run in simee only on an x86_64 Linux host; this host boots arm64 images: {fix}, then create the AVD from it",
+        avd.name
+    ))
+}
+
 /// Whether `EMU_ALLOW_OLD_IMAGES` lets an unsupported image boot anyway.
 pub fn allow_old_images() -> bool {
     std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v == "1")
@@ -1480,6 +1642,9 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
+    /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
+    /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
+    vk_bgra_broken: bool,
 }
 
 impl AngleImage {
@@ -1488,8 +1653,21 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
+            vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
+}
+
+/// The build IDs (`ro.build.id` in the image's `build.prop`) whose guest Vulkan driver refuses
+/// `vkCreateImage` for a BGRA_8888 buffer imported by external format (`AR24`), which aborts
+/// SurfaceFlinger on Vulkan once Glasses Core streams (#1476): android-37.0 `google_apis` r6.
+/// r7 and r8 (`CE2A.260420.051.A3`) and the canary images import it (docs/android.md, "Glasses
+/// Core's BGRA buffers abort SurfaceFlinger on Vulkan").
+const VK_BGRA_BROKEN_BUILDS: &[&str] = &["CE2A.260420.019"];
+
+/// Whether an image's `build.prop` names a build in [`VK_BGRA_BROKEN_BUILDS`].
+fn vk_bgra_broken(build: &std::collections::BTreeMap<String, String>) -> bool {
+    ["ro.build.id", "ro.system.build.id"].iter().filter_map(|k| build.get(*k)).any(|id| VK_BGRA_BROKEN_BUILDS.contains(&id.trim()))
 }
 
 /// The bootconfig keys [`guest_graphics`] adds for ANGLE guests: what the UI draws with and the
@@ -1501,10 +1679,13 @@ const ANGLE_UI_KEYS: [&str; 4] = [
     "androidboot.hardware.angle_feature_overrides_enabled",
 ];
 
-/// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia GL
-/// in its own thread, the images' default (`init.ranchu.rc`), since on Vulkan the BGRA_8888
-/// buffers Glasses Core posts abort it (#1476).
-const RENDERENGINE: &str = "skiaglthreaded";
+/// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia on
+/// Vulkan in its own thread, as stock gives a `GuestAngle` guest, except on a build in
+/// [`VK_BGRA_BROKEN_BUILDS`], which keeps the images' default (`init.ranchu.rc`), Skia GL, since
+/// there on Vulkan the BGRA_8888 buffers Glasses Core posts abort it (#1476, #2232).
+fn renderengine(image: AngleImage) -> &'static str {
+    if image.vk_bgra_broken { "skiaglthreaded" } else { "skiavkthreaded" }
+}
 
 /// The bootconfig entries for a guest GLES driver `egl` on `image`. Under ANGLE they are what
 /// stock 37.2 gives a `GuestAngle` guest on such an image (its `/proc/bootconfig` with
@@ -1512,14 +1693,12 @@ const RENDERENGINE: &str = "skiaglthreaded";
 /// - with `VulkanVirtualQueue`, the UI toolkit (HWUI) draws with Skia on the guest's Vulkan
 ///   (`skiavk`), not Skia GL on ANGLE on that Vulkan: Skia GL on ANGLE on MoltenVK leaves some
 ///   apps' buffers fully transparent (Gboard's keyboard was a blank panel; docs/android.md,
-///   "Gboard's blank keyboard"). The one departure from stock: SurfaceFlinger's RenderEngine
-///   stays on the image's default, Skia GL ([`RENDERENGINE`]), where stock gives
-///   `skiavkthreaded`. Skia's Vulkan import knows no BGRA_8888, so it imports such a buffer by
-///   its external format, and the images' guest Vulkan driver refuses an image of external
-///   format `AR24` (`vkCreateImage` gives `VK_ERROR_VALIDATION_FAILED_EXT` in the guest): on
-///   Vulkan SurfaceFlinger aborts ("Failed to create a valid texture ... format:5") on the BGRA
-///   buffers Glasses Core posts once it streams to paired glasses (#1476). Not every BGRA buffer
-///   takes that path: a test app's gralloc BGRA buffers composite on Vulkan;
+///   "Gboard's blank keyboard"). SurfaceFlinger's RenderEngine is Skia on Vulkan
+///   (`skiavkthreaded`) as stock's, except on the one build whose guest Vulkan driver refuses
+///   an image of external format `AR24` ([`renderengine`]): Skia's Vulkan import knows no
+///   BGRA_8888, so it imports such a buffer by its external format, and there SurfaceFlinger
+///   aborts ("Failed to create a valid texture ... format:5") on the BGRA buffers Glasses Core
+///   posts once it streams to paired glasses (#1476), so that build keeps Skia GL;
 /// - with `GuestAngle` alone, HWUI stays Skia GL (`skiagl`) and RenderEngine is the image's;
 /// - with either, ANGLE hides its non-conformant `exposeN*` extensions.
 ///
@@ -1532,9 +1711,9 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
     if egl != "angle" {
         return out;
     }
-    let [hwui, renderengine, overrides_disabled, overrides_enabled] = ANGLE_UI_KEYS;
+    let [hwui, renderengine_key, overrides_disabled, overrides_enabled] = ANGLE_UI_KEYS;
     if image.virtual_queue {
-        out.extend([(hwui, "skiavk".to_string()), (renderengine, RENDERENGINE.to_string())]);
+        out.extend([(hwui, "skiavk".to_string()), (renderengine_key, renderengine(image).to_string())]);
     } else if image.guest_angle {
         out.push((hwui, "skiagl".to_string()));
     } else {
@@ -1721,6 +1900,45 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
     }
 
+    /// API 29 and 30 get Intel HDA as card 0, as on stock, so API 30's HAL records from it rather
+    /// than the generated mic of #2094; API 31 and later (and virtio-snd images) are unchanged.
+    #[test]
+    fn api_29_and_30_get_intel_hda_and_no_simulated_mic() {
+        let s = sdk("hda");
+        add_image(&s, "q", 29, "");
+        add_image(&s, "r", 30, "");
+        add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
+        add_image(&s, "u", 34, "VirtioSndCard = on\n");
+        // The shell's EMU_INTEL_HDA must not reach the test: the override is injected.
+        let p = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, None);
+        assert_eq!((p("q").hda, p("r").hda), (true, true));
+        for name in ["s", "u", "phone", "car", "glasses"] {
+            let plan = p(name);
+            assert!(!plan.hda, "{name}: unchanged");
+            assert_eq!(plan.bootconfig.get(SIMULATE_INPUT), None, "{name}");
+            assert!(!plan.cmdline.contains(SIMULATE_INPUT), "{name}: {}", plan.cmdline);
+        }
+        assert!(!p("u").hda && p("u").sound, "virtio-snd images keep virtio-snd alone");
+        let switch = format!("{SIMULATE_INPUT}=1");
+        assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
+        assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
+        assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
+        let off = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, Some("0"));
+        assert!(!off("q").hda && !off("r").hda, "EMU_INTEL_HDA=0 leaves the card out");
+        // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
+        assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
+        assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");
+    }
+
+    #[test]
+    fn hda_notice_only_when_host_audio_is_asked_for_on_the_card() {
+        let ask = Opts { allow_host_audio: true, ..Opts::default() };
+        assert!(hda_ignores_host_audio(true, &ask));
+        assert!(!hda_ignores_host_audio(false, &ask), "no card, no notice");
+        assert!(!hda_ignores_host_audio(true, &Opts::default()), "host audio not asked for");
+        assert!(!hda_ignores_host_audio(true, &Opts { no_audio: true, ..ask }), "-no-audio wins");
+    }
+
     #[test]
     fn legacy_command_line_renames_graphics_and_drops_what_init_cannot_split() {
         let mut bc = BootConfig::new();
@@ -1728,13 +1946,38 @@ mod tests {
             .set("androidboot.hardwareegl", "angle")
             .set("androidboot.qemu.adb.pubkey", "QAAAAB== user@host")
             .set("androidboot.vbmeta.size", "4352");
-        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, glasses: false }) {
+        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, ..AngleImage::default() }) {
             bc.set(k, v);
         }
         let line = legacy_cmdline(&bc, true);
         // No ANGLE on these images: neither its driver nor what the UI draws with under it.
         assert_eq!(line, "android.qemud=1 qemu.encrypt=1 qemu.gles=1 qemu.gltransport=pipe androidboot.vbmeta.size=4352");
         assert!(!legacy_cmdline(&bc, false).contains("qemu.gles"));
+    }
+
+    #[test]
+    fn renderengine_stays_on_gl_only_for_the_build_whose_vulkan_cant_import_bgra() {
+        let s = sdk("renderengine");
+        add_image(&s, "p37", 37, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
+        let dir = s.root.join("sdk/system-images/android-37/default/arm64-v8a");
+        let choice = |build_prop: Option<&str>| {
+            match build_prop {
+                Some(text) => std::fs::write(dir.join("build.prop"), text).expect("build.prop"),
+                None => {
+                    let _ = std::fs::remove_file(dir.join("build.prop"));
+                }
+            }
+            renderengine(AngleImage::of(&s.env.load("p37").expect("load")))
+        };
+        // android-37.0 google_apis r6: its guest Vulkan refuses BGRA by external format (#1476).
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.019\nro.build.id=CE2A.260420.019\n")), "skiaglthreaded");
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.019\n")), "skiaglthreaded");
+        // r7 and r8 import it: Skia on Vulkan, as stock gives a GuestAngle guest (#2232).
+        assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.051.A3\nro.build.id=CE2A.260420.051.A3\n")), "skiavkthreaded");
+        // A build ID that only starts with r6's is another build.
+        assert_eq!(choice(Some("ro.build.id=CE2A.260420.0190\n")), "skiavkthreaded");
+        // No build.prop (an image that doesn't ship one beside system.img): stock's choice.
+        assert_eq!(choice(None), "skiavkthreaded");
     }
 
     #[test]
@@ -1745,8 +1988,12 @@ mod tests {
         // An API 36 image (VulkanVirtualQueue): stock's GuestAngle bootconfig on the same image.
         assert_eq!(get("angle", vvq, "androidboot.hardwareegl").as_deref(), Some("angle"));
         assert_eq!(get("angle", vvq, "androidboot.debug.hwui.renderer").as_deref(), Some("skiavk"));
-        // RenderEngine stays Skia GL, where stock's is Vulkan: Glasses Core's BGRA buffers abort that (#1476).
-        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiaglthreaded"));
+        // RenderEngine on Vulkan as stock's, except on the build whose Vulkan driver can't import
+        // BGRA by external format, where Glasses Core's buffers abort it (#1476, #2232).
+        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiavkthreaded"));
+        let r6 = AngleImage { vk_bgra_broken: true, ..vvq };
+        assert_eq!(get("angle", r6, "androidboot.debug.renderengine.backend").as_deref(), Some("skiaglthreaded"));
+        assert_eq!(get("angle", r6, "androidboot.debug.hwui.renderer").as_deref(), Some("skiavk"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_disabled").as_deref(), Some("exposeN*"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_enabled").as_deref(), Some(""));
         assert!(virtual_queue("angle", vvq));
@@ -1915,9 +2162,9 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware.gltransport"), Some("virtio-gpu-asg"));
         assert!(phone.bootconfig.get("androidboot.hardwareegl").is_some());
         if guest_egl(&s.env.load("phone").expect("load")) == "angle" {
-            // API 36 (VulkanVirtualQueue): HWUI on Vulkan, RenderEngine on GL (#1476).
+            // API 36 (VulkanVirtualQueue): HWUI and RenderEngine on Vulkan, as stock's (#2232).
             assert_eq!(phone.bootconfig.get(hwui), Some("skiavk"));
-            assert_eq!(phone.bootconfig.get(renderengine), Some("skiaglthreaded"));
+            assert_eq!(phone.bootconfig.get(renderengine), Some("skiavkthreaded"));
             assert_eq!(phone.bootconfig.get("androidboot.hardware.angle_feature_overrides_disabled"), Some("exposeN*"));
             // google-xr 34 (GuestAngle): Skia GL, as stock gives it.
             let headset = with("headset");
@@ -1949,6 +2196,16 @@ mod tests {
         // API 29–32 draw through the opengles pipe (#38, #64); API 33 through translated ASG (#39).
         assert_eq!((why("q"), why("r"), why("s"), why("u")), (None, None, None, None));
         assert_eq!(why("phone"), None, "no API level: not refused");
+    }
+
+    #[test]
+    fn x86_64_images_are_refused_with_the_arm64_provision_command() {
+        let s = sdk("wrong-arch");
+        let why = |n: &str| wrong_arch(&s.env.load(n).expect("load"));
+        let w = why("x86").expect("x86_64 refused");
+        assert!(w.starts_with("x86: x86_64 images"), "{w}");
+        assert!(w.contains("`emu -provision 36 -tag default -abi arm64-v8a`"), "{w}");
+        assert_eq!(why("phone"), None);
     }
 
     #[test]
@@ -2050,6 +2307,25 @@ mod tests {
         assert!(after.system_ca.is_none() && system(&after).is_none() && orange(&after).is_none());
     }
 
+    /// The system disk carries the declared CAs' writes, then the image's vendor fixes (#1542); a
+    /// part that failed adds nothing, and an image whose API level no fix is for isn't read.
+    #[test]
+    fn the_system_disk_carries_the_ca_patch_then_the_vendor_fixes() {
+        let ca = Ok(emu_avd::system_ca::Patch { writes: vec![(1, vec![1])], added: vec![] });
+        let vendor = Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9, 9])], fixed: vec!["fix"] });
+        let failed_ca: std::result::Result<emu_avd::system_ca::Patch, String> = Err("no room".into());
+        let both = system_patch(Some(&ca), Some(&vendor)).expect("both");
+        assert_eq!(*both, vec![(1, vec![1]), (9, vec![9, 9])]);
+        assert_eq!(system_patch(Some(&failed_ca), Some(&vendor)).as_deref(), Some(&vec![(9, vec![9, 9])]));
+        assert_eq!(system_patch(Some(&failed_ca), None), None);
+        assert_eq!(system_patch(None, Some(&Ok(emu_avd::vendor_fix::Patch::default()))), None);
+        assert_eq!(system_patch(None, None), None);
+        let s = sdk("vendor-fix");
+        let phone = plan(&s, "phone");
+        assert!(phone.vendor_fix.is_none(), "API 36: no fix, the image isn't read");
+        assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
+    }
+
     /// sim-core's test root CA (`0297e8ef.0`).
     const ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
@@ -2110,6 +2386,31 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
     }
 
     #[test]
+    fn a_first_boot_that_authorizes_the_adb_key_is_a_debug_boot_without_the_flag() {
+        let s = sdk("authorize-plan");
+        let images = s.root.join("sdk/system-images/android-36");
+        std::fs::write(images.join("google_apis/arm64-v8a/build.prop"), "ro.build.type=userdebug\nro.build.version.sdk=36\n")
+            .expect("props");
+        let rel = "system-images/android-36/google_apis_playstore/arm64-v8a";
+        let play = s.root.join("sdk").join(rel);
+        std::fs::create_dir_all(&play).expect("image dir");
+        for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
+            std::fs::write(play.join(f), b"x").expect("image file");
+        }
+        std::fs::write(play.join("build.prop"), "ro.build.type=user\nro.build.version.sdk=36\n").expect("props");
+        s.env.create_avd(&NewAvd::for_image("play", rel)).expect("create");
+        let avd = s.env.load("play").expect("load");
+        // `Instance::plan` asks for the debug boot while the key is pending, with no -debug-boot.
+        let debug = BootPlan::with_debug_boot(&avd, &Opts::default(), None, true);
+        assert!(matches!(debug.debug_boot, Some(Ok(_))), "{debug}");
+        assert_eq!(debug.bootconfig.get("androidboot.verifiedbootstate"), Some("orange"));
+        // The boot after it, once the key is in: the plain plan, the same as `new`'s.
+        let normal = BootPlan::with_debug_boot(&avd, &Opts::default(), None, false);
+        assert!(normal.debug_boot.is_none());
+        assert_eq!(normal.to_string(), BootPlan::new(&avd, &Opts::default(), None).to_string());
+    }
+
+    #[test]
     fn logcat_files_rotate_at_their_cap() {
         use std::io::Write as _;
         let dir = std::env::temp_dir().join(format!("emu-logcat-rotate-{}", std::process::id()));
@@ -2162,8 +2463,33 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         }
     }
 
+    /// Runs `body` as test `name` of this module in a process of its own: this binary again,
+    /// with only that test. A claim's lock is shared with every child spawned while it is open
+    /// (spawning copies the file table before the exec closes it), so in the harness, where
+    /// other tests spawn children at any moment, a dropped claim can stay held for as long as
+    /// such a child takes to exec. Alone, a test sees a dropped claim freed at once.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const ALONE: &str = "SIMEE_EMU_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|v| v == name) {
+            return body();
+        }
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, m)| m);
+        let exe = std::env::current_exe().expect("test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture", "--test-threads=1"])
+            .env(ALONE, name)
+            .output()
+            .expect("running the test alone");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{name} alone: {}\n{text}", out.status);
+    }
+
     #[test]
     fn parallel_launches_claim_distinct_ports() {
+        in_own_process("parallel_launches_claim_distinct_ports", parallel_launches_claim_distinct_ports_alone);
+    }
+
+    fn parallel_launches_claim_distinct_ports_alone() {
         let dir = std::env::temp_dir().join(format!("emu-ports-{}", std::process::id()));
         // Sixteen launches at once, every pair probing free: each gets its own pair.
         let picked: Vec<(u16, std::fs::File)> = std::thread::scope(|s| {
@@ -2187,6 +2513,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[test]
     fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        in_own_process("a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses", a_configured_range_alone);
+    }
+
+    fn a_configured_range_alone() {
         let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
         let range = emu_avd::parse_ports("5700-5704").expect("range");
         // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.

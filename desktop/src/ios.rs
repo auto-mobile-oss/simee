@@ -158,7 +158,7 @@ impl Live {
         let Some(hid) = &self.hid else { return };
         crate::record::note_button(&self.udid, &format!("{button:?}").to_lowercase(), direction);
         if let Err(e) = hid.button(button, direction) {
-            eprintln!("button: {e}");
+            self.shared.fail(button.as_str(), e);
         }
         self.kick();
     }
@@ -196,7 +196,7 @@ impl Live {
             let (udid, shared) = (self.udid.clone(), self.shared.clone());
             if !crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next) {
                 self.shared.abandon_turn(press);
-                eprintln!("rotate: no rotate thread");
+                self.shared.fail("rotate", "no rotate thread");
             }
         } else {
             let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
@@ -207,7 +207,7 @@ impl Live {
                         self.shared.wake();
                     }
                 }
-                Err(e) => eprintln!("rotate: {e}"),
+                Err(e) => self.shared.fail("rotate", e),
             }
         }
         self.kick();
@@ -255,7 +255,7 @@ impl Live {
         self.dark = !self.dark;
         let mode = if self.dark { Appearance::Dark } else { Appearance::Light };
         if let Err(e) = self.device.set_appearance(mode) {
-            eprintln!("appearance: {e}");
+            self.shared.fail("appearance", e);
         }
         self.kick();
     }

@@ -946,52 +946,16 @@ pub fn sheet(s: &State, t: Theme) -> Option<El> {
         ),
         _ => (format!("Delete “{}”?", c.name), "The device and all of its data are removed. This can't be undone.", "Delete"),
     };
-    let button = |key: &str, label: &str, fill: Color, color: Color| {
-        row()
-            .key(key.to_owned())
-            .role("button")
-            .label(label.to_owned())
-            .h(28.0)
-            .px(12.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(fill)
-            .child(text(label.to_owned()).font(type_::LABEL).color(color))
-    };
+    let button = crate::palette::sheet_button;
     // In the host's order (#2021); Cancel is the default on Windows too: this destroys a device.
-    let buttons = row().w_full().gap(8.0).child(el().grow(1.0)).children(crate::palette::dialog_buttons(
-        vec![
-            button("confirm-cancel", "Cancel", t.control_off, t.text).on_press(|s: &mut State| answer(s, false)),
-            button("confirm-yes", verb, error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)),
-        ],
-        Some(0),
-    ));
-    let card = col()
-        .key("confirm-sheet")
-        .role("alertdialog")
-        .label(title.clone())
-        .w(380.0)
-        .padding(16.0)
-        .gap(10.0)
-        .radius(radius::MD)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
-        .child(text(title).key("confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(body).font(type_::BODY).color(t.text_secondary).wrap())
-        .child(buttons);
-    // As the New device sheet: from the top over a dimmed window, its top area still moving it.
-    Some(
-        col()
-            .key("confirm-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.45))
-            .items_center()
-            .modal(false, |s: &mut State| answer(s, false))
-            .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
-            .child(el().h(8.0))
-            .child(card),
-    )
+    let buttons = vec![
+        button("confirm-cancel", "Cancel", t.control_off, t.text).on_press(|s: &mut State| answer(s, false)),
+        button("confirm-yes", verb, error_color(s.dark), Color::WHITE).on_press(|s: &mut State| answer(s, true)),
+    ];
+    let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
+    // As the New device sheet on macOS: from the top over a dimmed window, its top area still
+    // moving it; a content dialog on Windows (`palette::dialog_layer`).
+    Some(crate::palette::alert::<State>("confirm", title, body, buttons, Some(0), |s: &mut State| answer(s, false), t))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------

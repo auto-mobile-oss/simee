@@ -1,526 +1,497 @@
 # The desktop on Windows 11
 
 The design for #2008 (part of the epic #2027): how simee's desktop looks and behaves on Windows 11,
-so it reads as a Windows app and not a macOS port. Each section makes one decision, says why, names
-the alternatives it rejected, the Rune API it uses (or the Rune gap it waits on) and the issue that
-implements it. Decisions that belong to the owner carry **Default (owner to confirm)**; they are
-listed together in [Owner decisions](#owner-decisions).
+so it reads as a Windows app and not a macOS port. Each section gives the decision and why, then
+**On main** (what the code does today, with file pointers) and **Remains** (what is left and the
+issue that owns it). Decisions that belong to the owner carry **Default (owner to confirm)** and
+are listed together in [Owner decisions](#owner-decisions); the work left is collected by issue in
+[Remaining work](#remaining-work).
 
-The source pointers are `main` at `edf9aa6`. Rune pointers are the pinned rev, `3592b1e`
-(`desktop/Cargo.toml`), under `crates/` of the Rune checkout, unless they say Rune `dev`
-(`c3a8473`, 2026-12-05). The Microsoft guidance is the Windows app design pages on
-learn.microsoft.com, linked in each section.
+Source pointers are files and functions under `desktop/src/` on `main` at `184f0839`. Rune pointers
+are the pinned rev, `abfa9db` (`desktop/Cargo.toml`), under `crates/` of the Rune checkout. The
+Microsoft guidance is the Windows app design pages on learn.microsoft.com, linked in each section.
 
-## What changes, in one table
+## At a glance
 
-| Area | macOS today | Windows 11 | Issue |
-|---|---|---|---|
-| Frame | Traffic lights in a 40-pt band (`desktop/src/panes.rs:123-137`) | One 48-pt custom title band: icon, menus, toolbar, caption buttons on the right | #2017 |
-| Backdrop | Opaque theme (`desktop/src/view.rs:24`) | Mica on the main and Settings windows; content on a layer; solid on pop-outs | #2019 |
-| Color | `rune::tok::theme(dark)` | Fluent neutrals, the user's accent, light and dark from the system, contrast themes | #2019 |
-| Type | Inter, 13-pt body (`rune-core/src/tok.rs:136-143`) | Segoe UI Variable, the Fluent ramp (14-pt body), Cascadia Mono | #2020 |
-| Icons | 24-pt stroke SVGs (`desktop/src/icons.rs:1-12`) | Fluent UI System Icons SVGs, bundled, on every host | #2020 |
-| Menus | macOS menu bar (`desktop/src/panes.rs:850-950`) | File, View, Device, Help in the title band; F10 and Alt | #2018 |
-| Controls | 6 and 8-pt radii, AppKit focus ring | 4 and 8-pt radii, two-stroke focus rectangle, content dialogs, native context menus | #2021 |
-| Keyboard | ⌘ and ⌘⌥ chords, glyph labels | Ctrl, no Ctrl+Alt+key anywhere, labels say `Ctrl+Shift+P` | #2015 |
-| Words | Finder, Quit | File Explorer, Exit (`desktop/src/host_terms.rs`, landed in #2029) | #2016 |
-| Shell | Dock | Taskbar icon, a jump list, no tray icon, no toasts | #2016, #2011 |
+| Area | macOS | Windows 11 | State on main | Issue |
+|---|---|---|---|---|
+| Frame | Traffic lights in a 40-pt band | One 48-pt title band, caption buttons on the right | Main window and Settings done; pop-out band partial | #2017 |
+| Caption buttons, Snap Layouts | Traffic lights | Rune's minimize, maximize, close; Snap Layouts on maximize hover | Done through Rune; checked on a Windows 11 machine still owed | #2017 |
+| Menus | macOS menu bar | File, View, Device, Help in the band; Alt and F10 | Main window done; pop-out menu missing | #2018, #2007 |
+| Materials and theme | Rune's theme, opaque | Mica, Fluent neutrals, the user's accent, system light and dark, contrast themes | Main window and Settings done; pop-outs keep the macOS theme | #2019 (closed), #2025 |
+| Type | Inter, 13-pt body | Segoe UI Variable, the Fluent ramp, Cascadia Mono | Fonts done; ramp only in Settings and the menu bar | #2020 |
+| Icons | 24-pt stroke set | Fluent UI System Icons, bundled | Done (76 glyphs) | #2020 |
+| Dialogs and focus | Sheets, AppKit focus ring | Content dialogs, two-stroke focus rectangle | Button order, Return, focus visual and dialog shape done | #2021 |
+| Keyboard | ⌘ and ⌘⌥ chords | Ctrl, no Ctrl+Alt+key, labels in words | Done on a Windows build | #2015 |
+| Text scale | (none) | Follows Settings > Accessibility > Text size | Rune reads it; simee's layout not checked at 150% or 225% | #2020 |
+| Pop-outs, monitors | Separate windows | Per-monitor placement, Snap respected | Placement done; DPI and Snap checked on hardware owed | #2025 |
+| Words | Finder, Quit | File Explorer, Exit | Done on a Windows build | #2016 |
+| Shell | Dock | Taskbar icon, jump list, no tray, no toasts | Icon and manifest done; jump list not | #2011, #2016 |
 
 ## How the look is chosen
 
-The window draws in one of two looks: macOS (today's) and Windows. A Windows build uses the
-Windows look; a macOS or Linux build uses today's. `SIMEE_LOOK=windows` (and `--look windows`)
-picks the Windows look on any host, so headless scenes render it on macOS and Linux CI.
+The window draws one of two looks: macOS's (the original) and Windows'. A Windows build draws
+the Windows look; macOS and Linux builds draw macOS's. `SIMEE_LOOK=windows` picks the Windows look
+on any host, so headless scenes render it on macOS and Linux.
 
-- The look is a runtime value, not a `cfg!`. Two things in the tree decide by `cfg!` today and must
-  read it instead: `host_terms::HOST` (`desktop/src/host_terms.rs:16`) and Rune's
-  `Shortcut::menu_keycaps` (`rune/src/shortcuts/keys.rs:97-103`), whose modifier names come from
-  `cfg!(target_os = "macos")` (`rune/src/input/key_table.rs:221-224`). simee renders shortcut
-  labels itself from the look (see [Keyboard](#7-keyboard)).
-- The code type is `HostLook` in a new `desktop/src/host_look.rs`. `desktop/src/look.rs` already
-  means the 3D view's case and environment panel (#1471), so the new module does not reuse that
-  name.
-- Pure parts (chord spelling, the terminology table, the shortcut table) are data with unit tests,
-  as AGENTS.md asks of pure logic; window-only parts stay in `desktop/`.
-- What only Windows can show (Mica, Rune's caption buttons, native menus) is drawn in scenes as a
-  stand-in with the same metrics. Each stand-in is named in [Scenes](#scenes).
+**On main.**
 
-## 1. Window frame
+- `host_look.rs`: `Look` (`Host` or `Windows`, from `SIMEE_LOOK` or a scene's
+  `settings_ui.look`) and `HostLook`, one frame's facts (look, dark, contrast theme, whether Mica
+  shows, the system accent) and what follows from them: the theme, the accent, the layer fills.
+  `begin_frame` makes them ambient so a control deep in the tree reads `host_look::accent()`.
+- `window_frame.rs`: which host's frame a window lays out for. `window_frame::host()` is the host a
+  scene emulates (`settings_ui.frame`, a pop-out's `Window::frame`), else the build's.
+- `type_ramp.rs`: `windows_look()` reads `SIMEE_LOOK` once at start and `type_ramp::apply` sets
+  the font slots and installs the Fluent icon swap (`icons::install`). A scene's own `look` doesn't
+  reach it, which is why scenes are rendered with `SIMEE_LOOK=windows` set.
+- `host_terms::HOST` and `shortcut_label::host()` are the build's host (`cfg!`), not the look's.
 
-**Decision.** Every simee window on Windows uses Rune's custom title bar (`App::titlebar`,
-`rune/src/app/options.rs:110`; `Titlebar`, `rune/src/window/titlebar.rs:45`). simee's existing top
-area becomes the title band:
+**Remains.**
 
-- **Left:** the app icon (16 px, 16 pt from the edge), then the menu bar (see [Menus](#5-menus)).
-- **Middle:** the panes' toggles and the stage toolbar, as on macOS.
-- **Right:** Rune's minimize, maximize and close buttons, 46 pt wide each
-  (`Titlebar::CAPTION_BUTTON_WIDTH`, `rune/src/window/titlebar.rs:52`), drawn as Windows 11 draws
-  them: a 10-px symbol, hover and press washes, close in Windows' red `#E81123`
-  (`rune/src/window/titlebar/caption.rs:1-25`). Hovering maximize shows Snap Layouts, because Rune
-  answers that button's hit test as `HTMAXBUTTON` (`rune/src/platform/win32/frame.rs:13-21`).
-- **Height:** 48 pt, Windows' tall title bar for a band with interactive content, in place of
-  macOS's 40. **Default (owner to confirm):** 48 pt follows Microsoft's guidance; 40 pt keeps the
-  macOS density and the current layout constants (`TITLE_H`, `desktop/src/panes.rs:127`), at the
-  cost of a band that is tighter than other Windows apps' around the menu bar.
-- **Drag:** the band's empty parts are `.window_drag()` regions, as on macOS. `drag_band`
-  (`desktop/src/panes.rs:579-586`) applies them on Windows too. Rune reports those regions as
-  `HTCAPTION` (`rune/src/platform/win32/frame.rs:60-63`), so a press drags, a double click
-  maximizes, and a right click opens the window menu (`rune/src/window/titlebar.rs:25-29`).
-  Controls in the band keep their presses.
-- **Window behavior kept:** resize from every edge, Aero Snap, Alt+Space and the window
-  animations, because the frame keeps the window's standard styles
-  (`rune/src/platform/win32/frame.rs:1-11`). Windows 11 rounds the window's corners (8 px) itself.
-- **Inactive windows:** the band's text and the caption symbols dim to the tertiary text color
-  (`Cx::caption_color`, `rune/src/runtime/cx.rs:546`), as Windows' own title bars do.
-- **The traffic-light inset** (`TRAFFIC_LIGHTS`, `desktop/src/panes.rs:131`) is zero in the
-  Windows look. `Cx::chrome_insets` (`rune/src/runtime/cx.rs:299`) gives the trailing inset the
-  caption buttons take.
+- Shortcut labels and host words follow the build, so a Windows-look scene rendered on a Mac shows
+  `⌘⌥S`, "Show in Finder" and title-case macOS labels (see the scenes below). Make
+  `shortcut_label::host()` and the `host_terms` lookups read `window_frame::host()` when a scene
+  emulates Windows, so the scenes show what a Windows build shows. Owner: #2015 (labels) and #2016
+  (words).
+- `type_ramp::windows_look` is a stand-in its own doc comment marks for `HostLook` to replace; fold
+  it into `host_look::Look` so one switch decides everything. Owner: #2020.
 
-**Per window.**
+## 1. Frame and title band
 
-| Window | Band contents |
+**Decision.** Every simee window on Windows uses Rune's custom title bar (`App::titlebar`;
+`rune/src/window/titlebar.rs`, `rune/src/platform/win32/frame.rs`). simee's existing top area is
+the title band: the panes' toggles and the stage toolbar in it as on macOS, the menu bar at the
+leading end of the stage's band ([Menus](#3-menus)), Rune's caption buttons at the right. The band
+is 48 pt, Windows' tall title bar for a band with interactive content. **Default (owner to
+confirm):** 48 pt rather than macOS's 40. The band's empty parts move the window (Rune answers them
+`HTCAPTION`: a press drags, a double click maximizes, a right click opens the window menu); the
+controls in it keep their presses. The frame keeps the window's standard styles, so resizing from
+every edge, Aero Snap, Alt+Space and the window animations keep working, and Windows 11 rounds the
+corners itself.
+
+| Window | Band |
 |---|---|
-| Main | Icon, menu bar, panes' toggles, stage toolbar, caption buttons |
-| Pop-out (`desktop/src/popout.rs`) | Icon, a one-menu bar (View), the device's name, its toolbar, caption buttons |
-| Settings (`desktop/src/settings_window.rs`) | Icon and the title "Settings", caption buttons; no menu bar, as Windows' Settings app |
-| New device window | Icon and the title, close only (no minimize or maximize box, so Rune gives no hit for them) |
+| Main | Toggles, menu bar, stage toolbar, caption buttons |
+| Pop-out | Device name, toolbar, a one-menu bar (View), caption buttons |
+| Settings | The title "Settings", caption buttons; no menu bar, as Windows' Settings app |
 
-Sheets (the admission sheet, New device) become content dialogs (see [Controls](#6-controls)). The
-smoke layer covers the window below the band; the band stays draggable and the caption buttons keep
-working, which is what `admission.rs` and `new_device.rs` already test on macOS.
+**Rejected.** The native title bar with simee's band below it (two bands, 32 pt lost, reads as a
+port); a borderless window with simee's own caption buttons (Snap Layouts only appear over a real
+`HTMAXBUTTON`).
 
-**Rejected.**
+**On main.**
 
-- *The native title bar with simee's band below it* (today's "Linux and Windows keep their native
-  frame", `desktop/src/panes.rs:136`): two bands, 32 pt lost in every window, and it reads as a port.
-- *A borderless window with simee's own caption buttons* (`Titlebar::controls(false)`,
-  `rune/src/window/titlebar.rs:67-78`): loses nothing functional, but Snap Layouts only appear over
-  a real `HTMAXBUTTON`, and Rune's buttons already match Windows 11's.
-- *The window title text in the main window's band:* the toolbar already names the device, and the
-  band has no room for both. The title is still set on the window, for the taskbar, Alt+Tab and
-  UI Automation.
+- `window_frame.rs`: `titlebar_on(Windows)` is a 48-pt `Titlebar` with its caption buttons;
+  `chrome_on(Windows)` is macOS's `panes::CHROME` with no traffic lights; `apply` installs both
+  for the main window (`main.rs`, `window_frame::apply`) and every pop-out (`popout.rs`).
+  `leading()` is 0 on Windows (no traffic-light inset) and `trailing()` keeps the caption buttons'
+  room as Rune reports it (`Cx::chrome_insets`, 139.2 pt at 125%; 138 when nothing is reported).
+- `panes::drag_band` makes the band a `.window_drag()` region on Windows as on macOS
+  (`window_frame::draws_band`). The rail, grid and tabs layouts and pop-outs keep their buttons
+  clear of the caption buttons (`window_frame::assert_band_on`, used by their tests).
+- `settings_window.rs`: the Settings window gets the titlebar and its own band (`window_band`,
+  the title at the left, draggable), sized 48 pt taller on Windows (`window_size`).
+- Linux keeps its native frame; macOS's frame is unchanged (`macos_keeps_its_frame`).
+- Scenes that emulate Windows draw its 48-pt band on any build (`panes::title_h`,
+  `the_windows_main_scene_draws_the_windows_band`).
+- The admission and New device sheets' bands drag and zoom on macOS and Windows
+  (`the_window_still_drags_and_zooms_under_the_sheet`, `the_window_drags_under_the_sheet`).
+- An inactive window dims its caption glyphs (`Cx::caption_color`) and a pop-out its title to
+  `TextFillColorTertiary`, a contrast theme to its disabled text (`window_frame::inactive_ink`).
+  The menu bar's titles keep their ink, as Win32 menu bars do. The Settings window dims its title
+  and caption glyphs the same way (`an_inactive_settings_window_dims_its_title_on_windows`).
+- The main window's and a pop-out's bands show simee's icon at their left, 16 pt square and 16 in
+  (`window_frame::app_icon`), in color whatever the window's focus; the first control or title
+  starts 16 pt past it (`window_frame::app_icon_room_on`), and a press on it moves the window.
+- A maximized window keeps its 48-pt band (`a_maximized_windows_band_keeps_its_height`); Rune
+  starts its client area below the 8-px border Windows hangs off the display (`fit_maximized` in
+  `rune/src/platform/win32/frame.rs`), so nothing in the band is clipped.
+
+**Remains** (#2017).
+
+- A pop-out's band has no menu (#2018).
+- A click on the app icon doesn't open the window menu, nor a double click close the window, as
+  a native title bar's icon does: it moves the window like the band's blank part.
 
 Guidance: [Title bar](https://learn.microsoft.com/en-us/windows/apps/design/basics/titlebar-design).
-Implements: #2017.
 
-## 2. Backdrop and color
+## 2. Caption buttons and Snap Layouts
 
-**Decision.**
+**Decision.** Rune draws minimize, maximize and close, 46 pt each
+(`Titlebar::CAPTION_BUTTON_WIDTH`), in Windows 11's style: 10-px symbols, hover and press washes,
+close in Windows' red (`rune/src/window/titlebar/caption.rs`). Rune answers maximize's hit test as
+`HTMAXBUTTON` (`rune/src/platform/win32/frame.rs`), so hovering it shows the Snap Layouts flyout.
+simee draws none of its own on Windows.
 
-- **Mica** on the main window and the Settings window (`App::window_backdrop(WindowBackdrop::Mica)`,
-  `rune/src/app/options.rs:366`; `rune/src/window/backdrop.rs:105-125`). Rune applies it through
-  `DWMWA_SYSTEMBACKDROP_TYPE` on Windows 11 22H2 (build 22621) and later, only on a transparent
-  window with the DX12 DirectComposition swap chain, premultiplied alpha and a hardware adapter
-  (`rune/src/platform/win32/backdrop.rs:17`, `:46-55`). Anywhere else it clears to an opaque
-  fallback (`:118-128`), so Windows 10, older Windows 11, WARP and the CPU painter get the solid
-  base color with no code in simee.
-- **Pop-outs: no backdrop, solid base color.** **Default (owner to confirm):** a pop-out is mostly
-  the device's opaque screen under a short band; Windows draws Mica only in the foreground window
-  (`rune/src/window/backdrop.rs:128-140`), so it buys little; and a farm with many pop-outs keeps
-  each on the plain swap chain. The alternative is Mica, matching the main window.
-- **Layers.** The title band and the device list sit directly on Mica. The stage and the inspector
-  sit on the content layer (`LayerFillColorDefault`) with an 8-px radius at its top-left corner, as
-  Settings and File Explorer draw their content. Dense text (Logs, Network, Database grids) sits on
-  the opaque solid base, so wallpaper never tints it. The device screen is always opaque.
-- **Light and dark follow the system.** Rune follows the system scheme unless the app forces one
-  (`App::color_scheme`, `rune/src/app/options.rs:321`) and themes native menus to match
-  (`rune/src/platform/win32/dark_mode.rs:1-5`). An in-app appearance override, if simee keeps one,
-  applies on Windows the same way.
-- **Accent.** Used for: primary buttons, the selection pill in lists, checked toggles and check
-  boxes, the active pane toggle, links, and progress. Not used for: the title band, focus visuals
-  (they are black and white on Windows), device state colors, and the simee mark (its emerald stays,
-  `docs/design/brand.md`). The view reads it from `Cx::accent()` (`rune/src/runtime/cx.rs:629`).
-- **Contrast themes.** When `Cx::system_contrast()` is `Some` (`rune/src/runtime/cx.rs:672`;
-  `SystemContrast`, `rune/src/platform/preferences.rs:587-608`), simee requests no backdrop and
-  paints with the system's eight colors only: window, text, highlight, highlight text, disabled,
-  button face and text, link. The accent becomes `highlight`. The device screen is left as the device
-  draws it.
-- **Transparency effects off** (Settings > Personalization > Colors): Rune reads it
-  (`rune/src/platform/preferences.rs:540-582`); simee then requests no backdrop.
+**On main.** `window_frame::titlebar_on` asks for Rune's buttons (`has_controls()`, tested in
+`windows_draws_its_own_title_band`). Scenes on another host draw a stand-in with the same metrics,
+`window_frame::stand_in_caption` (inert, three 46-pt cells at the band's top right), because Rune
+draws the real ones only in a Windows window. `windows.rs`' `held` treats a window Snap placed in a
+zone as held, so a pop-out's fit doesn't fight Snap (#2025).
 
-**Colors.** WinUI's theme resources, in sRGB with alpha, as Rune blends on Windows (sRGB blending
-is the default, `rune/src/app/options.rs:6-13`, `rune-core/src/tok.rs:147`). #2019 checks each
-against a Windows 11 machine and corrects this table if one differs.
+**Remains** (#2017). A check on a Windows 11 machine that Snap Layouts appear over maximize, that
+double click and Alt+Space work, and that every edge resizes; then a `windows-main` capture from
+that machine beside the scene.
 
-| Role (WinUI name) | Light | Dark |
-|---|---|---|
-| Base, and Mica's fallback (`SolidBackgroundFillColorBase`) | `#F3F3F3` | `#202020` |
-| Content layer (`LayerFillColorDefault`) | `#FFFFFF80` | `#3A3A3A4C` |
-| Card (`CardBackgroundFillColorDefault`) | `#FFFFFFB3` | `#FFFFFF0D` |
-| Control (`ControlFillColorDefault`) | `#FFFFFFB3` | `#FFFFFF0F` |
-| Subtle hover (`SubtleFillColorSecondary`) | `#00000009` | `#FFFFFF0F` |
-| Subtle pressed (`SubtleFillColorTertiary`) | `#00000006` | `#FFFFFF0A` |
-| Stroke and divider (`ControlStrokeColorDefault`, `DividerStrokeColorDefault`) | `#0000000F` | `#FFFFFF12` |
-| Primary text (`TextFillColorPrimary`) | `#000000E4` | `#FFFFFF` |
-| Secondary text (`TextFillColorSecondary`) | `#0000009E` | `#FFFFFFC5` |
-| Tertiary text (`TextFillColorTertiary`) | `#00000072` | `#FFFFFF87` |
-| Disabled text (`TextFillColorDisabled`) | `#0000005C` | `#FFFFFF5D` |
-| Dialog smoke (`SmokeFillColorDefault`) | `#0000004D` | `#0000004D` |
-| Accent fill, default accent (`AccentFillColorDefault`) | `#005FB8` | `#60CDFF` |
-| Text on accent (`TextOnAccentFillColorPrimary`) | `#FFFFFF` | `#000000` |
+## 3. Menus
 
-**Rune gap #2005** (anomalyco/rune#3875, fixed at the pin). On Windows `system_accent()` and
-`Cx::accent()` read the user's accent from `UISettings`, mapped as WinUI maps it (the accent fill
-row above: `AccentDark1` on light, `AccentLight2` on dark), and follow changes live. Where Rune
-still reports its fallback, macOS's blue (headless runs, the Windows look emulated on another
-host, a Windows without `UISettings`), the Windows look draws Windows 11's default accent,
-`#0078D4`, with the same mapping (`desktop/src/host_look.rs`). Rune's Windows focus color stays
-the accent at 50%, so the Windows look keeps its own focus visual rather than `Cx::focus_color()`.
+**Decision.** Menus live in the window, after the toggles at the leading end of the stage's band,
+as File Explorer and Windows Terminal keep theirs in the window. When the stage is too narrow, the
+titles fold into one menu button.
 
-**Rejected.**
-
-- *Mica Alt on the main window:* meant for tabbed title bars. The tabs layout (#1352) puts its tabs
-  below the band, not in it.
-- *Acrylic:* for transient surfaces (flyouts), not long-lived windows.
-- *simee's macOS theme on Windows:* the washes in `desktop/src/panes.rs:144-150` were measured on a
-  macOS sidebar and read as foreign over Mica.
-- *The layer under the whole window:* the device list on bare Mica is what separates navigation
-  from content in Windows 11 apps.
-
-Guidance: [Mica](https://learn.microsoft.com/en-us/windows/apps/design/style/mica),
-[Materials](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/materials),
-[Color](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color),
-[Contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes).
-Implements: #2019.
-
-## 3. Type
-
-**Decision.** UI text is Segoe UI Variable, with Segoe UI where it is missing (Windows 10):
-`Family::Named("Segoe UI Variable, Segoe UI")` (`rune-core/src/tok.rs:26-39`). Its optical sizes
-(Small, Text, Display) come from the font's `opsz` axis, which Rune sets from the run's point size
-by default (`OpticalSize::Auto`, `rune-core/src/tok.rs:42-48`). Logs, the Network grid, the
-Database editor and every mono label use `Family::SystemMono`, which is Cascadia Mono, then
-Consolas, on Windows (`rune-core/src/tok.rs:35-38`; `rune-text/src/fonts/system_fonts.rs:139`).
-No Segoe font is bundled: Microsoft licenses them for designing and testing Windows software, not
-for redistribution.
-
-simee's sizes map onto the Fluent ramp. Fluent sizes are effective pixels, which are Rune points on
-Windows (96-DPI points), so the numbers carry over.
-
-| simee today (`rune-core/src/tok.rs:136-143`) | Windows look (Fluent ramp) | Used for |
-|---|---|---|
-| `BODY` 13 / 400 | Body 14 / 400, line 20 | List rows, fields, pane text |
-| `LABEL` 12 / 500 | Caption 12 / 400, line 16 | Toolbar labels, hints, badges |
-| `SECTION` 11.5 / 600 | Body Strong 14 / 600, line 20 | Section headers in panes and Settings |
-| `TITLE` 13 / 600 | Body Strong 14 / 600, line 20 | Pane titles |
-| (none) | Subtitle 20 / 600, line 28 | Dialog titles, Settings group titles |
-| (none) | Title 28 / 600, line 36 | The Settings window's page title |
-| `MONO_CAPTION` 12 / 500 | Cascadia Mono 12 / 400, line 16 | Mono labels |
-
-Fluent's ramp has no medium (500) weight, so the 500s become 400. Line heights are set explicitly,
-since Rune's default is 1.25 times the size (`rune-core/src/tok.rs:131-133`) and Fluent's is
-taller at 14.
-
-Text size follows Settings > Accessibility > Text size: Rune reads `TextScaleFactor` and rereads it
-on `WM_SETTINGCHANGE` (`rune/src/platform/text_scale.rs:1-9`). The layout must hold at 150% and 225%:
-toolbar labels give way to icons, panes scroll, nothing clips.
-
-**Scenes.** Segoe UI Variable is not on macOS, Linux or Windows Server images, so a named family
-falls back to Inter there (`rune-core/src/tok.rs:30-32`). **Default (owner to confirm):** scenes
-register Selawik (Microsoft's open-source, OFL-licensed, metrics-compatible stand-in for Segoe UI,
-[microsoft/Selawik](https://github.com/microsoft/Selawik)) in test and `tooling` builds only, so
-scene text has Segoe UI's widths on every host; the shipped build never carries it. The
-alternative is Inter in scenes, which keeps the repo free of another font but shows wider text than
-Windows will.
-
-**Rejected.** *Inter everywhere* (Rune's default sans): reads as a web app on Windows.
-*Segoe UI only* (no Variable): Windows 11's own UI uses the variable face, whose optical sizes keep
-12-pt captions legible.
-
-Guidance: [Typography](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/typography).
-Implements: #2020.
-
-## 4. Icons
-
-**Decision.** The Windows look uses the Fluent UI System Icons SVGs
-([microsoft/fluentui-system-icons](https://github.com/microsoft/fluentui-system-icons), MIT),
-bundled, on every host, Windows included. Regular weight at 20 px in toolbars and 16 px in menus and
-dense rows; Filled for a toggled-on state (a shown pane, a pinned tool). Only the icons simee uses
-are vendored, each with its upstream name, and the license goes in the notices file #2020 adds.
-Glyphs simee draws itself stay its own: the mark (`docs/design/brand.md`) and the device outlines
-(`sim_core::device_icons`).
-
-The SVGs are `fill` paths on a 16 or 20 viewBox, where simee's are 24-pt `stroke` paths with
-`currentColor` (`desktop/src/icons.rs:1-12`). The import rewrites each fill to `currentColor`, so
-`.color()` tints them as it tints today's, and each becomes a `rune::Icon` with its own `view`. #2020
-keeps one table from simee's icon name to the Fluent name, so a reviewer sees every mapping in one
-place.
-
-**Why not Segoe Fluent Icons.** It is the font Windows 11's shell draws its glyphs with, but:
-
-- Its license covers designing and testing Windows software and doesn't allow shipping it, so
-  macOS and Linux scenes could not render it, and Windows Server images (CI) don't have it (the
-  issue reports this; #2010 confirms it on the runner).
-- Windows 10 has Segoe MDL2 Assets instead, with different glyphs, so the font path needs a second
-  fallback anyway.
-- A runtime font and a bundled set would be two paths that differ in pixels between a scene and a
-  user's machine.
-
-The Fluent System Icons are the same design language as the font (Microsoft draws both), so a
-Windows user doesn't see a mismatch next to the caption buttons, which Rune draws as strokes
-(`rune/src/window/titlebar/caption.rs:1-3`).
-
-**Rejected.** *The font at runtime with the SVGs as the scene and fallback set:* the reasons above.
-*Keeping the SF-style set:* the clearest sign of a port in any screenshot.
-
-Guidance: [Iconography](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/overview),
-[Segoe Fluent Icons](https://learn.microsoft.com/en-us/windows/apps/design/style/segoe-fluent-icons-font).
-Implements: #2020.
-
-## 5. Menus
-
-**Decision.** Menus live in the window, in a menu bar in the title band after the app icon, as
-Visual Studio Code's custom title bar places its menus. When the band is too narrow for the menus
-and the toolbar together, the menus collapse into one menu button (three lines) at the same place.
-
-| Menu | Items (Windows shortcut) |
+| Menu | Items |
 |---|---|
-| File | New device…, Pop out (Ctrl+Shift+O), Settings (Ctrl+,), Exit |
-| View | Sidebar, Inspector, Resources, Logs, Network, Frame rate, Tabs layout (see [Keyboard](#7-keyboard) for their chords), 3D view (Ctrl+3), Full screen (F11) |
-| Device | The device menu's actions for the selected device (`desktop/src/device_menu.rs`): Boot, Shut down, Restart, Home, Lock, Screenshot (Ctrl+S), Rename, Duplicate, Show in File Explorer, Copy UDID, Delete |
-| Help | Documentation (F1), Report an issue, About simee |
+| File | New device, Settings (Ctrl+,), Exit |
+| View | The panes (Ctrl+Shift and the macOS letter), Frame rate, Tabs layout, Full screen (F11) |
+| Device | The device menu's actions for the selected device |
+| Help | Documentation, About |
 
-- The items come from the same `MenuEntry` data the macOS menu bar uses (`desktop/src/panes.rs:820-882`,
-  `popout.rs:1491-1494`), so checked and enabled states follow `panes::sync_menu` on both hosts.
-  macOS's app-menu Settings item becomes File > Settings; Quit becomes File > Exit.
-- A pop-out's band carries one menu, View: Pop back in (Ctrl+Shift+O) and Frame rate.
-- **Keyboard:** F10 and a press-and-release of Alt focus the bar with the first menu highlighted;
-  Alt+F, Alt+V, Alt+D, Alt+H open a menu directly; access keys are underlined while Alt is held or
-  the bar has keyboard focus; arrows move between and within menus; Esc steps back out.
-- **Context menus** use Rune's native pop-up menus (see [Controls](#6-controls)).
-- **Words:** Settings, not Preferences; Exit, not Quit; Show in File Explorer, not Finder. The table
-  is `desktop/src/host_terms.rs` (#2029) and grows the rows in [Terminology](#8-terminology).
+F10, or Alt pressed and released alone, focuses the bar with access keys underlined; Alt+letter
+opens a menu; arrows, Return, letters and Escape work inside. A pop-out's band carries one menu,
+View: Pop back in and Frame rate.
 
-**Rune.** The pin has a native Win32 menu bar (anomalyco/rune#3168), but it attaches only to
-standard-frame windows, and every simee window on Windows (main, pop-outs, Settings) draws Rune's
-titlebar (#2017). So simee draws its own bar in the title band (`desktop/src/menubar.rs`) from the
-same `MenuEntry` data macOS installs, and installs native menus on macOS only.
+**Rejected.** A menu row below the band (another 28-32 pt of every window); only a menu button
+(hides what the app can do); Rune's native Win32 menu bar (anomalyco/rune#3168), which attaches only
+to standard-frame windows and so not to any simee window.
 
-**Rune gap #2007** (anomalyco/rune#3877). `Menubar` has no Windows keyboard model: no Alt, F10 or
-access keys, and Rune escapes `&` even in native menus. Until it does, #2018 binds F10 and
-Alt+letter in the window's key handler, opens the matching menu through `Menubar`'s controlled
-open state, and draws its own underlines, in code marked for removal when Rune ships the model.
+**On main.**
 
-**Rejected.**
+- `menubar.rs`: the bar, built every frame from the same `panes::MenuEntry` items macOS installs
+  (`panes::menu`, `panes::app_menu`) plus New Device, Exit, Full Screen, `device_menu::entries` and
+  Help, so checked and enabled states follow the panes. Rune's `El::on_menu_bar_key` takes Alt alone,
+  F10 and Alt+letter (never AltGr, which is Ctrl+Alt; anomalyco/rune#3877, #2007), underlines follow
+  Windows' "Underline access keys", and `on_key` handles the arrows while a title has focus; `compact` folds the titles below
+  `COMPACT_BELOW` (640 pt of stage). Not drawn on macOS or Linux, nor in the grid layout.
+- macOS's menu bar is unchanged (`panes.rs`, `sync_menu`).
 
-- *A menu bar row below the title band,* as Notepad and Paint place theirs: costs another 28-32 pt
-  of every window's height, which the device stage needs.
-- *Only a menu button:* hides what the app can do; the bar is the discovery surface.
-- *The native Win32 menu bar:* needs a native frame, which [section 1](#1-window-frame) gives up.
-- *No menus on Windows,* as today: View's items would be reachable only through unlabeled toggles.
+**Remains.**
+
+- The pop-out's View menu in its band (`popout::menu`; `menubar.rs` says so). Owner: #2018.
+- The grid layout has no bar yet (its band has no room). Owner: #2018.
+- Casing: the items are title case ("Hide Device List", "Frame Rate"), macOS's. See
+  [Terminology](#10-terminology). Owner: #2016.
 
 Guidance: [Menus and context menus](https://learn.microsoft.com/en-us/windows/apps/design/controls/menus-and-context-menus),
 [Access keys](https://learn.microsoft.com/en-us/windows/apps/design/input/access-keys).
-Implements: #2018.
 
-## 6. Controls
+## 4. Type and icons
+
+**Decision: type.** UI text is Segoe UI Variable, with Segoe UI on Windows 10; mono text is
+Cascadia Mono, then Consolas. No Segoe font is bundled (Microsoft doesn't license them for
+redistribution). The Fluent ramp replaces Rune's sizes:
+
+| Rune (`rune::tok::type_`) | Windows look | Used for |
+|---|---|---|
+| `BODY` 13 / 400 | Body 14 / 400, line 20 | List rows, fields, pane text |
+| `LABEL` 12 / 500 | Caption 12 / 400, line 16 | Toolbar labels, hints, badges |
+| `SECTION` 11.5 / 600 | Body Strong 14 / 600, line 20 | Section headers |
+| `TITLE` 13 / 600 | Body Strong 14 / 600, line 20 | Pane titles |
+| (none) | Subtitle 20 / 600, line 28 | Dialog titles, Settings groups |
+| (none) | Title 28 / 600, line 36 | The Settings window's page title |
+| `MONO_CAPTION` 12 / 500 | Cascadia Mono 12 / 400, line 16 | Mono labels |
+
+**Default (owner to confirm):** scenes use Selawik (Microsoft's OFL-licensed, metrics-compatible
+stand-in for Segoe UI) in test and `tooling` builds only, so scene text has Segoe UI's widths on
+every host; the shipped build never carries it.
+
+**Decision: icons.** The Fluent UI System Icons SVGs (MIT), bundled, on every host, Windows
+included: Regular weight, Filled for a toggled-on state. Not the Segoe Fluent Icons font: it can't
+be shipped, isn't on Windows Server CI images, and Windows 10 has a different font, so scenes and
+users' machines would differ. Glyphs simee draws itself (the mark, device outlines, the cube, the
+caption stand-ins) stay.
+
+**On main.**
+
+- `type_ramp.rs`: `apply` sets the sans slot to `Segoe UI Variable, Segoe UI` (Selawik in test and
+  `tooling` builds, from `desktop/assets/fonts/selawik/` with its license) and the mono slot to
+  Rune's system mono; `BODY`, `LABEL`, `TITLE`, `MONO_CAPTION` and `body()`, `label()`, `title()`,
+  `mono_caption()` are the ramp.
+- Only `settings_window.rs` and `menubar.rs` read the ramp; 37 other files in `desktop/src/` still
+  read `rune::tok::type_`, so most text in the Windows look is Segoe-metric at macOS's sizes.
+- `icons.rs`: one `fluent!` table maps each icon to its file in `desktop/assets/icons/fluent/`
+  (76 SVGs, the MIT license beside them), installed through Rune's icon swap; tests fail for an
+  icon with no entry and for a file no entry uses.
+
+**Remains** (#2020).
+
+- Move the remaining `type_::` call sites to `type_ramp`, file by file, and add `SECTION`,
+  Subtitle and Title to the ramp as callers need them.
+- Filled variants for toggled-on states where the table has none.
+- A license notice for the Fluent icons and Selawik in the release's third-party notices.
+
+Guidance: [Typography](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/typography),
+[Iconography](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/overview).
+
+## 5. Materials and theme
 
 **Decision.**
 
-- **Corner radii:** 4 px on controls (buttons, fields, list rows, toggles); 8 px on flyouts,
-  tooltips, dialogs, the content layer's corner and the window (which Windows rounds itself). These
-  replace Rune's `radius::SM` 6 and `radius::LG` 12 (`rune-core/src/tok.rs:18-22`) in the Windows
-  look; `radius::MD` is already 8.
-- **Buttons:** standard buttons on the control fill with a 1-px stroke; the primary button in a
-  dialog or form uses the accent fill with text on accent. Toolbar icon buttons are subtle:
-  transparent at rest, the subtle hover and pressed fills, 4-px radius, 32 by 32 pt hit area.
-- **Lists and trees:** the selected row gets the subtle hover fill plus a 3-by-16-pt accent pill at
-  its left edge; rows are inset 4 pt with a 4-px radius; hover uses the same fill without the pill.
-  This is how WinUI's list and navigation views mark selection.
-- **Focus visuals:** Windows' two-stroke rectangle, 2 px outer in the primary text color and 1 px
-  inner in the base color, offset outside the control and following its radius, shown only after
-  keyboard use. Rune's `Cx::focus_ring(width, offset, color)` (`rune/src/runtime/cx.rs:556-560`)
-  draws one stroke and only for keyboard focus; the Windows look sets the 2-px outer stroke with a
-  1-pt offset, and the gap shows the surface under it, which is the base color on every Windows-look
-  surface except the accent button. #2021 draws the inner stroke itself on accent buttons. This is a
-  small gap, not filed upstream unless #2021 finds the approximation visible elsewhere.
-- **Scroll bars:** the thin WinUI bar: a 2-pt thumb at rest that widens to 6 pt over the pointer,
-  built from rune-kit's builders at the pin (`ScrollBarStyle::width`, `hover_width`,
-  `always_visible`, `rune-kit/src/scroll_bar/style.rs:382-413`). It hides while idle and shows on
-  scroll, and stays visible when the user's "Always show scrollbars" is on, read through
-  `system_scroll_bars()` (`rune/src/platform/scroll_bars.rs:110-115`).
-- **Dialogs:** confirmation sheets become Fluent content dialogs: centered, 320 to 548 pt wide,
-  title in Subtitle, a smoke layer over the window below the title band, buttons right-aligned in
-  a footer on the base color in Windows order (primary, secondary, Cancel). Enter is the default
-  button, Esc is Cancel. A destructive confirmation (Delete device, the Tooling cleanup) uses a
-  standard button for the destructive action and makes Cancel the default, as Microsoft's dialog
-  guidance asks.
-- **Context menus:** Rune's native pop-up menus (`rune/src/popup_menu/win32.rs:1-13`), which
-  Windows 11 draws with its own rounded style, light or dark as the window
-  (`rune/src/platform/win32/dark_mode.rs:1-5`), with the system's keyboard handling. They open on a
-  right click, Shift+F10 and the Menu key, on device rows, tabs, Logs and Network rows, recordings
-  and the stage. Each item can show its shortcut (`PopupItem::key_equivalent`,
-  `rune/src/popup_menu/mod.rs:91`).
-- **Tooltips:** after a 400-ms hover (Windows' default hover time), below the pointer, 8-px radius,
-  Caption type, saying what the press does and then its shortcut in Windows spelling.
-- **Keyboard navigation:** Tab and Shift+Tab through every control in reading order
-  (`App::tab_visits_controls`, `rune/src/app/options.rs:249`); arrows within lists, trees, toolbars
-  and tab strips; Enter and Space activate; Home, End, Page Up and Page Down in lists; Esc closes a
-  flyout or cancels a dialog.
+- **Mica** on the main window and Settings. Rune applies it through `DWMWA_SYSTEMBACKDROP_TYPE` on
+  Windows 11 22H2 and later, on a transparent window with the DX12 DirectComposition swap chain
+  and a hardware adapter (`rune/src/platform/win32/backdrop.rs`); anywhere else it keeps no
+  backdrop and simee draws the solid base color.
+- **Pop-outs: no backdrop, the solid base color.** **Default (owner to confirm):** a pop-out is
+  mostly the device's opaque screen, Windows draws Mica only in the foreground window, and a farm
+  with many pop-outs keeps each on the plain swap chain.
+- **Layers.** The title band and the device list sit on Mica; the stage and inspector on the
+  content layer (`LayerFillColorDefault`); dense text on the opaque base; the device screen always
+  opaque.
+- **Light and dark** follow the system. **Accent** on primary buttons, list selection, checked
+  toggles, the active pane toggle, links and progress; never on focus visuals, device state colors
+  or the simee mark.
+- **Contrast themes** and **transparency effects off**: no backdrop; under a contrast theme, the
+  system's colors only, with the accent as `highlight`.
 
-**Rune gap #2006** (anomalyco/rune#3876). `system_scroll_bars()` reads the preference on macOS
-only and answers `WhenScrolling` elsewhere (`rune/src/platform/scroll_bars.rs:110-115`, `:132-137`).
-simee asks Rune and never hard-codes it, so the fix arrives with a bump.
+The colors are WinUI's theme resources (`SolidBackgroundFillColorBase` `#F3F3F3` / `#202020`,
+`LayerFillColorDefault` `#FFFFFF80` / `#3A3A3A4C`, `TextFillColorPrimary` `#000000E4` / `#FFFFFF`
+and the rest), recorded once in code, below.
 
-**Rejected.**
+**Rejected.** Mica Alt (for tabbed title bars); Acrylic (for transient surfaces); the macOS theme on
+Windows; a layer under the whole window.
 
-- *rune-kit's Windows scroll bar preset* (`ScrollBarStyle::windows`, Rune `dev`
-  `crates/rune-kit/src/scroll_bar/style.rs:40-47`, `:273`): it is the common-controls bar, an
-  always-shown 17-pt strip with arrows. Win32 dialogs use it; Windows 11 apps (Settings, File
-  Explorer, WinUI) use the thin bar, and 17 pt per pane is room the panes need.
-- *rune-kit overlay menus for context menus:* not the system's look or keyboard model.
-- *AppKit's focus ring* (accent at 50%, `rune/src/platform/accent.rs:24-28`): Windows users read
-  the two-stroke rectangle as focus.
-- *macOS button order* (Cancel before the primary): Windows order is primary first.
+**On main** (#2019, closed; #2005, closed).
+
+- `host_look.rs`: `neutrals` is the full WinUI table, light and dark; `HostLook::theme` maps it onto
+  Rune's `Theme`, or a contrast theme's system colors; `accent` is Rune's `Cx::accent()` when it is
+  the user's (Rune reads `UISettings` since anomalyco/rune#3875) and Windows 11's default
+  (`#005FB8` light, `#60CDFF` dark) where Rune reports its fallback; `window_fill`, `list_fill`
+  and `content_fill` are the layers.
+- `configure` requests Mica and the transparent window for the main window (`main.rs`); Settings
+  does the same (`settings_window::spec`). `follow_system` (called from `main.rs`' poll) keeps
+  `State::dark` on the system's scheme on a Windows build.
+- Reduced motion: `panes.rs` drops the panes' slide when `Cx::is_reduced_motion` is set.
+- Tests: `the_windows_scenes_draw_the_windows_look`, `a_contrast_theme_draws_with_the_system_colors_only`,
+  `the_windows_look_draws_with_the_accent_rune_reports`.
+
+**Remains.**
+
+- Pop-outs don't begin a `HostLook` frame (`popout.rs` calls `window_frame::begin_frame` only), so
+  they draw the macOS theme and accent in the Windows look (visible in `windows-popout`). Owner:
+  #2025 (pop-outs), with #2019's code.
+- On a Windows 11 machine: Mica tinting with the wallpaper, a live light/dark switch, and idle CPU
+  with Mica on, measured and recorded in `docs/benchmarks.md`. Owner: #2019's follow-up under #2027.
+
+Guidance: [Mica](https://learn.microsoft.com/en-us/windows/apps/design/style/mica),
+[Color](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color),
+[Contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes).
+
+## 6. Dialogs, focus and controls
+
+**Decision.**
+
+- **Dialogs** are Fluent content dialogs: centered, 320 to 548 pt wide, Subtitle title, a smoke
+  layer below the title band, buttons right-aligned in Windows order (primary first, Cancel last),
+  Return on the default button, Escape cancels. A destructive confirmation makes Cancel the
+  default.
+- **Focus** shows as Windows' two-stroke rectangle (2 px in the primary text color outside 1 px in
+  the base color), only after keyboard use.
+- **Corner radii:** 4 px on controls, 8 px on flyouts, tooltips, dialogs and the window.
+- **Context menus** open on a right click, Shift+F10 and the Menu key.
+- **Scroll bars:** WinUI's thin bar that widens on hover, following "Always show scrollbars".
+- **Tab order:** Tab and Shift+Tab through every control (`App::tab_visits_controls`), arrows in
+  lists, trees, toolbars and tab strips.
+
+**Rejected.** rune-kit's Windows scroll-bar preset (the common-controls 17-pt strip); AppKit's focus
+ring; macOS button order.
+
+**On main** (#2021, PR #2074).
+
+- `palette.rs`: `dialog_buttons` reverses the buttons into Windows order and puts Return on the
+  default button (and the focused one) whenever `host_look::windows_controls()`; `alert` uses it.
+- `host_look.rs`: `focus_visual` and `apply_focus_visual`, a 2-pt outer stroke in the text color 1
+  pt outside the control (the gap stands in for the inner stroke); main window and Settings apply
+  it.
+- `device_menu.rs`: Shift+F10 and the Menu key open a focused device row's menu, as a right click
+  does. The menu is simee's own in-window card, not a native pop-up; only the screenshot preview
+  uses Rune's native `popup_menu` (`shot_preview.rs`).
+- `palette.rs`: `dialog_layer` puts the tool's, the device menu's, the quit and the admission
+  confirmations in a content dialog under the Windows controls: centered below the title band over
+  the smoke layer, buttons at 4-pt corners (`host_look::control_radius`), the primary in the
+  look's accent; macOS keeps its sheets. Destructive confirmations make Cancel the default.
+- `a11y_audit.rs` walks every scene under the Windows host for UI Automation names and roles
+  (#2026).
+
+**Remains** (#2021).
+
+- Radii elsewhere are Rune's (`radius::SM` 6, `radius::LG` 12): only dialogs (8) and their
+  buttons (4) follow Windows'.
+- The focus rectangle's 1-pt inner stroke is a gap: Rune's ring draws one stroke
+  (`Cx::focus_ring(width, offset, color)`); a second, inner color needs Rune.
+- The desktop draws no scroll bars of its own, so the thin bar and "Always show scrollbars" (which
+  Rune reads at the pin through `UISettings::AutoHideScrollBars`, anomalyco/rune#3876) wait for a
+  pane that draws them. Owner: #2006 for the preference, #2021 for the style.
+- Context menus for tabs, Logs and Network rows, recordings and the stage; scripted keyboard
+  navigation tests in every pane.
+- Tooltips after Windows' 400-ms hover time.
 
 Guidance: [Geometry](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry),
 [Focus visuals](https://learn.microsoft.com/en-us/windows/apps/design/input/guidelines-for-visualfeedback),
-[Dialogs](https://learn.microsoft.com/en-us/windows/apps/design/controls/dialogs-and-flyouts/dialogs),
-[Scroll bars](https://learn.microsoft.com/en-us/windows/apps/design/controls/scroll-controls).
-Implements: #2021.
+[Dialogs](https://learn.microsoft.com/en-us/windows/apps/design/controls/dialogs-and-flyouts/dialogs).
 
 ## 7. Keyboard
 
-**Decision.** Every shortcut uses Ctrl where macOS uses ⌘; Rune already reports ⌘ as Ctrl off
-macOS (`desktop/src/split_view.rs:2368-2372`). No shortcut on Windows uses Ctrl+Alt with a letter,
-a digit or an arrow. Labels spell chords in words: `Ctrl+Shift+P`, never ⌘⇧P.
-
-**Why no Ctrl+Alt.** On Windows, AltGr arrives as Ctrl+Alt: Rune's key events carry Ctrl with Alt
-as the modifiers AltGr spent (`rune/src/input/physical_input.rs:20-24`), and Windows clears both
-flags while it is down (`rune/src/runtime/input/modifier_keys.rs:88-90`). A Ctrl+Alt+L binding
-competes with typing ł on a Polish layout; Ctrl+Alt+S with ś; Ctrl+Alt+N with ń; Ctrl+Alt+2, 3, 7,
-8, 9 and 0 with `²`, `³`, `{`, `[`, `]`, `}` on German, `~`, `#`, `` ` ``, `\`, `^`, `@` on French and
-`@`, `£`, `{`, `[`, `]`, `}` on Nordic layouts; Ctrl+Alt+E with € on most of them. Microsoft's
-keyboard guidance says not to use Ctrl+Alt combinations for this reason.
-
-**The chords that change** (macOS keeps all of its own):
+**Decision.** Every shortcut uses Ctrl where macOS uses ⌘, and no shortcut on Windows uses
+Ctrl+Alt with a letter, digit or arrow: AltGr arrives as Ctrl+Alt, so Ctrl+Alt+L would compete with
+typing ł on a Polish layout and Ctrl+Alt+E with € on most European ones. Labels spell chords in
+words (`Ctrl+Shift+P`).
 
 | Action | macOS | Windows |
 |---|---|---|
-| Sidebar, Inspector, Logs, Network, Frame rate, Tabs layout (`desktop/src/panes.rs:740-749`, `sidebar.rs:129-135`) | ⌘⌥S, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥F, ⌘⌥T | Ctrl+Shift+S, Ctrl+Shift+I, Ctrl+Shift+L, Ctrl+Shift+N, Ctrl+Shift+F, Ctrl+Shift+T |
+| Sidebar, Inspector, Logs, Network, Frame rate, Tabs layout | ⌘⌥S, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥F, ⌘⌥T | Ctrl+Shift and the same letter |
 | Resources | ⌘⌥R | Ctrl+Shift+U (Ctrl+Shift+R is Record) |
-| A sidebar pane by position (`desktop/src/sidebar.rs:384`) | ⌘⌥1 to ⌘⌥9 | Alt+1 to Alt+9 |
-| Close the focused split pane (`desktop/src/split_view.rs`) | ⌘⌥W | Ctrl+Shift+W, as Windows Terminal closes a pane |
-| Focus the split pane in a direction | ⌘⌥ and an arrow | Alt and an arrow, as Windows Terminal moves pane focus |
+| A sidebar pane by position | ⌘⌥1 to ⌘⌥9 | Alt+1 to Alt+9 |
+| Close the focused split pane | ⌘⌥W | Ctrl+Shift+W |
+| Focus a split pane by direction | ⌘⌥ and an arrow | Alt and an arrow |
 | Settings | ⌘, | Ctrl+, |
-| Run the query (Database) | ⌘↩ | Ctrl+Enter |
-| Exit | ⌘Q | Alt+F4 (the window's own; no Ctrl+Q) |
+| Exit | ⌘Q | Alt+F4 |
 
-**Default (owner to confirm):** the pane toggles keep their macOS letters under Ctrl+Shift, so a
-user of both hosts learns one letter per pane; only Resources moves, to U. The alternative is
-Ctrl+Shift+1 to 7 in View-menu order, which frees the letters but loses the mnemonic and gives
-Ctrl+Shift+digit, which types symbols on AZERTY layouts before Ctrl applies.
+**Default (owner to confirm):** the pane toggles keep their macOS letters under Ctrl+Shift rather
+than Ctrl+Shift+1 to 7 (which types symbols on AZERTY before Ctrl applies).
 
-Left Alt with a digit or an arrow doesn't collide: AltGr reports Ctrl as well, and menu access keys
-are letters. Ctrl+Shift with a letter doesn't switch the input language (that hotkey fires on the
-modifiers alone).
+**On main** (#2015, PR #2039). `shortcut_label.rs` spells each shortcut once in Rune's chord syntax
+and matches and draws it for the host: glyphs on macOS, words on Windows, with the Windows chords
+above; a test fails on a macOS glyph in a string literal or a Windows-rendered label. Rune reports
+⌘ as Ctrl off macOS.
 
-**Windows conventions added:** F11 full screen; F1 help; F10 and Alt for the menu bar; Shift+F10 and
-the Menu key for context menus; Ctrl+W closes a pop-out; Ctrl+Tab and Ctrl+Shift+Tab between tabs
-in the tabs layout; Alt+F4 and Alt+Space stay the system's and simee never swallows them.
+**Remains** (#2015). Labels follow the build, not the look, so Windows-look scenes rendered on a Mac
+show glyphs ([How the look is chosen](#how-the-look-is-chosen)); F1 for Help and Ctrl+Tab between
+tabs in the tabs layout.
 
-**Labels.** One function renders a shortcut for display from its Rune spelling and the look:
-`Ctrl+Shift+P` in the Windows look, `⌘⇧P` in macOS's. It replaces every hard-coded glyph string (the
-issue counts 33, for example `desktop/src/palette.rs:28`, `record.rs:743-745`, `popout.rs:2285`,
-`database.rs:1040`, `panes.rs:736`). A test fails on ⌘, ⌥ or ⇧ in a string rendered in the Windows
-look. simee renders labels itself rather than with `Shortcut::menu_keycaps`, whose modifier words
-depend on the build target (`rune/src/input/key_table.rs:221-224`), so a scene on a Mac would show
-glyphs.
+Guidance: [Keyboard accelerators](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-accelerators).
 
-Guidance: [Keyboard accelerators](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-accelerators),
-[Keyboard (Windows UX guidelines)](https://learn.microsoft.com/en-us/windows/win32/uxguide/inter-keyboard).
-Implements: #2015.
+## 8. Text scale
 
-## 8. Terminology
+**Decision.** Text follows Settings > Accessibility > Text size, and the layout holds at 150% and
+225%: toolbar labels give way to icons, panes scroll, nothing clips.
 
-**Decision.** `desktop/src/host_terms.rs` (#2029) is the one table of host words; it already
-covers File Explorer, Exit, the Recycle Bin and Settings, and the reveal command. It gains:
+**On main.** Rune reads `UISettings.TextScaleFactor` and rereads it on `WM_SETTINGCHANGE`
+(`rune/src/platform/text_scale.rs`), exposed as `Cx::system_text_scale`; `RUNE_TEXT_SCALE=1.5`
+forces a scale in headless runs. simee itself does nothing with it yet and no scene renders it.
 
-| macOS | Windows |
-|---|---|
-| ⌘ Command, ⌥ Option, ↩ Return | Ctrl, Alt, Enter |
-| Delete (the key) | Backspace |
-| Get Info | Properties (Alt+Enter), where simee has an info view |
-| Dock | taskbar |
-| `.app` | `.exe` |
-| System Settings > Privacy & Security > Camera | Settings > Privacy & security > Camera (`ms-settings:privacy-webcam`) |
-| Enter Full Screen | Full screen (F11) |
+**Remains** (#2020). A `windows-text-150` scene (or `RUNE_TEXT_SCALE` on `windows-main`), a check
+that the band, the panes and Settings hold at 150% and 225%, and fixes where they clip.
 
-`HOST` (`desktop/src/host_terms.rs:16`) becomes the look's host, so a Windows-look scene renders
-Windows words on a Mac.
+Guidance: [Text scaling](https://learn.microsoft.com/en-us/windows/apps/design/input/text-scaling).
 
-**Casing. Default (owner to confirm):** simee keeps one casing for menus and buttons on every host
-(sentence case, as most of its labels already are: "Show in File Explorer", "New device"), and the
-remaining title-case macOS menu labels ("Pop Back In", "Frame Rate") become sentence case on both
-hosts. The alternative is a per-host casing table, title case on macOS and sentence case on Windows,
-which doubles those strings for a difference most users don't notice.
+## 9. Pop-outs and multi-monitor
+
+**Decision.** A pop-out is a Windows window like the main one: the title band with caption buttons,
+its own title (the device's name, for the taskbar and Alt+Tab), no backdrop (see
+[Materials](#5-materials-and-theme)), placed on the monitor it was on, inside the work area,
+respecting Snap and each monitor's DPI.
+
+**On main.**
+
+- `popout.rs`: pop-outs open through `window_frame::apply` and begin their frame with
+  `window_frame::begin_frame`, so the band keeps clear of the caption buttons; scene
+  `windows-popout`.
+- `windows.rs` (#2025, PR #2063): `reopen` and `open_under` place a window on the monitors there
+  are now through `sim_core::window_place` (inside the work area, on the monitor it overlaps
+  most); `held` leaves a maximized, full-screen or snapped window at its size; `popout_title` names
+  the device.
+
+**Remains** (#2025). The pop-out's look (theme and accent, above); per-monitor DPI changes when a
+pop-out moves between monitors at different scales, checked on hardware; the pop-out's View menu
+(#2018).
+
+## 10. Terminology
+
+**Decision.** One table of host words. On Windows: File Explorer (not Finder), Exit (not Quit), the
+Recycle Bin, Settings, Ctrl / Alt / Enter, Backspace, Properties where there is an info view,
+taskbar, Settings > Privacy & security > Camera. **Default (owner to confirm):** one casing for
+menus and buttons on every host, sentence case, rather than a per-host table.
+
+**On main** (#2016, PRs #2029, #2037, #2075). `host_terms.rs`: `Terms` per host (files, quit,
+trash), "Show in File Explorer" with the file selected, the camera privacy page
+(`ms-settings:privacy-webcam`); a test fails on Finder, Quit, Trash or Preferences in a Windows
+string.
+
+**Remains** (#2016). Words follow the build, not the look, so a Windows-look scene on a Mac says
+"Show in Finder" (`windows-context-menu`); the macOS title-case labels ("Hide Device List", "Frame
+Rate", "Pop Back In") are still title case on every host.
 
 Guidance: [Writing style](https://learn.microsoft.com/en-us/windows/apps/design/style/writing-style).
-Implements: #2016.
 
-## 9. Shell
+## 11. Shell
 
-**Decision.**
+**Decision.** A taskbar icon and identity, a jump list (New device, recent devices), no tray icon,
+no toast notifications or taskbar progress (macOS posts none).
 
-- **Taskbar:** the window's icon and identity come from #2011 (icon, version resources, a DPI-aware
-  manifest) and its AppUserModelID; the Start menu shortcut from #2013.
-- **Jump list:** one task, New device, and a Recent devices category of the last five devices
-  opened, each starting `simee-desktop` with the device as its argument, which the running app
-  receives through `single_instance` (`rune::set_jump_list`, `rune/src/jump_list.rs:1-15`, `:69`).
-  macOS shows the same list in the Dock icon's menu, so both hosts gain it. #2016 carries it (shell
-  actions).
-- **No tray icon:** the desktop is a window app; quitting it leaves nothing running that a tray
-  icon would control. Rune has one (`rune/src/tray/win32.rs`) if a later need appears.
-- **No toast notifications:** the macOS desktop posts none, and the rule is notifications only where
-  macOS has an equivalent. Rune's toasts (`rune-notify/src/windows.rs`) are there for the day both
-  hosts get one.
-- **No taskbar progress or badge** for the same reason (`rune/src/platform/win32/taskbar.rs`).
+**On main** (#2011, PR #2036). `build.rs` embeds `simee.ico`, version resources and a manifest
+(per-monitor-v2 DPI, Common Controls 6, UTF-8, long paths); `main.rs` sets the window icon with
+`rune::set_app_icon`. The release zip and the msi carry `simee-desktop.exe` (#2013).
 
-**Rejected.** *A tray icon for running devices:* emulators already outlive the window
-(`simee shutdown` stops them), and a tray icon would be a second place to manage them.
+**Remains.** The jump list (`rune::set_jump_list`), owner #2016; the Start menu shortcut and Scoop
+entry, owner #2013.
 
 Guidance: [Taskbar extensions](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar-extensions).
-Implements: #2016 (jump list), #2011 and #2013 (identity, shortcut).
 
 ## Scenes
 
-The follow-up adds `SIMEE_LOOK=windows` and these headless scenes, committed as PNGs in
-`docs/design/desktop-windows/` and rendered on macOS, Linux and (#2010) Windows CI. Every scene shows
-Mica's solid fallback, because headless runs have no DWM and Rune excludes WARP from backdrops
-(`rune/src/platform/win32/backdrop.rs:46-55`), so the pixels match on every host. Caption buttons
-are a stand-in with Rune's metrics, since Rune draws them only in a real Windows window
-(`frame` is crate-private, `rune/src/window/titlebar/caption.rs:54-67`): `window_frame::stand_in_caption`,
-drawn when a scene emulates Windows' frame on another host. Off Windows the band keeps that build's
-40 pt (`panes::TITLE_H` is a constant), so the 48-pt height shows only in Windows renders. Native menus are drawn
-as a stand-in in Windows 11's menu style.
+The scenes are headless renders of the real view under the Windows look, committed in
+[`desktop-windows/`](desktop-windows/). Render them from `desktop/`:
 
-| Scene | Shows |
-|---|---|
-| `windows-main` | Dark, the rail layout, a booted Android phone selected: the 48-pt band with icon, menu bar, toggles, toolbar and caption buttons; the device list on the base color; the stage and inspector on the content layer; Fluent icons and Segoe-metric type |
-| `windows-main-light` | The same in light, with the default accent on the selection pill and the active toggle |
-| `windows-popout` | A pop-out of the same device: icon, View menu, device name, toolbar, caption buttons; solid background |
-| `windows-settings` | The Settings window: title band with no menu bar, Title page heading, Subtitle groups, Fluent controls |
-| `windows-menu-open` | View open from F10 then Alt+V: access keys underlined, checked panes, shortcuts in Windows spelling |
-| `windows-context-menu` | A right click on a device row: the stand-in Windows 11 context menu with Show in File Explorer and shortcuts |
-| `windows-dialog` | Delete device as a content dialog: smoke below the band, Windows button order, Cancel as the default |
-| `windows-focus` | Focus rectangles on a toolbar button, a list row and a field (`Cx::force_focus_rings`, `rune/src/runtime/cx.rs:595`) |
-| `windows-high-contrast` | `windows-main` under a contrast theme's eight colors, no backdrop |
-| `windows-text-150` | `windows-main` at 150% text size (`RUNE_TEXT_SCALE=1.5`, `rune/src/platform/text_scale.rs:7`) |
-| `windows-narrow` | A narrow main window: the menus collapsed into the menu button |
+```bash
+cargo build --bin simee-desktop
+for s in windows-main windows-main-light windows-popout windows-settings windows-menu-open \
+         windows-context-menu windows-dialog windows-high-contrast; do
+  SIMEE_LOOK=windows ./target/debug/simee-desktop --snap ../docs/design/desktop-windows/$s.png --scene $s
+done
+```
 
-The first six are the issue's; the last five check the decisions in sections 2, 3, 5 and 6 that a
-picture shows and a test alone doesn't.
+`SIMEE_LOOK=windows` installs the Fluent icons and Selawik; the scene sets the look's colors and
+Windows' frame. On Linux add Mesa's lavapipe (`VK_ICD_FILENAMES`, as in
+[desktop-layouts.md](desktop-layouts.md)). The scenes are defined in `host_look.rs` (`SCENES`) and
+`popout.rs` (`windows-popout`); `cd desktop && cargo test host_look` checks each draws its subject.
+
+What a headless render can't show: Mica (no DWM headless, so every scene shows the solid base),
+Rune's real caption buttons (`window_frame::stand_in_caption` draws them), and the 48-pt band
+(`panes::TITLE_H` is the build's, 40 pt off Windows). The images below were rendered on a Mac,
+where the labels and words still follow macOS ([How the look is chosen](#how-the-look-is-chosen)).
+
+| Scene | Shows | Gaps it shows |
+|---|---|---|
+| `windows-main` ![](desktop-windows/windows-main.png) | Dark, the rail layout: toggles, File/View/Device/Help, the toolbar, stand-in caption buttons; list on the base, stage and inspector on the layer; Fluent icons, Selawik | ⌘ in labels |
+| `windows-main-light` ![](desktop-windows/windows-main-light.png) | The same in light, the default accent on the selection and the Tools tab | |
+| `windows-popout` ![](desktop-windows/windows-popout.png) | A Pixel popped out: device name, toolbar ending before the caption buttons | macOS theme; no View menu |
+| `windows-settings` ![](desktop-windows/windows-settings.png) | Settings' General page with the Fluent ramp, over the main window (headless Settings draws inline); the narrow stage's menu button | ⌘ in hints; the native window's band shows only on Windows |
+| `windows-menu-open` ![](desktop-windows/windows-menu-open.png) | View opened from the keyboard: access keys underlined, F11 for Full Screen | ⌘⌥ in shortcuts; title case |
+| `windows-context-menu` ![](desktop-windows/windows-context-menu.png) | A device row's menu (right click, Shift+F10, Menu key) | "Show in Finder"; simee's card, not a native menu |
+| `windows-dialog` ![](desktop-windows/windows-dialog.png) | Delete's confirmation: a centered content dialog over the smoke layer, buttons in Windows order, Cancel the default | |
+| `windows-high-contrast` ![](desktop-windows/windows-high-contrast.png) | A high-contrast black theme's system colors, no backdrop | |
+
+Not yet scenes: `windows-focus` (focus rectangles, `Cx::force_focus_rings`), `windows-text-150`
+(`RUNE_TEXT_SCALE=1.5`) and `windows-narrow` (the menu button in a narrow main window).
 
 ## Rune gaps
 
-| Gap | Upstream | What simee does until it lands |
-|---|---|---|
-| #2005: no Windows accent reader | anomalyco/rune#3875 (fixed at the pin) | `Cx::accent()`; Windows 11's default accent where Rune reports its fallback; never `Cx::focus_color()` |
-| #2006: "Always show scrollbars" ignored | anomalyco/rune#3876 (fixed at the pin) | Nothing yet: the panes draw no scroll bars, so nothing reads `Cx::scroll_bars()` |
-| #2007: no Alt, F10 or access keys in `Menubar` | anomalyco/rune#3877 | Binds F10 and Alt+letter in the window, draws underlines |
-| Native Win32 menu bar skips custom-titlebar windows | anomalyco/rune#3168 (by design) | Draws its own bar in the title band (`desktop/src/menubar.rs`) |
-| Caption buttons draw only in a Windows window | (not filed) | Scenes draw a stand-in with the same metrics |
-| One-stroke focus ring | (not filed) | 2-px outer ring with a 1-pt gap; inner stroke drawn on accent buttons |
+| Gap | Upstream | State at the pin | What simee does |
+|---|---|---|---|
+| #2005: Windows accent | anomalyco/rune#3875 | Fixed | `Cx::accent()`; Windows' default where Rune reports its fallback |
+| #2006: "Always show scrollbars" | anomalyco/rune#3876 | Rune reads it | Nothing to read it yet: the panes draw no scroll bars |
+| #2007: `Menubar` keyboard model | anomalyco/rune#3877 | Fixed in the pin (b8dc90cf) | `menubar.rs` uses `El::on_menu_bar_key`; the shim is gone |
+| Native menu bar skips custom-titlebar windows | anomalyco/rune#3168 | By design | Draws its own bar in the band |
+| Caption buttons draw only in a Windows window | (not filed) | | `stand_in_caption` in scenes |
+| One-stroke focus ring | (not filed) | | 2-pt ring 1 pt out; the gap stands in for the inner stroke |
+
+## Remaining work
+
+By owning issue; each item is in its section above.
+
+- **#2015:** labels follow the look in emulated scenes; F1, Ctrl+Tab.
+- **#2016:** words follow the look in emulated scenes; sentence case; the jump list.
+- **#2017:** a Windows 11 check of Snap Layouts, double click, Alt+Space, resizing, inactive
+  dimming (main, pop-out and Settings), the app icon and a maximized band.
+- **#2018:** the pop-out's View menu; a bar in the grid layout.
+- **#2019 follow-up:** Mica, live light/dark and idle CPU checked on a Windows 11 machine.
+- **#2020:** the ramp everywhere (37 files on `type_`); fold `type_ramp::windows_look` into
+  `host_look::Look`; Filled icons for toggled states; notices for Fluent icons and Selawik; text
+  scale at 150% and 225%.
+- **#2021:** 4 and 8-px radii beyond dialogs; the focus rectangle's inner stroke (Rune); context menus beyond device rows; keyboard navigation scripts per pane; tooltips;
+  scroll bars once a pane draws them.
+- **#2025:** the pop-out's theme and accent; per-monitor DPI moves on hardware.
+- **#2013:** the Start menu shortcut and Scoop.
 
 ## Owner decisions
 

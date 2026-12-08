@@ -27,6 +27,8 @@ BENCH_ROUNDS=3
 BENCH_QUICK=0
 BENCH_OUT=${BENCH_OUT:-$BENCH_REPO/bench/results}
 BENCH_ROUND=0
+# The result file once bench_checkpoint has named it; bench_finish writes there.
+BENCH_RESULT=""
 BENCH_ARGS="$*"
 BENCH_PIDS=()
 # Devices the run measures but did not boot (UDIDs, AVD names, emulator-PORT serials): the gate
@@ -175,11 +177,33 @@ bench_sample() {
 bench_finish() {
   python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-end.json"
   local out
-  out="$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json"
+  out=${BENCH_RESULT:-$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json}
   python3 -I "$BENCH_DIR/summarize.py" finish --name "$BENCH_NAME" --samples "$BENCH_SAMPLES" \
     --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
     --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}"
 }
+
+# bench_checkpoint [ARMS [NOTE]]: writes the result of the rounds finished so far, to the file
+# bench_finish later overwrites (BENCH_RESULT). A run cut off by a job timeout or a cancel keeps
+# its finished rounds, and summarize.py check judges them like any result: 3 rounds or more, or it
+# says why not. Call it between rounds, never inside one, so a half-measured round is never in it.
+# Prints the table, as bench_finish does.
+bench_checkpoint() {
+  [ -n "${BENCH_RESULT:-}" ] || BENCH_RESULT="$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json"
+  bench_finish "${1:-}" "${2:-}"
+}
+
+# bench_budget_allows BUDGET_MIN ELAPSED_S LONGEST_S DONE: whether another round may start. No budget
+# (0) allows it; so does a run with no finished round (the first always runs); otherwise the time
+# used plus the longest round so far must fit in the budget.
+bench_budget_allows() {
+  [ "$1" -gt 0 ] && [ "$4" -gt 0 ] || return 0
+  [ $(($2 + $3)) -le $(($1 * 60)) ]
+}
+
+# with_timeout CMD...: CMD, killed after BENCH_CALL_TIMEOUT s (60). A hung call otherwise holds a
+# run until the job's own timeout (a matrix cell lost 3.5 hours to one simee screenshot, 2026-12-06).
+with_timeout() { timeout -k 5 "${BENCH_CALL_TIMEOUT:-60}" "$@"; }
 
 # Cleanup runs in reverse order of registration, after every tracked PID has stopped.
 bench_on_exit() { BENCH_CLEANUP+=("$*"); }
@@ -356,7 +380,7 @@ avd_create() {
   local name=$1 sysdir=$2 nog=()
   shift 2
   [ -e "$BENCH_AVD_HOME/$name.avd" ] && bench_die "AVD $name already exists; not touching it"
-  if "$BENCH_EMU" -help 2>&1 | grep -q -- '-no-golden'; then
+  if grep -q -- '-no-golden' < <("$BENCH_EMU" -help 2>&1); then
     nog=(-no-golden)
     AVD_MODE="fresh, -no-golden"
   else AVD_MODE=fresh; fi
@@ -444,7 +468,7 @@ android_boot() {
       r=$(rss_mb "$BOOT_PID")
       [ "${r:-0}" -gt "$PEAK_RSS_MB" ] && PEAK_RSS_MB=$r
     fi
-    [ -z "$ADB_S" ] && "$BENCH_ADB" -s "$serial" get-state 2>/dev/null | grep -q device && ADB_S=$(since "$t0")
+    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$t0")
     if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$t0")
       return 0
@@ -474,7 +498,7 @@ android_stop() {
 launcher_s() {
   local serial=$1 t0=$2 deadline=$((SECONDS + ${3:-120}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    "$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus | grep -qi launcher && {
+    grep -qi launcher < <("$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
       since "$t0" 1
       return
     }
@@ -516,7 +540,7 @@ ios_create() {
   bench_log "created simulator $1 $IOS_UDID"
 }
 ios_delete() {
-  xcrun simctl list devices | grep -qF "($1)" || return 0
+  grep -qF "($1)" < <(xcrun simctl list devices) || return 0
   [ -n "${BENCH_KEEP_DEVICES:-}" ] && {
     bench_log "kept simulator $1"
     return 0
@@ -529,7 +553,7 @@ ios_shutdown() {
   local i
   xcrun simctl shutdown "$1" >/dev/null 2>&1
   for i in $(seq 1 60); do
-    xcrun simctl list devices | grep -F "$1" | grep -q '(Shutdown)' && return 0
+    grep -q '(Shutdown)' < <(xcrun simctl list devices | grep -F "$1") && return 0
     sleep 1
   done
   return 1

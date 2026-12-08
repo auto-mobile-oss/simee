@@ -35,6 +35,9 @@ pub struct Adb {
     pub pid_wait: Duration,
     /// How long each kind of adb call may take before it is stopped and reported.
     pub deadlines: Deadlines,
+    /// simee's own adb client for this device (`crate::adb`, `SIMEE_ADB`): `shell`, `push`,
+    /// `pull` and `install` go through it first; `None` runs everything through `adb`.
+    pub native: Option<crate::adb::native::NativeAdb>,
 }
 
 /// How long each kind of adb (and bundletool) call may run. One that runs longer, as on a guest
@@ -67,6 +70,9 @@ impl Default for Deadlines {
 }
 
 pub use sim_core::startup::Kind as StartKind;
+
+/// What a call that needs the adb binary says when the host has none.
+pub const NO_ADB: &str = "adb not found: install the SDK's platform-tools (`emu -provision-package platform-tools`) or put adb on the PATH";
 use sim_core::startup::{AmStart, parse_am_start};
 
 /// The keys that leave an app: Back finishes its activity, Home sends its task to the background.
@@ -97,26 +103,112 @@ pub struct Launched {
 
 impl Device {
     /// adb for this device. Fails when it isn't running or the host has no adb.
+    /// A device simee's emu runs is reached with simee's own adb client too (`SIMEE_ADB`,
+    /// [`crate::adb`]); with that, a host with no adb binary still has `shell`, `push`, `pull` and
+    /// `install`.
     pub fn adb(&self, android: &Android) -> Result<Adb, String> {
+        let running = self.running()?;
+        let serial = running.serial();
+        let native = crate::adb::Mode::current().native(running.adb_port, &serial, running.simee);
+        match (android.adb(), native) {
+            (Some(adb), native) => Ok(Adb { native, ..Adb::bound(adb, serial) }),
+            // Nothing to fall back to: the native client's own error is the one to report. Calls
+            // phase 1 doesn't move yet fail as `adb` not found.
+            (None, Some(native)) => {
+                Ok(Adb { native: Some(crate::adb::native::NativeAdb { fallback: false, ..native }), ..Adb::bound(PathBuf::new(), serial) })
+            }
+            (None, None) => Err(NO_ADB.into()),
+        }
+    }
+}
+
+impl Device {
+    /// adb through simee's own client only, no `adb` binary and no adb server: what a method's
+    /// native path (#2428) runs over. Fails on a device the stock emulator runs, whose adbd simee's
+    /// client doesn't claim, so `backend: auto` falls back to [`Device::adb_stock`].
+    pub fn adb_native(&self) -> Result<Adb, String> {
+        let running = self.running()?;
+        if !running.simee {
+            return Err("simee's own adb client is for devices simee's emu runs; this one is the stock emulator's".into());
+        }
+        let serial = running.serial();
+        let native =
+            crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(running.adb_port, &serial, false) };
+        Ok(Adb { native: Some(native), ..Adb::bound(PathBuf::new(), serial) })
+    }
+
+    /// adb through the `adb` binary only: a method's stock path (#2428).
+    pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
         let serial = self.running()?.serial();
-        let adb = android.adb().ok_or("adb not found: install the SDK's platform-tools (`emu -provision`) or put adb on the PATH")?;
-        Ok(Adb::bound(adb, serial))
+        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
     }
 }
 
 impl Adb {
+    /// The adb binary, or the "adb not found" error when this device has only simee's own client
+    /// (`adb` is empty): what every call that still runs the binary starts with.
+    pub fn binary(&self) -> Result<&Path, String> {
+        if self.adb.as_os_str().is_empty() { Err(NO_ADB.into()) } else { Ok(&self.adb) }
+    }
+
     /// adb at `adb` bound to the device `serial`, with the default waits and deadlines.
     pub(crate) fn bound(adb: PathBuf, serial: String) -> Adb {
-        Adb { adb, serial, bundletool: on_path("bundletool"), pid_wait: PID_WAIT, deadlines: Deadlines::default() }
+        Adb { adb, serial, bundletool: on_path("bundletool"), pid_wait: PID_WAIT, deadlines: Deadlines::default(), native: None }
     }
 }
 
 impl Adb {
     /// Runs adb on the device with `args` after `-s <serial>`, for at most `limit`: its success
     /// and its stdout and stderr, in that order, as text.
+    /// `shell <command>`, `push <local> <remote>`, `pull <remote> <local>` and `install -r <apk>`
+    /// go through [`Adb::via`] (simee's own client first); everything else runs the binary.
     pub(crate) fn run(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
+        let ran = match *args {
+            ["shell", command] => Some(self.via(|t| t.shell(command, limit))),
+            ["push", local, remote] => Some(self.via(|t| t.push(Path::new(local), remote, limit))),
+            ["pull", remote, local] => Some(self.via(|t| t.pull(remote, Path::new(local), limit))),
+            ["install", "-r", apk] => Some(self.via(|t| t.install(Path::new(apk), limit))),
+            _ => None,
+        };
+        if let Some(ran) = ran {
+            return ran.map(|r| (r.ok, r.text));
+        }
+        self.run_binary(args, limit)
+    }
+
+    /// `op` through simee's own adb client when this device has one, then through the binary when
+    /// that client couldn't run it and may fall back.
+    pub fn via(
+        &self,
+        op: impl Fn(&dyn crate::adb::AdbOps) -> Result<crate::adb::Ran, crate::adb::OpError>,
+    ) -> Result<crate::adb::Ran, String> {
+        if let Some(native) = &self.native {
+            match op(native) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
+        op(&crate::adb::Binary { adb: self.binary()?, serial: &self.serial }).map_err(crate::adb::OpError::message)
+    }
+
+    /// `adb push`, for at most `limit`: an error says what failed.
+    pub fn push_file(&self, local: &Path, remote: &str, limit: Duration) -> Result<(), String> {
+        let what = format!("adb -s {} push {} {remote}", self.serial, local.display());
+        let ran = self.via(|t| t.push(local, remote, limit))?;
+        if ran.ok { Ok(()) } else { Err(format!("`{what}` failed: {}", ran.text.trim())) }
+    }
+
+    /// `adb pull`, for at most `limit`: an error says what failed.
+    pub fn pull_file(&self, remote: &str, local: &Path, limit: Duration) -> Result<(), String> {
+        let what = format!("adb -s {} pull {remote} {}", self.serial, local.display());
+        let ran = self.via(|t| t.pull(remote, local, limit))?;
+        if ran.ok { Ok(()) } else { Err(format!("`{what}` failed: {}", ran.text.trim())) }
+    }
+
+    /// Runs the adb binary on the device with `args` after `-s <serial>`, for at most `limit`.
+    fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
         let what = format!("adb -s {} {}", self.serial, args.join(" "));
-        let (ok, mut text, stderr) = output_within(Command::new(&self.adb).args(["-s", &self.serial]).args(args), limit, &what)?;
+        let (ok, mut text, stderr) = output_within(Command::new(self.binary()?).args(["-s", &self.serial]).args(args), limit, &what)?;
         text.push_str(&stderr);
         Ok((ok, text))
     }
@@ -163,7 +255,7 @@ impl Adb {
                 (false, stdout, stderr) => Err(failure("bundletool", &format!("{stderr}{stdout}"))),
             }
         };
-        let (adb, id) = (format!("--adb={}", self.adb.display()), format!("--device-id={}", self.serial));
+        let (adb, id) = (format!("--adb={}", self.binary()?.display()), format!("--device-id={}", self.serial));
         let built = tool(vec![
             "build-apks".into(),
             format!("--bundle={}", bundle.display()),
@@ -289,6 +381,50 @@ impl Adb {
         Ok(parse_packages(&self.shell(if all { "pm list packages" } else { "pm list packages -3" }, self.deadlines.query)?))
     }
 
+    /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
+    /// APK's signing block in three small `exec-out` reads (the end of central directory record,
+    /// the block's footer, the block), never the whole APK. Not installed is an error.
+    pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
+        let package = package_name(package)?;
+        let dumpsys = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
+        if !dumpsys.contains(&format!("Package [{package}]")) {
+            return Err(format!("`{package}` isn't installed on {}", self.serial));
+        }
+        let base = self.apk_paths(package)?.into_iter().next();
+        let signing_block = match &base {
+            Some(apk) => self.signing_block(apk)?,
+            None => None,
+        };
+        Ok(AppSources { dumpsys, base_apk: base, signing_block })
+    }
+
+    /// The signing block of the APK at `apk` on the device; `None` when it has none.
+    fn signing_block(&self, apk: &str) -> Result<Option<Vec<u8>>, String> {
+        use sim_core::apk_sign::{FOOTER_LEN, MAX_BLOCK, TAIL_LEN, block_len, central_directory_offset};
+        let q = shell_quote(apk);
+        // `tail -c +N` counts from 1.
+        let range = |start: u64, len: u64| format!("tail -c +{} {q} | head -c {len}", start + 1);
+        let tail = self.exec_out(&format!("tail -c {TAIL_LEN} {q}"), TAIL_LEN as usize + 1)?;
+        let cd = central_directory_offset(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
+        let Some(footer_at) = cd.checked_sub(FOOTER_LEN) else { return Ok(None) };
+        let footer = self.exec_out(&range(footer_at, FOOTER_LEN), FOOTER_LEN as usize + 1)?;
+        let Some(len) = block_len(&footer) else { return Ok(None) };
+        let Some(start) = cd.checked_sub(len) else { return Ok(None) };
+        let block = self.exec_out(&range(start, len), MAX_BLOCK as usize + 1)?;
+        Ok((block.len() as u64 == len).then_some(block))
+    }
+
+    /// Presses Android keys with `adb shell input` (#2437): `command` is
+    /// [`sim_core::keys::stock_command`]'s, holding the keys for up to `hold`. `input` prints an
+    /// `Error:` line (and may still exit 0) for a key or option it doesn't take.
+    pub fn input_keys(&self, command: &str, hold: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + hold)?;
+        match out.lines().find(|l| l.contains("Error") || l.contains("Exception")) {
+            Some(line) => Err(format!("{command}: {}", line.trim())),
+            None => Ok(()),
+        }
+    }
+
     /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         let url = checked_url(url)?;
@@ -304,13 +440,73 @@ impl Adb {
 /// stdout and stderr. Past `limit` it is killed through its own handle (so only that process,
 /// never one reusing its PID) and the error names `what`. Output is read as it comes, so the
 /// call returns once the command exits even when a process it started still holds its pipes.
-fn output_within(command: &mut Command, limit: Duration, what: &str) -> Result<(bool, String, String), String> {
+pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) -> Result<(bool, String, String), String> {
     let ran = capture(command, None, limit, [usize::MAX; 2], what)?;
     if ran.timed_out {
         return Err(format!("`{what}` timed out after {limit:?}; stopped it"));
     }
     let [stdout, stderr] = [ran.stdout, ran.stderr].map(|b| String::from_utf8_lossy(&b).into_owned());
     Ok((ran.code == Some(0), stdout, stderr))
+}
+
+/// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
+const SCREENCAP_CAP: usize = 128 << 20;
+/// How long one `screencap -p` may take on a loaded guest.
+const SCREENCAP_LIMIT: Duration = Duration::from_secs(30);
+/// What every PNG starts with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The IEND chunk every complete PNG ends with: length 0, type, CRC.
+const PNG_END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+
+impl Adb {
+    /// The screen as `adb exec-out screencap -p` prints it (the stock path of `screenshot`,
+    /// #2428): width, height and the PNG's bytes, through the `adb` binary only (never simee's own
+    /// adb client: this is the stock tool's answer). `display` is screencap's `-d` display id.
+    pub fn screencap_png(&self, display: Option<u64>) -> Result<(u32, u32, Vec<u8>), String> {
+        let adb = self.binary()?;
+        let mut args = vec!["-s".to_owned(), self.serial.clone(), "exec-out".into(), "screencap".into(), "-p".into()];
+        if let Some(id) = display {
+            args.extend(["-d".to_owned(), id.to_string()]);
+        }
+        let what = format!("adb {}", args.join(" "));
+        let ran = capture(Command::new(adb).args(&args), None, SCREENCAP_LIMIT, [SCREENCAP_CAP, 1 << 16], &what)?;
+        if ran.timed_out {
+            return Err(format!("`{what}` timed out after {SCREENCAP_LIMIT:?}; stopped it"));
+        }
+        if ran.truncated {
+            return Err(format!("`{what}` printed more than {SCREENCAP_CAP} bytes; stopped it"));
+        }
+        let said = |out: &[u8]| {
+            let text = format!("{}{}", String::from_utf8_lossy(&ran.stderr), String::from_utf8_lossy(out));
+            text.trim().lines().last().unwrap_or("no output").to_owned()
+        };
+        if ran.code != Some(0) {
+            return Err(format!("`{what}` failed: {}", said(&ran.stdout)));
+        }
+        screencap_png_body(ran.stdout).map_err(|(why, out)| format!("`{what}` {why}: {}", said(&out)))
+    }
+}
+
+/// What screencap printed when it held no whole PNG: why, and the text to quote.
+type NoPng = (&'static str, Vec<u8>);
+
+/// The PNG in what `exec-out screencap -p` printed: `exec-out` has no separate stderr, so a
+/// warning screencap prints (`[Warning] Multiple displays were found...`) can come first, and is
+/// cut off. No PNG signature, or a body without its IEND chunk (a cut-off transfer), is an error
+/// with what was printed.
+fn screencap_png_body(mut out: Vec<u8>) -> Result<(u32, u32, Vec<u8>), NoPng> {
+    let Some(start) = out.windows(PNG_SIGNATURE.len()).position(|w| w == PNG_SIGNATURE) else {
+        return Err(("printed no PNG", out));
+    };
+    out.drain(..start);
+    if !out.ends_with(PNG_END) {
+        out.clear();
+        return Err(("printed a PNG cut short (no IEND chunk)", out));
+    }
+    match sim_core::frame::png_size(&out) {
+        Some((w, h)) => Ok((w, h, out)),
+        None => Err(("printed no PNG header", Vec::new())),
+    }
 }
 
 /// What [`capture`] collected.
@@ -517,10 +713,67 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.
+/// What [`Adb::app_sources`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSources {
+    /// `dumpsys package <package>`'s whole output.
+    pub dumpsys: String,
+    /// The base APK's path on the device (`pm path`'s first).
+    pub base_apk: Option<String>,
+    /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
+    pub signing_block: Option<Vec<u8>>,
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::testing::{fake_adb, fake_emulator};
+
+    /// An adb that prints `out` for every call and records its arguments in `calls`.
+    fn printing_adb(tag: &str, out: &[u8]) -> (PathBuf, Adb) {
+        let dir = std::env::temp_dir().join(format!("sa-screencap-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("out"), out).expect("out");
+        crate::testing::write_script(&dir.join("adb"), "d=\"$(dirname \"$0\")\"\necho \"$*\" >> \"$d/calls\"\ncat \"$d/out\"\n");
+        let adb = Adb::bound(dir.join("adb"), "emulator-5554".into());
+        (dir, adb)
+    }
+
+    #[test]
+    fn screencap_reads_the_png_through_the_adb_binary() {
+        let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
+        let (dir, adb) = printing_adb("ok", &png);
+        assert_eq!(adb.screencap_png(None), Ok((2, 3, png.clone())));
+        assert_eq!(adb.screencap_png(Some(4619827259835644672)).map(|r| r.0), Ok(2));
+        let calls = std::fs::read_to_string(dir.join("calls")).expect("calls");
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["-s emulator-5554 exec-out screencap -p", "-s emulator-5554 exec-out screencap -p -d 4619827259835644672"]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn screencap_cuts_a_warning_before_the_png_and_refuses_a_cut_body() {
+        let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
+        let mut warned =
+            b"[Warning] Multiple displays were found, but no display id was specified! Defaulting to the first display found.\n".to_vec();
+        warned.extend_from_slice(&png);
+        assert_eq!(screencap_png_body(warned), Ok((2, 3, png.clone())));
+        let cut = png[..png.len() - 5].to_vec();
+        assert_eq!(screencap_png_body(cut).map_err(|e| e.0), Err("printed a PNG cut short (no IEND chunk)"));
+    }
+
+    #[test]
+    fn screencap_without_a_png_or_without_adb_says_why() {
+        let (dir, adb) = printing_adb("bad", b"error: device offline\n");
+        let e = adb.screencap_png(None).expect_err("no png");
+        assert!(e.contains("printed no PNG") && e.contains("device offline"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+        let none = Adb::bound(PathBuf::new(), "emulator-5554".into());
+        assert_eq!(none.screencap_png(None), Err(NO_ADB.into()));
+    }
 
     #[test]
     fn package_names_are_checked_before_they_reach_a_shell() {
@@ -892,14 +1145,28 @@ mod tests {
     }
 
     #[test]
+    fn an_adb_with_only_the_native_client_refuses_calls_that_need_the_binary() {
+        let native = crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(5555, "emulator-5554", false) };
+        let adb = Adb { native: Some(native), ..Adb::bound(PathBuf::new(), "emulator-5554".into()) };
+        assert_eq!(adb.binary(), Err(NO_ADB.to_string()));
+        assert!(NO_ADB.starts_with("adb not found"));
+        assert_eq!(adb.run(&["logcat", "-d"], Duration::from_secs(1)), Err(NO_ADB.to_string()));
+    }
+
+    #[test]
     fn a_device_that_isnt_running_or_a_host_without_adb_is_refused() {
         let f = fixture("refused");
         let mut bare = Android::new(emu_avd::Env { sdk_root: Some(f.root.join("empty-sdk")), avd_home: f.root.join("avd") });
         bare.running_dir = Some(f.root.join("running"));
         let d = bare.device("phone").expect("device");
-        // With no adb in this SDK the PATH's is used; a host without one says so.
+        // With no adb in this SDK the PATH's is used. A host without one still reaches a device
+        // simee runs through the native client, and calls that need the binary say adb is missing;
+        // with the native client off, the device itself says so.
         if bare.adb().is_none() {
-            assert!(d.adb(&bare).expect_err("no adb").starts_with("adb not found"));
+            match d.adb(&bare) {
+                Ok(adb) => assert_eq!(adb.binary(), Err(NO_ADB.to_string())),
+                Err(e) => assert!(e.starts_with("adb not found"), "{e}"),
+            }
         }
         let idle = Android { running_dir: Some(f.root.join("nothing-running")), ..bare };
         assert_eq!(idle.device("phone").expect("device").adb(&idle).expect_err("not running"), "phone isn't running; boot it first");

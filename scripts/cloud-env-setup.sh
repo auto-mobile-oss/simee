@@ -22,8 +22,10 @@
 # stays on the owner's Mac (issues labeled needs-local:*).
 set -uo pipefail
 
-REPO="${REPO:-${CLAUDE_PROJECT_DIR:-$PWD}}"
-[ -f "$REPO/Cargo.toml" ] || REPO="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+# The checkout is where this script lives: the environment may run it from the parent directory
+# (cwd /home/user), where $PWD has no Cargo.toml and rust-toolchain.toml would go unread.
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
+[ -f "$REPO/Cargo.toml" ] || REPO="${CLAUDE_PROJECT_DIR:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")}"
 case "$(uname -m)" in
   x86_64 | amd64) ARCH=x86_64 ;;
   aarch64 | arm64) ARCH=aarch64 ;;
@@ -47,6 +49,8 @@ ACTIONLINT_SHA_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805af
 step "system packages"
 PKGS=(
   build-essential pkg-config clang cmake nasm git curl ca-certificates zip unzip xz-utils jq ffmpeg
+  # the linker CI uses (docs/build.md "CI linker"); the cargo config below points the host at it
+  mold
   python3 python3-venv
   libssl-dev
   # Rune / wgpu / winit on Linux (desktop/), and headless rendering on the CPU
@@ -116,6 +120,26 @@ binstall() {
 binstall cargo-nextest || warn "cargo-nextest install failed"
 binstall cargo-llvm-cov || warn "cargo-llvm-cov install failed"
 binstall "typos-cli@$TYPOS_V" || warn "typos install failed"
+
+step "linker: mold"
+# A worker links ~100 test binaries per `cargo t` on 4 vCPUs: link with mold, as CI's Linux jobs
+# do (docs/build.md "CI linker"). The same wrapper as scripts/ci/mold-cc.sh (the last -fuse-ld
+# wins over rustc's rust-lld one), named for the host's target only, in $CARGO_HOME's config so it
+# outlives the checkout and the snapshot keeps it. The repository's .cargo/config.toml names no
+# Linux linker, so nothing overrides it; without mold the wrapper is left out and cargo links as before.
+if command -v mold >/dev/null 2>&1; then
+  mkdir -p "$CARGO_HOME/bin"
+  printf '#!/bin/sh\nexec cc "$@" -fuse-ld=mold\n' >"$CARGO_HOME/bin/simee-mold-cc"
+  chmod +x "$CARGO_HOME/bin/simee-mold-cc"
+  cfg="$CARGO_HOME/config.toml"
+  if ! grep -q 'simee-mold-cc' "$cfg" 2>/dev/null; then
+    printf '\n# simee cloud-env-setup.sh: link with mold\n[target.%s-unknown-linux-gnu]\nlinker = "%s"\n' \
+      "$ARCH" "$CARGO_HOME/bin/simee-mold-cc" >>"$cfg"
+  fi
+  echo "mold: $(mold --version | head -1), the linker for $ARCH-unknown-linux-gnu in $cfg"
+else
+  warn "mold not installed: cargo links with rust-lld"
+fi
 binstall cargo-xwin || warn "cargo-xwin install failed (check.sh skips the Windows clippy)"
 binstall lychee || warn "lychee install failed (lint.sh will skip it)"
 
@@ -167,6 +191,16 @@ fi
 for b in cargo-nextest cargo-llvm-cov typos lychee; do
   [ -x "$CARGO_HOME/bin/$b" ] && $SUDO ln -sf "$CARGO_HOME/bin/$b" "$BIN/$b"
 done
+# The toolchain itself, for shells that never read ~/.bashrc (Ubuntu's returns early when
+# non-interactive): small wrappers that carry RUSTUP_HOME and CARGO_HOME, which a relocated
+# toolchain (/workspaces) needs, then run rustup's proxy of the same name.
+for b in cargo rustc rustup rustfmt cargo-clippy cargo-fmt rustdoc; do
+  [ -x "$CARGO_HOME/bin/$b" ] || continue
+  # shellcheck disable=SC2016 # the wrapper expands these when it runs
+  printf '#!/bin/sh\nexport RUSTUP_HOME="${RUSTUP_HOME:-%s}" CARGO_HOME="${CARGO_HOME:-%s}"\nexec "%s/bin/%s" "$@"\n' \
+    "$RUSTUP_HOME" "$CARGO_HOME" "$CARGO_HOME" "$b" >/tmp/simee-wrap
+  $SUDO install -m 0755 /tmp/simee-wrap "$BIN/$b"
+done
 
 step "headless GPU (wgpu on Mesa lavapipe)"
 # No GPU in the container: wgpu falls back to the lavapipe software Vulkan driver, so the desktop's
@@ -202,11 +236,13 @@ cd "$REPO" || {
 if [ -f Cargo.toml ] && [ "${SIMEE_SETUP_WARM:-1}" != 0 ]; then
   export SIMEE_LOW_DISK="${SIMEE_LOW_DISK:-1}"
   cargo fetch --locked >/dev/null 2>&1 || warn "cargo fetch (root) failed"
-  # --keep-going: one crate that needs macOS must not stop the rest.
-  scripts/low-disk.sh run -- cargo build --workspace --locked --keep-going >/tmp/warm-root.log 2>&1 ||
-    warn "root workspace warm build had errors (see /tmp/warm-root.log)"
+  # nextest --no-run builds every lib, bin and test target (what `cargo t` runs), so a separate
+  # `cargo build` is redundant; clippy adds the check metadata `cargo c` / `cargo lint` reuse.
+  # clippy --keep-going: one crate that needs macOS must not stop the rest.
   scripts/low-disk.sh run -- cargo nextest run --workspace --no-run --locked >/tmp/warm-nextest.log 2>&1 ||
     warn "nextest warm build had errors (see /tmp/warm-nextest.log)"
+  scripts/low-disk.sh run -- cargo clippy --workspace --all-targets --locked --keep-going >/tmp/warm-clippy.log 2>&1 ||
+    warn "clippy warm pass had errors (see /tmp/warm-clippy.log)"
   scripts/low-disk.sh prune
 fi
 for ws in desktop website; do
@@ -233,7 +269,7 @@ jq_ok || {
   missing=1
 }
 for t in wasm32-unknown-unknown x86_64-pc-windows-msvc aarch64-apple-darwin; do
-  if rustup target list --installed 2>/dev/null | grep -qx "$t"; then
+  if grep -qx "$t" < <(rustup target list --installed 2>/dev/null); then
     echo "  target         $t"
   else
     echo "  target         $t MISSING"

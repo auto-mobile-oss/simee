@@ -124,9 +124,10 @@ scoop bucket add simee https://github.com/kaeawc/scoop-simee
 scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
-Both install the desktop window with the CLI; `simee ui` opens it.
+`simee ui` opens the desktop window; if the install didn't include it, `simee ui` offers to
+download it. Then `simee list` shows your devices (`simee devices` is the same command).
 
-Or `cargo install simee simee-emu`, or download an archive from the
+Or [build from source](docs/install.md#from-source) (`cargo install --locked simee simee-emu`), or download an archive from the
 [releases](https://github.com/kaeawc/simee/releases): a `.dmg` for the desktop on macOS, an
 `.msi` on Windows. They are not code-signed yet, so the first run asks:
 [docs/install.md](docs/install.md).

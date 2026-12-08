@@ -49,11 +49,19 @@ pub const LONG_RUNNING: &[&str] = &[
     "wait_idle",
     // A long poll of up to 60 s (wait_ms); a feed's first call may start the device's UI reader (#2121).
     "watch",
-    // The first call on a device builds the UI reader (javac and d8, seconds) and starts it (up to 20 s).
+    // The first call on a device builds the UI reader (Android: javac and d8; iOS: the accessibility
+    // helper, compiled for the runtime's SDK; seconds) and starts it (up to 20 s); a reader that
+    // failed is started again, an iOS assert after a one-shot setter run.
     "observe",
     // Waits for the device's slot behind an in-flight cold `observe` (up to ~35 s), then stops the
-    // reader: a probe, a release (up to 15 s) and up to 5 s for it to exit. Typically about 1 s.
+    // reader: on Android a probe, a release (up to 15 s) and up to 5 s for it to exit; on iOS the
+    // watch feed's end (up to 10 s), the helper's exit (up to 1 s, then a kill) and an assert's
+    // restore (a setter run of up to 10 s, retried once). Typically about 1 s.
     "observe_stop",
+    // The first call on a device may build and start the UI reader, as `observe`'s does (#2115).
+    "act",
+    "global_action",
+    "hit_test",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",
@@ -80,6 +88,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "stream_start",
     // A scripted run of the 3D scene plays its whole timeline: up to ten minutes (#254).
     "scene_play",
+    // A software render of the timeline, frame by frame, and its encode: minutes for a long take.
+    "scene_record",
     // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
     "record_start",
     // Arming waits for the encoder's first IDR, as `record_start` does.
@@ -225,12 +235,11 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for \
-         max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality \
-         1-100 for JPEG). width and height are the full-resolution size; a resized image adds \
-         image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the \
-         units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer \
-         screen as scanned out; screen: the size its guest lays out for)",
+        "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
+         fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
+         resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
+         take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the \
+         scanned-out outer screen",
     ),
     (
         "recording_frame",

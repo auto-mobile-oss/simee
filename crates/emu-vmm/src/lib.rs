@@ -15,8 +15,9 @@ pub mod clock;
 pub mod devices;
 pub mod disk;
 pub mod display;
+pub mod gdb;
 pub mod guest_ram;
-#[cfg(hv)]
+#[cfg(any(hv, hv_whpx))]
 pub mod hv;
 pub mod irq;
 pub mod layout;

@@ -43,6 +43,10 @@ sim-winpipe.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 sim-coresim.workspace = true
 
+[dev-dependencies]
+# `adb/native_tests.rs`: a fake adbd checks the signature the client sends.
+rsa.workspace = true
+
 [features]
 # The fake emulator in `testing`, for other crates' tests.
 testing = []

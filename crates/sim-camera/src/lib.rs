@@ -45,7 +45,6 @@ mod convert;
 pub mod device;
 pub mod draw;
 mod error;
-#[cfg(unix)]
 pub mod feed;
 pub mod frame;
 #[cfg(all(target_os = "linux", feature = "hevc"))]
@@ -53,6 +52,7 @@ mod hevc;
 pub mod hotplug;
 pub mod hub;
 pub mod id;
+mod link;
 #[cfg(any(windows, test))]
 mod mf;
 #[cfg(any(target_os = "linux", test))]
@@ -60,7 +60,6 @@ mod movie;
 #[cfg(any(target_os = "linux", test))]
 mod mp4;
 /// The feed's name from when only iOS read it.
-#[cfg(unix)]
 pub use feed as ios_feed;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod select;
@@ -71,7 +70,7 @@ pub mod synth;
 pub mod tcc;
 #[cfg(target_os = "linux")]
 mod v4l2;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 mod video;
 #[cfg(all(target_os = "linux", feature = "vp9"))]
 mod vp9;

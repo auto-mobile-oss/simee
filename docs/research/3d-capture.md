@@ -100,8 +100,11 @@ linked simee tracking issue, per the Rune convention):
    rasterized at the window's scale. A close-up of a tilted UI plane needs more texels than the
    window has; headless `--scale` covers headless runs only. Ask: draw a frame's instances into a
    target at a scale factor independent of the window's (text atlas included).
-2. *A per-frame readiness gate on the virtual clock.* `App::settle_ready` applies to `--snap` and
-   `--tree` only (Rune `flags.rs:164-167`). A `--video` or `--frames` run should be able to hold
+2. *A per-frame readiness gate on the virtual clock.* Fixed in Rune `a047e57` (anomalyco/rune#4086):
+   `--settle` now waits on `App::settle_ready` before every `--video`, `--frames`, `--out` and
+   `--strip` frame, at that frame's virtual time, and reports per-frame timeouts in the run's
+   summary, so a scripted render needs no synchronous-decode workaround (simee #2163). What the
+   gap was: `App::settle_ready` applied to `--snap` and `--tree` only (Rune `flags.rs:164-167`). A `--video` or `--frames` run should be able to hold
    the virtual clock until the app says a frame is ready (an asynchronously decoded recording
    frame, a texture upload), so frame N always shows the content for time N.
 3. *An in-process frame sink.* `--video` pipes into the host's ffmpeg (Rune
@@ -143,8 +146,9 @@ in real time; Android's guest clock control (#187) is open and iOS has none.
 A. *Replay a recorded take, frame-exact.* A recording holds every frame with its time and the
    input events and markers. A renderer at virtual time `t` shows the frame at or before `t`
    (`recording_frame`'s rule). In the API this is synchronous by construction. In the desktop the
-   player decodes on a thread (`player.rs:527-560`), so under a virtual clock it needs Rune issue
-   2 above (or a synchronous decode in capture mode). The take's input events can draw touch
+   player decodes on a thread (`player.rs`' `PlaybackSession::tick`); a headless capture settles
+   every frame on it (`settle_ready` is `Player::settled`, simee #2163), so the decoded frame for
+   time t is the one captured at t. The take's input events can draw touch
    ripples, as Rune's `--pointer` does for scripted presses.
 B. *Step a live device.* A storyboard step performs an action (`tap`, `swipe`, `type`, `key`,
    `launch`) and waits for an event before the next step: `wait_idle` on iOS, `settle`, or a
@@ -265,8 +269,8 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
 
 | Field | Status |
 | --- | --- |
-| `output` (`fps`, `size`, `renderer`, `path`, `frames_dir`) | proposed (gap 4) |
-| `source` (`synthetic`, `live`, `{"recording": "<id>"}`, `{"recording": "perform"}`) | proposed (gap 3) |
+| `output` (`fps`, `width`, `height`, `renderer`, `path`, `frames_dir`) | built, software path (#2155; `width` and `height` as `scene_render` takes them, `gpu` refused until phase 4) |
+| `source` (`synthetic`, `live`, `{"recording": "<id>"}`) | built (#2155); `{"recording": "perform"}` proposed (gap 3) |
 | `studio` | proposed (gap 1) |
 | step `lens_mm`, `focus`, `focus_mm`, `f_number` | proposed (gap 1) |
 | step `ease` | proposed (gap 5) |
@@ -295,7 +299,7 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
    Rune's `--video` and `--out`. Add `ease`. The smallest useful demo: `phone_tour` and
    `foldable_tour` as 1080p MP4s from one command, replacing the orbit-drag input scripts in
    `scripts/media/loops.sh`. Synthetic screens.
-2. **`scene_record`, software path.** Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
+2. **`scene_record`, software path** (done, #2155: `sim_core::scene::motion` and `::record`, `sim_encode::offline`, `sim-api`'s `scene_record.rs`; docs/api.md "Recording a timeline"). Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
    plan per frame, raster, encode with `sim-encode`, mux with `sim_core::fmp4`. Sources:
    synthetic and a recording (frame-exact). An MCP client gets a video on any host.
 3. **Lens and depth of field.** `lens_mm`, `focus`, `f_number` in `sim_core::scene::camera`;

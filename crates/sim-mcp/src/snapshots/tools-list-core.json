@@ -36,6 +36,9 @@
             "available": {
               "type": "boolean"
             },
+            "boot_blocker": {
+              "type": "string"
+            },
             "device_type_id": {
               "type": "string"
             },
@@ -200,7 +203,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless admitted, wait waits. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless admitted, wait waits. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -278,6 +281,11 @@
           "settle_timeout_s": {
             "description": "iOS only; seconds",
             "type": "integer"
+          },
+          "settle_trace": {
+            "default": false,
+            "description": "iOS only",
+            "type": "boolean"
           },
           "settle_window_s": {
             "description": "iOS only; seconds",
@@ -588,9 +596,18 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality 1-100 for JPEG). width and height are the full-resolution size; a resized image adds image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer screen as scanned out; screen: the size its guest lays out for). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?; iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the scanned-out outer screen. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -1008,12 +1025,40 @@
         "readOnlyHint": false,
         "title": "key"
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "android_keycode": {
+            "description": "give one of `usage`, `android_keycode`",
+            "type": "string"
+          },
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "hold_ms": {
+            "description": "Android only; milliseconds",
+            "type": "integer"
+          },
+          "long_press": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "modifiers": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "platform": {
             "enum": [
@@ -1031,20 +1076,44 @@
             "type": "string"
           },
           "usage": {
+            "description": "give one of `usage`, `android_keycode`",
             "type": "integer"
           }
         },
         "required": [
-          "device",
-          "usage"
+          "device"
         ],
         "type": "object"
       },
       "name": "key",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "hold_ms": {
+            "type": "number"
+          },
+          "keycodes": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "long_press": {
             "type": "boolean"
           }
         },

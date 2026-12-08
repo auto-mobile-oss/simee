@@ -4,10 +4,11 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::support::{xcode_app, xcode_version};
-use crate::xcode::{Candidate, Choice, Source, choose, not_found, simulator_kit_paths};
+use crate::xcode::{ApiHost, Candidate, Choice, Source, bundle_version, choose, not_found, simulator_kit_paths};
 
 /// Where `xcode-select -s` records the selected developer directory.
 pub const XCODE_SELECT_LINK: &str = "/var/db/xcode_select_link";
@@ -143,17 +144,56 @@ pub fn pin_target(arg: &str) -> Result<Candidate, String> {
     Ok(c)
 }
 
+/// How soon after a failed probe the next call may probe again: a caller that polls a host with
+/// no Xcode costs one probe a second, not one per call.
+const REPROBE_AFTER: Duration = Duration::from_secs(1);
+
+/// The host probe's memo. A success is kept for the process; a failure is kept for
+/// [`REPROBE_AFTER`], so an Xcode installed or selected after a failed lookup is found by a
+/// long-lived `serve`, `mcp` or desktop without a restart.
+struct ProbeCache {
+    slot: Mutex<Option<(Resolution, Instant)>>,
+}
+
+impl ProbeCache {
+    const fn new() -> Self {
+        Self { slot: Mutex::new(None) }
+    }
+
+    fn get(&self, now: Instant, probe: impl FnOnce() -> Resolution) -> Resolution {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((r, at)) = slot.as_ref()
+            && (r.chosen.is_ok() || now.saturating_duration_since(*at) < REPROBE_AFTER)
+        {
+            return r.clone();
+        }
+        let r = probe();
+        *slot = Some((r.clone(), now));
+        r
+    }
+
+    fn invalidate(&self) {
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+static PROBED: ProbeCache = ProbeCache::new();
+
+/// Forgets the probed Xcode, so the next [`resolve`] looks at the host again. `tooling_setup` and
+/// `tooling_xcode` call it: they change what the host has.
+pub fn invalidate() {
+    PROBED.invalidate();
+}
+
 /// The Xcode to use: `DEVELOPER_DIR`, else simee's pin, else the first that works in the order of
 /// [`crate::xcode`]. The environment and the pin's file are read on every call (a pin set by
-/// `tooling_xcode` applies to the next call of every process), the rest once per process (every
-/// context, API connection, capture and boot thread asks). A fallback to an installed Xcode is
-/// logged to stderr once.
+/// `tooling_xcode` applies to the next call of every process). The host probe is kept once it
+/// finds an Xcode; a failed one is repeated at most once a second (every context, API connection,
+/// capture and boot thread asks). A fallback to an installed Xcode is logged to stderr once per
+/// probe.
 pub fn resolve() -> Resolution {
     let pin = crate::state_dir::state_dir().and_then(|d| read_pin(&d));
-    resolve_with(std::env::var("DEVELOPER_DIR").ok(), pin, || {
-        static SELECTED: OnceLock<Resolution> = OnceLock::new();
-        SELECTED.get_or_init(probe).clone()
-    })
+    resolve_with(std::env::var("DEVELOPER_DIR").ok(), pin, || PROBED.get(Instant::now(), probe))
 }
 
 /// [`resolve`] over what it read: the environment's `DEVELOPER_DIR`, the saved pin and the
@@ -178,6 +218,34 @@ fn resolve_with(env: Option<String>, pin: Option<String>, probed: impl FnOnce() 
 /// The developer directory to use, or the message naming what was tried.
 pub fn developer_dir() -> Result<String, String> {
     resolve().chosen.map(|c| c.dir)
+}
+
+/// The error for `dir`, chosen by [`resolve`], whose SimulatorKit didn't load from any of `tried`
+/// ([`crate::xcode::no_simulator_kit`] with this host's environment and installed Xcodes).
+pub fn no_simulator_kit(dir: &str, tried: &[String]) -> String {
+    let env = std::env::var("DEVELOPER_DIR").ok().filter(|d| !d.is_empty());
+    let source = if env.as_deref().map(|d| d.trim_end_matches('/')) == Some(dir.trim_end_matches('/')) {
+        Source::Env
+    } else {
+        resolve().chosen.map_or(Source::Installed, |c| c.source)
+    };
+    crate::xcode::no_simulator_kit(dir, source, tried, &installed())
+}
+
+/// CoreSimulator's framework, which Xcode's first launch installs.
+pub const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
+
+/// What a missing-API message says about this host: the Xcode [`resolve`] chose, CoreSimulator's
+/// version and the installed Xcodes.
+pub fn api_host() -> ApiHost {
+    let chosen = resolve().chosen.ok();
+    let info = Path::new(CORE_SIMULATOR).with_file_name("Versions/A/Resources/Info.plist");
+    ApiHost {
+        developer_dir: chosen.as_ref().map(|c| c.dir.clone()),
+        xcode: chosen.and_then(|c| c.version),
+        core_simulator: std::fs::read_to_string(info).ok().and_then(|p| bundle_version(&p)),
+        installed: installed(),
+    }
 }
 
 /// Gives `cmd` the chosen `DEVELOPER_DIR`, when one was chosen: a child that runs `xcrun`,
@@ -319,5 +387,39 @@ mod tests {
         assert!(chosen.reason.contains("simee pin /nope/Xcode-26.6.app/Contents/Developer (missing)"), "{}", chosen.reason);
         // No pin: the probe alone.
         assert_eq!(resolve_with(None, None, base).tried.len(), 1);
+    }
+
+    fn none() -> Resolution {
+        Resolution { chosen: Err("no Xcode".into()), tried: Vec::new() }
+    }
+
+    #[test]
+    fn a_failed_probe_is_repeated_after_a_second_and_the_new_result_wins() {
+        let cache = ProbeCache::new();
+        let t0 = Instant::now();
+        assert!(cache.get(t0, none).chosen.is_err());
+        // Within the second the failure is answered from memory, without a probe.
+        let again = cache.get(t0 + Duration::from_millis(500), || panic!("too soon to probe again"));
+        assert!(again.chosen.is_err());
+        // Later, an Xcode is there.
+        assert!(cache.get(t0 + REPROBE_AFTER, base).chosen.is_ok());
+    }
+
+    #[test]
+    fn invalidate_makes_the_next_call_probe_at_once() {
+        let cache = ProbeCache::new();
+        let t0 = Instant::now();
+        assert!(cache.get(t0, none).chosen.is_err());
+        cache.invalidate();
+        assert!(cache.get(t0, base).chosen.is_ok());
+    }
+
+    #[test]
+    fn a_found_xcode_stays_cached_and_is_not_probed_again() {
+        let cache = ProbeCache::new();
+        let t0 = Instant::now();
+        assert!(cache.get(t0, base).chosen.is_ok());
+        let later = t0 + Duration::from_secs(3600);
+        assert!(cache.get(later, || panic!("a found Xcode needs no probe")).chosen.is_ok());
     }
 }

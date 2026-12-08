@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 3);
+    assert_eq!(RULES, 4);
 }
 
 #[test]
@@ -98,4 +98,16 @@ fn clipboard_text_leaves_the_audit_row_as_a_size() {
     assert_eq!(out["text"], "[redacted] (7 bytes)");
     assert_eq!(out["device"], "phone");
     assert!(!out.to_string().contains("hunter2"), "{out}");
+}
+
+#[test]
+fn an_acts_set_text_leaves_the_audit_row_and_the_export_without_its_text() {
+    let args = json!({"device": "d", "window": 3, "key": "k", "action": "set_text", "args": {"text": "s3cr3t-otp"},
+        "expect": {"value": "old-otp"}});
+    let out = redact("act", &args);
+    assert_eq!(out["args"], REDACTED);
+    assert_eq!(out["expect"], REDACTED);
+    assert_eq!((&out["action"], &out["key"], &out["window"]), (&json!("set_text"), &json!("k"), &json!(3)), "where it went stays");
+    let row = redact_event_row(&json!({"t": 1, "track": "input", "type": "act", "args": args}));
+    assert!(!row.to_string().contains("s3cr3t") && !row.to_string().contains("old-otp"), "{row}");
 }

@@ -16,7 +16,7 @@ Per release, each with a `.sha256` in `shasum -a 256` format:
 | --- | --- | --- |
 | `simee-v<version>-<target>.tar.gz` / `.zip` | every target | the CLI, unchanged: `simee`, `emu`, `emulator/emu` (and `simee-desktop.exe` in the Windows zip, for Scoop, when the desktop job's Windows leg succeeds) |
 | `simee-desktop-v<version>-<target>.tar.gz` | `aarch64-apple-darwin`, `x86_64-apple-darwin` | `simee.app/` at the root |
-| `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 | `simee-desktop` at the root |
+| `simee-desktop-v<version>-<target>.tar.gz` | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | `simee-desktop` at the root |
 | `simee-desktop-v<version>-x86_64-pc-windows-msvc.zip` | Windows | `simee-desktop.exe` at the root |
 | `simee-v<version>-<target>.dmg` | both macOS targets | `simee.app` and an `Applications` link (`scripts/release/make-dmg.sh`, `hdiutil -format UDZO`) |
 | `simee-v<version>-x86_64-pc-windows-msvc.msi` | Windows | per-user install of `simee.exe`, `emu.exe`, `emulator\emu.exe`, `simee-desktop.exe` ([simee.wxs](../packaging/windows/simee.wxs)) |
@@ -26,8 +26,9 @@ Per release, each with a `.sha256` in `shasum -a 256` format:
 user's `PATH` and a Start menu "simee" shortcut to the desktop, and keeps one `UpgradeCode`
 (`78C2D2E8-1A76-4C69-8DC6-751D13301D15`, never change it) so `MajorUpgrade` replaces an older
 install. MSI versions are numeric, so a prerelease `0.3.0-rc.1` installs as `0.3.0`; the final
-`0.3.0` still replaces it because `MajorUpgrade` sets `AllowSameVersionUpgrades` (release.yml's
-`wix build -sice ICE61` silences the validation warning that setting draws).
+`0.3.0` still replaces it because `MajorUpgrade` sets `AllowSameVersionUpgrades` (that setting
+draws ICE61, a validation warning only `wix msi validate` reports: `wix build`, in
+`scripts/release/windows-msi.sh`, runs no ICEs and refuses `-sice`).
 
 The desktop is its own job so it can't hold up the crates.io publish: `publish` needs `build` and
 `package` only, and `github-release` runs after `publish` whatever the desktop job did. It
@@ -96,7 +97,7 @@ with the CLI from the release's desktop archive, as a `resource` per platform an
 so the CLI tarball stays as it is. On macOS `simee.app` goes into the keg's prefix
 (`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui` checks first,
 since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `libexec` beside
-`simee`; there is no Linux arm64 desktop yet. The change to `Formula/simee.rb`:
+`simee`; the formula has no Linux arm64 desktop resource yet (`simee ui` downloads that one). The change to `Formula/simee.rb`:
 
 ```ruby
   on_macos do
@@ -226,3 +227,8 @@ menu that opens the desktop, and `scoop uninstall simee` removes it. `autoupdate
 need no change: the zip keeps its name and layout, and the desktop is inside it. If the manifest
 lists files in `bin` by a `simee-v$version-x86_64-pc-windows-msvc` subdirectory, the shortcut
 target takes the same `extract_dir`-relative path as `simee.exe`.
+
+`windows-install.yml` installs each release through the bucket's manifest on a fresh runner
+(#2252). The bucket's update workflow writes `shortcuts` when the release zip carries
+`simee-desktop.exe`; the check fails when the published manifest lacks it for such a zip. It
+adds the entry to its own copy so the later steps still run.

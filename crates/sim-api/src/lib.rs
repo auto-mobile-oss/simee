@@ -21,6 +21,7 @@ mod a11y;
 mod android;
 mod android_car;
 mod android_clipboard;
+mod android_connectivity;
 mod android_controls;
 mod android_crash;
 mod android_fault;
@@ -33,10 +34,13 @@ mod android_method_trace;
 mod android_net;
 mod android_notify;
 mod android_settings;
+mod android_settings_provider;
 mod android_state;
 mod android_ui_updates;
 mod android_vm_profile;
 mod app_bundle;
+mod app_info;
+pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -56,6 +60,7 @@ mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+mod idle;
 mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;
@@ -77,6 +82,8 @@ mod mem_artifacts;
 mod memtools;
 mod methods;
 mod observe;
+#[cfg(target_os = "macos")]
+mod observe_ios;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
@@ -84,6 +91,8 @@ mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod pointer_mark;
 pub mod prefs;
 mod procgroup;
 mod progress;
@@ -91,6 +100,7 @@ mod record;
 mod route;
 pub mod scene;
 mod scene_play;
+mod scene_record;
 mod scene_view;
 mod schema;
 pub mod settle;

@@ -2,7 +2,8 @@
 //! a function of the script alone; this runs it: each planned call is a `scene_set` made at its
 //! time on one clock started at the first call, so a script plays the same way twice and a slow
 //! call doesn't push the ones after it. The desktop follows the scene and eases each change over
-//! its `duration_ms`; a `hinge` step folds the guest through `scene_set`, as the window's hinge
+//! its `duration_ms` (and so does the studio light, #2157); a step's `environment` and `finish` are the
+//! `environment` and `device_finish` calls, made at the step's start; a `hinge` step folds the guest through `scene_set`, as the window's hinge
 //! drag does.
 //!
 //! The call runs until the script ends, so it is a task for a client that has them
@@ -97,13 +98,13 @@ fn describe(plan: &Plan, state: &str, played: usize) -> Value {
     json!({
         "state": state, "name": plan.name, "steps": plan.steps, "calls": plan.actions.len(), "played": played,
         "total_ms": plan.total_ms, "devices": plan.devices(),
-        "timeline": plan.actions.iter().map(|a| json!({"at_ms": a.at_ms, "step": a.step + 1, "set": a.params})).collect::<Vec<_>>(),
+        "timeline": plan.actions.iter().map(|a| json!({"at_ms": a.at_ms, "step": a.step + 1, "method": a.method, "set": a.params})).collect::<Vec<_>>(),
     })
 }
 
 /// The call's plan: `demo` by name, or `script`; `device` is the default one, and the row demo
 /// takes `devices` in turn.
-fn plan_of(p: &Value) -> Result<Plan, String> {
+pub(crate) fn plan_of(p: &Value) -> Result<Plan, String> {
     let device = str_param(p, "device");
     let script: Script = match (p.get("script").filter(|v| !v.is_null()), str_param(p, "demo")) {
         (Some(_), Some(_)) => return Err("give `script` or `demo`, not both".into()),
@@ -143,7 +144,7 @@ fn play(s: &mut Session, plan: &Plan, p: &Value, id: u64) -> Result<Value, Strin
                 set[k] = v.clone();
             }
         }
-        crate::methods::dispatch(s, "scene_set", &set).map_err(|e| format!("step {}: {e}", a.step + 1))?;
+        crate::methods::dispatch(s, a.method, &set).map_err(|e| format!("step {}: {e}", a.step + 1))?;
         played += 1;
         if last_step != Some(a.step) {
             last_step = Some(a.step);

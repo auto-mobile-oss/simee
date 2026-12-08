@@ -4,10 +4,15 @@
 
 the JSON-lines unix socket API:
 
+- `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; stock `adb shell settings`, native declared missing; put and delete read the key back)
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)
+- `app_info.rs` (`app_info`, #2443: Android's stock path over adb (`dumpsys package` and the base APK's signing block), the iOS bundle reader both iOS paths share (Info.plist binary or XML, the executable's signature and entitlements), and iOS native's bundle-container lookup; the arms and iOS stock's `simctl get_app_container` are in `android.rs` and `ios.rs`)
+- `backend.rs` (two backends per capability, #2428: `DECLARED`, each method's native and stock paths per platform; `check_param` for `backend`; `run`, which a method calls with its two closures and which stamps `backend_used` and `fallback_reason`; `help`'s `backends`; the parity harness's per-method ignored fields)
+- `idle.rs` (`wait_idle`'s options for both platforms, and Android's two paths, #2448: emu's frame count over its console or the app's `dumpsys gfxinfo` count, polled through `sim_core::idle::Counted`; the pick runs through `backend::run`, the wait after it)
 - `METHODS` table and dispatcher (`methods.rs`)
 - parameter parsing (`params.rs`)
-- `observe.rs` (`observe` and `watch`, #2121: the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS `unsupported` until #2118; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
+- `observe.rs` (`observe` and `watch`, #2121, and `act`, `global_action` and `hit_test`, #2115 (Android's UiAutomation server only; `hit_test` reads one observe frame, so it works on iOS too): the device's UI reader, Android's UiAutomation server through `sim_android::ui`, iOS's in `observe_ios.rs` (`unsupported` off macOS); `automation: "assert"`; `observe_stop`; one cursor feed per device in the serving process, as `prefs_watch` keeps one; the wire format's error codes; `observe/tests.rs` drives it with a fake reader)
+- `observe_ios.rs` (macOS: iOS's `observe` and `watch` reader, #2180: one accessibility helper per device kept by a long-lived process and shared by `observe` and the watch feed, v1 frames through `sim_core::a11y::ios_wire`, diffs from `sim_coresim::Watch`'s changes, the opt-in automation assert, `observe_stop` stopping the helper)
 - `record/` (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame` and `recording_delete`, #1040, #1050: `mod.rs` the process's take registry, leases and the methods, and the routing of the owner's methods
   - `owner.rs` the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache);
   - `feed.rs` `record_feed`'s sending queue;
@@ -26,9 +31,11 @@ the JSON-lines unix socket API:
   - tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display),
 - server and client (`lib.rs`)
 - the performance store's `perf_*` (`perf.rs`)
+- the device's shared pointer mark (`pointer-mark`) and its lock (`pointer-mark.lock`) (`pointer_mark.rs`, #2192): the iOS `pointer` and `scroll` calls wait for, refuse, keep and let go of it there, tested on any host
 - the iOS backend's methods (`ios.rs`; `ios/golden.rs`: `golden_ensure`, `golden_list` and `boot_many {clone_from}`'s clones, #1100; on non-macOS hosts `ios_unavailable.rs`; `ios_logs.rs`: `logs {stream: true}`'s kept streams, a lock per device, stopped by a signal outside every lock and at shutdown, #139)
-- the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections; `android_vm_profile.rs`: `profile_vm`, emu's hypervisor samples symbolized with the guest's kallsyms into folded stacks and a Perfetto trace, #186)
+- the Android backend's methods (`android.rs`; `connectivity` in `android_connectivity.rs`: Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location, set and read back over simee's adb client or the `adb` binary, #2445; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections; `android_vm_profile.rs`: `profile_vm`, emu's hypervisor samples symbolized with the guest's kallsyms into folded stacks and a Perfetto trace, #186)
 - the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`)
+- `scene_record/` (`scene_record`, #2155: a scene timeline rendered to an MP4 and/or PNG sequence in software on the take's own clock, `scene_record/tests.rs`; `scene_record.rs` is the method)
 - `tooling_apply` and `tooling_rollback` (`tooling/change.rs`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`)
 - `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`)
 - `tooling_cleanup` (`tooling/cleanup.rs`: the dry-run plan and its `plan_token`, then only that plan's candidates, each re-checked before it goes; compaction punches holes through `emu-sparse`; the plan's data and token are `sim_core::tooling_cleanup`; iOS is #864's follow-up)

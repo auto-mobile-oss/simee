@@ -8,18 +8,9 @@ This file is a pure list of independent bullets and `.gitattributes` merges it w
 so a PR adds its bullet anywhere in the list (the end is fine) and two PRs adding bullets never
 conflict. Don't put tables, headings or text that depends on order here.
 
-- A new worktree's first build, seeded by `scripts/worktree-init.sh` (#1771): `cargo build --workspace` and `cd desktop && cargo build` with no seeding, clone seeding and sccache, median of 3 with `hyperfine`, on a quiet Mac. Only single smoke runs exist (root 24.7 s cold, 19.8 s seeded; `desktop/` 109 s cold, 40 s seeded, host loaded), and sccache has not been run.
+- A new worktree's first build, seeded by `scripts/worktree-init.sh` (#1771): `cargo build --workspace` and `cd desktop && cargo build` with no seeding, clone seeding and sccache, median of 3 with `hyperfine`, on a quiet Mac. Only single smoke runs exist (root 24.7 s cold, 19.8 s seeded; `desktop/` 109 s cold, 40 s seeded, host loaded), and sccache has only an internal run on a loaded host ([benchmarks.md](benchmarks.md#shared-sccache-across-worktrees-internal), #2595).
 
 - iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
-
-- What HTTPS inspection adds per request (#712): a new connection to a host the proxy hasn't seen
-  (a leaf certificate is made) and to one it has (cached), to the first byte and the end of a 1 KiB
-  response, a request on an open connection, and a 64 MiB response (MB/s, CPU per MB), each direct,
-  through the shaping proxy with inspection off (a tunnel) and on (decrypted), against a loopback
-  TLS origin, median of 3 rounds under the quiet-host protocol:
-  `scripts/bench/proxy-tls.sh`. Tunnel minus direct is the proxy without inspection; inspected
-  minus tunnel is what inspection adds. Only an ungated smoke run exists (2026-12-04, a Linux VM),
-  so nothing is published and there is no row yet.
 
 - App-start timing (#166, [method](benchmarks.md#methods-app-start-timing)): `startup_time`'s cold, warm and
   hot medians for a test app with a known main-thread startup cost, on an AVD and a simulator,
@@ -334,3 +325,5 @@ conflict. Don't put tables, headings or text that depends on order here.
 - API 29 and 30 boots and idle host CPU under GL composition (#1542, #2093): emu now composes with GL whenever the renderer keeps GL, so the [API 29 boot](benchmarks.md#api-29-gles-over-the-goldfish-pipe) row and the [API 29/30 first boot and idle CPU](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu) rows were measured under Vulkan composition and await a quiet-host re-run: `scripts/bench/android-boot.sh --image …android-29/default…` and `scripts/bench/android-idle.sh`, median of 3 rounds, both tools cold, with `EMU_VULKAN_COMPOSITION=1` as the old setup's arm. Their published values stand until then.
 
 - The whole-system profiler's overhead (#2141): what `profile_vm` at 1 kHz costs a CPU-bound guest, on one API 35 `google_apis` arm64 AVD under simee's emu, quiet host. Gate first (`scripts/bench/quiet.sh gate`, with `BENCH_QUIET_TARGETS=emulator-<port>`), then interleave at least 3 rounds of `hyperfine --runs 3 'adb -s emulator-<port> shell "dd if=/dev/zero of=/dev/null bs=1048576 count=20000"'` with no profile running and with `simee call profile_vm '{"device":"emulator-<port>","seconds":60}'` running beside it; report the `dd` medians and the result's `overhead.per_sample_ns` and `overhead.fraction`. Only a spike on a busy host exists (docs/android.md "Performance notes": 350 to 550 ns a sample, `dd` 2.19 s without and 2.24 s with), so nothing is published.
+
+- Android `observe` and `watch` against AutoMobile's CtrlProxy and `uiautomator dump` (#2122): on one AVD and screen (the Contacts new-contact form), time to a parsed tree cold and warm (p50, p95), the reader's own read or extraction time, bytes, windows and nodes, input to first diff or push (p50, p95) with inputs missed, idle pushes per minute, and simee's reader CPU, 3 or more rounds under the quiet-host protocol: `scripts/bench/ui-observe.sh`. Only `--no-quiet-gate` smoke runs on a loaded host exist. The iOS arms (`scripts/bench/ios-observe.sh`) wait on iOS `observe`.

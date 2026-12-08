@@ -3,6 +3,7 @@
 //! Reads the same files the SDK tools write (`~/.android/avd/<name>.ini`,
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
+pub mod adbkey;
 mod bootconfig;
 pub mod bundle;
 mod cache;
@@ -22,6 +23,7 @@ pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod vendor_fix;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,9 @@ pub enum Error {
     Io(PathBuf, std::io::Error),
     #[error("{0}")]
     Config(String),
+    /// The AVD's `config.ini` names no system image the SDK has; the text says what was tried.
+    #[error("{0}")]
+    MissingImage(String),
     #[error(transparent)]
     Bundle(#[from] sim_bundle::Error),
 }
@@ -80,8 +85,114 @@ pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -
     }
 }
 
+/// Which setting chose the SDK root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdkSource {
+    AndroidHome,
+    AndroidSdkRoot,
+    /// An [`Env`] built with an explicit root, not read from the variables.
+    Given,
+    /// The platform's standard location ([`default_sdk`]), installed.
+    Default,
+    /// Nothing set and no SDK at the standard location.
+    None,
+}
+
+/// The SDK root and why: the variable (or default) that chose it, and warnings about the
+/// variables (both set and different, one naming a directory that doesn't exist).
+///
+/// Stock tools prefer `ANDROID_HOME` (`ANDROID_SDK_ROOT` is deprecated), so it wins here too; a
+/// variable naming a missing directory loses to one naming an existing directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkChoice {
+    pub root: Option<PathBuf>,
+    pub source: SdkSource,
+    pub warnings: Vec<String>,
+}
+
+impl SdkChoice {
+    /// The choice for the process's environment.
+    pub fn from_env() -> SdkChoice {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir())
+    }
+
+    /// The choice over the variables `var` reads, with `is_dir` saying what exists.
+    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os, is_dir: &dyn Fn(&Path) -> bool) -> SdkChoice {
+        let set: Vec<(&'static str, SdkSource, PathBuf)> =
+            [("ANDROID_HOME", SdkSource::AndroidHome), ("ANDROID_SDK_ROOT", SdkSource::AndroidSdkRoot)]
+                .into_iter()
+                .filter_map(|(k, src)| var(k).map(|p| (k, src, p)))
+                .collect();
+        let mut warnings = Vec::new();
+        for (k, _, p) in &set {
+            if !is_dir(p) {
+                warnings.push(format!("{k} is {}, which isn't a directory", p.display()));
+            }
+        }
+        if let [(k1, _, p1), (_, _, p2)] = set.as_slice()
+            && p1 != p2
+        {
+            warnings.push(format!("ANDROID_HOME ({}) and ANDROID_SDK_ROOT ({}) differ; using {k1}'s", p1.display(), p2.display()));
+        }
+        let pick = set.iter().find(|(_, _, p)| is_dir(p)).or_else(|| set.first());
+        if let Some((k, src, p)) = pick {
+            if set.len() == 2 && !is_dir(&set[0].2) && is_dir(&set[1].2) {
+                warnings.retain(|w| !w.contains("differ;"));
+                warnings.push(format!("{} isn't a directory, so {k} ({}) is used", set[0].0, p.display()));
+            }
+            return SdkChoice { root: Some(p.clone()), source: *src, warnings };
+        }
+        let p = default_sdk(var, home, os);
+        if is_dir(&p) {
+            SdkChoice { root: Some(p), source: SdkSource::Default, warnings }
+        } else {
+            SdkChoice { root: None, source: SdkSource::None, warnings }
+        }
+    }
+
+    /// What chose the root, in words: `ANDROID_HOME=/sdk`, `the default location /sdk`, or that
+    /// nothing did.
+    pub fn describe(&self) -> String {
+        match (&self.root, self.source) {
+            (Some(r), SdkSource::AndroidHome) => format!("SDK root {} (from ANDROID_HOME)", r.display()),
+            (Some(r), SdkSource::AndroidSdkRoot) => format!("SDK root {} (from ANDROID_SDK_ROOT)", r.display()),
+            (Some(r), SdkSource::Given) => format!("SDK root {} (given)", r.display()),
+            (Some(r), _) => format!("SDK root {} (the default location)", r.display()),
+            (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset and the default location isn't installed)".to_owned(),
+        }
+    }
+}
+
+/// The message for an AVD whose system image `config.ini` names but the SDK doesn't have:
+/// the relative sysdirs wanted, the root tried and what chose it, and the command that fixes it.
+/// `elsewhere` is a standard SDK location that does have the image.
+fn missing_image_message(name: &str, wanted: &[&str], choice: &SdkChoice, elsewhere: Option<&Path>) -> String {
+    let mut m = if wanted.is_empty() {
+        format!("{name}: config.ini has no image.sysdir.N entry, so there is no system image to boot")
+    } else {
+        format!("{name}: no system image at {} (image.sysdir.N in config.ini); tried {}", wanted.join(", "), choice.describe())
+    };
+    for w in &choice.warnings {
+        m.push_str(&format!("; warning: {w}"));
+    }
+    if let Some(sdk) = elsewhere {
+        m.push_str(&format!(". That image is in {}: `export ANDROID_HOME={}`", sdk.display(), sdk.display()));
+    } else if let Some(rel) = wanted.first() {
+        let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
+        if let [.., api, tag, abi] = parts.as_slice() {
+            let level = api.strip_prefix("android-").unwrap_or(api);
+            m.push_str(&format!(". Install it with `emu -provision {level} -tag {tag} -abi {abi}`"));
+        } else {
+            m.push_str(". Install the image with `emu -provision <api> -tag <tag> -abi <abi>`");
+        }
+    }
+    m
+}
+
 impl Env {
-    /// `ANDROID_SDK_ROOT` / `ANDROID_HOME` (then the platform default) for the SDK;
+    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT` (then the platform default) for the SDK ([`SdkChoice`]);
     /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
     /// then `~/.android/avd` for AVDs. The home is [`home_dir`]'s, else the account's home as
     /// the OS reports it; only a host that has neither falls back to the current directory.
@@ -94,10 +205,7 @@ impl Env {
     /// home when the variables name none, `is_dir` says whether the default SDK is installed.
     pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os, fallback_home: Option<PathBuf>, is_dir: &dyn Fn(&Path) -> bool) -> Env {
         let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
-        let sdk_root = var("ANDROID_SDK_ROOT").or_else(|| var("ANDROID_HOME")).or_else(|| {
-            let p = default_sdk(var, &home, os);
-            is_dir(&p).then_some(p)
-        });
+        let sdk_root = SdkChoice::resolve(var, &home, os, is_dir).root;
         let avd_home = var("ANDROID_AVD_HOME")
             .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
             .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
@@ -115,10 +223,17 @@ impl Env {
         })
     }
 
-    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed.
+    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed and
+    /// this host can run it: an ELF built for another architecture (Google's Linux platform-tools
+    /// are x86_64) is passed over, so callers fall back to the `adb` on the PATH.
     pub fn sdk_adb(&self) -> Option<PathBuf> {
         let adb = exe::in_dir(&self.sdk_root.as_ref()?.join("platform-tools"), "adb", Os::HOST);
-        adb.is_file().then_some(adb)
+        if !adb.is_file() {
+            return None;
+        }
+        let mut head = [0u8; 20];
+        let n = std::fs::File::open(&adb).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+        elf_runs_on(&head[..n], std::env::consts::ARCH).then_some(adb)
     }
 
     /// AVD names, sorted, as `emulator -list-avds` prints them.
@@ -195,7 +310,32 @@ impl Env {
     pub fn load_in(&self, name: &str, content_dir: PathBuf) -> Result<Avd> {
         let path = content_dir.join("config.ini");
         let config = cache::ini(&path)?.ok_or_else(|| Error::Io(path, std::io::ErrorKind::NotFound.into()))?;
-        Avd::new(name, content_dir, config, self.sdk_root.as_deref())
+        Avd::new(name, content_dir, config.clone(), self.sdk_root.as_deref()).map_err(|e| match e {
+            Error::MissingImage(_) => Error::MissingImage(self.explain_missing_image(name, &config)),
+            e => e,
+        })
+    }
+
+    /// [`missing_image_message`] for `config`, judged against this env and the process's variables.
+    fn explain_missing_image(&self, name: &str, config: &BTreeMap<String, String>) -> String {
+        let home =
+            home_dir(&|k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from), Os::HOST).or_else(std::env::home_dir);
+        let standard = home.map(|h| default_sdk(&|k: &str| std::env::var_os(k).map(PathBuf::from), &h, Os::HOST));
+        self.explain_missing_image_with(name, config, standard)
+    }
+
+    /// [`Env::explain_missing_image`] with the host's standard SDK location given, so a test
+    /// isn't at the mercy of the SDK installed on the machine running it.
+    fn explain_missing_image_with(&self, name: &str, config: &BTreeMap<String, String>, standard: Option<PathBuf>) -> String {
+        let wanted: Vec<&str> = (1..=3).filter_map(|i| config.get(&format!("image.sysdir.{i}")).map(String::as_str)).collect();
+        let mut choice = SdkChoice::from_env();
+        if choice.root != self.sdk_root {
+            choice = SdkChoice { root: self.sdk_root.clone(), source: SdkSource::Given, warnings: Vec::new() };
+        }
+        let elsewhere = standard
+            .filter(|s| Some(s) != self.sdk_root.as_ref())
+            .filter(|s| wanted.iter().any(|w| Path::new(w).is_relative() && has_image(&s.join(w))));
+        missing_image_message(name, &wanted, &choice, elsewhere.as_deref())
     }
 
     /// AVD `name`'s directory: its pointer's `path=` (or `path.rel=`), else `<name>.avd`.
@@ -407,6 +547,11 @@ pub struct Avd {
     pub sdk_root: Option<PathBuf>,
 }
 
+/// Whether `sysdir` holds a system image `Avd::new` accepts.
+fn has_image(sysdir: &Path) -> bool {
+    sysdir.join("kernel-ranchu").is_file() || sysdir.join("system.img").is_file()
+}
+
 impl Avd {
     fn new(name: &str, dir: PathBuf, config: Arc<BTreeMap<String, String>>, sdk_root: Option<&Path>) -> Result<Avd> {
         let sysdir = (1..=3)
@@ -415,8 +560,10 @@ impl Avd {
                 Some(root) if Path::new(rel).is_relative() => root.join(rel),
                 _ => PathBuf::from(rel),
             })
-            .find(|p| p.join("kernel-ranchu").is_file() || p.join("system.img").is_file())
-            .ok_or_else(|| Error::Config(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})")))?;
+            .find(|p| has_image(p))
+            .ok_or_else(|| {
+                Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
+            })?;
         Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf) })
     }
 
@@ -570,6 +717,18 @@ impl Avd {
     /// The system image's `build.prop` (SDK images ship it beside `system.img`); empty if absent.
     pub fn build_props(&self) -> BTreeMap<String, String> {
         std::fs::read_to_string(self.sysdir.join("build.prop")).map(|t| parse_ini(&t)).unwrap_or_default()
+    }
+
+    /// The system image's `vendor-build.prop` (newer SDK images ship it beside `vendor.img`);
+    /// empty if absent.
+    pub fn vendor_build_props(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(self.sysdir.join("vendor-build.prop")).map(|t| parse_ini(&t)).unwrap_or_default()
+    }
+
+    /// Whether the `uwb` port is a plain named port rather than a console, decided as stock
+    /// does: from `vendor-build.prop` ([`uwb_serial_port`]).
+    pub fn uwb_serial_port(&self) -> bool {
+        uwb_serial_port(&self.vendor_build_props())
     }
 
     /// Whether the image is Android Automotive, decided as stock does: from `build.prop`. An
@@ -792,7 +951,70 @@ impl NewAvd {
     }
 }
 
+/// What an AVD records about its system image: the pointer's `target`, `tag.id` and `abi.type`.
+struct AvdImageIds {
+    target: String,
+    tag: String,
+    /// The full `SystemImage.TagId` list when the image has several tags (`tag.ids`).
+    tag_ids: Option<String>,
+    abi: String,
+}
+
 impl Env {
+    /// The identity of the system image at `sysdir` (relative to the SDK root, or absolute). The
+    /// image's own `source.properties` (`SystemImage.Abi`, `SystemImage.TagId`,
+    /// `AndroidVersion.ApiLevel`) is read first, then its `build.prop` (`ro.product.cpu.abi`,
+    /// `ro.build.version.sdk`); the path's `<target>/<tag>/<abi>` ending is the last resort and
+    /// counts only under a `system-images` directory, so an image kept anywhere else is never
+    /// named after its folders.
+    fn avd_image_ids(&self, sysdir: &str) -> Result<AvdImageIds> {
+        let dir = match &self.sdk_root {
+            Some(root) if Path::new(sysdir).is_relative() => root.join(sysdir),
+            _ => PathBuf::from(sysdir),
+        };
+        let read_props = |name: &str| std::fs::read_to_string(dir.join(name)).map(|t| parse_ini(&t)).unwrap_or_default();
+        let (source, build) = (read_props("source.properties"), read_props("build.prop"));
+        let from_path = match sysdir.trim_end_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+            [.., "system-images", target, tag, abi] => Some((target.to_string(), tag.to_string(), abi.to_string())),
+            _ => None,
+        };
+        // Inside the SDK layout the path is what avdmanager names the AVD from (the canary's
+        // `google_apis_ps16k`, an `-ext<N>` target): it wins over the image's own metadata.
+        if let Some((target, tag, abi)) = from_path {
+            return Ok(AvdImageIds { target, tag, tag_ids: None, abi });
+        }
+        let pick = |vals: [Option<&String>; 2]| vals.into_iter().flatten().find(|v| !v.is_empty()).cloned();
+        let abi = pick([source.get("SystemImage.Abi"), build.get("ro.product.cpu.abi")]);
+        let api = pick([source.get("AndroidVersion.ApiLevel"), build.get("ro.build.version.sdk")]);
+        let ext = source
+            .get("AndroidVersion.ExtensionLevel")
+            .filter(|e| !e.is_empty() && source.get("AndroidVersion.IsBaseSdk").is_none_or(|b| b == "false"));
+        let target = api.map(|a| format!("android-{a}{}", ext.map(|e| format!("-ext{e}")).unwrap_or_default()));
+        let tag_list = source.get("SystemImage.TagId").filter(|t| !t.is_empty());
+        let tag = tag_list.and_then(|t| t.split(',').map(str::trim).find(|t| !t.is_empty())).map(str::to_owned);
+        let tag_ids = tag_list.filter(|t| t.contains(',')).cloned();
+        // build.prop carries no tag: an image with an ABI but no tag is a plain one, as the SDK's
+        // own `default` images.
+        let tag = tag.or_else(|| abi.is_some().then(|| "default".to_owned()));
+        match (target, tag, abi) {
+            (Some(target), Some(tag), Some(abi)) => Ok(AvdImageIds { target, tag, tag_ids, abi }),
+            _ => Err(Error::Config(format!(
+                "system image dir '{sysdir}' has no source.properties or build.prop naming its ABI and is not under system-images/<target>/<tag>/<abi>"
+            ))),
+        }
+    }
+
+    /// [`NewAvd::for_image`], with the form factor read from the image's own tag
+    /// (`Env::avd_image_ids`) rather than from the path, so an image kept outside the SDK's
+    /// layout still gets its watch, TV or headset shape.
+    pub fn new_avd_for_image(&self, name: &str, sysdir: &str) -> NewAvd {
+        let Ok(image) = self.avd_image_ids(sysdir) else {
+            return NewAvd::for_image(name, sysdir);
+        };
+        let profile = android_profile(|k| (k == "tag.id").then(|| image.tag.clone()));
+        NewAvd::for_profile(name, sysdir, &profile.kind.image_profile(&image.tag))
+    }
+
     /// Creates an AVD the way the SDK's avdmanager lays it out (`<name>.ini` pointer and
     /// `<name>.avd/config.ini`), with no Java involved. Refuses to overwrite an existing AVD.
     /// It writes no `fastboot.*` keys: emu has no snapshots and ignores them, and the stock
@@ -807,11 +1029,9 @@ impl Env {
         if dir.exists() || pointer.exists() {
             return Err(Error::Config(format!("AVD '{}' already exists", spec.name)));
         }
-        let parts: Vec<&str> = spec.sysdir.trim_end_matches('/').split('/').collect();
-        let (target, tag, abi) = match parts.as_slice() {
-            [.., target, tag, abi] => (*target, *tag, *abi),
-            _ => return Err(Error::Config(format!("system image dir '{}' should end in <target>/<tag>/<abi>", spec.sysdir))),
-        };
+        let image = self.avd_image_ids(&spec.sysdir)?;
+        let (target, tag, abi) = (image.target.as_str(), image.tag.as_str(), image.abi.as_str());
+        let tag_ids = image.tag_ids.as_deref().map(|t| format!("tag.ids={t}\n")).unwrap_or_default();
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
@@ -823,7 +1043,7 @@ impl Env {
             "AvdId={name}\navd.ini.displayname={name}\nabi.type={abi}\nhw.cpu.arch={arch}\nhw.cpu.ncore={cores}\n\
              hw.ramSize={ram}\nhw.lcd.width={w}\nhw.lcd.height={h}\nhw.lcd.density={dpi}\nhw.gpu.enabled=yes\n\
              hw.gpu.mode=auto\nhw.keyboard=yes\nhw.mainKeys={main_keys}\nhw.dPad={dpad}\nhw.trackBall=no\n\
-             hw.sdCard=no\nimage.sysdir.1={sysdir}\ntag.id={tag}\ndisk.dataPartition.size={data}G\n",
+             hw.sdCard=no\nimage.sysdir.1={sysdir}\ntag.id={tag}\n{tag_ids}disk.dataPartition.size={data}G\n",
             name = spec.name,
             cores = spec.cores,
             ram = spec.ram_mb,
@@ -1336,6 +1556,15 @@ pub fn is_car_build(props: &BTreeMap<String, String>) -> bool {
     ["ro.product.name", "ro.product.system.name", "ro.build.flavor"].iter().any(|k| props.get(*k).is_some_and(|v| v.contains("car")))
 }
 
+/// Stock's UWB port choice (`emulator` 37.2 reads `ro.vendor.uwb.dev` from the image's
+/// `vendor-build.prop`): the canary images set it to `/dev/uwb0`, which `init.ranchu.rc` links to
+/// the port's `/dev/vportNpM`, so the port must be a `virtserialport` (the kernel won't open a
+/// console port's vport: ENXIO, and the HAL aborts every 5 s). Images without it (API 37 and
+/// older) open `/dev/hvc2`, a `virtconsole`.
+pub fn uwb_serial_port(vendor_props: &BTreeMap<String, String>) -> bool {
+    vendor_props.get("ro.vendor.uwb.dev").is_some_and(|d| d == "/dev/uwb0")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1344,6 +1573,102 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn create_avd_reads_the_image_not_its_path_outside_the_sdk_layout() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let avd_home = tmp.join("avd");
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: avd_home.clone() };
+        let config = |name: &str| std::fs::read_to_string(avd_home.join(format!("{name}.avd/config.ini"))).expect("config");
+        let pointer = |name: &str| std::fs::read_to_string(avd_home.join(format!("{name}.ini"))).expect("pointer");
+
+        // An image outside system-images/<target>/<tag>/<abi>: source.properties names it.
+        let img = tmp.join("builds/out/image");
+        std::fs::create_dir_all(&img).expect("mkdir");
+        std::fs::write(
+            img.join("source.properties"),
+            "SystemImage.Abi=arm64-v8a\nSystemImage.TagId=android-tv\nAndroidVersion.ApiLevel=34\n",
+        )
+        .expect("props");
+        let sysdir = img.to_string_lossy().into_owned();
+        env.create_avd(&env.new_avd_for_image("out", &sysdir)).expect("create");
+        let cfg = parse_ini(&config("out"));
+        assert_eq!(cfg.get("abi.type").map(String::as_str), Some("arm64-v8a"));
+        assert_eq!(cfg.get("hw.cpu.arch").map(String::as_str), Some("arm64"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-tv"));
+        assert_eq!(cfg.get("hw.dPad").map(String::as_str), Some("yes"), "the TV shape comes from the image's tag");
+        assert!(pointer("out").contains("target=android-34"));
+
+        // No source.properties: build.prop's ABI.
+        let bp = tmp.join("elsewhere");
+        std::fs::create_dir_all(&bp).expect("mkdir");
+        std::fs::write(bp.join("build.prop"), "ro.product.cpu.abi=x86_64\nro.build.version.sdk=35\n").expect("build.prop");
+        env.create_avd(&NewAvd::new("bp", &bp.to_string_lossy())).expect("create from build.prop");
+        let cfg = parse_ini(&config("bp"));
+        assert_eq!((cfg.get("abi.type").map(String::as_str), cfg.get("hw.cpu.arch").map(String::as_str)), (Some("x86_64"), Some("x86_64")));
+
+        // Nothing names the ABI and the path isn't the SDK layout: refused, not "package".
+        let bare = tmp.join("a/b/package");
+        std::fs::create_dir_all(&bare).expect("mkdir");
+        assert!(env.create_avd(&NewAvd::new("bare", &bare.to_string_lossy())).is_err());
+        assert!(!avd_home.join("bare.avd").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_takes_the_sdk_layout_path_when_the_image_is_absent() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-sdk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        env.create_avd(&NewAvd::new("p", "system-images/android-36/google_apis/arm64-v8a")).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/p.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("abi.type").map(String::as_str), Some("arm64-v8a"));
+        assert_eq!(cfg.get("hw.cpu.arch").map(String::as_str), Some("arm64"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("google_apis"));
+        assert!(std::fs::read_to_string(tmp.join("avd/p.ini")).expect("pointer").contains("target=android-36"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_names_an_in_layout_image_from_its_path_not_its_metadata() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-lay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        let rel = "system-images/android-34-ext9/android-automotive/arm64-v8a";
+        std::fs::create_dir_all(tmp.join("sdk").join(rel)).expect("mkdir");
+        std::fs::write(
+            tmp.join("sdk").join(rel).join("source.properties"),
+            "SystemImage.Abi=arm64-v8a\nSystemImage.TagId=android-automotive,google_apis\nAndroidVersion.ApiLevel=34\nAndroidVersion.ExtensionLevel=9\nAndroidVersion.IsBaseSdk=false\n",
+        )
+        .expect("props");
+        env.create_avd(&NewAvd::new("lay", rel)).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/lay.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-automotive"));
+        assert_eq!(cfg.get("tag.ids"), None);
+        assert!(std::fs::read_to_string(tmp.join("avd/lay.ini")).expect("pointer").contains("target=android-34-ext9\n"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_avd_outside_the_layout_keeps_the_first_tag_the_list_and_the_extension() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ident-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
+        let img = tmp.join("out/image");
+        std::fs::create_dir_all(&img).expect("mkdir");
+        std::fs::write(
+            img.join("source.properties"),
+            "SystemImage.Abi=x86_64\nSystemImage.TagId=android-automotive,google_apis\nAndroidVersion.ApiLevel=34\nAndroidVersion.ExtensionLevel=9\nAndroidVersion.IsBaseSdk=false\n",
+        )
+        .expect("props");
+        env.create_avd(&NewAvd::new("ext", &img.to_string_lossy())).expect("create");
+        let cfg = parse_ini(&std::fs::read_to_string(tmp.join("avd/ext.avd/config.ini")).expect("config"));
+        assert_eq!(cfg.get("tag.id").map(String::as_str), Some("android-automotive"));
+        assert_eq!(cfg.get("tag.ids").map(String::as_str), Some("android-automotive,google_apis"));
+        assert!(std::fs::read_to_string(tmp.join("avd/ext.ini")).expect("pointer").contains("target=android-34-ext9\n"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1377,7 +1702,77 @@ mod tests {
         assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android"), ("ANDROID_EMULATOR_HOME", r"E:\emu")]), Path::new(r"E:\emu").join("avd"));
         assert_eq!(with(&[("ANDROID_EMULATOR_HOME", r"E:\emu"), ("ANDROID_AVD_HOME", r"F:\avds")]), PathBuf::from(r"F:\avds"));
         let env = Env::resolve(&vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]), Os::Windows, None, &|_| true);
-        assert_eq!(env.sdk_root, Some(PathBuf::from(r"S:\sdk")), "ANDROID_SDK_ROOT, then ANDROID_HOME");
+        assert_eq!(env.sdk_root, Some(PathBuf::from(r"T:\sdk")), "ANDROID_HOME (stock's preference), then ANDROID_SDK_ROOT");
+    }
+
+    fn choice(vars_: &[(&str, &str)], exist: &'static [&str]) -> SdkChoice {
+        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p))
+    }
+
+    #[test]
+    fn an_unset_sdk_says_nothing_chose_it() {
+        let c = choice(&[], &[]);
+        assert_eq!((c.root.clone(), c.source), (None, SdkSource::None));
+        assert!(c.describe().contains("ANDROID_HOME and ANDROID_SDK_ROOT are unset"), "{}", c.describe());
+        let msg = missing_image_message("pix", &["system-images/android-35/google_apis/arm64-v8a/"], &c, None);
+        assert!(msg.contains("system-images/android-35/google_apis/arm64-v8a/") && msg.contains("unset"), "{msg}");
+        assert!(msg.contains("`emu -provision 35 -tag google_apis -abi arm64-v8a`"), "{msg}");
+    }
+
+    #[test]
+    fn a_wrong_sdk_is_named_with_its_variable_and_a_warning() {
+        let c = choice(&[("ANDROID_HOME", "/nonexistent")], &[]);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/nonexistent")), SdkSource::AndroidHome));
+        assert!(
+            c.warnings.iter().any(|w| w.contains("ANDROID_HOME is /nonexistent") && w.contains("isn't a directory")),
+            "{:?}",
+            c.warnings
+        );
+        let msg =
+            missing_image_message("pix", &["system-images/android-35/google_apis/arm64-v8a"], &c, Some(Path::new("/home/u/Android/Sdk")));
+        assert!(msg.contains("from ANDROID_HOME") && msg.contains("/nonexistent"), "{msg}");
+        assert!(msg.contains("`export ANDROID_HOME=/home/u/Android/Sdk`"), "{msg}");
+    }
+
+    #[test]
+    fn both_variables_set_and_differing_say_which_won() {
+        let c = choice(&[("ANDROID_SDK_ROOT", "/old"), ("ANDROID_HOME", "/new")], &["/old", "/new"]);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/new")), SdkSource::AndroidHome));
+        assert!(
+            c.warnings.iter().any(|w| w.contains("differ") && w.contains("/old") && w.contains("/new") && w.contains("ANDROID_HOME")),
+            "{:?}",
+            c.warnings
+        );
+        let same = choice(&[("ANDROID_SDK_ROOT", "/sdk"), ("ANDROID_HOME", "/sdk")], &["/sdk"]);
+        assert!(same.warnings.is_empty(), "{:?}", same.warnings);
+        let c = choice(&[("ANDROID_SDK_ROOT", "/old"), ("ANDROID_HOME", "/gone")], &["/old"]);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/old")), SdkSource::AndroidSdkRoot));
+        assert!(
+            c.warnings.iter().any(|w| w.contains("ANDROID_HOME isn't a directory, so ANDROID_SDK_ROOT (/old) is used")),
+            "{:?}",
+            c.warnings
+        );
+    }
+
+    #[test]
+    fn a_missing_image_load_names_the_sysdir_root_and_command() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-missing-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (sdk, avd_home) = (tmp.join("sdk"), tmp.join("avd"));
+        std::fs::create_dir_all(&sdk).expect("fixture");
+        std::fs::create_dir_all(avd_home.join("p.avd")).expect("fixture");
+        std::fs::write(avd_home.join("p.avd/config.ini"), "image.sysdir.1=system-images/android-34/google_apis/arm64-v8a/\n")
+            .expect("fixture");
+        std::fs::write(avd_home.join("p.ini"), format!("path={}\n", avd_home.join("p.avd").display())).expect("fixture");
+        let env = Env { sdk_root: Some(sdk.clone()), avd_home };
+        // The host's own SDK must not matter: judge against a standard location with no image.
+        let config = cache::ini(&env.content_dir("p").expect("dir").join("config.ini")).expect("read").expect("config");
+        let err = env.explain_missing_image_with("p", &config, Some(tmp.join("no-standard-sdk")));
+        assert!(err.contains("system-images/android-34/google_apis/arm64-v8a/"), "{err}");
+        assert!(err.contains(&sdk.display().to_string()), "{err}");
+        assert!(err.contains("(given)") && !err.contains("default location"), "an explicit root isn't the default: {err}");
+        assert!(err.contains("emu -provision 34 -tag google_apis -abi arm64-v8a"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1636,6 +2031,17 @@ mod tests {
     }
 
     #[test]
+    fn the_uwb_port_is_serial_only_where_vendor_build_prop_names_uwb0() {
+        let props = |t: &str| parse_ini(t);
+        // android-canary-20261104's vendor-build.prop.
+        assert!(uwb_serial_port(&props("ro.vendor.uwb.dev=/dev/uwb0\nro.vendor.build.id=CP2A\n")));
+        // API 37 and older ship no vendor-build.prop: hvc2, a console port, as before.
+        assert!(!uwb_serial_port(&BTreeMap::new()));
+        assert!(!uwb_serial_port(&props("ro.vendor.build.id=BP4A\n")));
+        assert!(!uwb_serial_port(&props("ro.vendor.uwb.dev=/dev/hvc2\n")));
+    }
+
+    #[test]
     fn car_images_are_found_from_build_prop() {
         let props = |text: &str| parse_ini(text);
         assert!(is_car_build(&props("ro.product.name=sdk_car_arm64\n")));
@@ -1828,6 +2234,10 @@ mod tests {
         assert!(!car.is_car(), "build.prop wins");
         std::fs::write(car_sys.join("build.prop"), "# begin build properties\nro.build.flavor=sdk_car_arm64-userdebug\n").expect("write");
         assert!(car.is_car());
+        // The UWB port: a console unless the image's vendor-build.prop names /dev/uwb0.
+        assert!(!car.uwb_serial_port(), "no vendor-build.prop");
+        std::fs::write(car_sys.join("vendor-build.prop"), "ro.vendor.uwb.dev=/dev/uwb0\n").expect("write");
+        assert!(car.uwb_serial_port());
 
         // Android XR: the headset's screen, 4 GiB and landscape; glasses get theirs and 2 GiB.
         let xr_sys = sdk.join("system-images/android-34/google-xr/arm64-v8a");
@@ -2268,5 +2678,73 @@ mod tests {
         Arc::make_mut(&mut bare.config).insert("hw.lcd.circular".into(), "yes".into());
         assert!(bare.circular());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+}
+
+/// Whether a binary starting with `head` can run on `arch` (`std::env::consts::ARCH`): false only
+/// for an ELF whose `e_machine` is a different architecture. Anything else (a script, Mach-O,
+/// PE, an architecture this doesn't know) is assumed runnable.
+pub fn elf_runs_on(head: &[u8], arch: &str) -> bool {
+    if head.len() < 20 || head[..4] != *b"\x7fELF" {
+        return true;
+    }
+    let raw = [head[18], head[19]];
+    let machine = if head[5] == 2 { u16::from_be_bytes(raw) } else { u16::from_le_bytes(raw) };
+    match arch {
+        "x86_64" => machine == 62,
+        "aarch64" => machine == 183,
+        "x86" => machine == 3,
+        "riscv64" => machine == 243,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod elf_tests {
+    use super::*;
+
+    fn elf(machine: u16) -> Vec<u8> {
+        let mut h = vec![0u8; 64];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = 2;
+        h[5] = 1;
+        h[18..20].copy_from_slice(&machine.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn elf_machine_must_match_the_host() {
+        assert!(elf_runs_on(&elf(62), "x86_64"));
+        assert!(!elf_runs_on(&elf(62), "aarch64"), "an x86_64 adb on arm64");
+        assert!(elf_runs_on(&elf(183), "aarch64"));
+        assert!(!elf_runs_on(&elf(183), "x86_64"));
+        assert!(elf_runs_on(&elf(62), "s390x"), "unknown hosts are not second-guessed");
+    }
+
+    #[test]
+    fn non_elf_files_are_assumed_runnable() {
+        assert!(elf_runs_on(b"#!/bin/sh\necho fake adb\n", "aarch64"));
+        assert!(elf_runs_on(&[0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "aarch64"));
+        assert!(elf_runs_on(b"", "aarch64"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sdk_adb_skips_a_foreign_elf() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("emu-avd-sdk-adb-{}", std::process::id()));
+        let tools = dir.join("platform-tools");
+        std::fs::create_dir_all(&tools).expect("fixture io");
+        let env = Env { sdk_root: Some(dir.clone()), avd_home: dir.join("avd") };
+        let write = |bytes: &[u8]| {
+            std::fs::write(tools.join("adb"), bytes).expect("fixture io");
+            std::fs::set_permissions(tools.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("fixture io");
+        };
+        let foreign = if std::env::consts::ARCH == "x86_64" { 183 } else { 62 };
+        write(&elf(foreign));
+        assert_eq!(env.sdk_adb(), None, "a foreign ELF falls back to the PATH");
+        write(b"#!/bin/sh\n");
+        assert_eq!(env.sdk_adb(), Some(tools.join("adb")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

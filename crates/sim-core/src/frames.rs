@@ -519,6 +519,13 @@ impl AppFrameStats {
     }
 }
 
+/// The sum of `dumpsys gfxinfo`'s `Total frames rendered: N` lines (one per process of the
+/// package); `None` when it has none (the app isn't running or never drew).
+pub fn frames_rendered(out: &str) -> Option<u64> {
+    let counts: Vec<u64> = out.lines().filter_map(|l| l.split_once("Total frames rendered:")?.1.trim().parse().ok()).collect();
+    (!counts.is_empty()).then(|| counts.iter().sum())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,5 +895,16 @@ mod tests {
         }
         let rollup = start.elapsed().as_nanos() as f64 / 1000.0;
         println!("record: {per:.2} ns per frame; rollup (5 s at 60 fps): {:.1} µs ({sink})", rollup / 1000.0);
+    }
+
+    #[test]
+    fn a_real_gfxinfo_report_reads_its_frame_count_and_summary() {
+        // `adb shell dumpsys gfxinfo com.android.settings` on API 36 after a fling (#2448).
+        let out = include_str!("../testdata/gfxinfo-settings-api36.txt");
+        assert_eq!(frames_rendered(out), Some(69));
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a report");
+        assert_eq!((s.total_frames, s.janky_frames, s.p95_ms), (69, 1, Some(18.0)));
+        assert_eq!(frames_rendered("Total frames rendered: 7\n  Total frames rendered: 5\n"), Some(12), "every process summed");
+        assert_eq!(frames_rendered("no frame report"), None);
     }
 }

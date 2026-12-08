@@ -37,6 +37,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "scene_set",
     // A scripted run of that scene: its steps are `scene_set` calls, and a run that touches a device goes through `fold` (#254).
     "scene_play",
+    "scene_record",
     // The farm's ceiling: a file on the host (#207).
     "farm_ceiling",
     // The performance store: files on the host, keyed by device id (#664).

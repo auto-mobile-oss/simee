@@ -15,6 +15,17 @@ use crate::error::{Error, Result};
 /// A retained Objective-C object of unknown class.
 pub(crate) type Obj = Retained<AnyObject>;
 
+/// An Objective-C object handed between threads. Retaining, releasing and messaging an object
+/// from any thread is allowed for the classes used here (a `SimDevice`, a service context, a
+/// boot's options dictionary, an accessibility response object).
+pub(crate) struct SendObj(pub(crate) Obj);
+
+// SAFETY: see the type's note; the objects are only retained, released and passed to the
+// service, which is thread-safe.
+unsafe impl Send for SendObj {}
+// SAFETY: as above; shared references only retain and message it.
+unsafe impl Sync for SendObj {}
+
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -165,6 +176,22 @@ pub(crate) fn responds(obj: &AnyObject, sel: Sel) -> bool {
     unsafe { msg_send![obj, respondsToSelector: sel] }
 }
 
+/// Whether `class` implements the class method `+sel`. `AnyClass::responds_to` answers for the
+/// class's instances (`class_respondsToSelector`), so it is false for a class method such as
+/// `+sharedInstance`: ask the metaclass instead.
+pub(crate) fn class_responds(class: &AnyClass, sel: Sel) -> bool {
+    class.metaclass().responds_to(sel)
+}
+
+/// Fails with [`Error::Unavailable`] unless `class` implements the class method `+sel`.
+pub(crate) fn require_class_method(class: &AnyClass, sel: Sel) -> Result<()> {
+    if class_responds(class, sel) {
+        Ok(())
+    } else {
+        Err(Error::Unavailable(format!("method +[{} {}]", class.name().to_string_lossy(), sel.name().to_string_lossy())))
+    }
+}
+
 /// Fails with [`Error::Unavailable`] unless `obj` responds to `sel`.
 pub(crate) fn require(obj: &AnyObject, sel: Sel) -> Result<()> {
     if responds(obj, sel) { Ok(()) } else { Err(Error::Unavailable(format!("method {}", sel.name().to_string_lossy()))) }
@@ -245,7 +272,7 @@ pub(crate) fn optional_prop(obj: &AnyObject, sel: Sel) -> Option<Obj> {
 /// Reads an object-valued property.
 pub(crate) fn object_prop(obj: &AnyObject, sel: Sel) -> Result<Obj> {
     require(obj, sel)?;
-    send_getter(obj, sel).ok_or_else(|| Error::Unavailable(format!("{} returned nil", sel.name().to_string_lossy())))
+    send_getter(obj, sel).ok_or_else(|| Error::Unusable(format!("{} returned nil", sel.name().to_string_lossy())))
 }
 
 /// Copies the elements of an `NSArray` (or anything with `count` / `objectAtIndex:`).
@@ -406,5 +433,22 @@ mod tests {
             assert!(o.is_null() && e.is_null());
         });
         block.call((std::ptr::null_mut(), std::ptr::null_mut()));
+    }
+
+    #[test]
+    fn class_methods_are_asked_of_the_metaclass() {
+        let string = class(c"NSString").expect("NSString");
+        // `+stringWithUTF8String:` is a class method: the instance check misses it.
+        assert!(!string.responds_to(sel!(stringWithUTF8String:)));
+        assert!(class_responds(string, sel!(stringWithUTF8String:)));
+        assert!(require_class_method(string, sel!(stringWithUTF8String:)).is_ok());
+        // `-length` is an instance method, not a class method.
+        assert!(!class_responds(string, sel!(length)));
+        let missing = require_class_method(string, sel!(simeeNoSuchClassMethod)).expect_err("no such method");
+        assert!(matches!(missing, Error::Unavailable(ref m) if m == "method +[NSString simeeNoSuchClassMethod]"), "{missing:?}");
+        // The message names this host's Xcode and CoreSimulator and the tested range (#2375).
+        let text = missing.to_string();
+        assert!(text.contains("simeeNoSuchClassMethod]. This Xcode (") && text.contains("simee is tested with Xcode 26 to 27.2"), "{text}");
+        assert!(!text.contains("xcode-select"), "{text}");
     }
 }

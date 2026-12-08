@@ -168,11 +168,7 @@ impl Adb {
     pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_core::frames::AppFrameStats, String> {
         let package = match package {
             Some(p) => package_name(p)?.to_owned(),
-            None => {
-                let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
-                let out = self.shell(lines, self.deadlines.query)?;
-                foreground_package(&out).ok_or("no app is in the foreground; give `bundle_id`")?
-            }
+            None => self.foreground_package()?,
         };
         let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
         let stats = sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
@@ -181,6 +177,28 @@ impl Adb {
             self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query)?;
         }
         Ok(stats)
+    }
+
+    /// The package of the resumed activity in front: one `dumpsys activity activities` shell.
+    pub fn foreground_package(&self) -> Result<String, String> {
+        self.foreground_package_if_any()?.ok_or_else(|| "no app is in the foreground; give `bundle_id`".to_owned())
+    }
+
+    /// [`Self::foreground_package`], `None` (not an error) while nothing is resumed, as between
+    /// two activities.
+    pub fn foreground_package_if_any(&self) -> Result<Option<String>, String> {
+        let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
+        Ok(foreground_package(&self.shell(lines, self.deadlines.query)?))
+    }
+
+    /// The frames `package` has rendered since its stats were last reset, every process of it
+    /// summed (`wait_idle`'s stock path, #2448): `dumpsys gfxinfo <package>` cut on the guest to
+    /// its count lines, so one short line per process crosses adb, not the whole report.
+    /// `None` when there is no report: the process is gone or hasn't drawn yet.
+    pub fn frames_rendered(&self, package: &str) -> Result<Option<u64>, String> {
+        let package = package_name(package)?;
+        let out = self.shell(&format!("dumpsys gfxinfo {package} | grep -F 'Total frames rendered:'; true"), self.deadlines.query)?;
+        Ok(sim_core::frames::frames_rendered(&out))
     }
 }
 

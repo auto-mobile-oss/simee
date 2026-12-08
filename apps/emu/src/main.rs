@@ -5,6 +5,9 @@
 //! reported once with `-verbose`.
 
 mod args;
+// The policy and its steps build and test everywhere; only a hypervisor boot runs them.
+#[cfg_attr(not(hv), allow(dead_code))]
+mod authorize;
 // The VMM and everything that drives it exist only where a hypervisor backend does (`build.rs`:
 // Hypervisor.framework on Apple silicon, KVM on arm64 Linux); elsewhere `emu` still lists,
 // creates and provisions AVDs. The renderer is Apple silicon only so far.
@@ -27,6 +30,8 @@ mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
+#[cfg(test)]
+mod sdk_root;
 #[cfg(soft)]
 mod software;
 #[cfg(hv_hvf)]
@@ -36,7 +41,7 @@ mod vkprobe;
 use host_windows::raise_nofile;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// macOS's `OPEN_MAX`: the most open files `setrlimit` grants a process there whatever its hard
 /// limit says, and room for the NAT's flow caps and the rest of emu.
@@ -277,28 +282,40 @@ impl Exiting for Forced<'_> {
 fn main() -> ExitCode {
     // Before any thread starts: a shell-started process has no role, and the kernel flattens
     // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
-    emu_hvf::host::set_foreground_role();
+    if switch_on(std::env::var(ROLE_VAR).ok().as_deref()) {
+        emu_hvf::host::set_foreground_role();
+    }
     // Also before any thread starts: the GPU renderer's threads, which emu doesn't create, start
     // at user-initiated instead of the default class a host compile's threads share (#1645).
-    if render_qos(std::env::var(RENDER_QOS_VAR).ok().as_deref()) {
+    if switch_on(std::env::var(RENDER_QOS_VAR).ok().as_deref()) {
         emu_hvf::host::class_new_threads(emu_hvf::host::Qos::UserInitiated);
     }
     match real_main() {
         Ok(code) => code,
         Err(e) => {
             eprintln!("emu: error: {e:#}");
+            // An unsigned emu: the full command, with a plist that exists outside a checkout (#2368).
+            if format!("{e:#}").contains("HV_DENIED")
+                && let Ok(exe) = std::env::current_exe()
+            {
+                eprintln!("emu: {}", sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), &exe));
+            }
             ExitCode::FAILURE
         }
     }
 }
 
+/// Turns off the foreground application role, and with it the priority of every
+/// UserInteractive and UserInitiated thread, when `0`, `off` or `false` (#1641): for A/B runs.
+const ROLE_VAR: &str = "SIMEE_EMU_ROLE";
+
 /// Turns off the user-initiated start class for threads emu doesn't create when `0`, `off` or
 /// `false` (#1645).
 const RENDER_QOS_VAR: &str = "SIMEE_EMU_RENDER_QOS";
 
-/// Whether threads emu doesn't create (the renderer's) start at user-initiated: on unless
-/// [`RENDER_QOS_VAR`] turns it off.
-fn render_qos(var: Option<&str>) -> bool {
+/// Whether a startup switch ([`ROLE_VAR`], [`RENDER_QOS_VAR`]) is on: on unless its variable is
+/// `0`, `off` or `false`.
+fn switch_on(var: Option<&str>) -> bool {
     !matches!(var.map(str::trim), Some("0" | "off" | "false"))
 }
 
@@ -306,8 +323,22 @@ fn render_qos(var: Option<&str>) -> bool {
 /// headset, ...), with the requested hardware on top, warning if its image is missing. Then its
 /// image's golden user data (`golden.rs`) unless `-no-golden`; with `-require-golden` the exit
 /// status says whether there is one.
+/// Fails unless the system image at `sysdir` (absolute, or relative to the SDK) is installed.
+fn require_image(env: &emu_avd::Env, name: &str, sysdir: &str) -> Result<()> {
+    let image = {
+        let p = std::path::Path::new(sysdir);
+        if p.is_absolute() { p.to_path_buf() } else { env.sdk_or_default().join(p) }
+    };
+    if !image.join("kernel-ranchu").is_file() && !image.join("system.img").is_file() {
+        let fix = provision::provision_command(sysdir)
+            .map_or_else(|| "install a system image there".to_string(), |c| format!("install it with `{c}`"));
+        bail!("the system image {} isn't installed, so AVD '{name}' was not created ({fix})", image.display());
+    }
+    Ok(())
+}
+
 fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
-    let mut spec = emu_avd::NewAvd::for_image(name, sysdir);
+    let mut spec = env.new_avd_for_image(name, sysdir);
     // The profile first, so an explicit -lcd, -cores or -memory still wins over it.
     if let Some(profile) = &opts.profile {
         spec = spec.with_profile(profile)?;
@@ -321,11 +352,9 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     if let Some(m) = opts.memory_mb {
         spec.ram_mb = m;
     }
+    // Refuse before writing anything, not after: an AVD whose image is missing can't boot.
+    require_image(env, name, sysdir)?;
     let dir = env.create_avd(&spec)?;
-    // Fail now, not at first boot, if the image isn't installed.
-    if let Err(e) = env.load(name) {
-        eprintln!("emu: warning: {e} (install it with emu -provision <api>)");
-    }
     println!("created {name} at {}", dir.display());
     // Started from its image's settled user data (booting the image once if it has none): after
     // the AVD is reported created, which it is whatever happens next.
@@ -394,6 +423,10 @@ fn real_main() -> Result<ExitCode> {
     }
     if let Some(api) = &opts.provision {
         provision::provision(&env, api, &opts)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(name) = &opts.provision_package {
+        provision::provision_package(&env, name, &opts)?;
         return Ok(ExitCode::SUCCESS);
     }
     if opts.provision_renderer {
@@ -482,7 +515,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = env.load(name)?;
-    let renderer = if cfg!(boots) { instance::renderer(&avd, opts) } else { None };
+    let renderer = if cfg!(any(hv_hvf, soft)) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
     let missing = plan.missing();
@@ -555,11 +588,16 @@ fn boot(
         eprintln!("emu: {off}");
     }
     profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
+    let avd = env.load(name)?;
+    if let Some(why) = instance::wrong_arch(&avd) {
+        anyhow::bail!(why);
+    }
     if !instance::allow_old_images()
-        && let Some(why) = instance::unsupported(&env.load(name)?)
+        && let Some(why) = instance::unsupported(&avd)
     {
         anyhow::bail!(why);
     }
+    instance::refuse_without_renderer(&avd, opts)?;
     if opts.verbose && !opts.ignored.is_empty() {
         eprintln!("emu: accepted but not implemented yet: {}", opts.ignored.join(" "));
     }
@@ -758,12 +796,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_qos_is_on_unless_turned_off() {
-        assert!(render_qos(None));
-        assert!(render_qos(Some("1")));
-        assert!(render_qos(Some("")));
+    fn create_avd_refuses_a_missing_image_before_writing_anything() {
+        let root = std::env::temp_dir().join(format!("emu-no-sdk-{}", std::process::id()));
+        let env = emu_avd::Env { sdk_root: Some(root.clone()), avd_home: root.join("avd") };
+        let err = require_image(&env, "small", "system-images/android-36/google_apis/arm64-v8a").expect_err("no image").to_string();
+        assert!(err.contains("isn't installed") && err.contains("AVD 'small' was not created"), "{err}");
+        assert!(err.contains("emu -provision 36 -tag google_apis -abi arm64-v8a"), "{err}");
+        assert!(!root.join("avd").exists(), "nothing written");
+    }
+
+    #[test]
+    fn startup_switches_are_on_unless_turned_off() {
+        assert!(switch_on(None));
+        assert!(switch_on(Some("1")));
+        assert!(switch_on(Some("")));
         for off in ["0", "off", "false", " 0 "] {
-            assert!(!render_qos(Some(off)), "{off}");
+            assert!(!switch_on(Some(off)), "{off}");
         }
     }
 

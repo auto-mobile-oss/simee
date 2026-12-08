@@ -124,6 +124,7 @@ mod tooling_pane;
 mod tools;
 mod two_fingers;
 mod type_ramp;
+mod video_sink;
 mod view;
 mod vision_nav;
 mod wheel_scroll;
@@ -687,6 +688,7 @@ impl State {
                     match Live::connect(ctx, &info.udid, self.native.clone(), waker) {
                         Ok(live) => {
                             live.set_visible(self.visible);
+                            live.shared.set_outbox(self.outbox.clone());
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
@@ -1758,7 +1760,7 @@ pub const SCRIPTED_NOTE: &str = "Scripted run (--window-script): this window fol
 
 fn headless() -> bool {
     std::env::args().any(|a| {
-        matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video" | scene::script::FLAG)
+        matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--video" | "--out" | "--strip" | scene::script::FLAG)
             || a.starts_with("--scene-script=")
     })
 }
@@ -1794,19 +1796,35 @@ fn scene_selects(argv: &[String]) -> Option<String> {
     s.selected.clone()
 }
 
-/// Rune's flags for this run: the process's own, and `--settle` added to a `--snap` or `--tree`
-/// that lacks it. The panes' width-dependent layout no longer needs it (the view reads
+/// Rune's flags for this run: the process's own, and `--settle` added to a capture that lacks it.
+/// A `--snap` or `--tree`: the panes' width-dependent layout no longer needs it (the view reads
 /// `Cx::window_size`, #1364), but 22 of the 382 scenes still differ on their first frame, each
 /// from a layout read back through `on_layout`: the virtualized device lists and grids
-/// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' rooms
-/// (`split-*`, #851).
+/// (`list-many`, `layout-grid-*`), the overlays' ruler and loupe, and the split panes' titles,
+/// which fit their buttons to each pane's width as laid out (`split-*`; the panes themselves are
+/// in place on the first frame, #851). A `--video`, `--frames`, `--out` or `--strip` (#2163): with
+/// it Rune holds every captured frame at its own virtual time until [`settle_ready`] says the
+/// content for that time is drawn, so frame N shows time N's content and two runs match.
 fn rune_args(argv: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut argv: Vec<String> = argv.into_iter().collect();
-    let capture = argv.iter().any(|a| a == "--snap" || a == "--tree");
+    let capture = argv.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--video" | "--frames" | "--out" | "--strip"));
     if capture && !argv.iter().any(|a| a == "--settle") {
         argv.push("--settle".into());
     }
     argv
+}
+
+/// How long a headless `--settle` capture waits on [`settle_ready`] for one frame before it draws
+/// what there is; Rune reports a frame that timed out on stderr and in `--clip-out`'s summary.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Rune's `App::settle_ready` (#2163, anomalyco/rune#4086): whether everything drawn for the
+/// frame's virtual time has arrived. What arrives late in this window is a recording's frame from
+/// its decoder thread (`player.rs`); the live devices' frames, the 3D view's textures (sampled
+/// from the frame's own backdrop) and a `--scene-script`'s calls (landed by `poll` at their own
+/// time) are drawn in the frame that asks for them.
+fn settle_ready(s: &State) -> bool {
+    s.player.settled()
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -1924,7 +1942,11 @@ fn press_button(s: &mut State, button: Button, t: f64, tx: &mut Tx) {
     }
     if let Some(sc) = &s.screen {
         match button.android_key() {
-            Some(key) => sc.key(key),
+            Some(key) => {
+                if let Err(e) = sc.key(key) {
+                    s.status = Some(controls::failure(button.as_str(), e));
+                }
+            }
             None => s.status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
         }
         return;
@@ -3205,6 +3227,7 @@ scene_sets![
     panes::SCENES,
     perf_pane::SCENES,
     placement::SCENES,
+    player::LATE_SCENES,
     player::SCENES,
     popout::MAIN_SCENES,
     prefs_pane::SCENES,
@@ -3324,6 +3347,16 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        // `--video FILE.mp4` encoded in process where ffmpeg isn't wanted or isn't there (#2164).
+        let (args, video) = match video_sink::plan(args, video_sink::Host::current()) {
+            Ok(planned) => planned,
+            Err(e) => {
+                eprintln!("simee-desktop: {e}");
+                drop(_state);
+                std::process::exit(2);
+            }
+        };
+        let video = video.map(|plan| video_sink::VideoSink::new(plan, video_sink::VideoSink::fps_in(&args)));
         // Headless runs and scenes never read or write the user's settings.
         let store = if headless() { settings::Store::default() } else { settings::Store::open_default() };
         if let Some(path) = store.path() {
@@ -3351,6 +3384,7 @@ fn main() {
             .on_quit_request(record::on_quit_request)
             .on_close(on_main_close)
             .on_quit(on_main_close)
+            .settle_ready(SETTLE_TIMEOUT, settle_ready)
             .init(move || {
                 // `SIMEE_LAYOUT` wins over the layout chosen in the Settings window (#1370).
                 let mut s = init_with(store, layouts::Layout::from_env());
@@ -3358,6 +3392,10 @@ fn main() {
                 s
             })
             .compositor(scene::Scene::default());
+        let app = match video {
+            Some(sink) => app.frame_sink(sink),
+            None => app,
+        };
         // Mica on Windows 11 (#2019): the backdrop, and the transparent window it needs.
         let app = host_look::configure(app, opened_at);
         // Alt pressed and released on its own focuses the in-window menu bar on Windows (#2018).
@@ -3474,6 +3512,10 @@ mod tests {
         assert_eq!(v(&["--tree", "t.json"]).last().map(String::as_str), Some("--settle"));
         assert_eq!(v(&["--snap", "a.png", "--settle"]), ["--snap", "a.png", "--settle"], "not twice");
         assert_eq!(v(&["--script", "s.json"]), ["--script", "s.json"], "--settle needs a capture");
+        // #2163: every captured frame of a clip waits on `settle_ready` at its own time.
+        for clip in [&["--video", "a.mp4"][..], &["--frames", "6"], &["--out", "dir", "--frames", "6"], &["--strip", "s.png"]] {
+            assert_eq!(v(clip).last().map(String::as_str), Some("--settle"), "{clip:?}");
+        }
         assert!(v(&[]).is_empty(), "a live window");
     }
 
@@ -5287,6 +5329,58 @@ mod tests {
         slot.clear();
         assert!(!slot.show_started(g, make("pixel_9")), "turned off meanwhile");
         assert!(!slot.shows("pixel_9"));
+    }
+
+    /// #251: an Android Home or Lock whose key can't reach the emulator's display socket says so
+    /// on the status line ("home failed: ..."); one that reaches it shows nothing.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_android_home_or_lock_shows_on_the_status_line() {
+        let connect = |s: &mut State, dir: &std::path::Path| {
+            s.offline = false;
+            s.offline_screen = false;
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.to_path_buf(), 1080, console).expect("connect"));
+        };
+        for (button, name) in [(Button::Home, "home"), (Button::Lock, "lock")] {
+            // The pin: a display socket that takes the key leaves the status line alone.
+            let (dir, lines) = recording_display(&format!("ok-{name}"));
+            let mut rt = polled_runtime(android_car_scene);
+            rt.update(|s, _| connect(s, &dir));
+            rt.frame(1.0 / 60.0);
+            rt.update(|s, tx| {
+                s.car.clear();
+                s.status = None;
+                press_button(s, button, 0.0, tx);
+                assert_eq!(s.status, None, "{name}");
+            });
+            let _ = lines;
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // The emulator end gone: the press fails and says which control.
+            let dir = std::path::PathBuf::from("/tmp").join(format!("rs-main-dead-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("simee")).expect("dir");
+            let listener = std::os::unix::net::UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+            let mut rt = polled_runtime(android_car_scene);
+            rt.update(|s, _| connect(s, &dir));
+            let (conn, _) = listener.accept().expect("accept");
+            drop((conn, listener));
+            rt.update(|s, tx| {
+                s.car.clear();
+                for _ in 0..200 {
+                    press_button(s, button, 0.0, tx);
+                    if s.status.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let status = s.status.clone().unwrap_or_default();
+                assert!(status.starts_with(&format!("{name} failed: ")), "{name}: {status:?}");
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// #1969: while the head unit shows, home, lock and ⌘V never reach the hidden phone (no key

@@ -112,6 +112,16 @@ pub struct Floor {
 /// The oldest Xcode simee is tested with (26 and 27 are); older ones are unverified.
 pub const XCODE_TESTED: Version = Version::new(26, 0, 0);
 
+/// The newest Xcode simee is tested with; a newer one may have dropped a private API simee calls.
+pub const XCODE_TESTED_NEWEST: Version = Version::new(27, 2, 0);
+
+/// Whether `v` is inside the tested Xcode range, compared by major.minor: a patch release of the
+/// newest tested Xcode (27.2.1) is as tested as 27.2.
+pub fn xcode_tested(v: Version) -> bool {
+    let key = |v: Version| (v.major, v.minor);
+    (key(XCODE_TESTED)..=key(XCODE_TESTED_NEWEST)).contains(&key(v))
+}
+
 const APPLE_SILICON: &[Chip] = &[Chip::AppleSilicon];
 
 /// Every feature with a floor, in the order `simee doctor` prints them.
@@ -188,6 +198,12 @@ pub struct Host {
     pub macos: Option<Version>,
     /// The selected Xcode's version; `None` with no Xcode (or only the Command Line Tools).
     pub xcode: Option<Version>,
+    /// The newest installed Xcode app with SimulatorKit (`/Applications/Xcode-27.2.0.app`), named
+    /// in the fix when none is selected.
+    pub installed_xcode: Option<String>,
+    /// `DEVELOPER_DIR` is set in the environment: it outranks the selection `simee tooling xcode`
+    /// writes, so the fix must unset it first.
+    pub developer_dir_env: bool,
     /// `kern.hv_support`: the CPU and kernel can run Hypervisor.framework guests.
     pub hv_support: Option<bool>,
     /// Whether the `emu` binary is signed with `com.apple.security.hypervisor`; `None` when
@@ -238,17 +254,26 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
         return Some(e.strip_prefix(f.name).map_or(e.clone(), |r| r.trim_start().to_owned()));
     }
     match f.id {
-        "ios" if host.xcode.is_none() => {
-            Some("no Xcode is selected (the Command Line Tools have no simulator): `xcode-select -s` or DEVELOPER_DIR".to_owned())
-        }
+        "ios" if host.xcode.is_none() => Some(match &host.installed_xcode {
+            Some(app) if host.developer_dir_env => format!(
+                "DEVELOPER_DIR points at the Command Line Tools, which have no simulator: unset DEVELOPER_DIR first, then `simee tooling xcode {app}` or `sudo xcode-select -s {app}`"
+            ),
+            Some(app) => format!(
+                "no Xcode is selected (the Command Line Tools have no simulator): `simee tooling xcode {app}` or `sudo xcode-select -s {app}`"
+            ),
+            None => "no Xcode with a simulator is installed: `simee tooling setup` installs and prepares one through xcodes".to_owned(),
+        }),
         "android" if host.hv_support == Some(false) => {
             Some("kern.hv_support is 0: this Mac can't run Hypervisor.framework guests".to_owned())
         }
         "android" if host.emu_entitled == Some(false) => Some(
-            "emu isn't signed with com.apple.security.hypervisor: `codesign -s - -f --entitlements scripts/hypervisor.entitlements <emu>`"
+            "emu isn't signed with com.apple.security.hypervisor: run the `codesign` command `simee doctor` prints under `hypervisor:`, or `brew reinstall kaeawc/tap/simee`"
                 .to_owned(),
         ),
-        "android" if host.emu_entitled.is_none() => Some("no emu binary found (`cargo build --release -p simee-emu`)".to_owned()),
+        "android" if host.emu_entitled.is_none() => Some(
+            "no emu binary found: `brew reinstall kaeawc/tap/simee` (or `scoop install simee`; from a checkout `cargo build --release -p simee-emu`); `simee boot` lists every place it looks"
+                .to_owned(),
+        ),
         _ => None,
     }
 }
@@ -257,7 +282,9 @@ fn on_reason(f: &Floor, host: &Host) -> String {
     let os = |need: Version| host.macos.map_or_else(|| format!("macOS {need}+"), |have| format!("macOS {have} >= {need}"));
     match (f.id, f.macos) {
         ("ios", _) => match host.xcode {
-            Some(x) if x < XCODE_TESTED => format!("Xcode {x} (unverified: simee is tested with Xcode {XCODE_TESTED} and later)"),
+            Some(x) if (x.major, x.minor) < (XCODE_TESTED.major, XCODE_TESTED.minor) => {
+                format!("Xcode {x} (unverified: simee is tested with Xcode {XCODE_TESTED} and later)")
+            }
             Some(x) => format!("Xcode {x}"),
             None => "Xcode".to_owned(),
         },
@@ -385,6 +412,8 @@ mod tests {
             chip: Some(Chip::AppleSilicon),
             macos: Some(Version::new(macos.0, macos.1, macos.2)),
             xcode: Some(Version::new(26, 6, 0)),
+            installed_xcode: None,
+            developer_dir_env: false,
             hv_support: Some(true),
             emu_entitled: Some(true),
         }
@@ -392,6 +421,12 @@ mod tests {
 
     fn on(statuses: &[Status]) -> Vec<&'static str> {
         statuses.iter().filter(|s| s.on).map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn the_tested_range_compares_major_minor() {
+        assert!(xcode_tested(Version::new(27, 2, 1)) && xcode_tested(Version::new(27, 2, 0)) && xcode_tested(Version::new(26, 0, 0)));
+        assert!(!xcode_tested(Version::new(27, 3, 0)) && !xcode_tested(Version::new(25, 9, 9)) && !xcode_tested(Version::new(28, 0, 0)));
     }
 
     #[test]
@@ -413,10 +448,26 @@ mod tests {
 
         let no_xcode = Host { xcode: None, ..host((26, 0, 0)) };
         assert_eq!(on(&evaluate(&no_xcode)), ["android", "granule_4k"]);
+        let s = evaluate(&no_xcode);
+        assert!(s[0].reason.contains("`simee tooling setup` installs"), "{}", s[0].reason);
+        let clt = Host { installed_xcode: Some("/Applications/Xcode-27.2.0.app".into()), ..no_xcode };
+        let s = evaluate(&clt);
+        assert!(
+            s[0].reason.contains("`simee tooling xcode /Applications/Xcode-27.2.0.app`")
+                && s[0].reason.contains("`sudo xcode-select -s /Applications/Xcode-27.2.0.app`"),
+            "{}",
+            s[0].reason
+        );
+        let env = Host { developer_dir_env: true, ..clt.clone() };
+        let r = &evaluate(&env)[0].reason;
+        assert!(r.contains("unset DEVELOPER_DIR first, then `simee tooling xcode /Applications/Xcode-27.2.0.app`"), "{r}");
+        assert!(!s[0].reason.contains("unset DEVELOPER_DIR"));
         let unsigned = Host { emu_entitled: Some(false), ..host((26, 0, 0)) };
         let s = evaluate(&unsigned);
         assert!(!s[2].on && s[2].reason.contains("com.apple.security.hypervisor"), "{}", s[2].reason);
-        assert!(evaluate(&Host { emu_entitled: None, ..host((26, 0, 0)) })[2].reason.contains("no emu binary"));
+        let missing = &evaluate(&Host { emu_entitled: None, ..host((26, 0, 0)) })[2].reason;
+        assert!(missing.contains("no emu binary") && missing.contains("brew reinstall kaeawc/tap/simee"), "{missing}");
+        assert!(!evaluate(&unsigned)[2].reason.contains("scripts/hypervisor.entitlements"));
         assert!(evaluate(&Host { hv_support: Some(false), ..host((26, 0, 0)) })[2].reason.contains("kern.hv_support"));
         let old_xcode = Host { xcode: Some(Version::new(16, 4, 0)), ..host((15, 5, 0)) };
         let s = evaluate(&old_xcode);

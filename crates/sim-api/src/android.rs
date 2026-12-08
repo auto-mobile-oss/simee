@@ -19,14 +19,29 @@ use crate::params::{
 };
 
 /// The SDK and AVD home, read from the environment on first use.
-#[derive(Default)]
 pub struct Session {
     android: Option<Android>,
+    /// Whether `create` and `boot` refuse an image this host can't run. A session over a chosen SDK
+    /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
+    /// architecture on any host, so it doesn't. A `boot_many` worker's session copies its caller's.
+    pub(crate) check_guest: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session { android: None, check_guest: true }
+    }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session { android: Some(android) }
+        Session { android: Some(android), check_guest: false }
+    }
+
+    /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
+    /// `SIMEE_ANY_GUEST=1` turns the refusal off, for an `emu` that runs what this host's doesn't.
+    pub(crate) fn checks_guest(&self) -> bool {
+        self.check_guest && std::env::var_os("SIMEE_ANY_GUEST").is_none_or(|v| v.is_empty() || v == "0")
     }
 
     pub fn backend(&mut self) -> &Android {
@@ -48,6 +63,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("settle_cpu_pct", "it tunes the settle wait"),
     ("settle_window_s", "it tunes the settle wait"),
     ("settle_timeout_s", "it tunes the settle wait"),
+    ("settle_trace", "it traces the settle wait"),
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
@@ -240,7 +256,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
 fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "audio_volume" => {
-            let level = opt_u64(p, "level").ok_or("missing number parameter `level`")?.min(100) as u8;
+            let level = crate::params::volume_level(p)?;
             d.adb(android)?.set_media_volume(level).map(|_| Value::Null)
         }
         "audio_mute" => {
@@ -394,14 +410,20 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
     let serial = format!("emulator-{}", o.console_port);
     match &o.result {
         Ok(took) => {
-            json!({"device": o.avd, "boot_s": (took.as_secs_f64() * 10.0).round() / 10.0, "console_port": o.console_port, "serial": serial})
+            let mut r = json!({"device": o.avd, "boot_s": (took.as_secs_f64() * 10.0).round() / 10.0, "console_port": o.console_port, "serial": serial});
+            if let Some(note) = &o.note {
+                r["note"] = json!(note);
+            }
+            r
         }
         Err(e) => json!({"device": o.avd, "console_port": o.console_port, "error": e}),
     }
 }
 
 /// A [`crate::progress::BootHook`] as the Android window's hook: each outcome as its `devices` entry.
-struct Outcomes<'a>(&'a dyn crate::progress::BootHook);
+/// `blocked[i]` refuses AVD `i`'s launch with why this host can't boot it (#2366), as `boot` does;
+/// one already running is only waited on, so never asked.
+struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>);
 
 impl sim_android::BootHook for Outcomes<'_> {
     fn start(&self, i: usize) -> Result<(), String> {
@@ -409,6 +431,9 @@ impl sim_android::BootHook for Outcomes<'_> {
     }
 
     fn launching(&self, i: usize) -> Result<(), String> {
+        if let Some(why) = self.1.get(i).cloned().flatten() {
+            return Err(why);
+        }
         self.0.launching(i)
     }
 
@@ -428,7 +453,14 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let concurrency = crate::params::concurrency(p)?;
     let (timeout, first) = boot_many_options(p)?;
     let start = std::time::Instant::now();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &Outcomes(hook))?;
+    let blocked = udids
+        .iter()
+        .map(|u| {
+            let d = s.backend().device(u).ok().filter(|_| s.checks_guest())?;
+            d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
+        })
+        .collect();
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &Outcomes(hook, blocked))?;
     let devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
     Ok(json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
@@ -465,11 +497,7 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 
     fn scale(&mut self) -> Option<f64> {
-        use sim_core::form_factor::Density;
-        Some(match self.0.profile().ok()?.density {
-            Density::Dpi(dpi) => f64::from(dpi) / 160.0,
-            Density::Scale(n) => f64::from(n),
-        })
+        Some(self.0.profile().ok()?.density.scale())
     }
 
     fn set_appearance(&mut self, _: crate::contrast::Mode) -> Result<(), String> {
@@ -504,19 +532,30 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 
 /// `settle` on a running AVD: iOS's rule, parameters and result, over the guest's own process
 /// table (one adb probe a second, timed on the guest's clock), so it measures the device and not
-/// the emulator around it.
+/// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
+/// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     let (rule, timeout) = crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
-    let mut clock = crate::settle::Host(std::time::Instant::now());
+    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: Duration::from_secs(1) };
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
-    let crate::settle::Settled { at, settler } = crate::settle::wait(rule, timeout, false, sample, &mut clock);
-    let settle_s = at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?;
-    let mut result = json!({"settle_s": crate::settle::round(settle_s)});
+    let settler = crate::settle::settler(rule, false, traced);
+    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
+    let settle_s = crate::settle::round(at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?);
+    // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
+    // that can't be read doesn't hold the answer up.
+    if let Ok(Some(process)) = adb.not_responding() {
+        return Err(sim_android::settle::not_ready(&process, settle_s));
+    }
+    let mut result = json!({"settle_s": settle_s});
     crate::settle::put_load(&mut result, &settler);
+    if traced {
+        crate::settle::put_trace(&mut result, &settler, rule);
+    }
     Ok(result)
 }
 
@@ -543,6 +582,71 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
     Ok(r)
 }
 
+/// `screenshot`'s check, the same for both paths: the shape is valid and `path`'s directory exists.
+fn screenshot_check(p: &Value) -> Result<(), String> {
+    shot_shape(p)?;
+    str_param(p, "path").map_or(Ok(()), shot_path_ready)
+}
+
+/// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
+/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    match str_param(p, "path") {
+        Some(path) if shot_shape(p)?.is_default() => {
+            d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
+        }
+        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+    }
+}
+
+/// `screenshot`'s stock check (#2428): the device's adb, which must be the binary (the stock
+/// tool, not simee's own client). No adb on the host is a path that can't run.
+fn screenshot_stock_check(d: &sim_android::Device, android: &Android, p: &Value) -> Result<sim_android::apps::Adb, String> {
+    screenshot_check(p)?;
+    let adb = d.adb(android)?;
+    adb.binary()?;
+    Ok(adb)
+}
+
+/// `screenshot`'s stock path (#2428): `adb exec-out screencap -p` (of the default display: the
+/// active one is all this path reaches), shaped and written as the native path's PNG is.
+fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, String> {
+    // `None`: the default display. Dispatch never passes a display id here (`-d <id>` is reached
+    // only by tests); wiring `display` through would make a folded foldable's fallback match native.
+    let (w, h, png) = adb.screencap_png(None)?;
+    shaped_png_result(w, h, png, p)
+}
+
+/// `key {android_keycode}`'s native check (#2437): every key has a scan code on emu's keyboard.
+fn key_native_check(p: &Value) -> Result<(crate::params::AndroidKey, Vec<u16>), String> {
+    let key = crate::params::android_key(p)?.ok_or("missing `android_keycode`")?;
+    let scans = sim_core::keys::scancodes(&key.keys)?;
+    Ok((key, scans))
+}
+
+/// `key`'s native path: the scan codes pressed together over the console, held as asked.
+fn key_native(d: &sim_android::Device, key: &crate::params::AndroidKey, scans: &[u16]) -> Result<Value, String> {
+    d.press_scancodes(scans, key.hold.unwrap_or(sim_core::keys::PRESS_HOLD))?;
+    Ok(key.answer())
+}
+
+/// `key`'s stock check: the request reads and the device has adb.
+fn key_stock_check(
+    d: &sim_android::Device,
+    android: &Android,
+    p: &Value,
+) -> Result<(sim_android::apps::Adb, crate::params::AndroidKey), String> {
+    let key = crate::params::android_key(p)?.ok_or("missing `android_keycode`")?;
+    let adb = d.adb(android)?;
+    Ok((adb, key))
+}
+
+/// `key`'s stock path: `adb shell input keyevent|keycombination`.
+fn key_stock(adb: &sim_android::apps::Adb, key: &crate::params::AndroidKey) -> Result<Value, String> {
+    adb.input_keys(&key.stock_command(), key.hold.unwrap_or_default())?;
+    Ok(key.answer())
+}
+
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;
@@ -555,7 +659,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
     match crate::params::display(p)? {
         sim_core::duo::Display::Active => {}
         // `car` and `carplay` are one name: on an Android phone, the Android Auto head unit's screen.
-        sim_core::duo::Display::CarPlay => return crate::android_car::display(&d, method, p),
+        sim_core::duo::Display::CarPlay => {
+            // The head unit's screen has one path: a caller who named one is told, not answered by it.
+            crate::backend::refuse_on_bypass(method, p, "on display car (the head unit)")?;
+            return crate::android_car::display(&d, method, p);
+        }
         sim_core::duo::Display::Builtin(s) => {
             return Err(format!("display={} is an iPhone Duo's screen; an Android foldable shows the screen `fold` sets", s.as_str()));
         }
@@ -566,13 +674,18 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "boot" => {
             reject_ios_boot_params(method, p)?;
             let (timeout, audio) = boot_options(p)?;
-            d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
+            // An emulator already running is waited on; only a launch needs a guest this host runs.
+            if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
+                return Err(format!("{} can't boot on this host: {why}", d.info.name));
+            }
+            let note = d.boot_asking(&android, timeout, audio, &crate::progress::launching)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
                 eprintln!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name);
             }
-            Ok(Value::Null)
+            // An "isn't responding" dialog the boot waited out (#2403) is said; none is null as before.
+            Ok(note.map_or(Value::Null, |note| json!({"note": note})))
         }
         "clone" => {
             if d.running.is_some() {
@@ -632,12 +745,38 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
         // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
-        "screenshot" => match str_param(p, "path") {
-            Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
-                d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
-            }),
-            _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
-        },
+        // Two backends (#2428): native is the emulator's console, stock `adb exec-out screencap -p`.
+        "screenshot" => crate::backend::run(
+            "screenshot",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.adb(&android).ok()?.api_level().ok(),
+            (|_: &mut ()| screenshot_check(p), |_: &mut (), ()| screenshot_native(&d, p)),
+            (|_: &mut ()| screenshot_stock_check(&d, &android, p), |_: &mut (), adb| screenshot_stock(&adb, p)),
+        ),
+        // The settings provider (#2444). Two backends (#2428): native, the guest channel's
+        // provider call, is missing; stock is `adb shell settings`.
+        "settings" => crate::backend::run(
+            "settings",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native settings path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native settings path yet".into()) },
+            ),
+            (
+                |_: &mut ()| {
+                    let req = crate::android_settings_provider::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    adb.binary()?;
+                    Ok((req, adb))
+                },
+                |_: &mut (), (req, adb)| crate::android_settings_provider::run(&adb, &req),
+            ),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -648,7 +787,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let (at, dx, dy) = scroll_params(p)?;
             let (w, h) = d.layout_size()?;
             let plan = sim_core::scroll::plan(sim_core::geometry::Size::new(f64::from(w), f64::from(h)), at, dx, dy)?;
-            d.play(&sim_core::scroll::samples(&plan)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
+            // A scroller follows the finger only past the touch slop (#2221): lead past it. With
+            // no density to size it by, the stroke plays as planned.
+            let slop = d.profile().map_or(0.0, |p| sim_core::scroll::android_slop(p.density.scale()));
+            d.play(&sim_core::scroll::samples(&plan, slop)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
         }
         // Several fingers at once (#1176) over the display socket's `touches` lines, planned on
         // the guest's layout as tap and swipe are.
@@ -715,12 +857,40 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             Ok(answer)
         }
-        "key" => {
-            let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
+        // By HID usage: simee's one path, as on iOS.
+        "key" if crate::params::android_key(p)?.is_none() => {
+            crate::backend::refuse_on_bypass("key", p, "by HID usage")?;
+            if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
+                return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
+            }
+            let usage = opt_u64(p, "usage").ok_or("missing parameter `usage` (a HID usage) or `android_keycode`")? as u32;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
         }
+        // Any KEYCODE_*, combinations and long presses (#2437): emu's keyboard or `adb shell input`.
+        "key" => crate::backend::run(
+            "key",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
+            (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
+        ),
+        // One app's version, SDKs, signing, filters and deep links (#2443): adb's path only so far.
+        "app_info" => crate::backend::run(
+            "app_info",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
+                |_: &mut (), ()| Err(crate::app_info::ANDROID_NATIVE_MISSING.to_owned()),
+            ),
+            (|_: &mut ()| crate::app_info::package(p), |_: &mut (), package: &str| crate::app_info::android_stock(&android, &d, package)),
+        ),
         "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
@@ -750,6 +920,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
@@ -757,6 +928,34 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
+        // A still screen (#2448): two backends (#2428), native emu's frame count over its console,
+        // stock the app's `dumpsys gfxinfo` count. The pick proves the counter reads; the wait
+        // runs after it, so a timeout never falls back and waits again. `screenshot` as on iOS.
+        "wait_idle" => {
+            let (_, _, with_shot) = crate::idle::options(p)?;
+            let mut picked = crate::idle::Picked::default();
+            let stamp = crate::backend::run(
+                "wait_idle",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut picked,
+                |_| None,
+                (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
+                (
+                    |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
+                    |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
+                ),
+            )?;
+            let mut result = crate::idle::android_wait(picked, stamp, p)?;
+            // The still screen, as `screenshot` answers it (its own path's stamp left out: the
+            // result's is the wait's).
+            if with_shot && let Value::Object(mut shot) = dispatch(s, "screenshot", p, udid)? {
+                shot.remove("backend_used");
+                shot.remove("fallback_reason");
+                result.as_object_mut().expect("an object").extend(shot);
+            }
+            Ok(result)
+        }
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "method_trace" => crate::android_method_trace::call(&android, &d, p),
         "profile_vm" => crate::android_vm_profile::call(&android, &d, p),
@@ -899,6 +1098,205 @@ mod tests {
         p["device"] = json!("phone");
         p["platform"] = json!("android");
         call(s, method, &p)
+    }
+
+    /// An image this host can't boot: x86_64 on Apple silicon and arm64 Linux, arm64 elsewhere.
+    fn foreign_abi() -> &'static str {
+        if cfg!(target_arch = "aarch64") { "x86_64" } else { "arm64-v8a" }
+    }
+
+    #[test]
+    fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-foreign-{}", std::process::id()));
+        let abi = foreign_abi();
+        let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let mut s = Session::with_android(android.clone());
+        s.android.check_guest = true;
+        let id = format!("system-images;android-36;google_apis;{abi}");
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "foreign", "system_image": id})).expect_err("refused");
+        assert!(err.contains("can't boot on this host") && err.contains("emu -provision 36 -tag google_apis -abi"), "{err}");
+        assert!(android.device("foreign").is_err(), "nothing was created");
+        // An AVD that exists anyway (made by another tool) is refused at boot, before emu starts.
+        android.create("foreign", &id, None).expect("made directly");
+        let err = call(&mut s, "boot", &json!({"platform": "android", "device": "foreign"})).expect_err("refused");
+        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{err}");
+        // `devices` (simee list) marks it unbootable here, with the same reason.
+        let listed = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        let why = listed[0]["boot_blocker"].as_str().unwrap_or_default();
+        assert!(why.contains("emu -provision 36 -tag google_apis -abi"), "{listed}");
+        // boot_many refuses it the same way, as that device's error, without launching emu.
+        let out = call(&mut s, "boot_many", &json!({"platform": "android", "devices": ["foreign"], "settle": false})).expect("boot_many");
+        let err = out["devices"][0]["error"].as_str().unwrap_or_default();
+        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
+        assert_eq!(out["failed"], 1, "{out}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The parameters a dispatch test calls a two-backend method with (beside `device`).
+    fn backend_params(method: &str) -> Value {
+        match method {
+            "screenshot" => json!({}),
+            "settings" => json!({"action": "list", "namespace": "system"}),
+            "key" => json!({"android_keycode": "CTRL+C"}),
+            "app_info" => json!({"bundle_id": "com.example.app"}),
+            "wait_idle" => json!({"quiet_ms": 50}),
+            "connectivity" => json!({}),
+            other => panic!("{other} declares two backends: give it parameters here"),
+        }
+    }
+
+    /// Every method that declares two backends on Android answers through `backend::run`, with each
+    /// path it declares: the result says which one ran (#2428).
+    #[test]
+    fn every_declared_android_method_says_which_backend_ran() {
+        let (mut s, root, _adb, _emulator) = session("backends");
+        for (method, platform, native, stock) in crate::backend::DECLARED {
+            // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
+            // `connectivity_answers_by_either_backend` covers it.
+            if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
+                continue;
+            }
+            let both = native.exists() && stock.exists();
+            for (backend, ran, declared) in
+                [("native", "native", native.exists()), ("stock", "stock", stock.exists()), ("auto", "native", both)]
+            {
+                if !declared {
+                    continue;
+                }
+                let mut p = backend_params(method);
+                p["backend"] = json!(backend);
+                let out = run(&mut s, method, p).unwrap_or_else(|e| panic!("{method} backend {backend}: {e}"));
+                assert_eq!(out["backend_used"], ran, "{method} backend {backend}: {out}");
+            }
+        }
+        let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
+        assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `settings` (#2444) has only a stock path: auto runs it and says why, native is refused, and
+    /// a bad namespace is refused before adb is asked.
+    #[test]
+    fn settings_runs_stock_until_a_native_path_exists() {
+        let (mut s, root, adb, _emulator) = session("settings");
+        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
+        assert_eq!(list["backend_used"], "stock", "{list}");
+        assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{list}");
+        assert_eq!((&list["count"], &list["user"], &list["settings"]["font_scale"]), (&json!(2), &json!(0), &json!("1.0")));
+        assert!(adb.calls().contains(&"shell settings --user 0 list global".to_owned()), "{:?}", adb.calls());
+        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
+        assert!(e.contains("backend native"), "{e}");
+        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
+        assert!(e.contains("system|secure|global"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `connectivity` (#2445) answers through `backend::run` on the stock path (the fake adb's shell
+    /// has no `svc`, so every reading is null), names the path that ran, and refuses a bad toggle
+    /// before the device; the native path is simee's adb client, which the fake emulator runs no
+    /// adbd for, so it fails reaching the guest rather than answering from another path.
+    #[test]
+    fn connectivity_answers_by_either_backend() {
+        let (mut s, root, _adb, _emulator) = session("connectivity");
+        let out = run(&mut s, "connectivity", json!({"backend": "stock"})).expect("stock");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["airplane"], Value::Null, "the fake guest has no settings: {out}");
+        assert_eq!(out["commands"], json!([]));
+        let e = run(&mut s, "connectivity", json!({"wifi": "on"})).expect_err("not a boolean");
+        assert_eq!(e, "`wifi` must be true or false, not \"on\"");
+        let e = run(&mut s, "connectivity", json!({"backend": "fast"})).expect_err("not a backend");
+        assert!(e.contains("auto|native|stock") || e.contains("backend"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `key {android_keycode}` (#2437): native presses the scan codes over the console, downs in
+    /// order and ups in reverse; stock runs `input keyevent|keycombination`; auto falls back to
+    /// stock for a key emu's keyboard lacks (META), before anything reached the device.
+    #[test]
+    fn key_presses_android_keycodes_by_either_path() {
+        let (mut s, root, adb, emulator) = session("keycodes");
+        let sent =
+            || emulator.console.lock().expect("log").iter().filter(|l| l.starts_with("event send EV_KEY")).cloned().collect::<Vec<_>>();
+        let out = run(&mut s, "key", json!({"android_keycode": "C", "modifiers": ["CTRL"], "backend": "native"})).expect("native");
+        assert_eq!(
+            out,
+            json!({"keys": ["KEYCODE_CTRL_LEFT", "KEYCODE_C"], "keycodes": [113, 31], "long_press": false, "backend_used": "native"})
+        );
+        assert_eq!(sent(), ["event send EV_KEY:29:1", "event send EV_KEY:46:1", "event send EV_KEY:46:0", "event send EV_KEY:29:0"]);
+
+        let stock = run(&mut s, "key", json!({"android_keycode": "CTRL+C", "backend": "stock"})).expect("stock");
+        assert_eq!(sim_core::backend::parity_diff(&out, &stock, &[]), Vec::<String>::new(), "both paths answer alike");
+        assert!(adb.calls().iter().any(|c| c == "shell input keycombination 113 31"), "{:?}", adb.calls());
+
+        let meta = run(&mut s, "key", json!({"android_keycode": "META+A"})).expect("auto");
+        assert_eq!(meta["backend_used"], "stock");
+        assert!(meta["fallback_reason"].as_str().is_some_and(|r| r.contains("KEYCODE_META_LEFT has no key")), "{meta}");
+        assert_eq!(sent().len(), 4, "nothing reached the console for META");
+        let e = run(&mut s, "key", json!({"android_keycode": "META+A", "backend": "native"})).expect_err("no meta key");
+        assert!(e.contains("META_LEFT"), "{e}");
+
+        run(&mut s, "key", json!({"android_keycode": "KEYCODE_WAKEUP", "backend": "stock"})).expect("wakeup");
+        run(&mut s, "key", json!({"android_keycode": 26, "long_press": true, "backend": "stock"})).expect("long press");
+        let calls = adb.calls();
+        assert!(
+            calls.iter().any(|c| c == "shell input keyevent 224") && calls.iter().any(|c| c == "shell input keyevent --longpress 26"),
+            "{calls:?}"
+        );
+        let held =
+            run(&mut s, "key", json!({"android_keycode": "POWER", "long_press": true, "hold_ms": 20, "backend": "native"})).expect("held");
+        assert_eq!((held["hold_ms"].as_u64(), held["long_press"].as_bool()), (Some(20), Some(true)), "{held}");
+        assert_eq!(sent()[4..], ["event send EV_KEY:116:1", "event send EV_KEY:116:0"]);
+
+        let e = run(&mut s, "key", json!({"usage": 40, "backend": "stock"})).expect_err("usage has one path");
+        assert!(e.contains("by HID usage"), "{e}");
+        let e = run(&mut s, "key", json!({"usage": 40, "hold_ms": 100})).expect_err("hold_ms with usage");
+        assert!(e.contains("`hold_ms`") && e.contains("android_keycode"), "{e}");
+        let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
+        assert!(e.contains("not both"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_info` (#2443) over adb: `dumpsys package` and the base APK's signing block, read in
+    /// three ranges; `backend: native` is refused until it exists, and auto runs stock.
+    #[test]
+    fn app_info_reads_dumpsys_and_the_signing_block() {
+        let (mut s, root, adb, _emulator) = session("appinfo");
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(
+            tools.join("dumpsys.package"),
+            "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n        8e1f2a3 com.example.app/.MainActivity filter 5a6b7c8\n          Action: \"android.intent.action.MAIN\"\n          Category: \"android.intent.category.LAUNCHER\"\n\nPackages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=42 minSdk=24 targetSdk=34\n    versionName=1.4.2\n    flags=[ DEBUGGABLE HAS_CODE ]\n    lastUpdateTime=2026-12-02 11:30:00\n",
+        )
+        .expect("dumpsys");
+        std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("auto");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!((out["version"].as_str(), out["build"].as_str(), out["target_sdk"].as_u64()), (Some("1.4.2"), Some("42"), Some(34)));
+        assert_eq!(out["debuggable"], true);
+        assert_eq!(out["launcher_activities"], json!(["com.example.app/.MainActivity"]));
+        assert_eq!(out["signing"]["scheme"], "v3");
+        assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
+        let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
+        assert_eq!(reads, 3, "the end record, the footer and the block: {:?}", adb.calls());
+
+        let e = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+        let e = run(&mut s, "app_info", json!({"bundle_id": "com.missing.app"})).expect_err("not installed");
+        assert!(e.contains("isn't installed"), "{e}");
+        let e = run(&mut s, "app_info", json!({"bundle_id": "x; reboot"})).expect_err("refused name");
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_head_units_screen_refuses_a_backend() {
+        let (mut s, root, _adb, _emulator) = session("carbackend");
+        let e = run(&mut s, "screenshot", json!({"display": "car", "backend": "stock"})).expect_err("one path");
+        assert!(e.contains("display car") && e.contains("takes no `backend`"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1448,6 +1846,88 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `wait_idle` (#2448): native counts emu's frames, stock the app's (every process summed);
+    /// under the stock emulator `auto` falls back to stock and says why; `native` there is refused.
+    #[test]
+    fn wait_idle_waits_on_either_count_and_falls_back_under_the_stock_emulator() {
+        let (mut s, root, adb, _emulator) = session("idle");
+        let native = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("native");
+        assert_eq!((&native["backend_used"], &native["frames"]), (&json!("native"), &json!(0)), "{native}");
+        assert!(native["waited_ms"].as_u64().is_some_and(|w| w >= 40), "{native}");
+        assert!(native.get("bundle_id").is_none() && native.get("fallback_reason").is_none(), "{native}");
+        let stock = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("stock");
+        assert_eq!((&stock["backend_used"], &stock["bundle_id"]), (&json!("stock"), &json!("com.example.app")), "{stock}");
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c.contains("dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'")), "{calls:?}");
+        // A report that never comes is waited for to the timeout, then named.
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "timeout_ms": 200, "backend": "stock", "bundle_id": "com.example.gone"}))
+            .expect_err("no report");
+        assert!(e.contains("com.example.gone has no frame report after 200 ms"), "{e}");
+        assert!(
+            run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
+        );
+        std::fs::remove_dir_all(&root).ok();
+
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-idlestock-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let _adb = fake_adb(&android);
+        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let auto = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("auto");
+        assert_eq!(auto["backend_used"], "stock", "{auto}");
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
+        assert!(e.contains("needs simee's emu"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
+    /// `launch`) instead of failing, and follows another app coming to the front when no
+    /// `bundle_id` is given. The fake changes with the number of questions asked, not the clock.
+    #[test]
+    fn wait_idle_stock_waits_for_a_first_frame_and_follows_the_front_app() {
+        let (mut s, root, adb, _emulator) = session("idlelate");
+        // `late` has no report for two reads: the wait sees it appear, then reads it again.
+        let late = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}))
+            .expect("waits for the first frame");
+        assert_eq!(late["bundle_id"], "com.example.late", "{late}");
+        assert!(late["frames"].as_u64().is_some_and(|f| f >= 1), "{late}");
+        let asked = adb.calls().iter().filter(|c| c.contains("dumpsys gfxinfo com.example.late")).count();
+        assert!(asked >= 4, "two reads with a report: {asked}");
+
+        // The front app changes after the third question: followed, and counted as activity.
+        adb.put("foreground.switch", b"3 com.example.other");
+        let front = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("follows the front app");
+        assert_eq!(front["bundle_id"], "com.example.other", "{front}");
+        assert!(front["frames"].as_u64().is_some_and(|f| f >= 1), "{front}");
+        // Pinned to a `bundle_id`, a change in front is not followed.
+        let pinned = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.app"})).expect("pinned");
+        assert_eq!(pinned["bundle_id"], "com.example.app", "{pinned}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `screenshot: true` answers with the still screen, as `screenshot` does, on both paths, and
+    /// the result keeps the wait's own backend stamp.
+    #[test]
+    fn wait_idle_with_a_screenshot_answers_the_still_screen_on_android() {
+        let (mut s, root, _adb, _emulator) = session("idleshot");
+        for backend in ["native", "stock"] {
+            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "screenshot": true, "backend": backend})).expect(backend);
+            assert_eq!(r["backend_used"], backend, "{r}");
+            assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(2), Some(1)), "{backend}: {r}");
+            assert!(r["waited_ms"].as_u64().is_some(), "{backend}: {r}");
+        }
+        let plain = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("plain");
+        assert!(plain.get("width").is_none(), "{plain}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn audio_capture_needs_simees_emu() {
         let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-audiostock-{}", std::process::id()));
@@ -1523,6 +2003,10 @@ mod tests {
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();
         assert_eq!(run(&mut s, "audio_volume", json!({})), Err("missing number parameter `level`".into()));
+        assert_eq!(
+            run(&mut s, "audio_volume", json!({"level": "loud"})),
+            Err("invalid `level`: \"loud\" is not a whole number; it takes 0 to 100".into())
+        );
         assert_eq!(adb.calls().len(), before, "refused before adb");
         std::fs::remove_dir_all(root).ok();
     }
@@ -1651,6 +2135,42 @@ mod tests {
         assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
         let probes = adb.calls().iter().filter(|c| c.starts_with("shell echo @self")).count();
         assert_eq!(probes, 3, "busy, then one quiet window");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The settle session's fake adb, with `dumpsys window displays` answering `focus` (the rest
+    /// still the fake's).
+    fn focus_is(root: &std::path::Path, focus: &str) {
+        let dir = root.join("sdk/platform-tools");
+        std::fs::rename(dir.join("adb"), dir.join("adb.fake")).expect("move the fake");
+        std::fs::write(dir.join("focus.txt"), focus).expect("focus");
+        let wrapper = "d=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  *\"shell dumpsys window displays\") cat \"$d/focus.txt\";;\n  *) exec \"$d/adb.fake\" \"$@\";;\nesac\n";
+        sim_android::testing::write_script(&dir.join("adb"), wrapper);
+    }
+
+    #[test]
+    fn a_quiet_guest_with_an_anr_dialog_in_front_is_not_settled_and_says_whose() {
+        let (mut s, root, _adb, _emulator) = session("settleanr");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}\n",
+        );
+        let e = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect_err("an ANR dialog has focus");
+        assert!(e.contains("com.android.systemui isn't responding"), "{e}");
+        assert!(e.contains("\"Application Not Responding\" dialog has focus"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_quiet_guest_with_the_launcher_in_front_still_settles() {
+        let (mut s, root, _adb, _emulator) = session("settlefocus");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{4c2d1e0 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n",
+        );
+        let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
+        assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
+        assert_eq!(r.as_object().expect("object").len(), 7, "no new keys: {r}");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -188,6 +188,7 @@ struct LinkStatusArgs {
 #[derive(Subcommand)]
 enum Cmd {
     /// List devices.
+    #[command(visible_alias = "devices")]
     List {
         /// Print JSON.
         #[arg(long)]
@@ -236,18 +237,22 @@ enum Cmd {
     },
     /// Create a device; prints its UDID (an Android device's UDID is its AVD name).
     ///
-    /// iOS: `create NAME DEVICE_TYPE RUNTIME`. Android: `create NAME --platform android
-    /// --system-image system-images;android-36;google_apis;arm64-v8a`.
+    /// iOS: `create NAME DEVICE_TYPE [RUNTIME]`. Android: `create NAME [--system-image
+    /// system-images;android-36;google_apis;arm64-v8a]`. Left out, the runtime is the newest
+    /// installed one of the device type's OS and the system image is the newest installed one that
+    /// fits the form factor (the host ABI first); stderr says which was picked.
     Create {
         name: String,
         /// iOS device type (name or identifier).
         device_type: Option<String>,
-        /// iOS runtime (name or identifier).
+        /// iOS runtime: a name, an identifier, or a bare version (`26.5`, `26`, `iOS 26`: the
+        /// newest match). Default: the newest installed runtime of the device type's OS.
         runtime: Option<String>,
-        /// ios (default) or android.
+        /// ios or android. Default: android when --system-image is given, else ios.
         #[arg(long)]
         platform: Option<String>,
-        /// Android system image, as an SDK package or a path.
+        /// Android system image, as an SDK package or a path. Default: the newest installed image
+        /// that fits the form factor (the host ABI first). Implies --platform android.
         #[arg(long)]
         system_image: Option<String>,
         /// Fail unless the device type or system image is this form factor; shapes a new AVD.
@@ -283,7 +288,7 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds to wait for the first frame.
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
         #[arg(long, default_value_t = 120)]
         timeout: u64,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
@@ -509,6 +514,9 @@ enum Cmd {
         /// How strongly `--simulate` applies, 0-1 (default 1).
         #[arg(long, requires = "simulate")]
         severity: Option<f64>,
+        /// Which path takes it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// The screen's safe area for its orientation now: insets and the cutout in pixels and
     /// points, and where they came from (os: Android's window manager; measured: what iOS
@@ -520,8 +528,8 @@ enum Cmd {
         json: bool,
     },
     /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
-    /// side), and print how old it is. A device that is off answers with the frame kept before it
-    /// shut down.
+    /// side), and print how old it is. A running device with none kept yet is captured now. A
+    /// device that is off answers with the frame kept before it shut down.
     Thumbnail {
         device: String,
         /// Where to write the PNG.
@@ -698,8 +706,27 @@ enum Cmd {
     },
     /// Type text on the hardware keyboard (US layout).
     Type { device: String, text: String },
-    /// Press a key by HID usage (page 7), e.g. 40 for Return.
-    Key { device: String, usage: u32 },
+    /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
+    /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
+    Key {
+        device: String,
+        key: String,
+        /// Read KEY as an Android keycode even when it is a number (26 is KEYCODE_POWER).
+        #[arg(long)]
+        keycode: bool,
+        /// A modifier held first (Android): CTRL, ALT, SHIFT, META, FN, SYM or any keycode; repeat it for more.
+        #[arg(long = "modifier")]
+        modifiers: Vec<String>,
+        /// Hold it as a long press (Android; 1 s unless --hold).
+        #[arg(long)]
+        long_press: bool,
+        /// Hold time in milliseconds (Android keycodes).
+        #[arg(long)]
+        hold: Option<u64>,
+        /// Which path presses it (Android keycodes): `native` (emu's keyboard), `stock` (adb shell input) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Open a URL.
     OpenUrl { device: String, url: String },
     /// Install an .app bundle.
@@ -735,6 +762,16 @@ enum Cmd {
         device: String,
         #[arg(long)]
         all: bool,
+    },
+    /// One installed app as JSON: version and build, install time, debuggable, signing (Android:
+    /// each certificate's SHA-256; iOS: team, cdhash, entitlements), launcher activities and intent
+    /// filters (Android), URL schemes and associated domains (iOS), and its deep links.
+    AppInfo {
+        device: String,
+        bundle_id: String,
+        /// Which path reads it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
@@ -796,8 +833,54 @@ enum Cmd {
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
+    /// Android: set any of Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location services
+    /// (each true or false), then print all six as read back; with none given, only read them.
+    Connectivity {
+        device: String,
+        #[arg(long)]
+        wifi: Option<bool>,
+        /// Mobile data.
+        #[arg(long)]
+        data: Option<bool>,
+        #[arg(long)]
+        bluetooth: Option<bool>,
+        #[arg(long)]
+        nfc: Option<bool>,
+        /// Airplane mode, which `network_state` reads as offline.
+        #[arg(long)]
+        airplane: Option<bool>,
+        /// Location services.
+        #[arg(long)]
+        location: Option<bool>,
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
+    /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
+    /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
+    /// key), list prints `key=value` lines, put and delete print nothing once read back.
+    #[command(allow_negative_numbers = true)]
+    Settings {
+        device: String,
+        /// get, put, delete or list.
+        action: String,
+        /// system, secure or global.
+        namespace: String,
+        /// The setting (get, put, delete).
+        key: Option<String>,
+        /// What put sets it to.
+        value: Option<String>,
+        /// Whose settings: a user id or `current` (default: the system user, 0).
+        #[arg(long)]
+        user: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -1006,15 +1089,26 @@ enum Cmd {
     /// as the app makes it
     Prefs(prefs_cli::PrefsArgs),
     /// Every window on every display with its accessibility tree, in one read: an observe frame of
-    /// wire format v1 (docs/observe.md) as one JSON line. Android only for now (iOS: #2118)
+    /// wire format v1 (docs/observe.md) as one JSON line (iOS: app, keyboard, alert and
+    /// SpringBoard windows, read by simee's in-device helper)
     Observe(observe_cli::ObserveArgs),
     /// The device's UI as it changes: the observe frame, then each diff as a JSON line, until the
     /// feed ends, `--count` frames, or Ctrl+C (docs/observe.md "Watching")
     Watch(observe_cli::WatchArgs),
-    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back the device's
-    /// UiAutomation connection, so uiautomator and instrumentation tests can connect; ends its
-    /// watch feed. Android only for now
+    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back what it
+    /// holds: on Android the device's UiAutomation connection, so uiautomator and instrumentation
+    /// tests can connect; on iOS the accessibility helper, and an asserted automation mode. Ends
+    /// its watch feed
     ObserveStop(observe_cli::StopArgs),
+    /// Run an accessibility action on one node, addressed by its window id and key from observe
+    /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
+    /// that is gone is refused as `stale`. Android only for now (docs/observe.md "Actions")
+    Act(observe_cli::ActArgs),
+    /// Run a global action through the UI reader: back, home, recents, notifications,
+    /// quick_settings, power_dialog, lock_screen... Android only for now
+    GlobalAction(observe_cli::GlobalArgs),
+    /// The node at a screen pixel, from one observe read: its window, key and fields
+    HitTest(observe_cli::HitArgs),
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -1315,8 +1409,18 @@ fn mcp_http_config(
     Ok(config)
 }
 
+/// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
+/// its own so that `simee exec <device> <program> --help` reaches the program.
+fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    if args.get(1).is_some_and(|a| a == "exec") && args.get(2).is_some_and(|a| a == "--help" || a == "-h") {
+        args.splice(1..3, ["help".into(), "exec".into()]);
+    }
+    args
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
@@ -1741,7 +1845,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&devices)?)?;
             } else {
-                write!(out, "{}", list_text(&serde_json::from_value::<Vec<DeviceInfo>>(devices)?))?;
+                write!(out, "{}", list_text(&devices)?)?;
             }
         }
         Cmd::Doctor { json } => {
@@ -1761,14 +1865,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Runtimes { json } => {
-            let runtimes = call("runtimes", json!({}))?;
+            // A person reading the rows gets each unavailable runtime's fix (#2379); `--json`, which
+            // scripts and farms repeat, stays one in-process listing unless nothing is usable.
+            let runtimes = call("runtimes", json!({"explain": !json}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&runtimes)?)?;
             } else {
                 for r in items(&runtimes) {
-                    let note = if r["available"] == true { "" } else { " (unavailable)" };
-                    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
-                    writeln!(out, "{name} ({version} - {build}) - {id}{note}")?;
+                    write!(out, "{}", runtime_text(r))?;
                 }
             }
         }
@@ -1810,6 +1914,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
+            }
+            // What the call left out and simee picked; stdout stays the UDID alone.
+            for key in ["runtime_picked", "system_image_picked"] {
+                if let Some(picked) = d[key].as_str() {
+                    writeln!(err, "{}: {picked}", key.trim_end_matches("_picked").replace('_', " "))?;
+                }
             }
             // The device is made either way; stdout stays the UDID alone.
             // `applied` true says nothing; false or null (not measured on this runtime) says why.
@@ -1871,6 +1981,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
             let timed = call("boot", params)?;
+            // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
+            if let Some(note) = timed["note"].as_str() {
+                writeln!(err, "{note}")?;
+            }
             for c in timed["companions"].as_array().into_iter().flatten() {
                 match c["error"].as_str() {
                     Some(why) => writeln!(err, "companion {} ({}) did not boot: {why}", text(&c["name"]), text(&c["role"]))?,
@@ -2102,7 +2216,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity } => {
+        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -2117,6 +2231,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ("quality", json!(quality)),
                 ("simulate", json!(simulate)),
                 ("severity", json!(severity)),
+                ("backend", json!(backend)),
             ] {
                 if !value.is_null() {
                     params[key] = value;
@@ -2166,7 +2281,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not refreshed: {e}")?;
             }
             if r["captured_ms"].is_null() {
-                anyhow::bail!("{} has no frame yet", r["device"].as_str().unwrap_or("the device"));
+                anyhow::bail!("{}", no_thumbnail(&r));
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
@@ -2233,8 +2348,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("type", json!({"device": device, "text": text}))?;
             input = true;
         }
-        Cmd::Key { device, usage } => {
-            call("key", json!({"device": device, "usage": usage}))?;
+        Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
+            let answer = call("key", key_params(&device, &key, keycode, &modifiers, long_press, hold, backend.as_deref()))?;
+            if !answer.is_null() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
+            }
             input = true;
         }
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
@@ -2254,6 +2372,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 number(&r["p90_ms"]),
                 r["runs"]
             )?
+        }
+        Cmd::AppInfo { device, bundle_id, backend } => {
+            let mut params = json!({"device": device, "bundle_id": bundle_id});
+            if let Some(b) = backend {
+                params["backend"] = json!(b);
+            }
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
         }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
@@ -2316,8 +2441,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
         }
+        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend } => {
+            let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
+        }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
+        }
+        Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
+            let params = json!({"device": device, "action": action, "namespace": namespace, "key": key, "value": value, "user": user, "backend": backend});
+            let r = call("settings", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if action == "list" {
+                for (k, v) in r["settings"].as_object().into_iter().flatten() {
+                    writeln!(out, "{k}={}", v.as_str().unwrap_or("null"))?;
+                }
+            } else if action == "get" {
+                writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
+            }
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -2452,6 +2594,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
         Cmd::Watch(a) => observe_cli::watch(a, &mut call, out, err)?,
         Cmd::ObserveStop(a) => observe_cli::stop_reader(a, &mut call, out)?,
+        Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
+        Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
+        Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -2903,6 +3048,11 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
     for d in items(&r["devices"]).iter().filter(|d| d["settled"] == json!(false)) {
         writeln!(err, "{}", not_settled_line(d))?;
     }
+    for d in items(&r["devices"]) {
+        if let Some(note) = d["note"].as_str() {
+            writeln!(err, "simee: {}: {note}", text(&d["device"]))?;
+        }
+    }
     if !json {
         for d in items(&r["devices"]) {
             if d.get("parked").is_some() {
@@ -3025,19 +3175,22 @@ fn number(v: &Value) -> f64 {
 
 /// `list` without `--json`: devices grouped under their runtime, as `simctl list` prints them, each
 /// labeled with its sub-platform and form factor.
-fn list_text(devices: &[DeviceInfo]) -> String {
+fn list_text(listed: &Value) -> serde_json::Result<String> {
+    let devices: Vec<DeviceInfo> = serde_json::from_value(listed.clone())?;
     let mut out = String::new();
     let mut runtime = "";
-    for d in devices {
+    for (d, v) in devices.iter().zip(items(listed)) {
         if d.runtime_id != runtime {
             runtime = &d.runtime_id;
             out.push_str(&format!("-- {runtime} --\n"));
         }
         let note = if d.available { "" } else { " (unavailable)" };
         let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}\n", d.name, d.udid, d.state.as_str(), d.label()));
+        // An AVD this host can't boot (#2366) says why, with the fix.
+        let blocked = v["boot_blocker"].as_str().map_or(String::new(), |why| format!(" (can't boot here: {why})"));
+        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.state.as_str(), d.label()));
     }
-    out
+    Ok(out)
 }
 
 /// `form-factors` without `--json`: one line per form factor and platform.
@@ -3056,6 +3209,17 @@ fn form_factors_text(rows: &Value) -> String {
 }
 
 /// `safe-area`'s lines: the source and turn, the insets in pixels and points, each cutout.
+/// Why `thumbnail` has no frame to write: a device that is off and had none kept, or a running
+/// device whose capture failed (its reason already printed as "not refreshed").
+fn no_thumbnail(r: &Value) -> String {
+    let device = r["device"].as_str().unwrap_or("the device");
+    if r["running"] == true {
+        format!("{device} has no frame: its screen couldn't be captured")
+    } else {
+        format!("{device} is off and has no kept frame: one is kept when simee shuts it down, or by `simee thumbnail` while it runs")
+    }
+}
+
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
@@ -3284,6 +3448,53 @@ fn pinch_line(r: &Value) -> String {
     line
 }
 
+/// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
+/// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
+/// flags given are sent.
+/// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
+fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (radio, on) in sim_core::connectivity::ALL.iter().zip(toggles) {
+        if let Some(on) = on {
+            params[radio.name()] = json!(on);
+        }
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+fn key_params(
+    device: &str,
+    key: &str,
+    keycode: bool,
+    modifiers: &[String],
+    long_press: bool,
+    hold: Option<u64>,
+    backend: Option<&str>,
+) -> Value {
+    let mut params = json!({"device": device});
+    match key.parse::<u64>() {
+        Ok(usage) if !keycode => params["usage"] = json!(usage),
+        Ok(code) => params["android_keycode"] = json!(code),
+        Err(_) => params["android_keycode"] = json!(key),
+    }
+    if !modifiers.is_empty() {
+        params["modifiers"] = json!(modifiers);
+    }
+    if long_press {
+        params["long_press"] = json!(true);
+    }
+    if let Some(h) = hold {
+        params["hold_ms"] = json!(h);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `simee launch`'s parameters for the `launch` method: only the flags given.
 fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
     let mut params = json!({"device": device, "bundle_id": bundle_id});
@@ -3350,9 +3561,137 @@ fn drag_path_params(
     Ok(params)
 }
 
+/// One `simee runtimes` row as simctl prints it (`iOS 27.2 (27.2 - 24C1) - <id>`), an unavailable
+/// one with CoreSimulator's reason (`(unavailable, <reason>)`, as simctl) and the fix on the next
+/// line (#2379).
+fn runtime_text(r: &Value) -> String {
+    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
+    if r["available"] == true {
+        return format!("{name} ({version} - {build}) - {id}\n");
+    }
+    let note = r["availability_error"].as_str().map_or_else(|| " (unavailable)".to_owned(), |e| format!(" (unavailable, {e})"));
+    let fix = r["availability_fix"].as_str().map(|f| format!("    fix: {f}\n")).unwrap_or_default();
+    format!("{name} ({version} - {build}) - {id}{note}\n{fix}")
+}
+
 #[cfg(test)]
 mod tests {
+    /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
+    /// (comments skipped), with the file it came from.
+    fn backticked_commands(prog: &str) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "tests" | "node_modules")) {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for d in ["crates", "apps", "desktop/src"] {
+            walk(&root.join(d), &mut files);
+        }
+        let needle = format!("`{prog} ");
+        let mut found = Vec::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            // Test modules quote bad commands on purpose; the shipped code is what's checked.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in shipped.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains('"')) {
+                let mut rest = line;
+                while let Some(i) = rest.find(&needle) {
+                    let after = &rest[i + 1..];
+                    let Some(end) = after.find('`') else { break };
+                    found.push((after[..end].to_string(), f.display().to_string()));
+                    rest = &after[end..];
+                }
+            }
+        }
+        found
+    }
+
+    /// #2379: an unavailable runtime gives CoreSimulator's reason as simctl does, and the fix.
+    #[test]
+    fn runtime_rows_say_why_one_is_unavailable() {
+        let ok = json!({"name": "iOS 26.5", "version": "26.5", "build": "23F77", "identifier": "rt.iOS-26-5", "available": true});
+        assert_eq!(runtime_text(&ok), "iOS 26.5 (26.5 - 23F77) - rt.iOS-26-5\n");
+        let off = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false,
+                         "availability_error": "runtime profile not found", "availability_fix": "`simee tooling xcode /Applications/Xcode-27.2.0.app`"});
+        assert_eq!(
+            runtime_text(&off),
+            "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable, runtime profile not found)\n    fix: `simee tooling xcode /Applications/Xcode-27.2.0.app`\n"
+        );
+        let bare = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false});
+        assert_eq!(runtime_text(&bare), "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable)\n");
+    }
+
+    #[test]
+    fn every_simee_command_in_an_error_parses() {
+        use clap::Parser;
+        let cmds = backticked_commands("simee");
+        assert!(cmds.len() >= 2, "found {cmds:?}");
+        for (cmd, file) in cmds {
+            // Alternatives (`a|b`) and format holes (`{}`) are patterns, not commands.
+            if cmd.contains(['|', '{', '[', '…']) {
+                continue;
+            }
+            // A `<name>` is a usage template: it stands for one argument.
+            let mut inside = false;
+            let cmd: String = cmd
+                .chars()
+                .filter_map(|c| match c {
+                    '<' => {
+                        inside = true;
+                        None
+                    }
+                    '>' => {
+                        inside = false;
+                        None
+                    }
+                    ' ' if inside => Some('_'),
+                    c => Some(c),
+                })
+                .collect();
+            let argv = cmd.split_whitespace().map(|a| a.trim_matches('"').to_string());
+            if let Err(e) = Cli::try_parse_from(argv)
+                && matches!(e.kind(), clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand)
+            {
+                panic!("{file}: `{cmd}` does not parse: {e}");
+            }
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn exec_help_before_the_program_is_help_after_it_is_the_programs() {
+        let parse = |a: &[&str]| Cli::try_parse_from(help_for_exec(a.iter().map(std::ffi::OsString::from)));
+        for flag in ["--help", "-h"] {
+            let e = parse(&["simee", "exec", flag]).err().expect("help");
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
+        }
+        match parse(&["simee", "exec", "dev", "ls", "--help"]).expect("the program's flag").command {
+            Cmd::Exec { device, program, args, .. } => {
+                assert_eq!((device.as_str(), program.as_str()), ("dev", "ls"));
+                assert_eq!(args, ["--help"]);
+            }
+            _ => panic!("not exec"),
+        }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_says_whether_the_device_is_off() {
+        let off = no_thumbnail(&json!({"device": "pixel", "running": false, "captured_ms": null}));
+        assert!(off.starts_with("pixel is off and has no kept frame"), "{off}");
+        let failed = no_thumbnail(&json!({"device": "pixel", "running": true, "captured_ms": null}));
+        assert_eq!(failed, "pixel has no frame: its screen couldn't be captured");
+    }
 
     #[test]
     fn safe_area_prints_the_source_insets_and_cutouts() {
@@ -3505,17 +3844,16 @@ mod tests {
 
     #[test]
     fn list_groups_devices_by_runtime_with_labels() {
-        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+        let devices = json!([
             {"udid": "A", "name": "iPhone 17", "state": "Booted", "runtime_id": "rt.iOS-26-5", "device_type_id": "t", "available": true,
              "platform": "ios", "form_factor": "phone", "sub_platform": "ios"},
             {"udid": "B", "name": "iPad", "state": "Shutting Down", "runtime_id": "rt.iOS-26-5", "device_type_id": "t", "available": false,
              "platform": "ios", "form_factor": "tablet", "sub_platform": "ipados"},
             {"udid": "C", "name": "Odd", "state": "Shutdown", "runtime_id": "rt.watchOS-26-0", "device_type_id": "t", "available": true,
              "platform": "ios", "form_factor": null, "sub_platform": null},
-        ]))
-        .expect("devices");
+        ]);
         assert_eq!(
-            list_text(&devices),
+            list_text(&devices).expect("devices"),
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
@@ -3523,19 +3861,22 @@ mod tests {
 
     #[test]
     fn list_names_the_emulator_of_running_android_devices() {
-        let devices: Vec<DeviceInfo> = serde_json::from_value(json!([
+        let devices = json!([
             {"udid": "p1", "name": "p1", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "simee"},
             {"udid": "p2", "name": "p2", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": "stock"},
             {"udid": "p3", "name": "p3", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
              "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null},
-        ]))
-        .expect("devices");
-        let out = list_text(&devices);
+            {"udid": "x4", "name": "x4", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "android", "form_factor": "phone", "sub_platform": "android", "runner": null,
+             "boot_blocker": "x86_64 images run in simee only on an x86_64 Linux host"},
+        ]);
+        let out = list_text(&devices).expect("devices");
         assert!(out.contains("p1 (p1) (Booted) [Android · Phone] (emulator: simee)\n"), "{out}");
         assert!(out.contains("(emulator: stock)\n"), "{out}");
         assert!(out.contains("p3 (p3) (Shutdown) [Android · Phone]\n"), "{out}");
+        assert!(out.contains("x4 (x4) (Shutdown) [Android · Phone] (can't boot here: x86_64 images run"), "{out}");
     }
 
     #[test]
@@ -3654,6 +3995,46 @@ mod tests {
         assert_eq!(multi_touch_action("swipe").expect("swipe"), "swipe");
         let err = multi_touch_action("long-pres").expect_err("a typo is refused").to_string();
         assert!(err.contains("`long-pres`") && err.contains("long-press"), "{err}");
+    }
+
+    /// #2437: `simee key` sends a number as a HID usage, a name or `--keycode` as an Android keycode.
+    #[test]
+    fn key_sends_a_usage_or_an_android_keycode() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend }) => {
+                key_params(&device, &key, keycode, &modifiers, long_press, hold, backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["key", "iPhone", "40"]), json!({"device": "iPhone", "usage": 40}));
+        assert_eq!(
+            params(&["key", "Pixel", "26", "--keycode", "--long-press"]),
+            json!({"device": "Pixel", "android_keycode": 26, "long_press": true})
+        );
+        assert_eq!(
+            params(&["key", "Pixel", "C", "--modifier", "CTRL", "--hold", "200", "--backend", "stock"]),
+            json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
+        );
+        assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
+    }
+
+    /// #2445: `simee connectivity` sends only the toggles given.
+    #[test]
+    fn connectivity_sends_the_toggles_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend }) => {
+                connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["connectivity", "Pixel"]), json!({"device": "Pixel"}));
+        assert_eq!(
+            params(&["connectivity", "Pixel", "--wifi", "false", "--airplane", "true", "--backend", "stock"]),
+            json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
+        );
+        assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
@@ -3805,13 +4186,26 @@ mod tests {
         for m in ["devices", "runtimes", "device_types", "create", "delete", "boot", "shutdown", "erase", "screenshot", "tap", "swipe"] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
-        for m in ["button", "type", "key", "open_url", "install", "uninstall", "launch", "terminate", "startup_time", "apps", "appearance"]
-        {
+        for m in [
+            "button",
+            "type",
+            "key",
+            "open_url",
+            "install",
+            "uninstall",
+            "launch",
+            "terminate",
+            "startup_time",
+            "apps",
+            "app_info",
+            "appearance",
+        ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
         for m in [
             "location",
             "privacy",
+            "settings",
             "memory_warning",
             "repair_input",
             "exec",
@@ -4359,6 +4753,16 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_many_device_that_waited_out_an_anr_says_so() {
+        let note = "System UI ANR after boot: waited it out; its \"isn't responding\" dialog cleared after 8.2s";
+        let r = json!({"concurrency": 1, "all_s": 90.0, "failed": 0, "unsettled": 0,
+            "devices": [{"device": "A", "boot_s": 90.0, "note": note}, {"device": "B", "boot_s": 80.0}]});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        print_boot_many(&r, 2, false, &mut out, &mut err).expect("a note is no failure");
+        assert_eq!(String::from_utf8(err).expect("utf-8"), format!("simee: A: {note}\n"));
+    }
+
+    #[test]
     fn mcp_is_a_subcommand_that_runs_no_device_command() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         assert!(matches!(parse(&["mcp"]), Ok(Cmd::Mcp { http: None, token_file: None, no_auth: false, insecure_remote: false, .. })));
@@ -4375,6 +4779,16 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn devices_is_a_visible_alias_of_list() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["list"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices", "--booted", "--json"]), Ok(Cmd::List { booted: true, json: true, .. })));
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        assert!(help.contains("[alias: devices]"), "{help}");
     }
 
     #[test]
@@ -4703,7 +5117,7 @@ mod tests {
         let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
-        assert_eq!(err.to_string(), "no device matches `nope` (searched the Android AVDs)");
+        assert!(err.to_string().starts_with("no device matches `nope` (searched the Android AVDs in `"), "{err}");
         assert!(seen.lock().expect("lock").is_empty(), "boot doesn't even handshake");
         assert_eq!(transport.call("devices", json!({"platform": "android"})).expect("devices"), json!([]));
         assert_eq!(*seen.lock().expect("lock"), ["identity", "devices"]);

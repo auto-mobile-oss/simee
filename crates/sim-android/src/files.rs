@@ -404,9 +404,9 @@ impl Adb {
 
     /// `adb exec-out <command>`: its output, byte for byte, failing once it is more than `cap`
     /// bytes.
-    fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
+    pub(crate) fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
         let what = format!("adb -s {} exec-out", self.serial);
-        let mut adb = Command::new(&self.adb);
+        let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-out", command]);
         let ran = self.io(&mut adb, None, [cap, ERR_CAP], &what)?;
         if ran.truncated {
@@ -422,7 +422,7 @@ impl Adb {
     /// status, or its output, back: this fails only when adb itself does.
     fn exec_in(&self, command: &str, bytes: &[u8]) -> Result<(), String> {
         let what = format!("adb -s {} exec-in", self.serial);
-        let mut adb = Command::new(&self.adb);
+        let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-in", command]);
         let ran = self.io(&mut adb, Some(bytes.to_vec()), [ERR_CAP; 2], &what)?;
         match ran.code {
@@ -774,7 +774,7 @@ impl Adb {
         // Everything to stdout, so a guard that refuses says why before the shell ends.
         let body = format!("exec 2>&1; {}; {}; exec sh", guard(&loc, &loc.path), enter(&shell_quote(&loc.root)));
         let what = format!("adb -s {} shell", self.serial);
-        let mut child = Command::new(&self.adb)
+        let mut child = Command::new(self.binary()?)
             .args(["-s", &self.serial, "shell", &access.wrap(&body)])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

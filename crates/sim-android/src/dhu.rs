@@ -21,6 +21,9 @@
 //!   one head unit; the forward takes `--no-rebind`, so two phones never share a host port;
 //! - `shutdown` and `delete` ([`crate::Android::shutdown`], [`crate::Android::delete`]) stop the
 //!   device's head unit and its forward first;
+//! - on Linux with `headless` and no `DISPLAY` or `WAYLAND_DISPLAY`, the DHU gets a private `Xvfb`
+//!   (#2335, [`sim_core::xvfb`]): its PID, display and start time are recorded in
+//!   `<avd>/simee/dhu.xvfb`, and a stop signals exactly that PID once the DHU is gone;
 //! - `--headless` still renders for `screenshot`: unverified, a device check (#438).
 //!
 //! The DHU's files are never bundled or fetched here (`emu -provision-dhu` installs them into the
@@ -524,9 +527,24 @@ pub fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
 
 // ---- the supervisor ----
 
+/// Whether a headless DHU on Linux gets a private `Xvfb` (#2335).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Xserver {
+    /// One when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set: `Xvfb` from the `PATH`, or a refusal.
+    #[default]
+    Auto,
+    /// Always, with this `Xvfb` program.
+    Program(PathBuf),
+    /// Never: the DHU uses the environment as it is.
+    Never,
+}
+
 /// What `car_start` asks for.
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub xserver: Xserver,
+    /// The `ldd` that lists the DHU's missing libraries before it starts (Linux).
+    pub ldd: PathBuf,
     pub config: Config,
     /// Run without the DHU's window (`--headless`).
     pub headless: bool,
@@ -539,7 +557,14 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { config: Config::default(), headless: false, startup: Duration::from_millis(1000), grace: Duration::from_secs(3) }
+        Options {
+            xserver: Xserver::Auto,
+            ldd: PathBuf::from("ldd"),
+            config: Config::default(),
+            headless: false,
+            startup: Duration::from_millis(1000),
+            grace: Duration::from_secs(3),
+        }
     }
 }
 
@@ -675,6 +700,153 @@ fn fifo_path(dir: &Path) -> PathBuf {
 fn log_path(dir: &Path) -> PathBuf {
     dir.join("dhu.log")
 }
+fn xvfb_path(dir: &Path) -> PathBuf {
+    dir.join("dhu.xvfb")
+}
+
+/// The private `Xvfb` of a projection, as `dhu.xvfb` records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Xvfb {
+    pid: u32,
+    display: u32,
+    started: Option<u64>,
+}
+
+impl Xvfb {
+    fn render(&self) -> String {
+        format!("pid={}\ndisplay={}\n{}", self.pid, self.display, self.started.map(|t| format!("started={t}\n")).unwrap_or_default())
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let kv: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+        Some(Xvfb {
+            pid: kv.get("pid")?.parse().ok()?,
+            display: kv.get("display")?.parse().ok()?,
+            started: kv.get("started").and_then(|t| t.parse().ok()),
+        })
+    }
+
+    /// Whether this exact process runs: our child that hasn't exited, or a live process with the
+    /// recorded PID, start time and an `Xvfb` command line (a reused PID is none of these).
+    fn alive(&self) -> bool {
+        use crate::listing::Host;
+        if let Some(alive) = child_alive(self.pid) {
+            return alive;
+        }
+        let host = crate::host::Native;
+        let pid = self.pid as i32;
+        if let (Some(recorded), Some(now)) = (self.started, host.start(pid))
+            && recorded != now
+        {
+            return false;
+        }
+        host.args(pid).is_some_and(|a| a.contains("Xvfb"))
+    }
+
+    /// Ends this process and nothing else: SIGTERM, then SIGKILL after `grace`.
+    fn stop(&self, grace: Duration) {
+        if !self.alive() {
+            return;
+        }
+        signal(false, self.pid);
+        let deadline = Instant::now() + grace;
+        while self.alive() && Instant::now() < deadline {
+            sleep(Duration::from_millis(25));
+        }
+        if self.alive() {
+            signal(true, self.pid);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while self.alive() && Instant::now() < deadline {
+                sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+/// Stops the recorded private `Xvfb` of `dir`, if any, and forgets it.
+fn stop_xvfb(dir: &Path, grace: Duration) {
+    if let Some(x) = std::fs::read_to_string(xvfb_path(dir)).ok().and_then(|t| Xvfb::parse(&t)) {
+        x.stop(grace);
+    }
+    let _ = std::fs::remove_file(xvfb_path(dir));
+}
+
+/// Where the private display of a start comes from: `None` when the DHU runs on the user's own
+/// display (or off Linux, or not headless); else a new `Xvfb`, or the refusal for lacking one.
+fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String> {
+    let env = |k| std::env::var(k).ok();
+    if !cfg!(target_os = "linux") || !options.headless {
+        return Ok(None);
+    }
+    let program = match &options.xserver {
+        Xserver::Never => return Ok(None),
+        Xserver::Program(p) => p.clone(),
+        Xserver::Auto if !sim_core::xvfb::needs_private(env("DISPLAY").as_deref(), env("WAYLAND_DISPLAY").as_deref()) => return Ok(None),
+        Xserver::Auto => sim_core::exe::find("Xvfb").ok_or_else(sim_core::xvfb::missing)?,
+    };
+    spawn_xvfb(dir, &program).map(Some)
+}
+
+/// Starts `program` as the private `Xvfb` of `dir` and waits for the display number it reports.
+fn spawn_xvfb(dir: &Path, program: &Path) -> Result<Xvfb, String> {
+    let log = OpenOptions::new().create(true).append(true).open(log_path(dir)).map_err(|e| format!("{}: {e}", log_path(dir).display()))?;
+    // The server picks its own number and reports it on its stdout (`-displayfd 1`): our guess
+    // at a free one could be another start's, which would then share this Xvfb.
+    let mut child = Process::new(program)
+        .args(sim_core::xvfb::args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|e| format!("couldn't run {}: {e}", program.display()))?;
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    children(|c| c.insert(pid, child));
+    // Recorded before the wait, so a failure below still finds it to stop.
+    let _ = std::fs::write(xvfb_path(dir), Xvfb { pid, display: 0, started: start_time(pid) }.render());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if let Some(out) = stdout {
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line);
+        }
+        let _ = tx.send(line);
+    });
+    // The line comes when the display is open; end of output (an exit) sends an empty one.
+    let display = match rx.recv_timeout(Duration::from_secs(10)).map(|l| sim_core::xvfb::parse_display(&l)) {
+        Ok(Some(n)) => n,
+        Ok(None) => {
+            // Killed before the wait: a server that printed something else is still running, and
+            // waiting on it (with the children lock held) would hang the start. Killing one that
+            // already exited is harmless.
+            let (status, killed) = children(|c| {
+                c.get_mut(&pid).map_or((None, false), |ch| {
+                    let exited = ch.try_wait().ok().flatten();
+                    if exited.is_some() {
+                        return (exited, false);
+                    }
+                    let _ = ch.kill();
+                    (ch.wait().ok(), true)
+                })
+            });
+            children(|c| c.remove(&pid));
+            let _ = std::fs::remove_file(xvfb_path(dir));
+            let how = match status {
+                _ if killed => "printed no display number on -displayfd (simee killed it)".to_owned(),
+                Some(s) => format!("exited ({s})"),
+                None => "didn't report a display".to_owned(),
+            };
+            return Err(format!("Xvfb {how}: {}", log_tail(dir)));
+        }
+        Err(_) => {
+            stop_xvfb(dir, Duration::from_secs(1));
+            return Err(format!("Xvfb didn't open a display in 10s: {}", log_tail(dir)));
+        }
+    };
+    let x = Xvfb { pid, display, started: start_time(pid) };
+    let _ = std::fs::write(xvfb_path(dir), x.render());
+    Ok(x)
+}
 
 /// A free TCP port on the loopback (bound and released: another process could take it before
 /// the forward does, which the forward's failure reports).
@@ -745,6 +917,7 @@ fn forward_remove(adb: &Adb, port: u16) -> bool {
 /// the forward was removed.
 fn clear(dir: &Path, p: &Projection, adb: Option<&Adb>) -> bool {
     let removed = adb.is_some_and(|a| forward_remove(&Adb { serial: p.serial.clone(), ..a.clone() }, p.forward_port));
+    stop_xvfb(dir, Options::default().grace);
     for f in [state_path(dir), fifo_path(dir)] {
         let _ = std::fs::remove_file(f);
     }
@@ -801,8 +974,23 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         // The DHU died, or its PID names another process now: forget it.
         clear(dir, &p, Some(adb));
     }
-    let port = forward(adb)?;
-    let started = spawn(program, dir, port, options).and_then(|child| {
+    if cfg!(target_os = "linux") {
+        let listed = Process::new(&options.ldd).arg(program).stdin(Stdio::null()).output();
+        let missing = listed.map(|o| sim_core::xvfb::missing_libraries(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+        if !missing.is_empty() {
+            return Err(sim_core::xvfb::missing_libraries_message(&missing));
+        }
+    }
+    // Before the forward: a refusal for lack of a display leaves nothing behind.
+    let xvfb = private_display(dir, options)?;
+    let port = match forward(adb) {
+        Ok(port) => port,
+        Err(e) => {
+            stop_xvfb(dir, options.grace);
+            return Err(e);
+        }
+    };
+    let started = spawn(program, dir, port, options, xvfb.as_ref()).and_then(|child| {
         let pid = child.id();
         children(|c| c.insert(pid, child));
         let deadline = Instant::now() + options.startup;
@@ -840,12 +1028,13 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
     });
     if recorded.is_err() {
         forward_remove(adb, port);
+        stop_xvfb(dir, options.grace);
         let _ = std::fs::remove_file(fifo_path(dir));
     }
     recorded
 }
 
-fn spawn(program: &Path, dir: &Path, port: u16, options: &Options) -> Result<Child, String> {
+fn spawn(program: &Path, dir: &Path, port: u16, options: &Options, xvfb: Option<&Xvfb>) -> Result<Child, String> {
     let ini = dir.join("dhu.ini");
     std::fs::write(&ini, options.config.ini()).map_err(|e| format!("{}: {e}", ini.display()))?;
     let fifo = fifo_path(dir);
@@ -863,6 +1052,9 @@ fn spawn(program: &Path, dir: &Path, port: u16, options: &Options) -> Result<Chi
     command.arg(format!("--adb={port}")).arg("-i").arg(options.config.input.as_str()).arg("-c").arg(&ini);
     if options.headless {
         command.arg("--headless");
+    }
+    if let Some(x) = xvfb {
+        command.envs(sim_core::xvfb::env(x.display));
     }
     if let Some(parent) = program.parent().filter(|p| !p.as_os_str().is_empty()) {
         command.current_dir(parent);
@@ -1214,6 +1406,44 @@ mod tests {
     }
 
     #[test]
+    fn an_xvfb_record_round_trips() {
+        let x = Xvfb { pid: 42, display: 100, started: Some(7) };
+        assert_eq!(Xvfb::parse(&x.render()), Some(x));
+        let bare = Xvfb { pid: 42, display: 100, started: None };
+        assert_eq!(Xvfb::parse(&bare.render()), Some(bare));
+        assert_eq!(Xvfb::parse("pid=x\ndisplay=1\n"), None);
+    }
+
+    #[cfg(unix)]
+    fn sleeper() -> Child {
+        Process::new("sleep").arg("60").stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("sleep")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_signals_the_recorded_child_only() {
+        let dir = std::env::temp_dir().join(format!("simee-xvfb-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let ours = sleeper();
+        let pid = ours.id();
+        children(|c| c.insert(pid, ours));
+        // A process that isn't ours and isn't an Xvfb: a reused PID, never signaled.
+        let mut other = sleeper();
+        let x = Xvfb { pid, display: 100, started: None };
+        std::fs::write(xvfb_path(&dir), x.render()).expect("record");
+        stop_xvfb(&dir, Duration::from_secs(2));
+        assert!(!pid_alive(pid), "the recorded Xvfb is gone");
+        assert!(!xvfb_path(&dir).exists());
+        let stranger = Xvfb { pid: other.id(), display: 101, started: None };
+        std::fs::write(xvfb_path(&dir), stranger.render()).expect("record");
+        stop_xvfb(&dir, Duration::from_millis(200));
+        assert!(other.try_wait().expect("wait").is_none(), "a process that isn't an Xvfb is left alone");
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn png_headers_give_the_size() {
         let png = sim_core::frame::encode_png(&sim_core::frame::Frame { width: 3, height: 2, rgba: vec![0; 24] }).expect("png");
         assert_eq!(png_size(&png), Ok((3, 2)));
@@ -1245,6 +1475,7 @@ mod tests {
                 bundletool: None,
                 pid_wait: Duration::from_millis(100),
                 deadlines: crate::apps::Deadlines::default(),
+                native: None,
             };
             let dir = root.join("avd/phone.avd/simee");
             (root, adb, auto.join("desktop-head-unit"), dir, fake)
@@ -1261,7 +1492,7 @@ done
 "#;
 
         fn quick() -> Options {
-            Options { startup: Duration::from_millis(300), grace: Duration::from_secs(2), ..Options::default() }
+            Options { xserver: Xserver::Never, startup: Duration::from_millis(300), grace: Duration::from_secs(2), ..Options::default() }
         }
 
         fn wait_lines(path: &Path, n: usize) -> Vec<String> {
@@ -1274,6 +1505,92 @@ done
                 }
                 sleep(Duration::from_millis(20));
             }
+        }
+
+        /// An `Xvfb` that makes its socket, as the real one does, and stays up. Like the real one it
+        /// claims the first free display with an exclusive create of its lock file (`set -C` is
+        /// `O_EXCL`), and on SIGTERM it releases that claim once and exits: a process that kept
+        /// running after releasing it could be signaled again and release a later owner's claim.
+        #[cfg(target_os = "linux")]
+        const FAKE_XVFB: &str = r#"d=/tmp/.X11-unix
+mkdir -p $d
+n=300
+until (set -C; echo $$ > "$d/.X$n-lock") 2>/dev/null; do n=$((n+1)); done
+trap 'rm -f "$d/X$n" "$d/.X$n-lock"; exit 0' TERM
+: > "$d/X$n"
+echo "$*" > "$(dirname "$0")/xvfb.argv"
+echo "$n"
+exec 1>/dev/null
+while :; do sleep 1; done
+"#;
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_headless_start_runs_the_dhu_on_a_private_xvfb_and_stop_ends_it() {
+            let (root, adb, program, dir, _) = fixture("xvfb", "env > \"$(dirname \"$0\")/dhu.env\"\nsleep 60\n");
+            let xvfb = program.with_file_name("Xvfb");
+            write_script(&xvfb, FAKE_XVFB);
+            let options = Options { headless: true, xserver: Xserver::Program(xvfb.clone()), ..quick() };
+            let p = start(&program, &adb, &dir, &options).expect("start");
+            let x = Xvfb::parse(&std::fs::read_to_string(xvfb_path(&dir)).expect("xvfb record")).expect("parse");
+            assert!(pid_alive(x.pid) && x.pid != p.pid);
+            let env = std::fs::read_to_string(program.with_file_name("dhu.env")).expect("env");
+            assert!(env.contains(&format!("DISPLAY=:{}", x.display)), "{env}");
+            assert!(env.contains("SDL_RENDER_DRIVER=software") && env.contains("LIBGL_ALWAYS_SOFTWARE=1"), "{env}");
+            let argv = std::fs::read_to_string(program.with_file_name("xvfb.argv")).expect("argv");
+            assert!(argv.contains("-displayfd 1 -screen 0 1920x1080x24 -nolisten tcp"), "{argv}");
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert!(!pid_alive(p.pid) && !pid_alive(x.pid), "both are gone");
+            assert!(!xvfb_path(&dir).exists());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn an_xvfb_that_prints_no_number_and_keeps_running_fails_the_start_without_hanging() {
+            let root = std::env::temp_dir().join(format!("simee-xvfb-nan-{}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("dir");
+            let xvfb = root.join("Xvfb");
+            write_script(&xvfb, "echo not-a-number\nexec sleep 300\n");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (dir, program) = (root.clone(), xvfb.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(spawn_xvfb(&dir, &program));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(8)).expect("the start must not hang on a live server");
+            let err = result.expect_err("refused");
+            assert!(err.starts_with("Xvfb printed no display number") && err.contains("simee killed it"), "{err}");
+            assert!(!xvfb_path(&root).exists());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        /// Needs the real `Xvfb` on the `PATH` and no `DISPLAY`: `cargo test -- --ignored`.
+        #[cfg(target_os = "linux")]
+        #[test]
+        #[ignore = "needs Xvfb installed"]
+        fn a_headless_start_finds_the_real_xvfb_and_the_display_is_open() {
+            let (root, adb, program, dir, _) = fixture("realxvfb", "env > \"$(dirname \"$0\")/dhu.env\"\nsleep 60\n");
+            let options = Options { headless: true, xserver: Xserver::Auto, ..quick() };
+            let p = start(&program, &adb, &dir, &options).expect("start");
+            let x = Xvfb::parse(&std::fs::read_to_string(xvfb_path(&dir)).expect("record")).expect("parse");
+            assert!(Path::new(&sim_core::xvfb::socket(x.display)).exists());
+            stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert!(!pid_alive(p.pid) && !pid_alive(x.pid));
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_headless_start_without_xvfb_refuses_before_anything_runs() {
+            let (root, adb, program, dir, _) = fixture("noxvfb", FAKE_DHU);
+            let missing = program.with_file_name("no-such-Xvfb");
+            let options = Options { headless: true, xserver: Xserver::Program(missing), ..quick() };
+            let err = start(&program, &adb, &dir, &options).expect_err("refused");
+            assert!(err.contains("couldn't run"), "{err}");
+            assert!(!state_path(&dir).exists() && !xvfb_path(&dir).exists());
+            let calls = std::fs::read_to_string(root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
+            assert!(!calls.contains("forward"), "no forward was made: {calls}");
+            std::fs::remove_dir_all(root).ok();
         }
 
         #[test]
@@ -1514,6 +1831,63 @@ done
             assert_eq!(fake.forwards().len(), 1);
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
             assert!(fake.forwards().is_empty());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn concurrent_headless_starts_of_two_phones_get_two_displays() {
+            let phones: Vec<_> = ["racea", "raceb"]
+                .iter()
+                .map(|tag| {
+                    let (root, adb, program, dir, _) = fixture(tag, "sleep 60\n");
+                    let xvfb = program.with_file_name("Xvfb");
+                    write_script(&xvfb, FAKE_XVFB);
+                    (root, adb, program, dir, Options { headless: true, xserver: Xserver::Program(xvfb), ..quick() })
+                })
+                .collect();
+            let gate = std::sync::Barrier::new(2);
+            let results: Vec<Result<Projection, String>> = std::thread::scope(|s| {
+                let racers: Vec<_> = phones
+                    .iter()
+                    .map(|(_, adb, program, dir, options)| {
+                        let gate = &gate;
+                        s.spawn(move || {
+                            gate.wait();
+                            start(program, adb, dir, options)
+                        })
+                    })
+                    .collect();
+                racers.into_iter().map(|r| r.join().expect("thread")).collect()
+            });
+            let xs: Vec<Xvfb> = phones
+                .iter()
+                .map(|(_, _, _, dir, _)| Xvfb::parse(&std::fs::read_to_string(xvfb_path(dir)).expect("record")).expect("parse"))
+                .collect();
+            assert!(results.iter().all(Result::is_ok), "{results:?}");
+            assert_ne!(xs[0].display, xs[1].display, "two phones, two displays");
+            assert_ne!(xs[0].pid, xs[1].pid);
+            // Stopping one leaves the other's display up.
+            stop(&phones[0].3, Some(&phones[0].1), Duration::from_secs(2)).expect("stop");
+            assert!(!pid_alive(xs[0].pid) && pid_alive(xs[1].pid) && xs[1].alive());
+            stop(&phones[1].3, Some(&phones[1].1), Duration::from_secs(2)).expect("stop");
+            assert!(!pid_alive(xs[1].pid));
+            for (root, ..) in phones {
+                std::fs::remove_dir_all(root).ok();
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn missing_libraries_refuse_the_start_before_anything_runs() {
+            let (root, adb, program, dir, _) = fixture("nolib", FAKE_DHU);
+            let ldd = program.with_file_name("ldd");
+            write_script(&ldd, "echo '\tlibSDL2-2.0.so.0 => not found'\n");
+            let err = start(&program, &adb, &dir, &Options { ldd, ..quick() }).expect_err("refused");
+            assert!(err.contains("libSDL2-2.0.so.0") && err.contains("shared libraries"), "{err}");
+            assert!(!state_path(&dir).exists());
+            let calls = std::fs::read_to_string(root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
+            assert!(!calls.contains("forward"), "{calls}");
             std::fs::remove_dir_all(root).ok();
         }
 

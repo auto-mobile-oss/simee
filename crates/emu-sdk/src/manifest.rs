@@ -32,6 +32,14 @@ impl Host {
         Host { os: "windows", arch: "x64" },
     ];
 
+    /// The architecture a Linux or Windows archive with no `host-arch` is for: x64. The
+    /// repository's convention is that every arch-split package names both architectures, so an
+    /// unnamed one predates the split (`platform-tools-*-linux.zip` is an x86_64 `adb`). Darwin
+    /// archives with none are universal, so any architecture runs them.
+    pub fn unnamed_arch(os: &str) -> Option<&'static str> {
+        (os != "macosx").then_some("x64")
+    }
+
     /// The machine this binary runs on, for host tools such as platform-tools.
     pub fn current() -> Host {
         let os = if cfg!(target_os = "macos") {
@@ -133,7 +141,15 @@ pub struct Archive {
 
 impl Archive {
     pub fn runs_on(&self, host: Host) -> bool {
-        self.host_os.as_deref().is_none_or(|o| o == host.os) && self.host_arch.as_deref().is_none_or(|a| a == host.arch)
+        let os_ok = self.host_os.as_deref().is_none_or(|o| o == host.os);
+        // An archive that names no OS is for every host; one that names an OS and no arch is
+        // for that OS's default ([`Host::unnamed_arch`]).
+        let arch_ok = match (self.host_arch.as_deref(), self.host_os.as_deref()) {
+            (Some(a), _) => a == host.arch,
+            (None, Some(os)) => Host::unnamed_arch(os).is_none_or(|a| a == host.arch),
+            (None, None) => true,
+        };
+        os_ok && arch_ok
     }
 }
 
@@ -347,15 +363,20 @@ impl Manifest {
     /// The system image for `api`, `tag` and `abi`. When `api` is a bare level (`34`) that the
     /// site publishes only at extension levels (Automotive's `34-ext9`), the newest of those.
     pub fn resolve_system_image(&self, api: &str, tag: &str, abi: &str, host: Host) -> Result<Download> {
+        self.resolve_system_image_in(api, tag, abi, host, &["stable"])
+    }
+
+    /// [`Manifest::resolve_system_image`] over the channels in `channels`.
+    pub fn resolve_system_image_in(&self, api: &str, tag: &str, abi: &str, host: Host, channels: &[&str]) -> Result<Download> {
         let path = system_image_path(api, tag, abi);
-        match self.resolve(&path, host) {
+        match self.resolve_in(&path, host, channels) {
             Err(Error::UnknownPackage(..)) if !api.contains("-ext") => {
                 let prefix = format!("{}-ext", api.strip_prefix("android-").unwrap_or(api));
                 let ext = |d: &Download| {
                     let s = SysImagePath::parse(&d.path).filter(|s| s.tag == tag && s.abi == abi)?;
                     s.api().strip_prefix(&prefix)?.parse::<u32>().ok()
                 };
-                let newest = self.latest(host).into_iter().filter_map(|d| Some((ext(&d)?, d))).max_by_key(|(n, _)| *n);
+                let newest = self.latest_in(host, channels).into_iter().filter_map(|d| Some((ext(&d)?, d))).max_by_key(|(n, _)| *n);
                 newest.map(|(_, d)| d).ok_or_else(|| Error::UnknownPackage(path, self.base_url.clone()))
             }
             r => r,
@@ -364,8 +385,13 @@ impl Manifest {
 
     /// The newest stable version of every package that has an archive for `host`, by path.
     pub fn latest(&self, host: Host) -> Vec<Download> {
+        self.latest_in(host, &["stable"])
+    }
+
+    /// [`Manifest::latest`] over the channels in `channels`.
+    pub fn latest_in(&self, host: Host, channels: &[&str]) -> Vec<Download> {
         let mut best: BTreeMap<String, Download> = BTreeMap::new();
-        for d in self.candidates(host) {
+        for d in self.candidates_in(host, channels) {
             match best.get(&d.path) {
                 Some(have) if have.revision >= d.revision => {}
                 _ => {
@@ -380,8 +406,13 @@ impl Manifest {
     /// package, ordered by API level. `tag` is the tag in the package path; when no path carries it,
     /// the packages' own tags (`-tag android-xr` finds the `google-xr` images).
     pub fn system_images(&self, host: Host, tag: Option<&str>, abi: &str) -> Vec<Download> {
+        self.system_images_in(host, tag, abi, &["stable"])
+    }
+
+    /// [`Manifest::system_images`] over the channels in `channels`.
+    pub fn system_images_in(&self, host: Host, tag: Option<&str>, abi: &str, channels: &[&str]) -> Vec<Download> {
         let images: Vec<Download> =
-            self.latest(host).into_iter().filter(|d| SysImagePath::parse(&d.path).is_some_and(|s| s.abi == abi)).collect();
+            self.latest_in(host, channels).into_iter().filter(|d| SysImagePath::parse(&d.path).is_some_and(|s| s.abi == abi)).collect();
         let in_path = |d: &Download, t: &str| SysImagePath::parse(&d.path).is_some_and(|s| s.tag == t);
         let mut out: Vec<Download> = match tag {
             None => images,

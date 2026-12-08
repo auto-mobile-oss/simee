@@ -1,11 +1,16 @@
 //! `observe` and `watch` (#2121): every window of a device with its accessibility tree, in the
-//! observe/watch wire format v1 (`docs/observe.md`), read by the device's resident reader (#2104 on
-//! Android; iOS's is #2118 and answers `unsupported` until it lands).
+//! observe/watch wire format v1 (`docs/observe.md`), read by the device's resident reader: on
+//! Android simee's UiAutomation server (#2104), on iOS the in-device accessibility helper (#2118,
+//! #2119) through `observe_ios` (#2180; macOS only, elsewhere iOS answers `unsupported`).
 //!
-//! - **`observe {device}`** is one read, answered as an observe frame. It always reads: a watcher
-//!   recovering from a refused diff calls `watch` without a cursor, not `observe` (whose `seq` isn't
-//!   the feed's).
-//! - **`watch {device, cursor?, wait_ms?, stop?}`** is a cursor long poll, as `prefs_watch` is: the
+//! - **`observe {device, automation?}`** is one read, answered as an observe frame. It always
+//!   reads: a watcher recovering from a refused diff calls `watch` without a cursor, not `observe`
+//!   (whose `seq` isn't the feed's).
+//! - **`automation: "assert"`** (iOS, on `observe` and `watch`) has the device's reader turn the
+//!   device's automation mode on and hold it on until `observe_stop` (or the reader's end) puts the
+//!   switches back (`docs/observe.md` "Automation mode"); `report`, the default, never sets them,
+//!   and doesn't undo an assert already running.
+//! - **`watch {device, cursor?, wait_ms?, stop?, automation?}`** is a cursor long poll, as `prefs_watch` is: the
 //!   first call starts (or joins) the device's feed in this (long-running) process and answers
 //!   `{cursor, frames: [observe frame]}`; a call with the cursor answers the diff frames after it,
 //!   oldest first, waiting up to `wait_ms` (at most 60000) for one. A cursor the feed no longer
@@ -18,15 +23,30 @@
 //!   [`TOMBSTONES`] ended feeds this process remembers.
 //!
 //! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
-//!   Android, the device's one UiAutomation connection): the device's watch feed ends (`ended: true`
-//!   to its cursor) and the connection `observe` keeps is closed first. The next `observe` or
-//!   `watch` starts the reader again.
+//!   Android, the device's one UiAutomation connection; on iOS the helper, which puts back the
+//!   automation switches an assert changed): the device's watch feed ends (`ended: true` to its
+//!   cursor), its thread is let finish, and then the connection `observe` keeps is closed. The next
+//!   `observe` or `watch` starts the reader again.
 //!
 //! In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one reader
 //! connection per device ([`Conns`], #2175) and reads through it, so a warm read is one round trip,
 //! not a probe of the device and a new `adb forward`; when the kept connection fails, the read
 //! starts (or finds) the reader and connects anew, once. A one-shot CLI call keeps nothing: its
-//! connection and forward close when the call ends.
+//! connection and forward close when the call ends. On iOS the kept connection is the device's
+//! helper itself, and the device's watch feed reads through the same one.
+//!
+//! - **`act {device, window, key, action, args?, expect?}`** and **`global_action {device, action}`**
+//!   (#2115) run an accessibility action on one node, addressed by the wire format's window id and
+//!   node key, or a global action (back, home, recents...), through the same reader and kept
+//!   connection as `observe`, checked first by `sim_core::a11y::act`. They answer whether the
+//!   framework accepted the action. A key the window no longer holds, or a node that no longer
+//!   shows `expect`'s label, value or identifier (a recycled row), is refused with the code
+//!   `stale`, and nothing is performed. An action is sent once: a `ping` checks the kept connection
+//!   first, and only when that fails (`sim_android::ui::NOT_SENT`) is it sent on a new connection;
+//!   once written, any failure says it may have run (`sim_android::ui::MAY_HAVE_RUN`) and it is
+//!   never sent again.
+//! - **`hit_test {device, x, y, display?}`** reads the screen as `observe` does and answers the
+//!   node at the pixel (`sim_core::a11y::act::hit_test`): its window, key and fields.
 //!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
@@ -35,18 +55,19 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::Android;
-use sim_core::a11y::wire::Frame;
+use sim_core::a11y::act::{Act, Acted, Global};
+use sim_core::a11y::wire::{Frame, ObserveFrame};
 use sim_core::platform::Platform;
 
-use crate::params::opt_bool;
+use crate::params::{need_str, opt_bool};
 
 /// The methods this module serves.
-pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop"];
+pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop", "act", "global_action", "hit_test"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -79,7 +100,12 @@ pub mod code {
     pub const NOT_BUILT: &str = "not_built";
     pub const UNSUPPORTED: &str = "unsupported";
     pub const EXTRACT: &str = "extract";
-    pub const ALL: [&str; 5] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT];
+    /// `act`: the node's window or key is gone (#2115).
+    pub const STALE: &str = "stale";
+    /// `act`: the connection failed after the action was sent, so it may or may not have run.
+    /// Observe before sending it again.
+    pub const AMBIGUOUS: &str = "ambiguous";
+    pub const ALL: [&str; 7] = [BUSY, NOT_BOOTED, NOT_BUILT, UNSUPPORTED, EXTRACT, STALE, AMBIGUOUS];
 }
 
 /// `why` as an error with `code`, unless it already starts with one.
@@ -94,8 +120,12 @@ pub fn coded(code: &str, why: impl Into<String>) -> String {
 /// A reader's own failure as a coded error: another UiAutomation client holding the connection is
 /// `busy`, a device below the reader's API level `unsupported`, anything else `extract`.
 pub fn reader_error(why: String) -> String {
-    let code = if why.contains("another UiAutomation client holds") || why.contains("(busy)") {
+    let code = if why.contains(sim_android::ui::MAY_HAVE_RUN) {
+        code::AMBIGUOUS
+    } else if why.contains("another UiAutomation client holds") || why.contains("(busy)") {
         code::BUSY
+    } else if why.contains("(stale)") {
+        code::STALE
     } else if why.contains("the UI server needs API") {
         code::UNSUPPORTED
     } else {
@@ -120,12 +150,30 @@ pub trait Reader: Send {
     fn available(&mut self) -> Result<(), String> {
         Ok(())
     }
-    /// One observe frame of every window.
-    fn observe(&mut self, device: &str) -> Result<Value, String>;
-    /// A watch: the frame now, then each change.
-    fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String>;
+    /// The device set the call in hand names (iOS's `set`); a reader that has none ignores it.
+    fn use_set(&mut self, _set: Option<String>) {}
+    /// One observe frame of every window; `assert`: with the device's automation mode asserted
+    /// (`automation: "assert"`, iOS).
+    fn observe(&mut self, device: &str, assert: bool) -> Result<Value, String>;
+    /// A watch: the frame now, then each change; `assert` as `observe`'s.
+    fn watch(&mut self, device: &str, assert: bool) -> Result<Box<dyn Stream>, String>;
+    /// Asserts automation mode on the device's running reader: a `watch {automation: "assert"}`
+    /// that joins a feed already running.
+    fn assert_automation(&mut self, _device: &str) -> Result<(), String> {
+        Err(automation_is_ios())
+    }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
+    /// Runs an action on one node (#2115).
+    fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        let _ = (device, act);
+        Err(coded(code::UNSUPPORTED, "node actions aren't on this platform's devices yet"))
+    }
+    /// Runs a global action (#2115).
+    fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
+        let _ = (device, global);
+        Err(coded(code::UNSUPPORTED, "global actions aren't on this platform's devices yet"))
+    }
 }
 
 /// A running watch.
@@ -136,28 +184,38 @@ pub trait Stream: Send {
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String>;
 }
 
-/// The reader of a platform that has none yet: every call says so.
+/// The reader of a platform that has none on this host: every call says so.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Unavailable {
     pub why: &'static str,
 }
 
-/// iOS's: its reader is #2118.
-pub const IOS_NOT_YET: &str = "observe and watch aren't on iOS devices yet: their reader, an in-device accessibility helper, is #2118";
+/// iOS's off macOS: its reader runs in a simulator.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub const IOS_NOT_HERE: &str = "observe and watch on iOS devices need macOS: their reader is an accessibility helper in the simulator";
 
 impl Reader for Unavailable {
     fn available(&mut self) -> Result<(), String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
-    fn observe(&mut self, _: &str) -> Result<Value, String> {
+    fn observe(&mut self, _: &str, _: bool) -> Result<Value, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
-    fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
+    fn watch(&mut self, _: &str, _: bool) -> Result<Box<dyn Stream>, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
     fn stop(&mut self, _: &str) -> Result<bool, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
+    fn act(&mut self, _: &str, _: &Act) -> Result<Acted, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
+    fn global(&mut self, _: &str, _: &Global) -> Result<Acted, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 }
@@ -203,7 +261,20 @@ impl<C> Conns<C> {
         &self,
         device: &str,
         connect: impl FnOnce() -> Result<C, String>,
+        op: impl FnMut(&mut C) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_retry(device, connect, op, |_| true)
+    }
+
+    /// [`with`](Self::with), except that a failure on the kept connection is tried again on a new
+    /// one only when `retry` says so (an action that may have been performed is never sent twice);
+    /// otherwise the kept connection is dropped and the failure is the call's.
+    pub fn with_retry<T>(
+        &self,
+        device: &str,
+        connect: impl FnOnce() -> Result<C, String>,
         mut op: impl FnMut(&mut C) -> Result<T, String>,
+        retry: impl Fn(&str) -> bool,
     ) -> Result<T, String> {
         let slot = self.slot(device);
         let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -211,8 +282,43 @@ impl<C> Conns<C> {
             match op(conn) {
                 Ok(v) => return Ok(v),
                 // Dropped before connecting anew: its forward goes first.
-                Err(_) => *held = None,
+                Err(e) => {
+                    *held = None;
+                    if !retry(&e) {
+                        return Err(e);
+                    }
+                }
             }
+        }
+        let mut conn = connect()?;
+        let out = op(&mut conn)?;
+        if (self.keep)() {
+            *held = Some(conn);
+        }
+        Ok(out)
+    }
+
+    /// [`Conns::with`] for a connection others hold too (iOS's helper, which the device's watch
+    /// feed reads through): when `op` fails on the kept one, `renew` replaces what it holds in
+    /// place, and `op` runs again on it, so every holder sees the replacement and no second one
+    /// starts beside it. A `renew` that fails is the call's error, and the connection stays kept
+    /// for the next call to renew. With none kept, it is [`Conns::with`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn with_renew<T>(
+        &self,
+        device: &str,
+        connect: impl FnOnce() -> Result<C, String>,
+        renew: impl FnOnce(&mut C) -> Result<(), String>,
+        mut op: impl FnMut(&mut C) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let slot = self.slot(device);
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = held.as_mut() {
+            if let Ok(v) = op(conn) {
+                return Ok(v);
+            }
+            renew(conn)?;
+            return op(conn);
         }
         let mut conn = connect()?;
         let out = op(&mut conn)?;
@@ -258,6 +364,8 @@ static ANDROID_CONNS: Conns<sim_android::ui::UiClient> = Conns::new(crate::holds
 /// process's shutdown, since a static is never dropped.
 pub(crate) fn close_kept() {
     ANDROID_CONNS.close_all();
+    #[cfg(target_os = "macos")]
+    crate::observe_ios::close_kept();
 }
 
 /// Android's reader: simee's UiAutomation server (`sim_android::ui`), started on first use.
@@ -320,18 +428,37 @@ pub fn after_start<T>(
     then().map_err(reader_error)
 }
 
-impl Reader for AndroidReader {
-    fn observe(&mut self, device: &str) -> Result<Value, String> {
-        // A warm read is one round trip on the kept connection. Connecting anew checks the device
-        // first, so a device that stopped answers `not_booted`, not the old connection's failure.
-        let connect = || {
-            let (adb, sdk) = self.ready(device)?;
-            after_start(|| adb.ui_start(sdk.as_deref()).map(drop), android_start_error(sdk.as_deref()), || adb.ui_connect())
-        };
-        ANDROID_CONNS.with(device, connect, |c| c.observe_value().map_err(reader_error))
+impl AndroidReader {
+    /// A new reader connection for `device`, starting the reader when it isn't running.
+    fn connect(&mut self, device: &str) -> Result<sim_android::ui::UiClient, String> {
+        let (adb, sdk) = self.ready(device)?;
+        after_start(|| adb.ui_start(sdk.as_deref()).map(drop), android_start_error(sdk.as_deref()), || adb.ui_connect())
     }
 
-    fn watch(&mut self, device: &str) -> Result<Box<dyn Stream>, String> {
+    /// An action through the kept connection, sent again on a new one only when it never reached
+    /// a running reader.
+    fn action(&mut self, device: &str, op: impl FnMut(&mut sim_android::ui::UiClient) -> Result<Acted, String>) -> Result<Acted, String> {
+        let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+        ANDROID_CONNS.with_retry(device, || self.connect(device), op, not_sent).map_err(reader_error)
+    }
+}
+
+impl Reader for AndroidReader {
+    fn observe(&mut self, device: &str, _: bool) -> Result<Value, String> {
+        // A warm read is one round trip on the kept connection. Connecting anew checks the device
+        // first, so a device that stopped answers `not_booted`, not the old connection's failure.
+        ANDROID_CONNS.with(device, || self.connect(device), |c| c.observe_value().map_err(reader_error))
+    }
+
+    fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        self.action(device, |c| c.act(act))
+    }
+
+    fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
+        self.action(device, |c| c.global(global))
+    }
+
+    fn watch(&mut self, device: &str, _: bool) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let watch = after_start(
             || adb.ui_start(sdk.as_deref()).map(drop),
@@ -376,7 +503,11 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Session {
-        Session { ios: Box::new(Unavailable { why: IOS_NOT_YET }), android: Box::new(AndroidReader::default()) }
+        #[cfg(target_os = "macos")]
+        let ios: Box<dyn Reader> = Box::new(crate::observe_ios::IosReader::default());
+        #[cfg(not(target_os = "macos"))]
+        let ios: Box<dyn Reader> = Box::new(Unavailable { why: IOS_NOT_HERE });
+        Session { ios, android: Box::new(AndroidReader::default()) }
     }
 }
 
@@ -421,6 +552,27 @@ pub fn watch_args(p: &Value) -> Result<WatchArgs, String> {
     Ok(WatchArgs { cursor, wait: wait.min(MAX_WAIT), stop })
 }
 
+/// The refusal of `automation: "assert"` where there is no automation mode.
+fn automation_is_ios() -> String {
+    "`automation: \"assert\"` is iOS's: Android has no automation mode to assert".into()
+}
+
+/// Reads `automation?`: `report` (the default) or `assert`, which only iOS takes. Whether to assert.
+pub fn automation_arg(p: &Value, platform: Platform) -> Result<bool, String> {
+    match p.get("automation") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(s)) if s == "report" => Ok(false),
+        Some(Value::String(s)) if s == "assert" => match platform {
+            Platform::Ios => Ok(true),
+            Platform::Android => Err(automation_is_ios()),
+        },
+        Some(other) => Err(format!("`automation` is `report` or `assert`, not {other}")),
+    }
+}
+
+/// How long `observe_stop` waits for the device's feed to let go of its reader.
+const FEED_GONE_WITHIN: Duration = Duration::from_secs(10);
+
 /// Runs `observe` or `watch` on the `platform` device `device` (resolved by the dispatcher).
 pub(crate) fn call(reader: &mut dyn Reader, platform: Platform, device: &str, method: &str, p: &Value) -> Result<Value, String> {
     call_with(&FEEDS, reader, platform, device, method, p)
@@ -436,10 +588,14 @@ fn call_with(
     p: &Value,
 ) -> Result<Value, String> {
     match method {
-        "observe" => reader.observe(device),
+        "observe" => {
+            let assert = automation_arg(p, platform)?;
+            reader.observe(device, assert)
+        }
         "watch" => {
             reader.available()?;
             let args = watch_args(p)?;
+            let assert = automation_arg(p, platform)?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
             let key = FeedKey { platform, device: device.to_owned() };
             let ended = |error: Option<String>| {
@@ -472,7 +628,16 @@ fn call_with(
                 }
                 return Ok(out);
             }
-            match feed_for(feeds, key, feed_id, || reader.watch(device))? {
+            let mut started = false;
+            let found = feed_for(feeds, key, feed_id, || {
+                started = true;
+                reader.watch(device, assert)
+            })?;
+            if assert && !started && matches!(found, Found::Feed(_)) {
+                // A feed that was already running: its reader asserts from now on.
+                reader.assert_automation(device)?;
+            }
+            match found {
                 Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait)),
                 Found::Ended(error) => Ok(ended(error)),
                 Found::Start => Err("a watch feed was neither found nor started".into()),
@@ -480,11 +645,60 @@ fn call_with(
         }
         "observe_stop" => {
             reader.available()?;
-            // The feed ends first, so the reader going away isn't its error.
+            // The feed ends first, so the reader going away isn't its error, and its thread is let
+            // finish: it drops its stream, and with it (on iOS) its hold on the helper, before the
+            // reader stops.
             let key = FeedKey { platform, device: device.to_owned() };
-            let watch_ended = with_feeds(feeds, |f| f.end_device(&key));
+            let ended = with_feeds(feeds, |f| f.end_device(&key));
+            let watch_ended = ended.is_some();
+            if let Some(feed) = ended {
+                feed.wait_finished(FEED_GONE_WITHIN);
+            }
             let stopped = reader.stop(device)?;
             Ok(json!({"stopped": stopped, "watch_ended": watch_ended}))
+        }
+        "act" => {
+            reader.available()?;
+            let window = p.get("window").and_then(Value::as_i64).ok_or("`window` must be a window's `id` from observe or watch")?;
+            let key = need_str(p, "key")?;
+            let action = need_str(p, "action")?;
+            let act =
+                Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?.expecting(p.get("expect").unwrap_or(&Value::Null))?;
+            let acted = reader.act(device, &act)?;
+            Ok(json!({
+                "accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action
+            }))
+        }
+        "global_action" => {
+            reader.available()?;
+            let global = Global::new(need_str(p, "action")?)?;
+            let acted = reader.global(device, &global)?;
+            Ok(json!({"accepted": acted.accepted, "action": global.action}))
+        }
+        "hit_test" => {
+            reader.available()?;
+            let coord = |name: &str| {
+                p.get(name)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.floor() as i32)
+                    .ok_or_else(|| format!("`{name}` must be a number of screen pixels"))
+            };
+            let (x, y) = (coord("x")?, coord("y")?);
+            let display = match p.get("display") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v.as_i64().ok_or_else(|| format!("`display` must be a display's `id` from observe, not {v}"))?,
+            };
+            let observed = reader.observe(device, false)?;
+            let frame = ObserveFrame::from_value(&observed).map_err(|e| coded(code::EXTRACT, e))?;
+            Ok(match sim_core::a11y::act::hit_test(&frame, display, x, y) {
+                Some((window, node)) => {
+                    let mut node = node.clone();
+                    node.children.clear();
+                    json!({"hit": true, "window": window.id, "key": node.key, "node": node, "seq": frame.seq})
+                }
+                None => json!({"hit": false, "window": null, "key": null, "node": null, "seq": frame.seq}),
+            })
         }
         other => Err(format!("`{other}` isn't an observe method")),
     }
@@ -639,13 +853,13 @@ impl Feeds {
         }
     }
 
-    /// Ends `key`'s running feed, whatever its id (`observe_stop`); `true` when one ran.
-    fn end_device(&mut self, key: &FeedKey) -> bool {
+    /// Ends `key`'s running feed, whatever its id (`observe_stop`); the feed, when one ran.
+    fn end_device(&mut self, key: &FeedKey) -> Option<Arc<Feed>> {
         self.sweep();
-        let Some(feed) = self.feeds.remove(key) else { return false };
+        let feed = self.feeds.remove(key)?;
         feed.end(None);
         self.bury(key.clone(), feed.id, None);
-        true
+        Some(feed)
     }
 
     fn insert(&mut self, key: FeedKey, id: Option<u64>, stream: Box<dyn Stream>) -> Result<Found, String> {
@@ -665,6 +879,8 @@ struct Feed {
     id: u64,
     state: Mutex<FeedState>,
     changed: Condvar,
+    /// Disconnected once the feed's thread has ended and dropped its stream.
+    finished: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 struct FeedState {
@@ -728,14 +944,26 @@ impl Feed {
             ended: false,
             error: None,
         };
-        let feed = Arc::new(Feed { id: next_feed_id(), state: Mutex::new(state), changed: Condvar::new() });
+        let (done, finished) = mpsc::channel::<()>();
+        let feed =
+            Arc::new(Feed { id: next_feed_id(), state: Mutex::new(state), changed: Condvar::new(), finished: Mutex::new(Some(finished)) });
         let reading = feed.clone();
         std::thread::Builder::new()
             .name("simee-watch-feed".into())
-            // The stream drops when the thread ends, which closes the reader's connection.
-            .spawn(move || reading.run(stream, idle))
+            // The stream drops when `run` returns, which closes the reader's connection; `done`
+            // goes after it.
+            .spawn(move || {
+                reading.run(stream, idle);
+                drop(done);
+            })
             .map_err(|e| format!("can't start a watch feed: {e}"))?;
         Ok(feed)
+    }
+
+    /// Waits up to `within` for the feed's thread to end (after [`Feed::end`]); whether it did.
+    fn wait_finished(&self, within: Duration) -> bool {
+        let Some(rx) = self.finished.lock().unwrap_or_else(PoisonError::into_inner).take() else { return true };
+        matches!(rx.recv_timeout(within), Err(mpsc::RecvTimeoutError::Disconnected) | Ok(()))
     }
 
     fn state(&self) -> MutexGuard<'_, FeedState> {

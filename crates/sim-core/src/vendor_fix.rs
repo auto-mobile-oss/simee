@@ -1,0 +1,178 @@
+//! Fixes emu lays over an SDK system image's prebuilt vendor files, in memory, as a boot's patch
+//! over the system disk (`emu_avd::vendor_fix`): never on disk, never the SDK's files. Each fix
+//! names one exact build of one file by its SHA-256 and the bytes it expects at each place it
+//! changes, so any other build of the file (another image, a revision of the same one) is left as
+//! it ships.
+//!
+//! The one fix so far is API 35's YV12 buffers on ANGLE (#1542). The API 35 `google_apis` image's
+//! gralloc allocator (`android.hardware.graphics.allocator@3.0-service.ranchu`) records a DRM
+//! fourcc in each buffer's handle only for `YCBCR_420_888` (`YU12`); a YV12 buffer gets 0. The
+//! guest's Vulkan driver (`vulkan.ranchu`) reports that fourcc as the buffer's external format,
+//! and ANGLE can't make an image of external format 0 (`Internal Vulkan error (-13)`), so
+//! SurfaceFlinger aborts on the first YV12 frame a software video decoder queues
+//! (`c2.android.avc.decoder` allocates YV12 unconditionally). API 36's allocator records `YV12`
+//! for YV12, and the fix makes API 35's do the same: after the allocator stores `YU12`-or-0, a
+//! jump to six instructions in the zero padding after `.text` (still in the executable segment's
+//! last page) stores `YV12` when the format is YV12, then jumps back where the original jump went.
+
+use sha2::{Digest, Sha256};
+
+/// One change to a file: at byte `at`, the bytes `before` (as the build ships) become `after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub at: u64,
+    pub before: &'static [u8],
+    pub after: &'static [u8],
+}
+
+/// A fix to one build of one file in an image's vendor partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VendorFix {
+    /// The API level of the images it is for (a cheap check before the vendor partition is read).
+    pub api: u32,
+    /// The file's path in the vendor partition (mounted at `/vendor`).
+    pub path: &'static str,
+    /// Lowercase hex SHA-256 of the file as the image ships it.
+    pub sha256: &'static str,
+    pub edits: &'static [Edit],
+    /// What it fixes, for the boot plan.
+    pub what: &'static str,
+}
+
+/// Little-endian bytes of A64 instruction words.
+const fn words<const N: usize, const B: usize>(w: [u32; N]) -> [u8; B] {
+    let mut out = [0u8; B];
+    let mut i = 0;
+    while i < N {
+        let b = w[i].to_le_bytes();
+        out[i * 4] = b[0];
+        out[i * 4 + 1] = b[1];
+        out[i * 4 + 2] = b[2];
+        out[i * 4 + 3] = b[3];
+        i += 1;
+    }
+    out
+}
+
+/// Where the allocator's jump into the per-buffer loop is (`b 0x48e0`, after it stores the fourcc
+/// to `[sp, #0x1c]`), and where the padding after `.text` starts.
+const JUMP_AT: u64 = 0x48b4;
+const CAVE_AT: u64 = 0x6c20;
+const JUMP_BEFORE: [u8; 4] = words([0x1400_000b]); // b 0x48e0
+const JUMP_AFTER: [u8; 4] = words([0x1400_08db]); // b 0x6c20
+const CAVE_BEFORE: [u8; 24] = [0; 24];
+const CAVE_AFTER: [u8; 24] = words([
+    0x528a_cb29, // mov  w9, #0x5659
+    0x72a6_4629, // movk w9, #0x3231, lsl #16    w9 = 'YV12', HAL_PIXEL_FORMAT_YV12 and DRM_FORMAT_YVU420
+    0x6b09_037f, // cmp  w27, w9                  w27: the requested format
+    0x5400_0041, // b.ne #8
+    0xb900_1fe9, // str  w9, [sp, #0x1c]          the fourcc the loop writes into each handle
+    0x17ff_f72b, // b    0x48e0                   where the original jump went
+]);
+
+/// API 35 `google_apis` arm64 (build AE3A.240806.043, 12960925): YV12 buffers get the `YV12`
+/// fourcc, as API 36's allocator gives them (#1542).
+pub const ALLOCATOR_YV12_API35: VendorFix = VendorFix {
+    api: 35,
+    path: "/bin/hw/android.hardware.graphics.allocator@3.0-service.ranchu",
+    sha256: "902a148ebfb08acb9d505e9bae2b112fa4b2e31366558a718aea1c438d34ba9d",
+    edits: &[
+        Edit { at: JUMP_AT, before: &JUMP_BEFORE, after: &JUMP_AFTER },
+        Edit { at: CAVE_AT, before: &CAVE_BEFORE, after: &CAVE_AFTER },
+    ],
+    what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#1542)",
+};
+
+/// Every fix emu knows.
+pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35];
+
+/// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
+pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
+    FIXES.iter().filter(move |f| Some(f.api) == api)
+}
+
+/// The writes that apply `fix` to `contents` (the file as the image has it): (byte offset in the
+/// file, bytes). None when the file isn't the build the fix is for, or already differs where it
+/// would change it; then it is left alone.
+pub fn edits(fix: &VendorFix, contents: &[u8]) -> Option<Vec<(u64, Vec<u8>)>> {
+    let sha: String = Sha256::digest(contents).iter().map(|b| format!("{b:02x}")).collect();
+    if sha != fix.sha256 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for e in fix.edits {
+        let at = usize::try_from(e.at).ok()?;
+        if e.before.len() != e.after.len() || contents.get(at..at.checked_add(e.before.len())?)? != e.before {
+            return None;
+        }
+        out.push((e.at, e.after.to_vec()));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The target of an A64 `b` (or `b.cond`, `cond`) at `pc`.
+    fn branch_target(pc: u64, word: u32) -> Option<u64> {
+        let (imm, bits) = match word >> 26 {
+            0b000101 => (word & 0x03ff_ffff, 26),
+            _ if word >> 24 == 0x54 => ((word >> 5) & 0x7_ffff, 19),
+            _ => return None,
+        };
+        let signed = (i64::from(imm) << (64 - bits)) >> (64 - bits);
+        Some(pc.wrapping_add_signed(signed * 4))
+    }
+
+    fn word(b: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().expect("4 bytes"))
+    }
+
+    #[test]
+    fn the_allocator_fix_jumps_to_the_padding_and_back_where_the_loop_starts() {
+        let jump = word(&JUMP_BEFORE, 0);
+        let loop_start = branch_target(JUMP_AT, jump).expect("the original is a b");
+        assert_eq!(loop_start, 0x48e0);
+        assert_eq!(branch_target(JUMP_AT, word(&JUMP_AFTER, 0)), Some(CAVE_AT));
+        // The cave's b.ne skips just the store; its last b goes where the original went.
+        let ne = CAVE_AT + 12;
+        assert_eq!(branch_target(ne, word(&CAVE_AFTER, 3)), Some(ne + 8));
+        assert_eq!(word(&CAVE_AFTER, 3) & 0xf, 1, "ne");
+        assert_eq!(branch_target(CAVE_AT + 20, word(&CAVE_AFTER, 5)), Some(loop_start));
+        // mov/movk build 'YV12', which is both the HAL format and DRM_FORMAT_YVU420.
+        let (lo, hi) = ((word(&CAVE_AFTER, 0) >> 5) & 0xffff, (word(&CAVE_AFTER, 1) >> 5) & 0xffff);
+        assert_eq!(hi << 16 | lo, u32::from_le_bytes(*b"YV12"));
+        // The store goes to the slot the original code stored the YU12-or-0 fourcc in.
+        assert_eq!((word(&CAVE_AFTER, 4) >> 10) & 0xfff, 0x1c / 4);
+        assert_eq!(CAVE_AFTER.len(), CAVE_BEFORE.len());
+    }
+
+    #[test]
+    fn a_fix_applies_only_to_its_build_and_its_api_level() {
+        let contents: Vec<u8> = (0..64u8).collect();
+        const BEFORE: [u8; 2] = [8, 9];
+        const AFTER: [u8; 2] = [0xaa, 0xbb];
+        let sha: String = Sha256::digest(&contents).iter().map(|b| format!("{b:02x}")).collect();
+        let sha: &'static str = Box::leak(sha.into_boxed_str());
+        let fix = VendorFix { api: 35, path: "/bin/x", sha256: sha, edits: &[Edit { at: 8, before: &BEFORE, after: &AFTER }], what: "x" };
+        assert_eq!(edits(&fix, &contents), Some(vec![(8, AFTER.to_vec())]));
+        // Another build (one byte differs), and a file shorter than an edit.
+        let mut other = contents.clone();
+        other[0] = 0xff;
+        assert_eq!(edits(&fix, &other), None);
+        assert_eq!(edits(&ALLOCATOR_YV12_API35, &contents), None, "not the allocator");
+        // Bytes that don't match where it would write (same hash is impossible; a fix whose
+        // `before` is wrong is refused rather than written).
+        const WRONG: [u8; 2] = [0, 0];
+        let wrong = VendorFix { edits: &[Edit { at: 8, before: &WRONG, after: &AFTER }], ..fix };
+        assert_eq!(edits(&wrong, &contents), None);
+        let past = VendorFix { edits: &[Edit { at: 63, before: &BEFORE, after: &AFTER }], ..fix };
+        assert_eq!(edits(&past, &contents), None);
+        // Only API 35 images are read for the allocator fix.
+        assert_eq!(for_api(Some(35)).map(|f| f.path).collect::<Vec<_>>(), vec![ALLOCATOR_YV12_API35.path]);
+        assert_eq!(for_api(Some(36)).count(), 0);
+        assert_eq!(for_api(Some(34)).count(), 0);
+        assert_eq!(for_api(None).count(), 0);
+    }
+}

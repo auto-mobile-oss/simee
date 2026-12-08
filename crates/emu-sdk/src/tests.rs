@@ -70,6 +70,21 @@ fn resolves_platform_tools_for_host() {
 }
 
 #[test]
+fn unnamed_arch_linux_and_windows_archives_are_x64_only() {
+    // platform-tools' linux and windows archives carry no host-arch: x86_64 binaries.
+    let m = repo();
+    let arm = Host { os: "linux", arch: "aarch64" };
+    assert!(matches!(m.resolve("platform-tools", arm), Err(Error::NoArchive(..))), "no x86_64 adb for arm64 Linux");
+    assert!(m.resolve("platform-tools", Host { os: "linux", arch: "x64" }).is_ok());
+    assert!(m.resolve("platform-tools", Host { os: "windows", arch: "x64" }).expect("windows").url.ends_with("-win.zip"));
+    // Darwin's is universal.
+    assert!(m.resolve("platform-tools", Host { os: "macosx", arch: "x64" }).is_ok());
+    assert!(m.resolve("platform-tools", HOST).is_ok());
+    assert_eq!(Host::unnamed_arch("linux"), Some("x64"));
+    assert_eq!(Host::unnamed_arch("macosx"), None);
+}
+
+#[test]
 fn lists_system_images_for_host() {
     let m = sys_img();
     let all: Vec<String> = m.system_images(HOST, None, "arm64-v8a").into_iter().map(|d| format!("{} r{}", d.path, d.revision)).collect();
@@ -333,6 +348,73 @@ fn renderer_lookup_preference() {
     assert_eq!(renderer::sdk_emulator_lib64(&sdk), Some(emu_lib64.clone()));
     assert_eq!(renderer::find_lib64(&sdk), Some(emu_lib64));
     let _ = std::fs::remove_dir_all(sdk);
+}
+
+fn elf(machine: u16) -> Vec<u8> {
+    let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
+    b.resize(18, 0);
+    b.extend(machine.to_le_bytes());
+    b
+}
+
+fn sdk_lib64(sdk: &Path, header: &[u8], rev: &str) {
+    let d = sdk.join("emulator");
+    std::fs::create_dir_all(d.join("lib64")).expect("mkdir");
+    std::fs::write(d.join("lib64").join(renderer::BACKEND), header).expect("write");
+    std::fs::write(d.join("source.properties"), format!("Pkg.Revision={rev}\n")).expect("props");
+}
+
+#[test]
+fn file_arch_reads_elf_and_macho_headers() {
+    let d = scratch("arch");
+    let w = |n: &str, b: &[u8]| {
+        std::fs::write(d.join(n), b).expect("write");
+        renderer::file_arch(&d.join(n))
+    };
+    assert_eq!(w("x", &elf(0x3e)), Some(renderer::Arch::X86_64));
+    assert_eq!(w("a", &elf(0xb7)), Some(renderer::Arch::Aarch64));
+    let mut m = vec![0xcf, 0xfa, 0xed, 0xfe];
+    m.extend(0x0100_000cu32.to_le_bytes());
+    m.resize(20, 0);
+    assert_eq!(w("m", &m), Some(renderer::Arch::Aarch64));
+    assert_eq!(w("empty", b""), None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() {
+    let host = renderer::host_arch().expect("a supported test host");
+    let (same, other) = match host {
+        renderer::Arch::X86_64 => (0x3e, 0xb7),
+        renderer::Arch::Aarch64 => (0xb7, 0x3e),
+    };
+    let sdk = scratch("choice");
+    let own = fake_renderer(&sdk, "37.3.9", Some("37.3.9"), true).join("lib64");
+    symlink_dir(Path::new("37.3.9"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
+    // A lib64 built for another architecture is skipped, with the reason.
+    sdk_lib64(&sdk, &elf(other), "99.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64.clone(), c.source), (own.clone(), renderer::Source::Simee));
+    assert!(c.skipped[0].contains("emulator/lib64 is built for"), "{:?}", c.skipped);
+    assert!(c.reason.contains("r37.3.9"), "{}", c.reason);
+    // An older SDK package loses to simee's copy; a newer one wins.
+    sdk_lib64(&sdk, &elf(same), "36.1.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (own, renderer::Source::Simee));
+    assert!(c.reason.contains("newer than the SDK's r36.1.0"), "{}", c.reason);
+    sdk_lib64(&sdk, &elf(same), "38.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
+    // The override wins over both; one without the backend is reported and passed over.
+    let custom = scratch("choice-custom");
+    std::fs::write(custom.join(renderer::BACKEND), b"").expect("write");
+    let c = renderer::choose(&sdk, Some(&custom)).expect("choice");
+    assert_eq!((c.lib64, c.source), (custom.clone(), renderer::Source::Override));
+    let c = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect("choice");
+    assert_eq!(c.source, renderer::Source::SdkPackage);
+    assert!(c.skipped[0].contains(renderer::OVERRIDE_ENV));
+    let _ = std::fs::remove_dir_all(sdk);
+    let _ = std::fs::remove_dir_all(custom);
 }
 
 /// Zips `<work>/<src>/emulator` with `/usr/bin/zip -y` (symlinks stored as links) and returns its
@@ -1598,4 +1680,184 @@ fn renderer_rollback_swaps_current_and_its_rollback_copy() {
     let last = sdk.history_entries().pop().expect("history");
     assert_eq!((last.action, last.who.as_str()), (stage::Action::Rollback, "test"));
     let _ = std::fs::remove_dir_all(work);
+}
+
+#[cfg(unix)]
+fn adb_pin_for(d: &Download, archive: &[u8]) -> adb::Pin {
+    adb::Pin {
+        version: d.revision,
+        android_tools: d.revision.to_string(),
+        release: "adb-1".into(),
+        asset: d.file_name().into(),
+        size: archive.len() as u64,
+        sha256: <sha2::Sha256 as sha2::Digest>::digest(archive).iter().map(|b| format!("{b:02x}")).collect(),
+        sha1: sha1_hex(archive),
+    }
+}
+
+#[test]
+fn arm64_linux_gets_the_pinned_adb_only_where_google_has_none() {
+    let arm = Host { os: "linux", arch: "aarch64" };
+    let pin = adb::Pin {
+        version: "37.0.3".parse().expect("rev"),
+        android_tools: "37.0.3".into(),
+        release: "adb-37.0.3".into(),
+        asset: "pt.zip".into(),
+        size: 9,
+        sha256: "a".repeat(64),
+        sha1: "b".repeat(40),
+    };
+    let d = adb::resolve(&repo(), arm, Some(&pin), "https://r/").expect("pinned build");
+    assert_eq!((d.url.as_str(), d.size, d.sha1.as_str()), ("https://r/adb-37.0.3/pt.zip", 9, "b".repeat(40).as_str()));
+    // Where Google ships one, it wins, even with a pin.
+    let g = adb::resolve(&repo(), Host { os: "linux", arch: "x64" }, Some(&pin), "https://r/").expect("google");
+    assert!(g.url.ends_with("-linux.zip"), "{}", g.url);
+    // No published build yet: the manifest's own answer.
+    assert!(matches!(adb::resolve(&repo(), arm, None, "https://r/"), Err(Error::NoArchive(..))));
+    // Other hosts never get it.
+    assert!(adb::resolve(&repo(), Host { os: "freebsd", arch: "x64" }, Some(&pin), "https://r/").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
+    if !have_tools("install_adb_checks_the_sha256_pin", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-pin");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+
+    // A same-size archive that isn't the pinned one is deleted and nothing is installed.
+    let wrong = adb::Pin { sha256: "0".repeat(64), ..pin.clone() };
+    let e = sdk.install_adb(&d, &wrong).expect_err("sha256 mismatch").to_string();
+    assert!(e.contains("sha256"), "{e}");
+    assert!(!sdk.is_installed(Path::new("platform-tools")));
+    assert!(!sdk.downloads().join("platform-tools_r37.0.3.zip.part").exists(), "bad archive deleted");
+
+    let wrong_size = adb::Pin { size: pin.size + 1, ..pin.clone() };
+    assert!(sdk.install_adb(&d, &wrong_size).expect_err("size").to_string().contains("size"));
+
+    sdk.install_adb(&d, &pin).expect("install");
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    assert!(adb::executable(sdk.root()).is_some());
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// `install_adb` waits for the package lock before it fetches: a run holding the lock owns the
+/// shared `.part`, so a second one must not touch it until the first is done.
+#[cfg(unix)]
+#[test]
+fn install_adb_takes_the_package_lock_before_fetching() {
+    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-lock-order");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let part = sdk.downloads().join("platform-tools_r37.0.3.zip.part");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let run = s.spawn(|| sdk.install_adb(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!part.exists(), "fetched while another run held the lock");
+        assert!(!run.is_finished(), "ran past a held lock");
+        drop(lock);
+        run.join().expect("thread").expect("install");
+    });
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn each_curl_exit_code_gets_its_hint() {
+    let sdk = std::path::Path::new("/nonexistent/sdk");
+    for (code, needle) in [
+        (6, "HTTPS_PROXY"),
+        (7, "HTTPS_PROXY"),
+        (22, "-refresh"),
+        (22, "SDK_TEST_BASE_URL"),
+        (23, "disk is full"),
+        (60, "CURL_CA_BUNDLE"),
+        (35, "CURL_CA_BUNDLE"),
+        (33, "start it over"),
+        (56, "rerun to resume"),
+    ] {
+        let msg = curl_failure("downloading", "https://x/a.zip", Some(code), "", sdk, Some(1));
+        assert!(msg.contains(needle), "exit {code}: {msg}");
+        assert!(msg.contains(&format!("curl exit {code}")) && msg.contains("https://x/a.zip"), "{msg}");
+    }
+    assert!(curl_hint(2).is_none());
+}
+
+#[test]
+fn a_failure_keeps_curls_last_stderr_line() {
+    let sdk = std::path::Path::new("/nonexistent/sdk");
+    let msg = curl_failure("fetching", "https://x/m.xml", Some(60), "curl: (60) SSL certificate problem", sdk, None);
+    assert!(msg.contains(": curl: (60) SSL certificate problem; "), "{msg}");
+    // Unknown codes keep the old advice for a resumable download only.
+    assert!(curl_failure("downloading", "u", Some(2), "", sdk, Some(1)).ends_with("rerun to resume"));
+    assert!(!curl_failure("fetching", "u", Some(2), "", sdk, None).contains("resume"));
+}
+
+#[test]
+fn too_little_room_is_refused_with_the_shortfall() {
+    let d = Download {
+        path: "system-images;android-36;google_apis;arm64-v8a".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: vec![],
+        channel: "stable".into(),
+        url: "https://x/img.zip".into(),
+        size: 1_000_000_000,
+        sha1: String::new(),
+    };
+    let need = sim_core::tooling_apply::space_needed(d.size);
+    let sdk = std::path::Path::new("/sdk");
+    let err = check_free_space(Some(need - 1), &d, 0, sdk).expect_err("refused").to_string();
+    assert!(err.contains("1 B short") || err.contains("short"), "{err}");
+    assert!(err.contains("/sdk") && err.contains("system-images;android-36"), "{err}");
+    check_free_space(Some(need), &d, 0, sdk).expect("exactly enough");
+    check_free_space(Some(need - 500), &d, 500, sdk).expect("a partial download counts");
+    check_free_space(None, &d, 0, sdk).expect("unknown free space passes");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_provision_with_no_room_downloads_nothing() {
+    let work = scratch("noroom");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    // A curl that records being run: it must not be.
+    let ran = work.join("curl-ran");
+    let curl = work.join("curl");
+    std::fs::write(&curl, format!("#!/bin/sh\ntouch {}\n", ran.display())).expect("curl");
+    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    sdk.curl = curl;
+    let d = Download {
+        path: "system-images;android-36;google_apis;arm64-v8a".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: vec![],
+        channel: "stable".into(),
+        url: "https://x/img.zip".into(),
+        size: u64::MAX / 8,
+        sha1: String::new(),
+    };
+    let err = sdk.install(&d).expect_err("no room").to_string();
+    assert!(err.contains("not enough disk space"), "{err}");
+    assert!(!ran.exists(), "curl ran");
+}
+
+#[test]
+fn tee_progress_keeps_carriage_returns_and_the_last_line() {
+    let input = b"  1  10%\r  2  50%\r  3 100%\rcurl: (22) The requested URL returned error: 404\n\n";
+    let mut out = Vec::new();
+    let last = super::tee_progress(&input[..], &mut out);
+    assert_eq!(out, input, "each fragment leaves with its own separator");
+    assert_eq!(last, "curl: (22) The requested URL returned error: 404");
 }

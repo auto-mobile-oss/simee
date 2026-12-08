@@ -95,14 +95,8 @@ impl Opener for HostOpener {
     }
 }
 
-#[cfg(unix)]
 fn open_feed(path: &std::path::Path, spec: FrameSpec) -> Result<Box<dyn Source>> {
     crate::feed::open(path, spec)
-}
-
-#[cfg(not(unix))]
-fn open_feed(path: &std::path::Path, _spec: FrameSpec) -> Result<Box<dyn Source>> {
-    Err(crate::Error::Unsupported(format!("feed:{}: camera feeds need Unix sockets", path.display())))
 }
 
 #[cfg(target_os = "macos")]

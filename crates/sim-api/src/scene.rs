@@ -6,7 +6,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::Value;
-use sim_core::scene::{Edit, Scene, View};
+use sim_core::scene::{Ease, Edit, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -126,7 +126,7 @@ fn whole(p: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-fn edit(p: &Value) -> Result<Edit, String> {
+pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
     let view = match str_param(p, "view") {
         None => None,
         Some(v) => Some(View::parse(v).ok_or_else(|| {
@@ -151,7 +151,12 @@ fn edit(p: &Value) -> Result<Edit, String> {
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,
+        studio: match p.get("studio").filter(|v| !v.is_null()) {
+            Some(v) => sim_core::scene::StudioEdit::parse(v)?,
+            None => sim_core::scene::StudioEdit::default(),
+        },
         duration_ms,
+        ease: str_param(p, "ease").map(Ease::parse_or_explain).transpose()?,
     })
 }
 
@@ -183,6 +188,20 @@ mod tests {
     }
 
     #[test]
+    fn the_studio_light_is_set_kept_and_reset() {
+        let _g = fresh();
+        let set = run("scene_set", &json!({"studio": {"key": 0.5, "key_yaw": 40}, "duration_ms": 300})).expect("set");
+        assert_eq!(set["studio"]["key"], 0.5);
+        assert_eq!(set["studio"]["fill"], 1.0);
+        assert_eq!(snapshot().studio.key_yaw, 40.0);
+        let e = run("scene_set", &json!({"studio": {"rim": 5}})).expect_err("past the limit");
+        assert!(e.contains("studio.rim"), "{e}");
+        assert_eq!(snapshot().studio.rim, 1.0, "a refusal changes nothing");
+        run("scene_set", &json!({"reset": true})).expect("reset");
+        assert_eq!(snapshot().studio, sim_core::scene::Studio::default());
+    }
+
+    #[test]
     fn a_follower_sees_each_change_in_the_revision() {
         let _g = fresh();
         let before = revision();
@@ -191,6 +210,14 @@ mod tests {
         run("scene_set", &json!({"yaw": 40})).expect("same again");
         assert_eq!(revision(), before + 1, "nothing changed");
         assert_eq!(snapshot().camera.yaw, 40.0);
+    }
+
+    #[test]
+    fn a_change_carries_its_ease() {
+        let _g = fresh();
+        let set = run("scene_set", &json!({"yaw": 12, "duration_ms": 600, "ease": "out-cubic"})).expect("set");
+        assert_eq!((set["ease"].clone(), set["duration_ms"].clone()), (json!("out_cubic"), json!(600)));
+        assert_eq!(snapshot().ease, Some(Ease::OutCubic));
     }
 
     #[test]
@@ -210,6 +237,7 @@ mod tests {
         let before = snapshot();
         for (p, want) in [
             (json!({"view": "top"}), "the views are"),
+            (json!({"yaw": 1, "ease": "bounce"}), "the eases are"),
             (json!({"yaw": "left"}), "`yaw` must be a number"),
             (json!({"spin": 1.5, "device": "A"}), "`spin` must be a whole number"),
             (json!({"flip": "yes", "device": "A"}), "`flip` must be true or false"),

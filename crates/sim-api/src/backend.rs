@@ -1,0 +1,245 @@
+//! Two backends per device capability (#2428): each method that has both a stock-tool path (adb,
+//! `xcrun simctl`, `devicectl`) and simee's native path declares them here, per platform, and runs
+//! through [`run`] with its two closures. The `backend` parameter (`auto|native|stock`) picks;
+//! the result says which path ran (`backend_used`) and, after a fallback, why (`fallback_reason`).
+//! `help` lists each declared method's paths per platform. The rules are `sim_core::backend`'s.
+
+use serde_json::{Value, json};
+use sim_core::backend::{Declared, Requested, Support};
+use sim_core::platform::Platform;
+
+use crate::params::str_param;
+
+/// (method, platform, native path, stock path). A method listed here takes
+/// `backend?(auto|native|stock)` in [`METHODS`](crate::METHODS) (a test checks both ways) and
+/// calls [`run`] on each platform listed (a dispatch test checks every result says which path
+/// ran). A path that doesn't exist yet is [`Support::Missing`], which `help` shows, and has an
+/// issue for it. Whether the method changes the device isn't written here: it is the catalog's
+/// effect ([`mutating`]), the same one the MCP annotations come from.
+pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
+    // Native: the emulator's console `screenshot` (its renderer's own PNG). Stock: `adb exec-out screencap -p`.
+    ("screenshot", Platform::Android, Support::All, Support::All),
+    // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
+    ("screenshot", Platform::Ios, Support::All, Support::All),
+    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Missing, Support::All),
+    // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
+    // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
+    // keyevent|keycombination`.
+    ("key", Platform::Android, Support::Since(34), Support::All),
+    // `app_info` (#2443). Stock: `dumpsys package` and the base APK's signing block over adb.
+    // Native, the APK read over emu's guest channel, is missing.
+    ("app_info", Platform::Android, Support::Missing, Support::All),
+    // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
+    // get_app_container`. Both read the same bundle.
+    ("app_info", Platform::Ios, Support::All, Support::All),
+    // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // one path (the display's frame callback) and refuses `backend`.
+    ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
+    // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
+    // `cmd location` in the guest and read the same settings back.
+    ("connectivity", Platform::Android, Support::All, Support::All),
+];
+
+/// Whether `method` may change the device: anything the catalog doesn't call read-only (an
+/// unclassified method counts as mutating), so a failed call that may have run never falls back.
+pub fn mutating(method: &str) -> bool {
+    !crate::catalog::effect(method).is_some_and(crate::catalog::Effect::read_only)
+}
+
+/// What `method` declares on `platform`, if it has two backends at all.
+pub fn declared(method: &str, platform: Platform) -> Option<Declared> {
+    DECLARED.iter().find(|(m, pl, _, _)| *m == method && *pl == platform).map(|(_, _, native, stock)| Declared {
+        native: *native,
+        stock: *stock,
+        mutating: mutating(method),
+    })
+}
+
+/// Whether `method` takes `backend` on any platform.
+pub fn is_declared(method: &str) -> bool {
+    DECLARED.iter().any(|(m, _, _, _)| *m == method)
+}
+
+/// `help`'s `backends` for `method`: per platform, each path as `"all"`, `"missing"` or
+/// `{"since": <OS major>}`. `None` for a method with one path.
+pub fn help(method: &str) -> Option<Value> {
+    let shown = |s: Support| match s {
+        Support::Missing => json!("missing"),
+        Support::All => json!("all"),
+        Support::Since(v) => json!({"since": v}),
+    };
+    let mut out = serde_json::Map::new();
+    for (_, platform, native, stock) in DECLARED.iter().filter(|(m, _, _, _)| *m == method) {
+        out.insert(platform.as_str().to_owned(), json!({"native": shown(*native), "stock": shown(*stock)}));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// The `backend` parameter, checked before anything runs: a value that isn't a backend, or a
+/// backend given to a method with one path, is refused rather than ignored.
+pub fn check_param(method: &str, p: &Value) -> Result<(), String> {
+    let Some(v) = p.get("backend").filter(|v| !v.is_null()) else { return Ok(()) };
+    let Some(text) = v.as_str() else { return Err(format!("backend must be a string ({})", Requested::CHOICES)) };
+    Requested::parse(Some(text))?;
+    if is_declared(method) { Ok(()) } else { Err(format!("`{method}` has one path (simee's own) and takes no `backend`")) }
+}
+
+/// Refuses `backend` on a route of `method` that doesn't go through [`run`] (`why` names it:
+/// Android's `display: car` is the head unit's one path), so a caller who asked for a path is
+/// never answered by another one silently.
+pub fn refuse_on_bypass(method: &str, p: &Value, why: &str) -> Result<(), String> {
+    match p.get("backend").filter(|v| !v.is_null()) {
+        Some(_) if is_declared(method) => Err(format!("`{method}` {why} has one path and takes no `backend`")),
+        _ => Ok(()),
+    }
+}
+
+/// Runs `method` on a `platform` device by the `backend` its parameters ask for. `native` and
+/// `stock` are its two paths, each a `(check, act)` pair given `ctx` (`sim_core::backend::run`):
+/// the check looks before anything reaches the device, and only its error lets a mutating method
+/// fall back. A `check` must therefore do no device work: only that convention keeps the fallback
+/// of a mutating method safe, since a check that touched the device could act and then fail. `os` gives the device's OS major version, read only when a declared path has a
+/// minimum. An object result carries `backend_used` and, after a fallback, `fallback_reason`. A
+/// method not declared on `platform` runs native only.
+#[allow(clippy::type_complexity)]
+pub fn run<C, N, S>(
+    method: &str,
+    platform: Platform,
+    p: &Value,
+    ctx: &mut C,
+    os: impl FnOnce(&mut C) -> Option<u32>,
+    native: (impl FnOnce(&mut C) -> Result<N, String>, impl FnOnce(&mut C, N) -> Result<Value, String>),
+    stock: (impl FnOnce(&mut C) -> Result<S, String>, impl FnOnce(&mut C, S) -> Result<Value, String>),
+) -> Result<Value, String> {
+    let requested = Requested::parse(str_param(p, "backend"))?;
+    let declared =
+        declared(method, platform).unwrap_or(Declared { native: Support::All, stock: Support::Missing, mutating: mutating(method) });
+    let needs_os = matches!(declared.native, Support::Since(_)) || matches!(declared.stock, Support::Since(_));
+    let version = if needs_os { os(ctx) } else { None };
+    let plan = sim_core::backend::plan(requested, &declared, version).map_err(|e| format!("{method} on {}: {e}", platform.as_str()))?;
+    let (value, report) = sim_core::backend::run(&plan, declared.mutating, ctx, native, stock)?;
+    Ok(report.stamp(value))
+}
+
+/// The fields of `method`'s result that legitimately differ between its two paths, which the
+/// parity harness leaves out of its comparison (`sim_core::backend::parity_diff`): the image
+/// bytes of a screenshot (compared by pixels instead), and where they went.
+pub fn parity_ignored(method: &str) -> &'static [&'static str] {
+    match method {
+        "screenshot" => &["png", "jpeg", "raw", "path"],
+        // How long each waited and how many changes it saw: the paths poll at different rates and
+        // count different frames (every window vs the app's). Which app stock counted is its own.
+        "wait_idle" => &["waited_ms", "frames", "bundle_id"],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The method table's parameters of `method`.
+    fn params_of(method: &str) -> &'static str {
+        crate::METHODS.iter().find(|(m, _, _)| *m == method).map(|(_, p, _)| *p).unwrap_or_else(|| panic!("{method} isn't in METHODS"))
+    }
+
+    #[test]
+    fn every_declared_method_takes_backend_and_every_method_that_takes_it_is_declared() {
+        let param = format!("backend?({})", Requested::CHOICES);
+        for (m, platform, native, stock) in DECLARED {
+            assert!(params_of(m).contains(&param), "{m} declares two backends: its METHODS parameters need `{param}`");
+            assert!(native.exists() || stock.exists(), "{m} on {} declares neither path", platform.as_str());
+            assert!(crate::methods::platforms(m).contains(platform), "{m} declares {} but doesn't run there", platform.as_str());
+        }
+        for (m, params, _) in crate::METHODS {
+            if params.contains("backend?") {
+                assert!(is_declared(m), "{m} takes `backend` but declares no paths in backend::DECLARED");
+            }
+        }
+    }
+
+    /// Each declared method's platform backend calls [`run`] with its name in its dispatcher:
+    /// Android's is also driven on a fake emulator (`android.rs`' tests); iOS's only builds on
+    /// macOS with a real simulator service, so its arm is read from the source.
+    /// A method served by its own module (`android_connectivity.rs`) calls `backend::run("<method>", ...)` there.
+    #[test]
+    fn every_declared_method_dispatches_through_run() {
+        for (m, platform, _, _) in DECLARED {
+            let source = match platform {
+                Platform::Ios => include_str!("ios.rs"),
+                Platform::Android => concat!(include_str!("android.rs"), include_str!("android_connectivity.rs")),
+            };
+            // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
+            let arm = format!("\"{m}\" => crate::backend::run(\n");
+            let call = format!("crate::backend::run(\n                \"{m}\",\n");
+            let module = format!("crate::backend::run(\n        \"{m}\",");
+            assert!(
+                source.contains(&arm) || source.contains(&call) || source.contains(&module),
+                "{m} declares two backends on {} but its arm doesn't call backend::run",
+                platform.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn mutating_is_the_catalogs_effect() {
+        assert!(!mutating("screenshot"), "a read never runs twice: it may fall back after a failure");
+        assert!(mutating("install") && mutating("tap"));
+        assert!(mutating("no_such_method"), "unclassified counts as mutating");
+        for (m, platform, _, _) in DECLARED {
+            assert_eq!(declared(m, *platform).map(|d| d.mutating), Some(mutating(m)));
+        }
+    }
+
+    #[test]
+    fn a_bypass_refuses_backend() {
+        assert!(
+            refuse_on_bypass("screenshot", &json!({"backend": "stock"}), "on display car").expect_err("refused").contains("display car")
+        );
+        assert_eq!(refuse_on_bypass("screenshot", &json!({}), "on display car"), Ok(()));
+        assert_eq!(refuse_on_bypass("tap", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
+    }
+
+    #[test]
+    fn help_lists_each_path_per_platform() {
+        assert_eq!(
+            help("screenshot"),
+            Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
+        );
+        assert_eq!(help("tap"), None, "one path: no backends");
+    }
+
+    #[test]
+    fn the_parameter_is_checked_before_the_call() {
+        assert_eq!(check_param("screenshot", &json!({"backend": "stock"})), Ok(()));
+        assert_eq!(check_param("tap", &json!({})), Ok(()));
+        assert!(check_param("screenshot", &json!({"backend": "adb"})).expect_err("bad").contains("auto|native|stock"));
+        assert!(check_param("screenshot", &json!({"backend": 1})).is_err());
+        let e = check_param("tap", &json!({"backend": "native"})).expect_err("one path");
+        assert!(e.contains("`tap` has one path"), "{e}");
+    }
+
+    #[test]
+    fn run_stamps_the_path_and_the_fallback() {
+        let both = |p: &Value| {
+            run(
+                "screenshot",
+                Platform::Android,
+                p,
+                &mut (),
+                |_| None,
+                (|_: &mut ()| Err::<(), _>("no console".to_owned()), |_: &mut (), ()| Ok(Value::Null)),
+                (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(json!({"width": 1}))),
+            )
+        };
+        assert_eq!(both(&json!({})), Ok(json!({"width": 1, "backend_used": "stock", "fallback_reason": "native failed: no console"})));
+        assert_eq!(both(&json!({"backend": "native"})), Err("no console".into()));
+        assert_eq!(both(&json!({"backend": "stock"})), Ok(json!({"width": 1, "backend_used": "stock"})));
+        let ok = || (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(Value::Null));
+        let undeclared = run("tap", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
+        assert!(undeclared.expect_err("no stock").contains("no stock path"));
+    }
+}

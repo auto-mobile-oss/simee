@@ -14,6 +14,7 @@ usage: emu -avd NAME [options]
        emu -delete-avd NAME               (refused while any emulator, simee or stock, runs it)
        emu -provision API [-tag google_apis] [-abi arm64-v8a] [-no-renderer] [-dry-run] [-create-avd NAME [-lcd WxH@DPI] [-cores N] [-memory MB] [-profile software-lite]]
        emu -provision-renderer [-dry-run]
+       emu -provision-package PACKAGE [-dry-run]
        emu -provision-dhu [-dhu-beta] [-accept-licenses] [-dry-run]
        emu -provision-tracing VERSION [-dry-run]
        emu -list-images [-tag TAG] [-abi arm64-v8a]
@@ -21,6 +22,9 @@ usage: emu -avd NAME [options]
 provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/Android/sdk):
   -provision API    install platform-tools, system-images;android-API;TAG;ABI (API: 36, 36.1, ...)
                     and the gfxstream renderer (unless the SDK already has one)
+  -provision-package PACKAGE
+                    install one package: platform-tools, build-tools;36.0.0, platforms;android-36
+  -channel CHANNEL  with -provision and -list-images: also take images from beta, dev or canary
   -provision-renderer
                     install or update just the renderer: lib64 of the emulator package, into
                     $ANDROID_HOME/simee/renderer/<revision>; both then initialize the renderer
@@ -35,7 +39,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
-  -no-renderer      with -provision: skip the renderer (emu then boots without graphics)
+  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed);
+                    with -avd: skip the renderer check and boot even when there is none, a boot
+                    that stops short (refused otherwise)
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -54,6 +60,8 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -abi ABI          default arm64-v8a
   -dry-run          resolve and print URL, size and sha1 without downloading; with -avd, print
                     the boot plan (cmdline, bootconfig, boot props, disks, devices) instead of booting
+  -refresh          with -provision and -list-images: fetch the repository manifests again, not
+                    the copies cached for 24 hours
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
@@ -235,6 +243,11 @@ pub struct Opts {
     pub provision: Option<String>,
     /// `-provision-renderer`: install or update only the gfxstream renderer.
     pub provision_renderer: bool,
+    /// `-provision-package NAME`: install one package from Google's repository (`platform-tools`,
+    /// `build-tools;36.0.0`, `platforms;android-36`).
+    pub provision_package: Option<String>,
+    /// `-channel stable|beta|dev|canary`: the newest channel a system image may come from.
+    pub channel: Option<String>,
     /// `-provision-dhu`: install the Android Auto Desktop Head Unit.
     pub provision_dhu: bool,
     /// `-provision-tracing VERSION`: fetch that version of `libtracing_perfetto.so`.
@@ -243,7 +256,7 @@ pub struct Opts {
     pub dhu_beta: bool,
     /// `-accept-licenses`: the user accepts the SDK license of what is being installed.
     pub accept_licenses: bool,
-    /// `-no-renderer`: `-provision` without the renderer.
+    /// `-no-renderer`: `-provision` without the renderer; a boot without one, on purpose.
     pub no_renderer: bool,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,
@@ -253,6 +266,8 @@ pub struct Opts {
     pub tag: Option<String>,
     pub abi: Option<String>,
     pub dry_run: bool,
+    /// `-refresh`: fetch the SDK manifests again whatever the age of the cached copies.
+    pub refresh: bool,
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
@@ -371,6 +386,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "lcd" => o.lcd = Some(parse_lcd(&value(flag)?)?),
             "provision" => o.provision = Some(value(flag)?),
             "provision-renderer" => o.provision_renderer = true,
+            "provision-package" => o.provision_package = Some(value(flag)?),
+            "channel" => {
+                let v = value(flag)?;
+                if emu_sdk::channels_up_to(&v).is_none() {
+                    bail!("-channel takes {}, not '{v}'", emu_sdk::CHANNELS.join(", "));
+                }
+                o.channel = Some(v);
+            }
             "provision-dhu" => o.provision_dhu = true,
             "provision-tracing" => o.provision_tracing = Some(value(flag)?),
             "dhu-beta" => o.dhu_beta = true,
@@ -382,6 +405,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "refresh" => o.refresh = true,
             "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;
@@ -413,7 +437,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
 
 impl Opts {
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
-    /// from config.ini (`config`), else none. A config value that isn't a source is reported and
+    /// from config.ini (`config`), else stock's defaults (`emulated` back, `none` front). A config value that isn't a source is reported and
     /// skipped; flags were checked when parsed.
     #[cfg_attr(not(boots), allow(dead_code))]
     pub fn camera_links(&self, config: impl Fn(&str) -> Option<String>) -> Vec<(Facing, Option<SourceSpec>)> {
@@ -424,7 +448,10 @@ impl Opts {
                 let parsed = match flag {
                     Some(value) => (value.clone(), emu_vmm::pipe::camera::parse_link(value)),
                     None => {
-                        let value = config(&key).unwrap_or_default();
+                        // A missing key takes stock's default (emulator/lib/hardware-properties.ini):
+                        // `emulated` for the back camera, `none` for the front.
+                        let default = if facing == Facing::Back { "emulated" } else { "none" };
+                        let value = config(&key).unwrap_or_else(|| default.to_string());
                         let link = config_link(&key, &value);
                         (value, link)
                     }
@@ -507,7 +534,7 @@ mod tests {
         // The AVD home and SDK are environment prefixes, which emu reads itself.
         let args = |step: &str| {
             let (env, rest) = step.split_once(" emu ").expect("an emu command");
-            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk");
+            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_HOME=/sdk ANDROID_SDK_ROOT=/sdk");
             rest.split_whitespace().map(String::from).collect::<Vec<_>>()
         };
         let c = parse(args(create)).expect("create parses");
@@ -587,6 +614,84 @@ mod tests {
         let o = p("-avd pixel -balloon -port 5570");
         assert!(o.balloon && o.ignored.is_empty());
         assert_eq!(o.port, Some(5570), "-balloon takes no value");
+    }
+
+    /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
+    /// (comments skipped), with the file it came from.
+    fn backticked_commands(prog: &str) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if !matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | "tests" | "node_modules")) {
+                        walk(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for d in ["crates", "apps"] {
+            walk(&root.join(d), &mut files);
+        }
+        let needle = format!("`{prog} ");
+        let mut found = Vec::new();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            // Test modules quote bad commands on purpose; the shipped code is what's checked.
+            let shipped = text.split("#[cfg(test)]").next().unwrap_or("");
+            for line in shipped.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains('"')) {
+                let mut rest = line;
+                while let Some(i) = rest.find(&needle) {
+                    let after = &rest[i + 1..];
+                    let Some(end) = after.find('`') else { break };
+                    found.push((after[..end].to_string(), f.display().to_string()));
+                    rest = &after[end..];
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_emu_command_in_an_error_parses() {
+        let cmds = backticked_commands("emu");
+        assert!(cmds.len() >= 3, "found {cmds:?}");
+        for (cmd, file) in cmds {
+            // Alternatives (`a|b`) and format holes (`{}`) are patterns, not commands.
+            if cmd.contains(['|', '{', '[', '…']) {
+                continue;
+            }
+            // A `<name>` is a usage template: it stands for one argument.
+            let mut inside = false;
+            let cmd: String = cmd
+                .chars()
+                .filter_map(|c| match c {
+                    '<' => {
+                        inside = true;
+                        None
+                    }
+                    '>' => {
+                        inside = false;
+                        None
+                    }
+                    ' ' if inside => Some('_'),
+                    c => Some(c),
+                })
+                .collect();
+            let o = parse(cmd.split_whitespace().skip(1).map(String::from)).unwrap_or_else(|e| panic!("{file}: `{cmd}`: {e}"));
+            assert!(o.ignored.is_empty(), "{file}: `{cmd}` has flags emu doesn't know: {:?}", o.ignored);
+        }
+    }
+
+    #[test]
+    fn provision_package_and_channel() {
+        assert_eq!(p("-provision-package build-tools;36.0.0").provision_package.as_deref(), Some("build-tools;36.0.0"));
+        assert_eq!(p("-provision 37 -channel canary").channel.as_deref(), Some("canary"));
+        assert!(parse("-channel nightly".split(' ').map(String::from)).is_err());
     }
 
     #[test]
@@ -709,7 +814,12 @@ mod tests {
         let config = |k: &str| Some(if k == "hw.camera.back" { "virtualscene" } else { "bogus:x" }.to_string());
         let links = p("-avd pixel").camera_links(config);
         assert!(links[0].1.is_some() && links[1].1.is_none());
-        assert_eq!(p("-avd pixel").camera_links(|_| None), vec![(Facing::Back, None), (Facing::Front, None)]);
+        // No keys at all (what `-create-avd` writes): stock's defaults, a back test card and no front.
+        let card = Some(SourceSpec::parse("pattern:testcard").expect("card"));
+        assert_eq!(p("-avd pixel").camera_links(|_| None), vec![(Facing::Back, card), (Facing::Front, None)]);
+        // An explicit `none` still turns a camera off, whichever key is missing.
+        let off = |k: &str| (k == "hw.camera.back").then(|| "none".to_string());
+        assert_eq!(p("-avd pixel").camera_links(off), vec![(Facing::Back, None), (Facing::Front, None)]);
         assert!(p("-camera-back webcam0").camera_back.is_some(), "a host camera, resolved when the guest opens it");
         assert!(parse(["-camera-back".to_string(), "bogus:x".to_string()]).is_err());
     }

@@ -34,6 +34,12 @@ struct Fake {
     senders: Arc<Mutex<Vec<Sender<Step>>>>,
     /// What `observe` and `watch` refuse with, when set.
     refuse: Arc<Mutex<Option<String>>>,
+    /// What `observe` answers instead of `frame(7, "now")`, when set.
+    screen: Arc<Mutex<Option<Value>>>,
+    /// Each action asked: the request frame's JSON.
+    acted: Arc<Mutex<Vec<Value>>>,
+    /// Each call's ask to assert automation mode: (`observe`, `watch` or `assert`, whether).
+    asserts: Arc<Mutex<Vec<(&'static str, bool)>>>,
 }
 
 impl Fake {
@@ -54,14 +60,30 @@ struct FakeStream {
 }
 
 impl Reader for Fake {
-    fn observe(&mut self, _: &str) -> Result<Value, String> {
+    fn observe(&mut self, _: &str, assert: bool) -> Result<Value, String> {
+        self.asserts.lock().expect("lock").push(("observe", assert));
         match self.refuse.lock().expect("lock").clone() {
             Some(e) => Err(e),
-            None => Ok(frame(7, "now")),
+            None => Ok(self.screen.lock().expect("lock").clone().unwrap_or_else(|| frame(7, "now"))),
         }
     }
 
-    fn watch(&mut self, _: &str) -> Result<Box<dyn Stream>, String> {
+    fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
+        self.acted.lock().expect("lock").push(act.request());
+        // The real reader's refusal, as `sim_android::ui` words it.
+        if act.key == "gone" {
+            return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
+        }
+        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+    }
+
+    fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
+        self.acted.lock().expect("lock").push(global.request());
+        Ok(Acted { accepted: true, offered: None })
+    }
+
+    fn watch(&mut self, _: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
+        self.asserts.lock().expect("lock").push(("watch", assert));
         if let Some(e) = self.refuse.lock().expect("lock").clone() {
             return Err(e);
         }
@@ -69,6 +91,11 @@ impl Reader for Fake {
         let (tx, rx) = channel();
         self.senders.lock().expect("lock").push(tx);
         Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
+    }
+
+    fn assert_automation(&mut self, _: &str) -> Result<(), String> {
+        self.asserts.lock().expect("lock").push(("assert", true));
+        Ok(())
     }
 
     fn stop(&mut self, _: &str) -> Result<bool, String> {
@@ -160,16 +187,38 @@ fn errors_carry_a_code() {
 }
 
 #[test]
-fn ios_says_not_yet_with_its_issue() {
-    let mut s = Session::default();
+fn a_platform_without_a_reader_here_says_so() {
+    let mut none = Unavailable { why: IOS_NOT_HERE };
     for method in METHODS {
-        let e = call(s.reader(Platform::Ios), Platform::Ios, "booted", method, &json!({})).expect_err(method);
-        assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{method}: {e}");
+        let e = call(&mut none, Platform::Ios, "booted", method, &json!({})).expect_err(method);
+        assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{method}: {e}");
     }
     // `stop` too: it says the platform has no reader, not that a feed ended.
-    let e =
-        call(s.reader(Platform::Ios), Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
-    assert!(e.starts_with("unsupported: ") && e.contains("#2118"), "{e}");
+    let e = call(&mut none, Platform::Ios, "booted", "watch", &json!({"cursor": "1:0", "stop": true})).expect_err("stop on iOS");
+    assert!(e.starts_with("unsupported: ") && e.contains("need macOS"), "{e}");
+}
+
+#[test]
+fn automation_assert_reaches_the_reader_on_ios_and_is_refused_on_android() {
+    assert_eq!(automation_arg(&json!({}), Platform::Ios), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "report"}), Platform::Android), Ok(false));
+    assert_eq!(automation_arg(&json!({"automation": "assert"}), Platform::Ios), Ok(true));
+    assert!(automation_arg(&json!({"automation": "assert"}), Platform::Android).expect_err("Android").contains("iOS's"));
+    assert!(automation_arg(&json!({"automation": true}), Platform::Ios).expect_err("a bool").contains("`report` or `assert`"));
+
+    let mut fake = Fake::default();
+    let dev = device("automation");
+    let assert = json!({"automation": "assert"});
+    call(&mut fake, Platform::Ios, &dev, "observe", &assert).expect("observe");
+    let e = call(&mut fake, Platform::Android, &dev, "observe", &assert).expect_err("Android");
+    assert!(e.contains("iOS's") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "a bad parameter, no code: {e}");
+    // A watch that starts the feed asks its reader to assert; one that joins it asserts on the
+    // running reader; one that doesn't ask changes nothing.
+    let c = cursor(&call(&mut fake, Platform::Ios, &dev, "watch", &assert).expect("watch"));
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c, "automation": "assert"})).expect("joins");
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c})).expect("joins");
+    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", true), ("watch", true), ("assert", true)]);
+    call(&mut fake, Platform::Ios, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 #[test]
@@ -314,6 +363,109 @@ fn a_read_waits_for_a_stop_in_progress() {
     assert_eq!(reader.join().expect("join"), Ok((1, true)), "the read connected after the stop");
 }
 
+/// A fake iOS helper: one device-wide assert marker, and how many helpers run.
+#[derive(Default)]
+struct HelperHost {
+    running: AtomicUsize,
+    started: AtomicUsize,
+    /// The generation that holds the device's assert marker.
+    marker: Mutex<Option<usize>>,
+}
+
+/// One fake helper: its generation, whether its connection broke, whether it asserts.
+struct FakeHelper {
+    host: Arc<HelperHost>,
+    generation: usize,
+    broken: bool,
+    stopped: bool,
+}
+
+impl HelperHost {
+    /// Starts a helper; an assert claims the marker and is refused (`busy`) while one is held, by
+    /// any helper, as `sim_coresim`'s claim does.
+    fn start(self: &Arc<Self>, assert: bool) -> Result<FakeHelper, String> {
+        let generation = self.started.fetch_add(1, Ordering::SeqCst);
+        if assert {
+            let mut marker = self.marker.lock().expect("marker");
+            if let Some(held) = *marker {
+                return Err(format!("busy: another simee process holds the marker ({held})"));
+            }
+            *marker = Some(generation);
+        }
+        self.running.fetch_add(1, Ordering::SeqCst);
+        Ok(FakeHelper { host: self.clone(), generation, broken: false, stopped: false })
+    }
+}
+
+impl FakeHelper {
+    fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.broken = true;
+        self.host.running.fetch_sub(1, Ordering::SeqCst);
+        let mut marker = self.host.marker.lock().expect("marker");
+        if *marker == Some(self.generation) {
+            *marker = None;
+        }
+    }
+}
+
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[test]
+fn a_failed_read_restarts_the_helper_the_feed_shares_in_place() {
+    // iOS's shape: the kept helper is shared (the watch feed holds it too); a read that fails on it
+    // stops it and starts the new one in the same slot, so the feed sees the replacement, one
+    // helper runs, and the new assert never meets this process's own marker.
+    type Shared = Arc<Mutex<FakeHelper>>;
+    let conns: Conns<Shared> = Conns::new(|| true);
+    let host = Arc::new(HelperHost::default());
+    let start = |assert: bool| host.start(assert);
+    let connect = || start(true).map(|h| Arc::new(Mutex::new(h)));
+    let renew = |assert: bool| {
+        move |h: &mut Shared| {
+            let mut helper = h.lock().expect("helper");
+            helper.stop();
+            *helper = start(assert)?;
+            Ok(())
+        }
+    };
+    let read = |h: &mut Shared| {
+        let helper = h.lock().expect("helper");
+        if helper.broken { Err("extract: the helper closed the connection".to_owned()) } else { Ok(helper.generation) }
+    };
+    // `watch {automation: "assert"}`: the feed holds the kept helper.
+    let feed: Shared = conns.with_renew("d", connect, renew(true), |h| Ok(h.clone())).expect("watch");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(0));
+    // One read fails; the next `observe {automation: "assert"}` restarts it in place.
+    feed.lock().expect("helper").broken = true;
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(true), read), Ok(1));
+    assert_eq!(host.running.load(Ordering::SeqCst), 1, "one helper per device");
+    assert_eq!(feed.lock().expect("helper").generation, 1, "the feed reads through the replacement");
+    assert_eq!(*host.marker.lock().expect("marker"), Some(1), "the new helper asserts: no busy against itself");
+    // A restart that fails is the call's error; the stopped helper stays kept, and the next call
+    // restarts it.
+    feed.lock().expect("helper").broken = true;
+    let gone = |h: &mut Shared| {
+        h.lock().expect("helper").stop();
+        Err::<(), _>("not_booted: the device shut down".to_owned())
+    };
+    assert_eq!(conns.with_renew("d", || panic!("kept"), gone, read), Err("not_booted: the device shut down".to_owned()));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0);
+    assert_eq!(conns.with_renew("d", || panic!("kept"), renew(false), read), Ok(2));
+    assert_eq!((host.running.load(Ordering::SeqCst), feed.lock().expect("helper").generation), (1, 2));
+    // With nothing kept it connects, as `with` does.
+    drop(feed);
+    assert!(conns.close("d"));
+    assert_eq!(host.running.load(Ordering::SeqCst), 0, "the last holder let go");
+    assert_eq!(conns.with_renew("d", connect, renew(true), read), Ok(3));
+}
+
 #[test]
 fn observe_stop_ends_the_devices_feed_and_stops_the_reader() {
     let mut fake = Fake::default();
@@ -427,7 +579,7 @@ fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
 #[test]
 fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let mut fake = Fake::default();
-    let stream = fake.watch("x").expect("a stream");
+    let stream = fake.watch("x", false).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
     let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
@@ -508,7 +660,7 @@ fn a_waiting_caller_wakes_when_the_feed_ends() {
 #[test]
 fn a_feed_nobody_reads_ends_on_its_own() {
     let mut fake = Fake::default();
-    let feed = Feed::start(fake.watch("x").expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
+    let feed = Feed::start(fake.watch("x", false).expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !feed.state().ended && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -562,8 +714,14 @@ fn avd_session(tag: &str) -> (methods::Session, std::path::PathBuf) {
 fn the_api_routes_each_method_to_the_devices_reader() {
     let (mut s, root) = avd_session("api");
     // The real Android reader: a device that isn't running says so, with its code.
+    let whole = |method: &str| match method {
+        "act" => json!({"device": "pixel", "window": 1, "key": "k", "action": "click"}),
+        "global_action" => json!({"device": "pixel", "action": "back"}),
+        "hit_test" => json!({"device": "pixel", "x": 1, "y": 1}),
+        _ => json!({"device": "pixel"}),
+    };
     for method in METHODS {
-        let e = methods::call(&mut s, method, &json!({"device": "pixel"})).expect_err(method);
+        let e = methods::call(&mut s, method, &whole(method)).expect_err(method);
         assert!(e.starts_with("not_booted: ") && e.contains("pixel"), "{method}: {e}");
     }
     let fake = Fake::default();
@@ -581,9 +739,153 @@ fn the_api_routes_each_method_to_the_devices_reader() {
 }
 
 #[test]
-fn every_method_is_listed_for_both_platforms() {
+fn every_method_is_listed_for_its_platforms() {
     for method in METHODS {
-        assert_eq!(crate::platforms(method), &Platform::ALL, "{method}");
+        // Node and global actions are Android's until iOS adds them (#2115).
+        let want: &[Platform] = if matches!(*method, "act" | "global_action") { &[Platform::Android] } else { &Platform::ALL };
+        assert_eq!(crate::platforms(method), want, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");
     }
+}
+
+#[test]
+fn act_checks_its_action_and_answers_whether_it_was_accepted() {
+    let fake = Fake::default();
+    let dev = device("act");
+    let act = |p: Value| call(&mut fake.clone(), Platform::Android, &dev, "act", &p);
+    let clicked = act(json!({"window": 3, "key": "ffffffff0000002a", "action": "click"})).expect("click");
+    assert_eq!(clicked, json!({"accepted": true, "offered": true, "window": 3, "key": "ffffffff0000002a", "action": "click"}));
+    let typed = act(json!({"window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}})).expect("set_text");
+    assert_eq!(typed["action"], "set_text");
+    assert_eq!(act(json!({"window": 3, "key": "k", "action": "dismiss"})).expect("dismiss")["accepted"], false);
+    act(json!({"window": 3, "key": "k", "action": "click", "expect": {"label": "Battery", "identifier": null}})).expect("guarded");
+    let sent = fake.acted.lock().expect("lock").clone();
+    assert_eq!(sent[1]["bundle"][0]["value"], "wifi", "{sent:?}");
+    assert_eq!(sent[3]["expect"], json!({"label": "Battery", "identifier": null}), "the guard goes to the reader");
+    assert!(sent[0].get("expect").is_none(), "no guard, none sent");
+    // Bad parameters never reach the reader, and carry no code.
+    let before = fake.acted.lock().expect("lock").len();
+    for (p, why) in [
+        (json!({"key": "k", "action": "click"}), "`window`"),
+        (json!({"window": "3", "key": "k", "action": "click"}), "`window`"),
+        (json!({"window": 3, "action": "click"}), "key"),
+        (json!({"window": 3, "key": "k", "action": "tap"}), "unknown action `tap`"),
+        (json!({"window": 3, "key": "k", "action": "set_text"}), "args.text"),
+        (json!({"window": 3, "key": "k", "action": "click", "expect": {"text": "x"}}), "`expect` has no field `text`"),
+        (json!({"window": 3, "key": "k", "action": "click", "expect": "Battery"}), "`expect` must be an object"),
+    ] {
+        let e = act(p.clone()).expect_err("refused");
+        assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
+    }
+    assert_eq!(fake.acted.lock().expect("lock").len(), before);
+    // A key the window no longer holds is `stale`.
+    let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
+    assert!(e.starts_with("stale: ") && e.contains("no node `gone`"), "{e}");
+}
+
+#[test]
+fn global_action_sends_the_actions_id() {
+    let fake = Fake::default();
+    let dev = device("global");
+    let answer = call(&mut fake.clone(), Platform::Android, &dev, "global_action", &json!({"action": "recents"})).expect("recents");
+    assert_eq!(answer, json!({"accepted": true, "action": "recents"}));
+    assert_eq!(fake.acted.lock().expect("lock")[0], json!({"op": "global", "action": "recents", "id": 3}));
+    let e = call(&mut fake.clone(), Platform::Android, &dev, "global_action", &json!({"action": "explode"})).expect_err("unknown");
+    assert!(e.contains("unknown global action"), "{e}");
+}
+
+#[test]
+fn hit_test_answers_the_node_under_the_pixel() {
+    let fake = Fake::default();
+    let node = |key: &str, x: i32, y: i32, w: i32, h: i32, children: Value| {
+        json!({"key": key, "role": "button", "bounds": {"x": x, "y": y, "width": w, "height": h},
+               "native": {"flags": ["visible_to_user"]}, "children": children})
+    };
+    let screen = json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e1", "seq": 9, "captured_ns": 1,
+        "device_uptime_ms": 2, "source": "uiautomation", "read_ms": 3, "displays": [], "focus": null,
+        "windows": [{"id": 4, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, "display": 0, "layer": 1,
+                     "active": true, "focused": true, "pip": false, "hash": "h",
+                     "root": node("root", 0, 0, 100, 100, json!([node("ok", 10, 10, 20, 20, json!([]))]))}]
+    });
+    *fake.screen.lock().expect("lock") = Some(screen);
+    let dev = device("hit");
+    let hit = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 15.7, "y": 12})).expect("hit");
+    assert_eq!(
+        (hit["hit"].clone(), hit["window"].clone(), hit["key"].clone(), hit["seq"].clone()),
+        (json!(true), json!(4), json!("ok"), json!(9))
+    );
+    assert_eq!(hit["node"]["role"], "button");
+    assert!(hit["node"]["children"].as_array().is_none_or(Vec::is_empty), "no children: {hit}");
+    let miss = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 500, "y": 12})).expect("miss");
+    assert_eq!((miss["hit"].clone(), miss["key"].clone()), (json!(false), Value::Null));
+    let e = call(&mut fake.clone(), Platform::Android, &dev, "hit_test", &json!({"x": 1})).expect_err("no y");
+    assert!(e.contains("`y`"), "{e}");
+}
+
+#[test]
+fn an_action_is_retried_on_a_new_connection_only_when_it_was_never_sent() {
+    let conns: Conns<Conn> = Conns::new(|| true);
+    let made = AtomicUsize::new(0);
+    let connect = || Ok(Conn { id: made.fetch_add(1, Ordering::SeqCst), fail: Arc::new(Mutex::new(false)) });
+    let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+    conns.with("a", connect, |c| Ok(c.id)).expect("kept");
+    // The kept connection may have acted: no second try, and it isn't kept.
+    let e = conns.with_retry("a", || panic!("no retry"), |_| Err::<usize, _>("didn't answer within 15s".to_owned()), not_sent);
+    assert_eq!(e, Err("didn't answer within 15s".to_owned()));
+    assert!(!conns.close("a"), "a failed connection isn't kept");
+    // One that never reached the reader is sent once more, on a new connection.
+    conns.with("a", connect, |c| Ok(c.id)).expect("kept again");
+    let sent = conns.with_retry(
+        "a",
+        connect,
+        |c| if c.id == 1 { Err(format!("{}: closed", sim_android::ui::NOT_SENT)) } else { Ok(c.id) },
+        not_sent,
+    );
+    assert_eq!(sent, Ok(2));
+}
+
+/// #2210's review: the kept connection's server reads the action and closes (another client's
+/// `observe_stop`, a restart): it may have acted, so `action`'s retry rule doesn't send it again.
+#[test]
+fn an_action_read_before_a_close_is_never_sent_again() {
+    use sim_core::a11y::wire::{FrameReader, encode_frame};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let acts = Arc::new(AtomicUsize::new(0));
+    let seen = acts.clone();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept");
+        let mut reader = FrameReader::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Ok(Some(body)) = reader.next_frame() {
+                let request: Value = serde_json::from_slice(&body).expect("json");
+                match request["op"].as_str() {
+                    Some("ping") => conn.write_all(&encode_frame(br#"{"t":"pong","up":1}"#).expect("frame")).expect("pong"),
+                    // Read, then gone without an answer.
+                    _ => {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            }
+            match conn.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => reader.push(&buf[..n]),
+            }
+        }
+    });
+    let conns: Conns<sim_android::ui::UiClient> = Conns::new(|| true);
+    let client = sim_android::ui::UiClient::new(TcpStream::connect(addr).expect("connect")).expect("client");
+    conns.with("a", || Ok(client), |_| Ok(())).expect("kept");
+    let click = Act::new(3, "k", "click", &Value::Null).expect("click");
+    let not_sent = |e: &str| e.starts_with(sim_android::ui::NOT_SENT);
+    let e = conns.with_retry("a", || panic!("an action that may have run is never sent again"), |c| c.act(&click), not_sent);
+    let e = e.expect_err("closed after the read");
+    assert!(e.starts_with(sim_android::ui::MAY_HAVE_RUN), "{e}");
+    assert!(reader_error(e).starts_with("ambiguous: the action may or may not have run"));
+    assert_eq!(acts.load(Ordering::SeqCst), 1);
 }

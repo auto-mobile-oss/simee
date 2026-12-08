@@ -72,6 +72,9 @@ pub fn interface_of(device_type_id: &str, raw: (u32, u32), shown: Rotation) -> O
 #[derive(Default)]
 pub struct Shared {
     pub stop: AtomicBool,
+    /// Where a control's failure goes to reach the status line ([`Shared::fail`]): the window's
+    /// outbox, set once it drives the device. Without one the failure goes to stderr.
+    outbox: Mutex<Option<crate::work::Outbox>>,
     /// The screen shown, in one word so a reader never sees one screen's turn with another's size
     /// (an iPhone Duo's fold swaps them together): the low 32 bits are the framebuffer's size in
     /// pixels, packed `w << 16 | h`, 0 until the first frame (the panel's: it keeps its size as
@@ -136,6 +139,23 @@ impl Shared {
         // The replaced waker drops after the lock is let go.
         let old = self.waker.lock().map(|mut w| w.replace(waker));
         drop(old);
+    }
+
+    /// The outbox a failed control reports through ([`Shared::fail`]).
+    pub fn set_outbox(&self, outbox: crate::work::Outbox) {
+        if let Ok(mut o) = self.outbox.lock() {
+            *o = Some(outbox);
+        }
+    }
+
+    /// A control's action failed: the status line says `<what> failed: <err>`, as a failed
+    /// screenshot does (from any thread, the rotate thread included).
+    pub fn fail(&self, what: &str, err: impl std::fmt::Display) {
+        let line = crate::controls::failure(what, err);
+        match self.outbox.lock().ok().and_then(|o| o.clone()) {
+            Some(outbox) => outbox.post(line),
+            None => eprintln!("{line}"),
+        }
     }
 
     /// Wakes the window that shows the device (the screen changed size).
@@ -473,7 +493,7 @@ where
                 Ok(()) => shared.settled(press, Instant::now()),
                 Err(e) => {
                     shared.abandon_turn(press);
-                    eprintln!("rotate: {e}");
+                    shared.fail("rotate", e);
                 }
             }
             shared.wake();
@@ -613,6 +633,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Shared;
+
+    /// #251: a control's failed action reaches the status line as `<control> failed: <why>`, as
+    /// a failed screenshot does, for each iOS control that goes through the device (home, lock,
+    /// rotate, appearance); nothing is posted until one fails, and a device with no window
+    /// outbox only logs.
+    #[test]
+    fn a_failed_control_posts_its_failure_and_a_success_posts_nothing() {
+        use sim_core::hid::Button;
+        for what in [Button::Home.as_str(), Button::Lock.as_str(), "rotate", "appearance"] {
+            let outbox = crate::work::Outbox::default();
+            let shared = Shared::default();
+            shared.set_outbox(outbox.clone());
+            assert!(outbox.take().is_empty(), "{what}: nothing before it fails");
+            shared.fail(what, "no HID service");
+            assert_eq!(outbox.take(), [format!("{what} failed: no HID service")]);
+        }
+        Shared::default().fail("home", "no outbox: logged, no panic");
+    }
 
     /// #907: the capture thread reads a frame's verdict only while the window asks: at the first
     /// look after the ask and for each fresh frame; once the ask stops, the verdict is cleared and

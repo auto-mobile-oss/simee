@@ -776,7 +776,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         hub.main_waker = s.waker.clone();
         hub.facts = None;
     }
-    let w = Window { hub: s.settings_ui.hub.clone(), model };
+    let w = Window { hub: s.settings_ui.hub.clone(), model, inactive: false };
     let handle = rune::open_window(spec(w));
     let mut hub = s.settings_ui.hub.borrow_mut();
     hub.open = true;
@@ -895,11 +895,13 @@ fn is_close_key(k: &KeyEvent) -> bool {
 pub struct Window {
     hub: Rc<RefCell<Hub>>,
     pub model: Model,
+    /// Whether the window lacks the focus: its title band dims on Windows (#2017).
+    inactive: bool,
 }
 
 impl Default for Window {
     fn default() -> Self {
-        Window { hub: Rc::default(), model: Model::new(Facts::default()) }
+        Window { hub: Rc::default(), model: Model::new(Facts::default()), inactive: false }
     }
 }
 
@@ -930,7 +932,7 @@ fn spec(w: Window) -> rune::WindowSpec<Window> {
         ..AppSpec::new(TITLE, size, Window::default, window_view)
     };
     // Mica behind the pages on Windows 11 (#2019), as the main window has it.
-    let app = rune::App::new(spec).on_close(on_window_close).window_backdrop(crate::host_look::backdrop());
+    let app = rune::App::new(spec).on_close(on_window_close).on_focus(on_window_focus).window_backdrop(crate::host_look::backdrop());
     // Windows: Rune's titlebar over the window's own band (#2017); macOS and Linux keep the
     // native title bar.
     let app = match crate::window_frame::titlebar_on(h) {
@@ -944,25 +946,26 @@ fn spec(w: Window) -> rune::WindowSpec<Window> {
 /// The native window's size on `h`: [`SIZE`] for the pages, and on Windows the title band above
 /// them ([`window_band`]), which takes the native title bar's place inside the window.
 pub(crate) fn window_size(h: crate::host_terms::Host) -> (f32, f32) {
-    let band = if crate::window_frame::titlebar_on(h).is_some() { crate::panes::TITLE_H } else { 0.0 };
+    let band = if crate::window_frame::titlebar_on(h).is_some() { crate::window_frame::title_h_on(h) } else { 0.0 };
     (SIZE.0, SIZE.1 + band)
 }
 
 /// The native window's title band on Windows (#2017, docs/design/desktop-windows.md "Window
 /// frame"): the title "Settings" at its left, no menu bar, as Windows' Settings app; its blank
-/// part moves the window, and it ends before Rune's caption buttons (`caption` points). macOS
-/// and Linux keep the native title bar, so none.
-fn window_band(caption: f32, t: Theme) -> Option<El> {
+/// part moves the window, and it ends before Rune's caption buttons (`caption` points). Its title
+/// is in `ink`, dimmed while the window is inactive. macOS and Linux keep the native title bar, so
+/// none.
+fn window_band(caption: f32, ink: Color) -> Option<El> {
     crate::window_frame::titlebar_on(crate::window_frame::host())?;
     let band = row()
         .key("settings-window-band")
         .w_full()
-        .h(crate::panes::TITLE_H)
-        .min_h(crate::panes::TITLE_H)
+        .h(crate::panes::title_h())
+        .min_h(crate::panes::title_h())
         .pl(16.0)
         .pr(caption.max(0.0))
         .center_y()
-        .child(text(TITLE).key("settings-window-title").font(type_ramp::label()).color(t.text));
+        .child(text(TITLE).key("settings-window-title").font(type_ramp::label()).color(ink));
     Some(crate::panes::drag_band(band))
 }
 
@@ -1022,18 +1025,30 @@ fn on_window_close(w: &mut Window, _: &mut Tx) {
     hub.changes.append(&mut w.model.outbox);
 }
 
+/// The window gained or lost the focus: its title band dims while it is inactive (#2017).
+fn on_window_focus(w: &mut Window, focused: bool, _: &mut Tx) {
+    w.inactive = !focused;
+}
+
 fn window_view(w: &Window, cx: &mut Cx<Window>) -> El {
     let f = &w.model.facts;
     let host = crate::host_look::HostLook::resolve(f.look, f.dark, f.contrast, crate::host_look::Sys::read(cx));
     crate::host_look::begin_frame(host);
     crate::host_look::apply_focus_visual(cx);
     let t = host.theme();
+    // The frame's facts (#2017): this build's host, and what the caption buttons take.
+    crate::window_frame::begin_frame(None, cx.chrome_insets());
+    // An inactive window dims its title and caption glyphs on Windows, as Windows does (#2017).
+    let inactive = crate::window_frame::inactive_ink(crate::window_frame::host(), !w.inactive, host.dark, host.contrast);
+    if let Some(ink) = inactive {
+        cx.caption_color(ink);
+    }
     col()
         .key("settings-window")
         .w_full()
         .h_full()
         .fill(if host.windows() { host.window_fill() } else { t.bg })
-        .children(window_band(cx.chrome_insets().trailing, t))
+        .children(window_band(cx.chrome_insets().trailing, inactive.unwrap_or(t.text)))
         .child(content::<Window>(&w.model, t))
         .children(w.model.confirm.as_ref().map(|(tool, _)| crate::palette::sheet::<Window>(tool, w.model.facts.dark, t)))
 }
@@ -1045,7 +1060,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
     let title = row()
         .key("settings-titlebar")
         .w_full()
-        .h(crate::panes::TITLE_H)
+        .h(crate::panes::title_h())
         .center()
         .child(text(m.page.title()).key("settings-title").font(type_ramp::title()).color(t.text));
     let frame = col()
@@ -1053,7 +1068,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
         .role("dialog")
         .label(TITLE)
         .w(SIZE.0)
-        .h(SIZE.1 + crate::panes::TITLE_H)
+        .h(SIZE.1 + crate::panes::title_h())
         .radius(radius::LG)
         .fill(t.bg)
         .border(1.0, t.card_border)

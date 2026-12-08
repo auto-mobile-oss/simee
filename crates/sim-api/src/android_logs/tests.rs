@@ -173,6 +173,7 @@ impl GuestRig {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         }
     }
 
@@ -576,6 +577,7 @@ mod adb {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         });
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
         let e = streams.lines(A, 1, DAY, 10, &source).expect_err("ended");

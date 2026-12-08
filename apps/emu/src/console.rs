@@ -417,7 +417,7 @@ fn event(info: &ConsoleInfo, words: &[&str]) -> String {
 /// capture the display stream shares, so a screenshot of a frame already streamed reads nothing
 /// back.
 fn screenshot(info: &ConsoleInfo, path: Option<&str>) -> String {
-    let Some(display) = &info.display else { return "KO: no display (started with -gpu off?)".into() };
+    let Some(display) = &info.display else { return "KO: no display (no renderer installed?)".into() };
     if display.frames() == 0 {
         return "KO: no frame presented yet".into();
     }
@@ -2728,7 +2728,7 @@ mod tests {
             Ok(exact.into())
         );
         assert_eq!(sim_core::clipboard::MAX_BYTES, emu_vmm::pipe::clipboard::MAX);
-        assert_eq!(run(&info, "screenshot"), "KO: no display (started with -gpu off?)");
+        assert_eq!(run(&info, "screenshot"), "KO: no display (no renderer installed?)");
     }
 
     /// sim-android's typed controls (#160) against this console: every command it formats is one
@@ -2899,7 +2899,13 @@ mod tests {
         let found = emu_avd::running_instances_in(&dir);
         assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
         let root = dir.parent().and_then(std::path::Path::parent).expect("root").to_path_buf();
-        std::fs::remove_dir_all(&root).expect("clean the tree");
+        // The tree goes in one step: a rename, not `remove_dir_all`, whose walk races the refresh
+        // thread writing the advertisement back every 20 ms (a rewrite landing between its unlink
+        // and rmdir failed it with "Directory not empty", #2328). The renamed tree is removed once
+        // the thread has stopped, when nothing can write into it.
+        let gone = root.with_file_name(format!("{}.gone", root.file_name().expect("name").to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&gone);
+        std::fs::rename(&root, &gone).expect("remove the tree");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !path.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(every);
@@ -2907,6 +2913,7 @@ mod tests {
         let found = emu_avd::running_instances_in(&dir);
         assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702), "restored: {found:?}");
         drop(ad);
+        std::fs::remove_dir_all(&gone).expect("clean the removed tree");
         assert!(!path.exists(), "dropped: removed");
         std::thread::sleep(every * 5);
         assert!(!path.exists(), "dropped: not restored");

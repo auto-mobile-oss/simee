@@ -1,8 +1,9 @@
 //! `-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on.
 //!
 //! The mode names are the stock emulator's. SDK images ship no guest renderer (no
-//! API 34-37 image carries one), so `guest` and `software` can't render in the guest; like
-//! stock, they fall back to lavapipe and say so.
+//! API 34-37 image carries one), so `guest`, `software`, `off` and `none` can't render in the
+//! guest; like stock, they fall back to lavapipe and say so. A guest with no renderer at all
+//! never finishes booting: its hwcomposer needs the host connection (#2270).
 
 /// Every mode `-gpu` accepts, stock's current names first, then its legacy ones.
 pub const MODES: &[&str] =
@@ -15,8 +16,6 @@ pub enum Backend {
     Host,
     SwiftShader,
     Lavapipe,
-    /// No renderer at all (`-gpu off`).
-    Off,
 }
 
 /// The decision for one boot.
@@ -60,18 +59,18 @@ fn parse_flag_on(mode: &str, macos: bool) -> Result<(), String> {
 fn choose(mode: &str) -> Option<GpuChoice> {
     let (backend, guest_fallback) = match mode {
         "auto" | "host" => (Backend::Host, false),
-        "off" | "none" => (Backend::Off, false),
         "swiftshader" | "swiftshader_indirect" => (Backend::SwiftShader, false),
         "lavapipe" | "swangle" | "angle_indirect" => (Backend::Lavapipe, false),
-        "software" | "guest" => (Backend::Lavapipe, true),
+        // Stock prints the in-guest renderer notice for `-gpu off` too and boots on lavapipe.
+        "software" | "guest" | "off" | "none" => (Backend::Lavapipe, true),
         _ => return None,
     };
     Some(GpuChoice { backend, guest_fallback, notice: None })
 }
 
-/// Resolve the mode: the `-gpu` flag beats the AVD's `hw.gpu.mode`. An `off` in `config.ini`
-/// (and any name this doesn't know) keeps today's default, the host renderer; only the flag
-/// turns rendering off.
+/// Resolve the mode: the `-gpu` flag beats the AVD's `hw.gpu.mode`. An `off` or `none` in
+/// `config.ini` (and any name this doesn't know) keeps the default, the host renderer; only the
+/// flag asks for software rendering that way.
 pub fn resolve(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
     resolve_on(flag, config_mode, cfg!(target_os = "macos"))
 }
@@ -81,7 +80,7 @@ fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> Gpu
     let choice = match flag {
         Some(f) => choose(f).unwrap_or(host),
         None => match config_mode.and_then(choose) {
-            Some(c) if c.backend != Backend::Off => c,
+            Some(c) if !matches!(config_mode, Some("off" | "none")) => c,
             _ => host,
         },
     };
@@ -93,9 +92,55 @@ fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> Gpu
     choice
 }
 
+/// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
+/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when it
+/// can. `kvm`: the KVM backend, which boots without the renderer so far (#2239). `sdk_root` is
+/// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
+/// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
+pub fn renderer_gap(has_renderer: bool, kvm: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    if kvm {
+        return Some(format!(
+            "the KVM backend has no host GPU renderer yet (#2239), and Android stops short of sys.boot_completed \
+             without one (#2270); {BOOT_ANYWAY}"
+        ));
+    }
+    if has_renderer {
+        return None;
+    }
+    let sdk = sdk_root.map_or_else(|| "no SDK (set ANDROID_HOME)".to_owned(), |p| p.display().to_string());
+    Some(format!(
+        "no gfxstream renderer for {sdk} (looked in its emulator/lib64, its simee/renderer and SIMEE_RENDERER), and \
+         Android stops short of sys.boot_completed without one (#2270): install it with emu -provision-renderer; \
+         {BOOT_ANYWAY}"
+    ))
+}
+
+/// How [`renderer_gap`]'s refusal is waived on purpose.
+const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
+        let sdk = std::path::Path::new("/sdk/here");
+        let why = renderer_gap(false, false, Some(sdk)).expect("refused");
+        for want in ["emu -provision-renderer", "/sdk/here", "SIMEE_RENDERER", "-no-renderer", "boot_completed"] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
+        assert!(!why.contains('\n'), "one line, the last a launcher shows: {why}");
+        assert!(renderer_gap(false, false, None).expect("refused").contains("ANDROID_HOME"));
+    }
+
+    #[test]
+    fn a_boot_with_the_renderer_goes_ahead_and_kvm_is_refused_either_way() {
+        assert_eq!(renderer_gap(true, false, None), None);
+        for has in [true, false] {
+            let why = renderer_gap(has, true, None).expect("kvm refused");
+            assert!(why.contains("#2239") && why.contains("-no-renderer"), "{why}");
+        }
+    }
 
     #[test]
     fn every_stock_mode_parses_and_unknown_lists_them() {
@@ -114,7 +159,6 @@ mod tests {
         assert_eq!(b("swiftshader_indirect"), Backend::SwiftShader);
         assert_eq!(b("lavapipe"), Backend::Lavapipe);
         assert_eq!(b("swangle"), Backend::Lavapipe);
-        assert_eq!(b("off"), Backend::Off);
         assert!(!resolve(Some("lavapipe"), None).guest_fallback);
     }
 
@@ -126,11 +170,22 @@ mod tests {
         }
     }
 
+    /// Stock 37.2 with `-gpu off` on an API 33 image: "configured with an in-guest renderer ...
+    /// Falling back to 'lavapipe' mode", then a normal boot. A guest with no renderer never
+    /// finishes booting (its hwcomposer exits without the host connection, #2270).
+    #[test]
+    fn off_and_none_use_lavapipe_like_stock() {
+        for m in ["off", "none"] {
+            assert_eq!(resolve(Some(m), None), GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None });
+            assert_eq!(resolve_on(Some(m), None, true), resolve_on(Some(m), None, false));
+        }
+    }
+
     #[test]
     fn flag_beats_config() {
         assert_eq!(resolve(Some("host"), Some("guest")), GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None });
         assert_eq!(resolve_on(Some("swiftshader"), Some("software"), false).backend, Backend::SwiftShader);
-        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Off);
+        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Lavapipe);
     }
 
     #[test]

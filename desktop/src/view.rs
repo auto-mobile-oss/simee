@@ -69,13 +69,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
         Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
-    // Every key passes the menu bar first, to cancel an Alt tap a focused element took (#2018).
-    let root = root.on_key_preview(crate::menubar::preview);
     // The window's own fill is the material's to show under Mica (or the base, or the contrast
     // theme's ground).
     let root = if host.windows() { root.fill(host.window_fill()) } else { root };
     // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
-    let root = root.children(crate::window_frame::stand_in_caption(t.text));
+    // An inactive window dims its caption glyphs on Windows, as Windows dims its own (#2017).
+    let inactive = crate::window_frame::inactive_ink(crate::window_frame::host(), s.focused, host.dark, host.contrast);
+    if let Some(ink) = inactive {
+        cx.caption_color(ink);
+    }
+    let root = root.children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)));
+    // Windows' app icon at the band's left (#2017).
+    let root = root.children(crate::window_frame::app_icon());
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -930,9 +935,9 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `k` is one of Windows' own window shortcuts that the device would otherwise be sent:
-/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, or F11. False off Windows, so
+/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, F1 or F11. False off Windows, so
 /// macOS's Option+letter and every other host's keys still reach the device.
-fn windows_window_key(k: &KeyEvent) -> bool {
+pub(crate) fn windows_window_key(k: &KeyEvent) -> bool {
     use rune::Key;
     if crate::shortcut_label::host() != crate::host_terms::Host::Windows {
         return false;
@@ -941,7 +946,7 @@ fn windows_window_key(k: &KeyEvent) -> bool {
     match &k.key {
         Key::Text(t) => m.alt && !m.ctrl && !m.cmd && !m.logo && !m.shift && t.len() == 1 && t.chars().all(|c| c.is_ascii_digit()),
         Key::Tab => (m.ctrl || m.cmd) && !m.alt && !m.logo,
-        Key::Function(11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
+        Key::Function(1 | 11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
         _ => false,
     }
 }
@@ -2036,7 +2041,7 @@ mod tests {
             let info = crate::android_info("lane", sim_core::form_factor::FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
             s.devices.push(info.clone());
             s.selected = Some("lane".into());
-            s.scan.android = Some(sim_android::Device { info, avd: None, running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: None, load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
         assert!(info(&rt, "restart-unavailable").is_none(), "an unreadable image doesn't block");
@@ -2066,7 +2071,7 @@ mod tests {
             s.selected = Some("lane".into());
             let avd =
                 sim_android::Avd { name: "lane".into(), dir: dir.clone(), config: Default::default(), sysdir: dir.clone(), sdk_root: None };
-            s.scan.android = Some(sim_android::Device { info, avd: Some(avd), running: Some(advertised(false)) });
+            s.scan.android = Some(sim_android::Device { info, avd: Some(avd), load_error: None, running: Some(advertised(false)) });
         });
         settle(&mut rt);
         let why = info(&rt, "restart-unavailable").and_then(|e| e.text).expect("says why");
