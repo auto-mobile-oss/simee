@@ -1188,6 +1188,8 @@ case "$1" in
 exec-out)
   case "$2" in
     screencap) cat "$d/screencap.png";;
+    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script.
+    "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;
@@ -1423,6 +1425,12 @@ shell)
     # no keyguard showing.
     "dumpsys activity activities; echo @@simee-foreground:policy"*)
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
+    # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
+    "dumpsys package com.example.app")
+      if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
+      else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
+    "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
+    "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).

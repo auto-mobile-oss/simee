@@ -1827,6 +1827,12 @@ fn screenshot_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> 
     if let Some(path) = str_param(p, "path") {
         crate::params::shot_path_ready(path)?;
     }
+    booted_with_simctl(s, p)
+}
+
+/// The device `p` names, booted, and an `xcrun` that has `simctl` (the Command Line Tools have
+/// none): what a stock path (#2428) needs before it runs.
+fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
     let d = s.device(p)?;
     if d.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", d.info().name));
@@ -1840,6 +1846,24 @@ fn screenshot_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> 
             .into());
     }
     Ok(d)
+}
+
+/// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
+/// device's own set), then the bundle it names read as the native path reads it.
+fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
+    let id = need_str(p, "bundle_id")?;
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd.args(["get_app_container", &d.info().udid, id, "app"]);
+    let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
+    if out.code != Some(0) {
+        return Err(format!("simctl get_app_container: {}", out.stderr.trim()));
+    }
+    crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
 }
 
 /// `screenshot`'s stock path (#2428): `xcrun simctl io <udid> screenshot --type=png` (in the
@@ -4537,6 +4561,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "import" => import(s, p),
         "app_export" | "app_import" => app_bundle(s, method, p),
+        // Two backends (#2428, #2443): native finds the bundle container on the host, stock asks
+        // `simctl get_app_container`; both read the same bundle.
+        "app_info" => crate::backend::run(
+            "app_info",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (
+                |s: &mut Session| {
+                    need_str(p, "bundle_id")?;
+                    let data = s.device(p)?.data_path();
+                    crate::app_info::ios_native_find(Path::new(&data), p)
+                },
+                |_: &mut Session, app: std::path::PathBuf| crate::app_info::ios_bundle(&app, need_str(p, "bundle_id")?),
+            ),
+            (
+                |s: &mut Session| {
+                    need_str(p, "bundle_id")?;
+                    booted_with_simctl(s, p)
+                },
+                |_: &mut Session, d: Device| app_info_stock(&d, p),
+            ),
+        ),
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
         "shutdown" | "erase" => {
             let d = s.device(p)?;
