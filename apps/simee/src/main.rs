@@ -485,7 +485,13 @@ enum Cmd {
         created_by: Option<String>,
     },
     /// Shut a device down.
-    Shutdown { device: String },
+    Shutdown {
+        device: String,
+        /// iOS: for a device stuck in Creating, Shutting Down or Unknown: ask the service whatever
+        /// the state, then stop the device's own launchd_sim (no other device's).
+        #[arg(long)]
+        force: bool,
+    },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
@@ -2180,7 +2186,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {line}")?;
             }
         }
-        Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
+        Cmd::Shutdown { device, force } => {
+            let p = if force { json!({"device": device, "force": true}) } else { json!({"device": device}) };
+            drop(call("shutdown", p)?)
+        }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {

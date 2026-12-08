@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
 use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
+use sim_core::device_stuck::BootStart;
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
 use sim_core::frame::encode_png;
@@ -2718,6 +2719,66 @@ pub fn shutdown_device(device: &Device) -> Result<(), String> {
     device.shutdown().map_err(err)
 }
 
+/// A failed plain `shutdown`'s error, with the way out when the device is stuck in a state only
+/// `--force` gets it out of (#2381).
+fn with_way_out(device: &Device, e: String) -> String {
+    match sim_core::device_stuck::shutdown_advice(&device.udid(), device.state()) {
+        Some(advice) => format!("{e}; {advice}"),
+        None => e,
+    }
+}
+
+/// How long `shutdown --force` gives the service's own shutdown call (#2381).
+const FORCE_SHUTDOWN_CALL: Duration = Duration::from_secs(20);
+
+/// How long `shutdown --force` waits for the device to reach Shutdown after each step (#2381).
+const FORCE_SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
+
+/// `shutdown --force` (#2381): for a device stuck in Creating, Shutting Down or Unknown, where a
+/// plain shutdown only gets the service's "current state" error. Asks the service to shut it
+/// down (bounded, whatever its state), and if it is still not shut down, stops this device's own
+/// `launchd_sim` (found by its UDID; no other device's process is touched), which the service
+/// sees as the device going down. Still stuck after both: the error names the service restart,
+/// which simee never does itself (it stops every simulator on the host).
+fn force_shutdown(device: &Device) -> Result<(), String> {
+    let info = device.info();
+    if device.state() == DeviceState::Shutdown {
+        return Ok(());
+    }
+    if device.state() == DeviceState::Booted {
+        carplay_before_shutdown(device);
+    }
+    let asked = device.shutdown_within(FORCE_SHUTDOWN_CALL).err();
+    if reached_shutdown(device, FORCE_SHUTDOWN_SETTLE) {
+        return Ok(());
+    }
+    if let Some(pid) = sim_coresim::procs::launchd_sim(&info.udid).and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        if reached_shutdown(device, FORCE_SHUTDOWN_SETTLE) {
+            return Ok(());
+        }
+    }
+    let mut e = sim_core::device_stuck::force_failed(&info.name, &info.udid, device.state());
+    if let Some(asked) = asked {
+        e.push_str(&format!(" (the service's shutdown: {asked})"));
+    }
+    Err(e)
+}
+
+/// Whether `device` reaches Shutdown within `within`, looking every 100 ms.
+fn reached_shutdown(device: &Device, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        if device.state() == DeviceState::Shutdown {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
 /// `carplay on`'s check, on a runtime with the shim, that CarPlayApp is running once the display is
 /// attached ([`crate::carplay_shim::ensure_running`]): the restart an `on` over an attached CarPlay
 /// relies on isn't left to launchd's keep-alive alone (#1180).
@@ -3259,6 +3320,17 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 /// followed by a bounded shutdown, so the device doesn't boot on with no caller.
 fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) -> Result<(), String> {
     let udid = device.udid();
+    // A device stuck between states gets a way out, not the service's "current state" error (#2381).
+    match sim_core::device_stuck::boot_start(&device.info().name, &udid, device.state()) {
+        BootStart::Refuse(why) => return Err(why),
+        BootStart::WaitForShutdown => {
+            let waited = sim_core::device_stuck::BOOT_WAITS_FOR_SHUTDOWN.min(budget.left());
+            if !reached_shutdown(device, waited) {
+                return Err(sim_core::device_stuck::boot_gave_up(&device.info().name, &udid, waited, device.state()));
+            }
+        }
+        BootStart::Booted | BootStart::Boot => {}
+    }
     if device.state() != DeviceState::Booted {
         boot_step(Stage::BootRequested, &udid);
         match device.boot_within(opts, budget.left()) {
@@ -3435,11 +3507,6 @@ static BEING_UPDATED: std::sync::Mutex<Option<BeingUpdated>> = std::sync::Mutex:
 fn with_being_updated<T>(f: impl FnOnce(&mut BeingUpdated) -> T) -> T {
     let mut guard = BEING_UPDATED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     f(guard.get_or_insert_with(Default::default))
-}
-
-/// Why `delete` refuses a device: it must be shut down first, as Android's `delete` demands.
-fn delete_refusal(name: &str, state: DeviceState) -> Option<String> {
-    (state != DeviceState::Shutdown).then(|| format!("{name} is running; shut it down first"))
 }
 
 /// How long a boot may take (`timeout_s`, default 300 s): the service's calls and the wait.
@@ -4413,10 +4480,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "delete" => {
             let d = s.device(p)?;
-            if let Some(why) = delete_refusal(&d.info().name, d.state()) {
+            // It must be shut down first, as Android's `delete` demands; a stuck state names a way out (#2381).
+            let info = d.info();
+            if let Some(why) = sim_core::device_stuck::delete_refusal(&info.name, &info.udid, d.state()) {
                 return Err(why);
             }
-            let udid = d.info().udid;
+            let udid = info.udid;
             end_hinge(&udid);
             s.ctx()?.delete(&d).map_err(err)?;
             crate::camera::ios_stopped(&udid);
@@ -4540,7 +4609,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let links_file = crate::links::records::LINKS_FILE;
             let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
             end_hinge(&d.info().udid);
-            let done = if method == "shutdown" { shutdown_device(&d).map(|()| Value::Null) } else { ok(d.erase()) };
+            let done = if method == "shutdown" {
+                if opt_bool(p, "force")?.unwrap_or(false) {
+                    force_shutdown(&d)
+                } else {
+                    shutdown_device(&d).map_err(|e| with_way_out(&d, e))
+                }
+                .map(|()| Value::Null)
+            } else {
+                ok(d.erase())
+            };
             if let Some(text) = kept {
                 sim_android::StateLock::take(&links_dir, links_file)
                     .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
@@ -5304,14 +5382,6 @@ mod tests {
         assert!(typed("abcdefghijklmnopqrst") <= Duration::from_millis(200), "{:?}", typed("abcdefghijklmnopqrst"));
         // Before: 30 ms a key, 20 more with shift; the same plan at 15 ms a report would be 600 ms.
         assert!(typed("Hello, World! Ok 42?") <= Duration::from_millis(200), "{:?}", typed("Hello, World! Ok 42?"));
-    }
-
-    #[test]
-    fn delete_refuses_a_device_that_is_not_shut_down() {
-        for state in [DeviceState::Booted, DeviceState::Booting, DeviceState::ShuttingDown, DeviceState::Creating, DeviceState::Unknown] {
-            assert_eq!(super::delete_refusal("iPhone 17", state).as_deref(), Some("iPhone 17 is running; shut it down first"), "{state:?}");
-        }
-        assert_eq!(super::delete_refusal("iPhone 17", DeviceState::Shutdown), None);
     }
 
     #[test]
