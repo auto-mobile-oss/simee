@@ -1,13 +1,13 @@
 //! `tooling_xcode` (#866): simee's own Xcode selection. A pin is one developer directory saved in
-//! `<state dir>/xcode-pin`; `sim_core::xcode_host::resolve` prefers it to the `xcode-select` link
+//! `<state dir>/xcode-pin`; `sim_apple_tooling::xcode_host::resolve` prefers it to the `xcode-select` link
 //! and exports it as `DEVELOPER_DIR` to every child, so simee and what it runs use that Xcode
 //! while `xcode-select` (and anything else on the host) is untouched. No sudo. The choice itself
-//! is `sim_core::xcode`'s.
+//! is `sim_apple_tooling::xcode`'s.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sim_core::xcode_host;
+use sim_apple_tooling::xcode_host;
 
 use crate::params::{opt_bool, str_param};
 
@@ -44,7 +44,7 @@ fn report(state_dir: &Path, changed: Option<bool>) -> Value {
         Err(e) => json!({"error": e}),
     };
     let pin_state = pin.as_deref().map(|dir| {
-        let c = xcode_host::candidate(dir, sim_core::xcode::Source::Pinned);
+        let c = xcode_host::candidate(dir, sim_apple_tooling::xcode::Source::Pinned);
         json!({"dir": dir, "exists": c.exists, "simulator_kit": c.simulator_kit, "version": c.version.map(|v| v.to_string())})
     });
     let mut out = json!({

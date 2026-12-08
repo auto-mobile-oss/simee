@@ -12,7 +12,7 @@
 //! Equal versions break the tie the same way `scripts/xcode-env.sh` does: the app without "beta" in
 //! its name (`Xcode.app`, `Xcode-27.2.0.app`) beats `Xcode-beta.app`, then the lexically smaller path.
 
-use crate::support::Version;
+use sim_core::support::Version;
 
 /// Where a candidate developer directory came from, in the order [`choose`] prefers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +137,7 @@ pub fn not_found(candidates: &[Candidate]) -> String {
     // `choose` found no Xcode with SimulatorKit, so the best one to name is the best installed
     // Xcode (the order `choose` uses), which lacks it.
     let best = newest_installed(candidates, false);
-    let fix = match best.and_then(|c| crate::support::xcode_app(&c.dir)) {
+    let fix = match best.and_then(|c| sim_core::support::xcode_app(&c.dir)) {
         Some(app) => format!(
             "run `sudo xcode-select -s {app}`; that Xcode has no SimulatorKit, so run `xcodebuild -runFirstLaunch` after it to finish its install"
         ),
@@ -169,7 +169,7 @@ pub fn no_simulator_kit(dir: &str, source: Source, tried: &[String], installed: 
     let clt = if dir == COMMAND_LINE_TOOLS { " (the Command Line Tools have none)" } else { "" };
     let fix = match newest_installed(installed, true) {
         Some(c) => {
-            let app = crate::support::xcode_app(&c.dir).unwrap_or(&c.dir);
+            let app = sim_core::support::xcode_app(&c.dir).unwrap_or(&c.dir);
             format!("unset it, or set it to {}; with it unset, `simee tooling xcode {app}` pins that Xcode for simee alone", c.dir)
         }
         None => format!("unset it, and install an Xcode: {SETUP} installs and prepares one through xcodes"),
@@ -226,7 +226,7 @@ pub struct ApiHost {
 /// Xcodes simee is tested with, and the tested ones installed here to pin. A missing API is a
 /// version simee doesn't know, not a broken selection, so it says nothing about `xcode-select`.
 pub fn api_hint(host: &ApiHost) -> String {
-    use crate::support::{XCODE_TESTED, XCODE_TESTED_NEWEST, xcode_tested};
+    use sim_core::support::{XCODE_TESTED, XCODE_TESTED_NEWEST, xcode_tested};
     let xcode = host.xcode.map_or_else(|| "version unknown".to_owned(), |v| v.to_string());
     let core = host.core_simulator.as_deref().unwrap_or("unknown");
     let range = format!("Xcode {XCODE_TESTED} to {XCODE_TESTED_NEWEST}");
@@ -241,7 +241,7 @@ pub fn api_hint(host: &ApiHost) -> String {
         .iter()
         .filter(|c| c.exists && c.simulator_kit && Some(c.dir.as_str()) != current)
         .filter(|c| c.version.is_some_and(xcode_tested))
-        .map(|c| crate::support::xcode_app(&c.dir).unwrap_or(&c.dir).to_owned())
+        .map(|c| sim_core::support::xcode_app(&c.dir).unwrap_or(&c.dir).to_owned())
         .collect();
     let pin = if tested.is_empty() {
         format!("Pin a tested one with `simee tooling xcode <path>` (none is installed; {SETUP} installs one)")

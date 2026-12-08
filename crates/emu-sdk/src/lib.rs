@@ -241,10 +241,17 @@ pub struct Sdk {
 impl Sdk {
     /// Opens (creating if needed) the SDK at `root`.
     pub fn new(root: impl Into<PathBuf>) -> Result<Sdk> {
+        let sdk = Sdk::at(root);
+        std::fs::create_dir_all(&sdk.root).map_err(io(&sdk.root))?;
+        Ok(sdk)
+    }
+
+    /// An SDK at `root` without creating the directory: for a caller that may only look (a dry
+    /// run) and creates it when it first writes.
+    pub fn at(root: impl Into<PathBuf>) -> Sdk {
         let root = root.into();
-        std::fs::create_dir_all(&root).map_err(io(&root))?;
         let history = root.join("simee/tooling/history.jsonl");
-        Ok(Sdk {
+        Sdk {
             root,
             manifest_max_age: Duration::from_secs(24 * 3600),
             quiet: false,
@@ -254,7 +261,7 @@ impl Sdk {
             offline: false,
             refresh: false,
             hooks: Hooks::default(),
-        })
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -436,6 +443,18 @@ impl Sdk {
     /// incomplete one is discarded. Callers skip installed packages with [`Sdk::is_installed`].
     pub fn install(&self, d: &Download) -> Result<PathBuf> {
         self.install_with(d, false, |_| Ok(()))
+    }
+
+    /// [`Sdk::install`] for a first install: with the package's lock held and the archive
+    /// unpacked, it checks once more that the package is still absent and returns `None`, replacing
+    /// nothing, when another run (or a download that took minutes) got there first.
+    pub fn install_new(&self, d: &Download) -> Result<Option<PathBuf>> {
+        let _lock = self.lock_package(&d.path)?;
+        let staged = self.stage_locked(d, false, |_| Ok(()))?;
+        if self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
+        Ok(Some(self.apply_locked(&staged, "install")?.dest))
     }
 
     /// [`Sdk::install`], calling `prepare` on the unpacked package before it is staged (a failure
@@ -711,7 +730,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 /// (`d.size` less the `have` bytes already downloaded) and its unpacked copy. An unknown `free`
 /// passes: the download fails by itself if the disk fills.
 fn check_free_space(free: Option<u64>, d: &Download, have: u64, sdk: &Path) -> Result<()> {
-    let need = sim_core::tooling_apply::space_needed(d.size).saturating_sub(have);
+    let need = sim_apple_tooling::tooling_apply::space_needed(d.size).saturating_sub(have);
     match free {
         Some(free) if free < need => Err(Error::Command(format!(
             "not enough disk space to install {}: it needs about {} free (the archive, the unpacked package and a margin) and {} is free, {} short; free that on the volume holding the SDK ({}) and rerun",

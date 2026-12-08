@@ -7,7 +7,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::support::{xcode_app, xcode_version};
+use sim_core::support::{xcode_app, xcode_version};
+
 use crate::xcode::{ApiHost, Candidate, Choice, Source, bundle_version, choose, not_found, simulator_kit_paths};
 
 /// Where `xcode-select -s` records the selected developer directory.
@@ -192,7 +193,7 @@ pub fn invalidate() {
 /// capture and boot thread asks). A fallback to an installed Xcode is logged to stderr once per
 /// probe.
 pub fn resolve() -> Resolution {
-    let pin = crate::state_dir::state_dir().and_then(|d| read_pin(&d));
+    let pin = sim_core::state_dir::state_dir().and_then(|d| read_pin(&d));
     resolve_with(std::env::var("DEVELOPER_DIR").ok(), pin, || PROBED.get(Instant::now(), probe))
 }
 
@@ -292,7 +293,7 @@ mod tests {
         .unwrap();
         let got = candidate(dev.to_str().unwrap(), Source::Installed);
         assert!(got.exists && got.simulator_kit, "{got:?}");
-        assert_eq!(got.version, Some(crate::support::Version::new(27, 2, 0)));
+        assert_eq!(got.version, Some(sim_core::support::Version::new(27, 2, 0)));
         let missing = candidate(root.join("Xcode.app/Contents/Developer").to_str().unwrap(), Source::Link);
         assert!(!missing.exists && !missing.simulator_kit);
         std::fs::remove_dir_all(&root).unwrap();

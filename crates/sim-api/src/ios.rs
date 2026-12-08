@@ -1770,7 +1770,7 @@ fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
 /// `simctl` in `d`'s own device set.
 fn simctl_for(d: &Device) -> std::process::Command {
     let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
+    let mut cmd = sim_apple_tooling::xcode_host::xcrun();
     cmd.arg("simctl");
     if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
         cmd.arg("--set").arg(set);
@@ -1909,7 +1909,7 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
 
 /// Whether `xcrun` finds `simctl`, which the stock paths run.
 fn simctl_found() -> Result<(), String> {
-    let mut find = sim_core::xcode_host::xcrun();
+    let mut find = sim_apple_tooling::xcode_host::xcrun();
     find.args(["--find", "simctl"]);
     let found = crate::memtools::run_command(find, "xcrun", Duration::from_secs(10))?;
     if found.code != Some(0) {

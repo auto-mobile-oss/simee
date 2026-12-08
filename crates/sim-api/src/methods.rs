@@ -79,6 +79,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          installed)",
     ),
     (
+        "tooling_install",
+        "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?",
+        "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
+         google_apis; `abi` default this host's: arm64-v8a, or x86_64 on x86_64 hosts), platform-tools and simee's renderer. `items` \
+         names `system-image` (needs `api`), `platform-tools` and `simee-renderer`; default: all three with `api`, the last two without. \
+         A package the SDK already has is `have` and never fetched again or replaced (`tooling_stage` and `tooling_apply` update). \
+         Goes through the policy's `download` class like `tooling_stage` (a pin or `never` refuses; `ask` needs `confirm: true`, which \
+         the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock names) and \
+         refuses with the numbers when the SDK's volume lacks room. Creates the SDK root when there is none. Per item `status`: \
+         `installed`, `have`, `needs_confirmation`, `refused`, `skipped` (no archive for this host), `would_install` (`dry_run`), \
+         `failed`, `canceled`. A long call: progress per item, and a cancel stops the download (a partial file stays to resume). iOS \
+         runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
+    ),
+    (
         "tooling_stage",
         "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
@@ -1091,9 +1105,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back \
          and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was \
          there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
-         stock is `adb shell settings`; native (the guest channel's provider call) isn't built yet, so auto runs stock. A value \
-         of null reads as no key; in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
-         exactly). Not on iOS",
+         native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call \
+         (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, \
+         when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
+         as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
+         exactly; native keeps each row whole). Not on iOS",
     ),
     (
         "connectivity",
@@ -1764,6 +1780,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
+        "app_compat",
+        "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
+        "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
+         turns on at, and, with bundle_id, the override set for that app (override: true, false or null); change filters it. enable, \
+         disable and reset set one app's override (bundle_id and change, a change id or name, are required; reset without change \
+         clears the app's every override). change `target_sdk:N` is every change that bumping the app from its own targetSdk (`dumpsys \
+         package`) T to N turns on, those with T < since <= N, not the logging-only or default-off ones, so an app can be run as \
+         if built for N without rebuilding it; N <= T is refused. In `list` without a bundle_id there is no T: it is the changes \
+         that turn on at N itself (the step from N - 1). Setting an override stops the app's process (app_killed: only when one changed; a reset with nothing to clear says already). \
+         Native: `cmd activity compat` over simee's own adb client; stock: `am compat` through adb. A release build's app can be \
+         overridden only for a debuggable one: the device's refusal is the error. Overrides persist until reset; reverting them on \
+         release as mutation-journal entries waits on the journal (#2462). iOS has no per-app equivalent",
+    ),
+    (
         "fault_state",
         "device",
         "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
@@ -2403,6 +2433,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
@@ -2428,6 +2459,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
@@ -4206,17 +4239,17 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 
 /// The iOS golden registry (#1100) for labeling `devices`: a test's state directory, else the
 /// process's; empty when it can't be read.
-fn golden_registry(s: &Session) -> sim_core::ios_golden::Registry {
+fn golden_registry(s: &Session) -> sim_apple_tooling::ios_golden::Registry {
     #[cfg(test)]
     if let Some(dir) = &s.fake_state_dir {
-        return sim_core::ios_golden::read(dir).unwrap_or_default();
+        return sim_apple_tooling::ios_golden::read(dir).unwrap_or_default();
     }
     let _ = s;
     crate::ios::golden_registry()
 }
 
 /// A golden's `golden` in its `devices` entry: what it was built from and when.
-fn put_golden(v: &mut Value, g: Option<&sim_core::ios_golden::Golden>) {
+fn put_golden(v: &mut Value, g: Option<&sim_apple_tooling::ios_golden::Golden>) {
     if let Some(g) = g {
         v["golden"] = json!({"runtime": g.runtime, "runtime_build": g.runtime_build, "xcode": g.xcode, "created_unix": g.created_unix});
     }
@@ -7123,7 +7156,7 @@ pub(crate) mod tests {
 
     #[test]
     fn goldens_are_labeled_and_their_options_checked() {
-        let g = sim_core::ios_golden::Golden {
+        let g = sim_apple_tooling::ios_golden::Golden {
             udid: "U-1".into(),
             name: "simee golden iPhone 17 iOS 27.2".into(),
             device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17".into(),
