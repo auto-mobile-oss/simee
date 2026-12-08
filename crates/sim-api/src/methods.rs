@@ -245,7 +245,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: system_image?(default: the newest installed image that fits the form factor, the host ABI first; giving one implies platform android), device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
@@ -2452,7 +2452,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
     let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
-    let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref()));
+    let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -2467,12 +2467,22 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
 }
 
+/// The platform a `create` makes: the named one, else Android when the call gives a
+/// `system_image` (an iOS device never takes one), else iOS.
+fn create_platform(p: &Value) -> Result<Platform, String> {
+    Ok(opt_platform(p)?.unwrap_or(if str_param(p, "system_image").is_some() { Platform::Android } else { Platform::Ios }))
+}
+
 /// `error`, when it is a plain `no device matches`, with the platforms and iOS device set the call
 /// searched, and the server's own set when that is another one (#1791).
-fn explain_no_match(error: &str, p: &Value, ios_set: Option<&str>) -> String {
+fn explain_no_match(error: &str, p: &Value, ios_set: Option<&str>, avd_home: Option<&std::path::Path>) -> String {
     let server_set = crate::default_device_set().ok().flatten();
     let platform = opt_platform(p).ok().flatten();
-    sim_core::device::explain_no_match(error, &sim_core::device::Searched { platform, ios_set, server_set: server_set.as_deref() })
+    let avd_home = avd_home.map(|h| h.display().to_string());
+    sim_core::device::explain_no_match(
+        error,
+        &sim_core::device::Searched { platform, ios_set, server_set: server_set.as_deref(), avd_home: avd_home.as_deref() },
+    )
 }
 
 /// Tags the device `clone` or `import` made (`import`'s is its result's `device`) with who made
@@ -2802,7 +2812,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let mut booting = None;
     let items = match method {
         "create" => {
-            let platform = opt_platform(p)?.unwrap_or(Platform::Ios);
+            let platform = create_platform(p)?;
             let form_factor = opt_form_factor(p)?;
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
@@ -3899,7 +3909,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "create" => {
             // Unsupported pairs are rejected before any backend runs.
-            let platform = opt_platform(p)?.unwrap_or(Platform::Ios);
+            let platform = create_platform(p)?;
             let form_factor = opt_form_factor(p)?;
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
@@ -3930,20 +3940,26 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         );
                     }
                     let device = crate::params::str_param(p, "device");
+                    let name = need_str(p, "name")?;
+                    let (image, picked) = match str_param(p, "system_image") {
+                        Some(image) => (image.to_owned(), false),
+                        None => {
+                            let images = s.android.backend().runtimes();
+                            let found = sim_core::device::default_system_image(&images, form_factor, sim_core::form_factor::host_abi())
+                                .ok_or_else(|| sim_core::device::no_default_system_image(&images, form_factor))?;
+                            (found.identifier.clone(), true)
+                        }
+                    };
                     // Refused here, not left to fail inside emu at the first boot (#2366).
-                    if let Some(why) =
-                        sim_android::Android::create_blocker(need_str(p, "system_image")?).filter(|_| s.android.checks_guest())
-                    {
-                        return Err(format!("{} can't boot on this host: {why}", need_str(p, "system_image")?));
+                    if let Some(why) = sim_android::Android::create_blocker(&image).filter(|_| s.android.checks_guest()) {
+                        return Err(format!("{image} can't boot on this host: {why}"));
                     }
-                    let info = s.android.backend().create_device(
-                        need_str(p, "name")?,
-                        need_str(p, "system_image")?,
-                        form_factor,
-                        device,
-                        created_by,
-                    )?;
+                    let info = s.android.backend().create_device(name, &image, form_factor, device, created_by)?;
                     let mut made = serde_json::to_value(info).map_err(|e| e.to_string())?;
+                    if picked {
+                        made["system_image_picked"] =
+                            json!(format!("{image} (`system_image` was omitted: the newest installed image that fits)"));
+                    }
                     if let Some(tag) = created_by {
                         made["created_by"] = json!(tag);
                     }
@@ -4305,6 +4321,20 @@ pub(crate) mod tests {
     /// #951: a created device's home goes to the session's state directory, and to none when the
     /// test names none, never to the user's real one.
     #[test]
+    fn create_without_a_system_image_defaults_to_the_newest_installed_one() {
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        let (mut s, root) = android_session("default-image");
+        let made = call(&mut s, "create", &json!({"platform": "android", "name": "dflt"})).expect("defaulted");
+        assert!(made["system_image_picked"].as_str().expect("said").starts_with(mobile), "{made}");
+        // `system_image` alone implies Android.
+        let made = call(&mut s, "create", &json!({"name": "implied", "system_image": mobile})).expect("implied");
+        assert_eq!(made["platform"], "android");
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "x", "form_factor": "tv"})).expect_err("no image fits");
+        assert!(err.contains("installed:") && err.contains("emu -provision 36"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn created_homes_are_recorded_only_in_the_sessions_state_dir() {
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         let params = json!({"platform": "android", "name": "rec", "system_image": mobile});
@@ -4455,7 +4485,10 @@ pub(crate) mod tests {
         // `platform` keeps the lookup off the simulator service, whose first start on a fresh
         // runner can outlast the test (#110).
         let missing = json!({"device": "no-such-device", "platform": "android", "x": 1, "y": 1});
-        assert_eq!(call(&mut s, "tap", &missing).expect_err("missing"), "no device matches `no-such-device` (searched the Android AVDs)");
+        assert_eq!(
+            call(&mut s, "tap", &missing).expect_err("missing"),
+            format!("no device matches `no-such-device` (searched the Android AVDs in `{}`)", s.android.backend().avd_home().display())
+        );
         call(&mut s, "delete", &json!({"device": "watch"})).expect("delete");
         assert_eq!(call(&mut s, "devices", &json!({"platform": "android"})).expect("devices").as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(root).ok();
@@ -4710,13 +4743,15 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": avd})), Ok((Platform::Android, avd.to_owned())));
         assert!(resolve(&mut s, &json!({"device": udid, "platform": "android"})).is_err(), "no such AVD");
         // A mistyped UDID with AVDs around says "no device matches", not a platform mismatch.
-        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs)");
+        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs in `");
         let err = call(&mut s, "boot_many", &json!({"devices": ["phone", udid]})).expect_err("mixed");
-        assert_eq!(err, missing);
+        assert!(err.starts_with(&missing) && err.ends_with("`)"), "{err}");
         let err = call(&mut s, "boot_many", &json!({"devices": [udid, "phone"]})).expect_err("mixed");
-        assert_eq!(err, missing);
-        assert_eq!(call(&mut s, "xr", &json!({"device": udid})).expect_err("no such device"), missing);
-        assert_eq!(call(&mut s, "console", &json!({"device": udid})).expect_err("no such device"), missing);
+        assert!(err.starts_with(&missing), "{err}");
+        for m in ["xr", "console"] {
+            let err = call(&mut s, m, &json!({"device": udid})).expect_err("no such device");
+            assert!(err.starts_with(&missing), "{err}");
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4948,7 +4983,7 @@ pub(crate) mod tests {
         // An unknown name with no `platform` would list every simulator too, and the simulator
         // service's first start on a fresh runner can outlast the test (#110).
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", "nope"], "platform": "android"})).expect_err("unknown");
-        assert_eq!(err, "no device matches `nope` (searched the Android AVDs)");
+        assert!(err.starts_with("no device matches `nope` (searched the Android AVDs in `") && err.ends_with("`)"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "settle": true})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");

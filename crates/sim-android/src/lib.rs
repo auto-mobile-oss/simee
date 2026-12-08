@@ -540,6 +540,11 @@ impl Android {
         Device { info, avd, load_error, running }
     }
 
+    /// The AVD home this backend searches (`ANDROID_AVD_HOME`, else `~/.android/avd`).
+    pub fn avd_home(&self) -> &Path {
+        &self.env.avd_home
+    }
+
     /// Installed system images, as runtimes (`system-images;android-36;google_apis;arm64-v8a`).
     pub fn runtimes(&self) -> Vec<RuntimeInfo> {
         let Some(root) = &self.env.sdk_root else { return Vec::new() };
