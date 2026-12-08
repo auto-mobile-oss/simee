@@ -110,6 +110,7 @@ mod sizer;
 mod startup;
 mod storage;
 mod stream;
+mod tasks;
 mod thumbnail;
 mod tooling;
 mod transcode;

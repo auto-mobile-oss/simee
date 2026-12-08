@@ -596,6 +596,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("apps", "[string]"),
     (
+        "tasks",
+        r#"{count: number, resumed_task: number|null, backend_used: "native"|"stock", fallback_reason?: string,
+            tasks: [{id: number, user: number|null, package: string|null, affinity: string|null, root_activity: string|null,
+            top_activity: string|null, mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null,
+            resumed: boolean, activities: [{component: string, index: number}]}]}"#,
+    ),
+    (
+        "window_mode",
+        r#"{task: number, package: string|null, mode: "fullscreen"|"freeform"|"pip"|"split", previous_mode: string|null,
+            windowing_mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null, changed: boolean,
+            attempts: [{command: string, outcome: "ok"|"failed"|"not_reached", detail?: string}], method?: string,
+            settings_before?: {*: string|null}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "app_info",
         r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
             install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,

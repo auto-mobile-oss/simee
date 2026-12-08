@@ -1427,6 +1427,44 @@ shell)
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
+    # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
+    # windowing state copies the file named for it over the dump when there is one:
+    # `activities.mode<n>` for `am start --windowingMode <n>`, `activities.resized` for `am task
+    # resize`, `activities.split` for the WM Shell's moveToSideStage (the module-prefixed form
+    # only when `wmshell.prefixed` is there, else the bare one), `activities.pip` for Home.
+    # `wm.refuse` makes `am start` print an error; `wm.log` lists the commands run.
+    "dumpsys activity activities")
+      if [ -e "$d/activities.dump" ]; then cat "$d/activities.dump"; else printf '%s\n' \
+        'ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)' \
+        'Display #0 (activities from top to bottom):' \
+        '  * Task{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 visible=true mode=fullscreen translucent=false sz=2}' \
+        '    mBounds=Rect(0, 0 - 0, 0)' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #1: ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}' \
+        '    * Hist  #0: ActivityRecord{9e8f7a6 u0 com.example.app/.MainActivity t12}' \
+        '  * Task{b7e1a90 #3 type=home I=com.android.launcher3/.Launcher U=0 visible=false mode=fullscreen translucent=false sz=1}' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #0: ActivityRecord{1c2d3e4 u0 com.android.launcher3/.Launcher t3}' \
+        'ActivityTaskSupervisor state:' \
+        '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}'; fi;;
+    "am start "*" --windowingMode "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wm.refuse" ]; then printf 'Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n'; exit 0; fi
+      [ -e "$d/activities.mode${2##* }" ] && cp "$d/activities.mode${2##* }" "$d/activities.dump"
+      printf 'Starting: Intent { act=android.intent.action.MAIN cmp=com.example.app/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n';;
+    "am task resize "*) echo "$2" >> "$d/wm.log"; [ -e "$d/activities.resized" ] && cp "$d/activities.resized" "$d/activities.dump"; true;;
+    "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
+    "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
+    "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
+      k=${2#settings put global }; echo "$2" >> "$d/wm.log"; echo "${k#* }" > "$d/wm.setting.${k%% *}";;
     "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).

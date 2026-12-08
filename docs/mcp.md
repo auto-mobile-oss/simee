@@ -285,6 +285,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `app_info`
   - `privacy`
   - `push`
+  - `tasks`
+  - `window_mode`
 - `input`
   - `tap`
   - `swipe`

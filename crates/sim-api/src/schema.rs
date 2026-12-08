@@ -188,6 +188,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
+        // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
+        "task" if method == "window_mode" => Int,
+        "bounds" if method == "window_mode" => Obj,
+        "side" if method == "window_mode" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // settings (#2444): an Android user id or `current` (a number is taken too).

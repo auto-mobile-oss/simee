@@ -33,6 +33,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
     // get_app_container`. Both read the same bundle.
     ("app_info", Platform::Ios, Support::All, Support::All),
+    // `tasks` and `window_mode` (#2483). Stock: `dumpsys activity activities`, `am start
+    // --windowingMode`, `am task resize` and the WM Shell. Native, ActivityTaskManager's calls
+    // from an app_process server, is missing.
+    ("tasks", Platform::Android, Support::Missing, Support::All),
+    ("window_mode", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
