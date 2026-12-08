@@ -54,6 +54,7 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 | `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
 | `extract` | The reader ran but the read failed. The message carries the reader's reason. |
 | `stale` | `act` only: the window or the node key it names is gone, and nothing was performed. Observe again. |
+| `ambiguous` | `act` only: the connection failed after the action was sent, so it may or may not have run. Observe before sending it again; never retry blindly. |
 
 Bad parameters are the API's usual refusal and carry no code.
 
@@ -109,7 +110,7 @@ Bad parameters are the API's usual refusal and carry no code.
   reader went away), the action was never written and is sent on a new connection. Once the action
   is written, every failure, a closed connection included, is the call's and is never retried,
   because the reader may have performed it before it closed (another client's `observe_stop`, a
-  restart, a crash before its answer). That error starts `the action may or may not have run`:
+  restart, a crash before its answer). That error has the code `ambiguous` (`ambiguous: the action may or may not have run: ...`):
   observe the screen before sending it again.
 - The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON] [--expect JSON]`, `simee
   global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing

@@ -26,6 +26,8 @@ fn expect_guards_the_node_by_what_observe_showed() {
     assert!(err(json!({"text": "x"})).contains("no field `text`"));
     assert!(err(json!({"label": 3})).contains("`expect.label` must be a string or null"));
     assert!(err(json!("Battery")).contains("must be an object"));
+    let e = err(json!("hunter2"));
+    assert!(e.contains("not a string") && !e.contains("hunter2"), "a value is never echoed: {e}");
 }
 
 #[test]
@@ -72,6 +74,10 @@ fn unknown_actions_arguments_and_shapes_are_refused() {
     assert!(act("tap", Value::Null).expect_err("tap").contains("unknown action `tap`"));
     assert!(act("click", json!({"x": 1})).expect_err("extra").contains("takes no argument `x` (its arguments: none)"));
     assert!(act("click", json!([1])).expect_err("array").contains("must be an object"));
+    let e = act("click", json!("hunter2")).expect_err("string");
+    assert!(e.contains("not a string") && !e.contains("hunter2"), "{e}");
+    let e = act("set_text", json!({"text": 3})).expect_err("number");
+    assert!(e.contains("not a number"), "{e}");
     assert!(Act::new(1, "", "click", &Value::Null).expect_err("empty key").contains("`key` is empty"));
     assert!(act("custom:", Value::Null).expect_err("bare custom").contains("label or numeric id"));
 }
