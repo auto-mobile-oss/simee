@@ -235,12 +235,11 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The device's screen as an image in the result: full-size PNG by default. For reading the screen, ask for \
-         max_size 1024 and format jpeg, far fewer bytes than the PNG (scale (0-1] or max_size shrinks it, quality \
-         1-100 for JPEG). width and height are the full-resolution size; a resized image adds \
-         image_width and image_height, so multiply image coordinates by width / image_width. tap and swipe take the \
-         units of `screen`, which equal width and height except on a folded Android foldable (screenshot: its outer \
-         screen as scanned out; screen: the size its guest lays out for)",
+        "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
+         fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
+         resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
+         take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the \
+         scanned-out outer screen",
     ),
     (
         "recording_frame",

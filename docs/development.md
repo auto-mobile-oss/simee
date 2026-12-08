@@ -192,7 +192,8 @@ Arm stay unverified until someone walks them on Windows 11; record the date and 
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
 (`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
-`clippy -D warnings` and runs its tests. This is the first step of
+`clippy -D warnings` and runs its tests. Its `from-source` job, a `cargo install` with none of
+CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
 [#243](https://github.com/kaeawc/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
 compiled to a clear "not on Windows yet" answer instead of being left out of the build.
@@ -268,8 +269,9 @@ and each failing cell becomes its own issue with its log then.
 
 The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
 `Windows desktop smoke` workflow ([`windows-desktop-smoke.yml`](../.github/workflows/windows-desktop-smoke.yml),
-[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a pull request that can reach the
-desktop's build (`desktop/`, the crates it builds, `scripts/windows/`) or a manual run, it builds
+[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a push to main that can reach the
+desktop's build (`desktop/`, the crates it builds, `scripts/windows/`), a pull request that changes
+`scripts/windows/` or the workflow, or a manual run, it builds
 `simee-desktop.exe` in the `ci` profile (restoring `desktop-windows`' cache entry, saving none)
 and runs [`scripts/windows/desktop-smoke.ps1`](../scripts/windows/desktop-smoke.ps1). The app
 starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_AVD_HOME` under the
@@ -695,6 +697,33 @@ done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `sc
 Not handled: `Blocking waiting for file lock` (another cargo owns the dir; nothing to delete). The
 test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
+## What a pull request runs
+
+`ci.yml`'s `changes` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
+and prints one true/false per scoped job: `lint` (the macOS `lint-test`), `desktop`, `emu`,
+`streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
+Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
+lockfile and `.config/`). Docs, other workflows, `.github/` files other than `ci.yml` and the
+actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
+`fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+`fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
+runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
+`ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
+fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
+as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
+the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
+`paths`/`paths-ignore`.
+
+`scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
+the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
+cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
+`fmt` runs the ci-scope and crate maps tests, and `docs-scripts` runs the rest that need no
+cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
+fragments, so a fragment-only pull request is still checked. Two are the exceptions:
+`test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
+`test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
+
 ## CI cache
 
 The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used
@@ -713,8 +742,10 @@ dependencies (#1768). The rules:
   created entry. Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
-  `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml` and
-  `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
+  `cache-prune.yml` runs after each finished run on main of `windows.yml` and `software-mode.yml`
+  and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
+  run (a pending one a newer push replaced: it never started) start none, so a push gets two
+  prunes, not one per completion (nine for one commit on 2026-12-08). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
   and every key that changed kept two entries between runs: 11.15 GB on 2026-12-05.) A workflow
   that starts saving an entry joins `cache-prune.yml`'s list, or `cache-usage`'s `needs` for a
   CI job. Jobs that set different
@@ -771,8 +802,12 @@ all of these hold; otherwise it runs hosted:
   the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
   `rustup-*` cache entries every hosted job restores;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
-  `simee-mac` runner. None sends the job hosted, and so do no secret, a failed or slow API call or
-  an unreadable answer, so a Mac that is asleep or off never holds a run.
+  `simee-mac` runner, or every online one is busy and fewer jobs already wait for one than
+  `MAC_POOL_MAX_WAITING_PER_RUNNER` (1) per online runner. The job then waits for the Mac: about
+  7 minutes there against 20 to 30 on hosted `macos-26`, so waiting behind one job still finishes
+  first. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
+  running pull request runs. No runner online sends the job hosted, and so do no secret, a failed
+  or slow API call or an unreadable answer, so a Mac that is asleep or off never holds a run.
 
 The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it holds, the
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
@@ -784,8 +819,9 @@ output, which `lint-test`'s `runs-on` reads, applies the expression again and re
 `route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
 `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
 
-Runner status is read once, when the run starts: two runs routed at the same moment can both
-count the same idle runner, and the later job then waits for it. The advisory `mac-runner-queue`
+Runner status and the queue are read once, when the run starts: two runs routed at the same
+moment can both count the same idle runner or the same free place in the queue, and the later job
+then waits one job longer. The advisory `mac-runner-queue`
 job (`scripts/ci/mac-queue-watchdog.sh`) warns, in its log and summary, when a job has waited
 more than 15 minutes for a self-hosted runner. It never cancels anything and always passes. The
 job summary of `mac-route` shows each run's routing. "Re-run failed jobs" keeps the run's first
