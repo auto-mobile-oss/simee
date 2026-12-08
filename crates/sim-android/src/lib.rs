@@ -907,6 +907,27 @@ pub fn emu_binary() -> PathBuf {
     chosen
 }
 
+/// Whether the `emu` [`emu_binary`] chose exists, so a boot refuses before launching anything:
+/// the error lists every place looked and the install route for this package (#2368).
+pub fn check_emu() -> Result<(), String> {
+    let bin = emu_binary();
+    let path = std::env::var("PATH").ok();
+    let found = if bin.components().count() > 1 {
+        bin.is_file()
+    } else {
+        path.as_deref().is_some_and(|p| resolve_bare_emu(&bin, sim_core::exe::Os::HOST, p, Path::is_file).is_some())
+    };
+    if found {
+        return Ok(());
+    }
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let explicit = var("SIMEE_EMU").or_else(|| var("EMU_BIN"));
+    let exe = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let places = sim_core::emu_help::places(sim_core::exe::Os::HOST, explicit.as_deref(), exe.as_deref(), &target, path.as_deref());
+    Err(sim_core::emu_help::not_found(&places, sim_core::emu_help::Package::of(exe.as_deref())))
+}
+
 /// Whether `emu` is a release binary under `target`, compared canonically: the running
 /// executable's path is resolved, `target` (built from `CARGO_MANIFEST_DIR/../../target`) isn't.
 fn is_checkout_release(emu: &Path, target: &Path) -> bool {
@@ -1461,14 +1482,14 @@ impl Device {
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
         // so a range that can't be read is refused here, before it launches anything.
-        let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
+        let launching = || check_emu().and_then(|()| emu_avd::emu_ports().map(|_| ())).and_then(|()| launching());
         d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
     /// with `flags` added to emu's command line: `-debug-boot` for [`wear_debug`]'s setup boot.
     pub fn boot_with_flags(&self, android: &Android, timeout: Duration, port: Option<u16>, flags: &[&str]) -> Result<(), String> {
-        let launching = || emu_avd::emu_ports().map(|_| ());
+        let launching = || check_emu().and_then(|()| emu_avd::emu_ports().map(|_| ()));
         let command = || {
             let mut cmd = self.launch_command(port, false);
             cmd.args(flags);
@@ -1588,7 +1609,11 @@ impl Device {
             {
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
                 let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
-                return Err(format!("emu exited ({status}) before booting: {last} (log: {})", log_path.display()));
+                return Err(format!(
+                    "emu exited ({status}) before booting: {} (log: {})",
+                    sim_core::emu_help::exit_reason(&last),
+                    log_path.display()
+                ));
             }
             if !printed && tail.as_mut().is_some_and(LogTail::saw_boot) {
                 printed = true;
