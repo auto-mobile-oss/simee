@@ -1,61 +1,62 @@
 //! The matrix spec of a differential run: one app, one plan, cells (a broker requirement plus the
 //! variables held per cell), held settings, repeats, engines and masks.
 //!
-//! Written as TOML, parsed with spans so every error names its line:
+//! Written as YAML (like plans and gym tasks), parsed with locations so every error names its line:
 //!
 //! ```text
-//! plan = "checkout.yaml"            # or: recording = "<id>"
-//! baseline = "api36-phone"          # default: the first cell
-//! repeat = 2                        # runs per cell; 2 or more measures the A/A noise floor
-//! engines = ["tree", "pixels"]      # default: tree and pixels
-//! max_flaky_cells = 1               # more flaky cells than this ends the run `inconclusive`
+//! plan: checkout.yaml               # or: recording: <id>
+//! baseline: api36-phone             # default: the first cell marked `baseline: true`, else the first
+//! repeat: 2                         # runs per cell; 2 or more measures the A/A noise floor
+//! engines: [tree, pixels]           # default: tree and pixels
+//! max_flaky_cells: 1                # more flaky cells than this ends the run `inconclusive`
 //!
-//! [app]
-//! android = "app-debug.apk"
-//! ios = "App.app"
+//! app:
+//!   android: app-debug.apk
+//!   ios: App.app
 //!
-//! [hold]
-//! locale = "en-US"
-//! time_zone = "UTC"
-//! appearance = "light"
-//! animations = "off"
-//! clock = "freeze"
-//! status_bar = "fixed"
-//! network_mock = "mocks.json"
+//! hold:
+//!   locale: en-US
+//!   time_zone: UTC
+//!   appearance: light
+//!   animations: off
+//!   clock: freeze
+//!   status_bar: fixed
+//!   network_mock: mocks.json
 //!
-//! [[cells]]
-//! id = "api36-phone"
-//! platform = "android"
-//! form_factor = "phone"
-//! image = "android-36/google_apis"
+//! cells:
+//!   - id: api36-phone
+//!     platform: android
+//!     form_factor: phone
+//!     image: android-36/google_apis
+//!   - id: api37-target
+//!     platform: android
+//!     image: android-37/google_apis
+//!     compat_enable: "target_sdk:37"
 //!
-//! [[cells]]
-//! id = "api37-target"
-//! platform = "android"
-//! image = "android-37/google_apis"
-//! compat_enable = "target_sdk:37"
-//!
-//! [[masks]]
-//! text = '\d{1,2}:\d{2}'            # or: node = "<identifier>", or: region = [x, y, w, h]
-//! cell = "api37-tablet"             # optional: every cell when absent
+//! masks:
+//!   - text: '\d{1,2}:\d{2}'          # or: node: <identifier>, or: region: [x, y, w, h]
+//!     cell: api37-tablet              # optional: every cell when absent
 //! ```
 //!
 //! Cross-platform cells are diffed against a baseline of their own platform: the top-level
-//! `baseline` when it is on that platform, else the platform's cell marked `baseline = true`, else
+//! `baseline` when it is on that platform, else the platform's cell marked `baseline: true`, else
 //! its first cell ([`Spec::baseline_for`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use regex::Regex;
-use serde::Serialize;
-use toml_edit::{Document, Item, Table};
+use serde::{Deserialize, Serialize};
+use serde_saphyr::{Location, Spanned};
 
 use crate::form_factor::{FormFactor, Kind};
 use crate::platform::Platform;
 
 /// The most repeats a cell may ask for.
 pub const MAX_REPEAT: u32 = 20;
+
+/// The most flaky cells a run may tolerate.
+const MAX_FLAKY_CELLS: i64 = 1000;
 
 /// A spec error: what is wrong, and where (1-based; 0 when the text has no position).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +79,7 @@ impl fmt::Display for SpecError {
 impl std::error::Error for SpecError {}
 
 /// A diff engine a run may ask for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     Tree,
@@ -129,7 +130,8 @@ pub struct Cell {
     /// Android only: compat changes forced on for the app, `target_sdk:37` or a change name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compat_enable: Option<String>,
-    /// Marks the baseline of this cell's platform when the top-level baseline is on another one.
+    /// Marks the baseline of this cell's platform when the top-level baseline is on another one
+    /// (or, with no top-level `baseline`, the run's primary baseline).
     pub baseline: bool,
 }
 
@@ -225,284 +227,311 @@ impl Spec {
 
 /// Parses and validates a spec.
 pub fn parse(text: &str) -> Result<Spec, SpecError> {
-    let doc = Document::parse(text.to_string()).map_err(|e| {
-        let (line, column) = e.span().map(|s| position(text, s.start)).unwrap_or((0, 0));
-        SpecError { line, column, message: format!("not valid TOML: {}", e.message()) }
+    let raw: Raw = serde_saphyr::from_str(text).map_err(|e| {
+        let (line, column) = e.location().map_or((0, 0), |l| (l.line() as usize, l.column() as usize));
+        SpecError { line, column, message: format!("not a valid spec: {}", strip_position(&e.to_string())) }
     })?;
-    Parser { text }.spec(doc.as_table())
+    validate(raw)
 }
 
-fn position(text: &str, offset: usize) -> (usize, usize) {
-    let head = &text[..offset.min(text.len())];
-    let line = head.matches('\n').count() + 1;
-    let column = head.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-    (line, column)
+/// An error's text without the parser's own "at line N column M" tail (the position is a field).
+fn strip_position(s: &str) -> String {
+    let first = s.lines().next().unwrap_or(s);
+    match first.find(" at line ") {
+        Some(i) => first[..i].to_string(),
+        None => first.to_string(),
+    }
 }
 
-struct Parser<'a> {
-    text: &'a str,
+type S<T> = Spanned<T>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    app: Option<S<RawApp>>,
+    plan: Option<S<String>>,
+    recording: Option<S<String>>,
+    baseline: Option<S<String>>,
+    cells: Option<S<Vec<S<RawCell>>>>,
+    hold: Option<S<RawHold>>,
+    repeat: Option<S<i64>>,
+    engines: Option<S<Vec<S<String>>>>,
+    masks: Option<Vec<S<RawMask>>>,
+    max_flaky_cells: Option<S<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApp {
+    android: Option<S<String>>,
+    ios: Option<S<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCell {
+    id: Option<S<String>>,
+    platform: Option<S<String>>,
+    form_factor: Option<S<String>>,
+    image: Option<S<String>>,
+    runtime: Option<S<String>>,
+    compat_enable: Option<S<String>>,
+    baseline: Option<S<bool>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHold {
+    locale: Option<S<String>>,
+    time_zone: Option<S<String>>,
+    appearance: Option<S<String>>,
+    animations: Option<S<String>>,
+    clock: Option<S<String>>,
+    status_bar: Option<S<String>>,
+    network_mock: Option<S<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMask {
+    text: Option<S<String>>,
+    node: Option<S<String>>,
+    region: Option<S<Vec<i64>>>,
+    cell: Option<S<String>>,
 }
 
 type R<T> = Result<T, SpecError>;
 
-impl Parser<'_> {
-    fn err(&self, span: Option<std::ops::Range<usize>>, message: impl Into<String>) -> SpecError {
-        let (line, column) = span.map(|s| position(self.text, s.start)).unwrap_or((0, 0));
-        SpecError { line, column, message: message.into() }
+fn err(at: Option<&Location>, message: impl Into<String>) -> SpecError {
+    let (line, column) = at.map_or((0, 0), |l| (l.line() as usize, l.column() as usize));
+    SpecError { line, column, message: message.into() }
+}
+
+fn at<T>(v: &S<T>, message: impl Into<String>) -> SpecError {
+    err(Some(&v.referenced), message)
+}
+
+fn str(v: &Option<S<String>>, key: &str) -> R<Option<String>> {
+    match v {
+        None => Ok(None),
+        Some(s) if s.value.trim().is_empty() => Err(at(s, format!("`{key}` is empty"))),
+        Some(s) => Ok(Some(s.value.clone())),
+    }
+}
+
+fn choice(v: &Option<S<String>>, key: &str, allowed: &[&str]) -> R<Option<String>> {
+    let Some(s) = str(v, key)? else { return Ok(None) };
+    if allowed.contains(&s.as_str()) {
+        Ok(Some(s))
+    } else {
+        Err(at(v.as_ref().expect("a value was read"), format!("`{key}` is one of {}, not `{s}`", allowed.join(", "))))
+    }
+}
+
+fn validate(root: Raw) -> R<Spec> {
+    let Some(app) = &root.app else {
+        return Err(err(None, "the spec needs an `app:` mapping with `android` or `ios`"));
+    };
+    let (android_app, ios_app) = (str(&app.value.android, "android")?, str(&app.value.ios, "ios")?);
+    if android_app.is_none() && ios_app.is_none() {
+        return Err(at(app, "`app:` needs `android` or `ios`"));
     }
 
-    fn at(&self, item: &Item, message: impl Into<String>) -> SpecError {
-        self.err(item.span(), message)
-    }
-
-    /// Refuses a key the table doesn't define, naming the ones it does.
-    fn known(&self, t: &Table, what: &str, keys: &[&str]) -> R<()> {
-        for (k, item) in t.iter() {
-            if !keys.contains(&k) {
-                let span = t.key(k).and_then(|key| key.span()).or_else(|| item.span());
-                return Err(self.err(span, format!("unknown {what} key `{k}` (known: {})", keys.join(", "))));
-            }
+    let plan = match (str(&root.plan, "plan")?, str(&root.recording, "recording")?) {
+        (Some(p), None) => PlanSource::Plan(p),
+        (None, Some(r)) => PlanSource::Recording(r),
+        (Some(_), Some(_)) => {
+            return Err(at(root.recording.as_ref().expect("given"), "give `plan` or `recording`, not both"));
         }
-        Ok(())
-    }
+        (None, None) => return Err(err(None, "the spec needs `plan` or `recording`")),
+    };
 
-    fn str(&self, t: &Table, key: &str) -> R<Option<String>> {
-        match t.get(key) {
-            None => Ok(None),
-            Some(item) => match item.as_str() {
-                Some(s) if s.trim().is_empty() => Err(self.at(item, format!("`{key}` is empty"))),
-                Some(s) => Ok(Some(s.to_string())),
-                None => Err(self.at(item, format!("`{key}` is a string"))),
-            },
+    let cells = parse_cells(&root, android_app.is_some(), ios_app.is_some())?;
+
+    let baseline = match str(&root.baseline, "baseline")? {
+        Some(b) if cells.iter().any(|c| c.id == b) => b,
+        Some(b) => {
+            let ids: Vec<_> = cells.iter().map(|c| c.id.as_str()).collect();
+            let m = format!("`baseline` names no cell: `{b}` (cells: {})", ids.join(", "));
+            return Err(at(root.baseline.as_ref().expect("given"), m));
         }
+        None => cells.iter().find(|c| c.baseline).unwrap_or(&cells[0]).id.clone(),
+    };
+    // A cell marked `baseline: true` on the primary baseline's platform would be ignored: say so.
+    let primary = cells.iter().find(|c| c.id == baseline).expect("checked above");
+    if let Some(c) = cells.iter().find(|c| c.baseline && c.id != baseline && c.requirement.platform == primary.requirement.platform) {
+        let m = format!(
+            "cell `{}` is marked `baseline: true`, but the baseline of {} is `{baseline}`: unmark one",
+            c.id,
+            primary.requirement.platform.label()
+        );
+        return Err(err(None, m));
     }
 
-    fn need_str(&self, t: &Table, key: &str, what: &str, whole: Option<&Item>) -> R<String> {
-        self.str(t, key)?.ok_or_else(|| {
-            let span = whole.and_then(|i| i.span()).or_else(|| t.span());
-            self.err(span, format!("{what} needs `{key}`"))
-        })
-    }
+    let hold = parse_hold(&root)?;
 
-    fn choice(&self, t: &Table, key: &str, allowed: &[&str]) -> R<Option<String>> {
-        let Some(v) = self.str(t, key)? else { return Ok(None) };
-        if allowed.contains(&v.as_str()) {
-            Ok(Some(v))
-        } else {
-            Err(self.at(&t[key], format!("`{key}` is one of {}, not `{v}`", allowed.join(", "))))
+    let repeat = match &root.repeat {
+        None => 1,
+        Some(n) if (1..=i64::from(MAX_REPEAT)).contains(&n.value) => n.value as u32,
+        Some(n) => return Err(at(n, format!("`repeat` is a whole number from 1 to {MAX_REPEAT}"))),
+    };
+
+    let max_flaky_cells = match &root.max_flaky_cells {
+        None => None,
+        Some(n) if (0..=MAX_FLAKY_CELLS).contains(&n.value) => Some(n.value as u32),
+        Some(n) => return Err(at(n, format!("`max_flaky_cells` is a whole number from 0 to {MAX_FLAKY_CELLS}"))),
+    };
+
+    let engines = parse_engines(&root)?;
+    let masks = parse_masks(&root, &cells)?;
+
+    Ok(Spec { android_app, ios_app, plan, baseline, cells, hold, repeat, engines, masks, max_flaky_cells })
+}
+
+fn parse_cells(root: &Raw, has_android: bool, has_ios: bool) -> R<Vec<Cell>> {
+    let Some(list) = &root.cells else { return Err(err(None, "the spec needs at least one entry under `cells:`")) };
+    if list.value.is_empty() {
+        return Err(at(list, "the spec needs at least one entry under `cells:`"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for entry in &list.value {
+        let t = &entry.value;
+        let Some(idv) = &t.id else { return Err(at(entry, "a cell needs `id`")) };
+        let id = str(&t.id, "id")?.expect("present");
+        if !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')) {
+            return Err(at(idv, format!("cell id `{id}` is lowercase letters, digits, `-`, `_` and `.`")));
         }
-    }
-
-    fn spec(&self, root: &Table) -> R<Spec> {
-        self.known(
-            root,
-            "spec",
-            &["app", "plan", "recording", "baseline", "cells", "hold", "repeat", "engines", "masks", "max_flaky_cells"],
-        )?;
-
-        let Some(app) = root.get("app") else {
-            return Err(self.err(None, "the spec needs an `[app]` table with `android` or `ios`"));
-        };
-        let t = app.as_table().ok_or_else(|| self.at(app, "`app` is a table"))?;
-        self.known(t, "app", &["android", "ios"])?;
-        let (android_app, ios_app) = (self.str(t, "android")?, self.str(t, "ios")?);
-        if android_app.is_none() && ios_app.is_none() {
-            return Err(self.at(app, "`[app]` needs `android` or `ios`"));
+        if !seen.insert(id.clone()) {
+            return Err(at(idv, format!("cell id `{id}` is used twice")));
         }
-
-        let plan = match (self.str(root, "plan")?, self.str(root, "recording")?) {
-            (Some(p), None) => PlanSource::Plan(p),
-            (None, Some(r)) => PlanSource::Recording(r),
-            (Some(_), Some(_)) => {
-                return Err(self.at(&root["recording"], "give `plan` or `recording`, not both"));
-            }
-            (None, None) => return Err(self.err(None, "the spec needs `plan` or `recording`")),
-        };
-
-        let cells = self.cells(root, android_app.is_some(), ios_app.is_some())?;
-
-        let baseline = match self.str(root, "baseline")? {
-            None => cells[0].id.clone(),
-            Some(b) if cells.iter().any(|c| c.id == b) => b,
-            Some(b) => {
-                let ids: Vec<_> = cells.iter().map(|c| c.id.as_str()).collect();
-                return Err(self.at(&root["baseline"], format!("`baseline` names no cell: `{b}` (cells: {})", ids.join(", "))));
-            }
-        };
-
-        let hold = self.hold(root)?;
-
-        let repeat = match root.get("repeat") {
-            None => 1,
-            Some(item) => match item.as_integer() {
-                Some(n) if (1..=i64::from(MAX_REPEAT)).contains(&n) => n as u32,
-                _ => return Err(self.at(item, format!("`repeat` is a whole number from 1 to {MAX_REPEAT}"))),
-            },
-        };
-
-        let max_flaky_cells = match root.get("max_flaky_cells") {
-            None => None,
-            Some(item) => match item.as_integer() {
-                Some(n) if (0..=1000).contains(&n) => Some(n as u32),
-                _ => return Err(self.at(item, "`max_flaky_cells` is a whole number, 0 or more")),
-            },
-        };
-
-        let engines = self.engines(root)?;
-        let masks = self.masks(root, &cells)?;
-
-        Ok(Spec { android_app, ios_app, plan, baseline, cells, hold, repeat, engines, masks, max_flaky_cells })
-    }
-
-    fn cells(&self, root: &Table, has_android: bool, has_ios: bool) -> R<Vec<Cell>> {
-        let Some(item) = root.get("cells") else { return Err(self.err(None, "the spec needs at least one `[[cells]]`")) };
-        let arr = item.as_array_of_tables().ok_or_else(|| self.at(item, "`cells` is an array of tables, `[[cells]]`"))?;
-        if arr.is_empty() {
-            return Err(self.at(item, "the spec needs at least one `[[cells]]`"));
-        }
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for t in arr.iter() {
-            self.known(t, "cell", &["id", "platform", "form_factor", "image", "runtime", "compat_enable", "baseline"])?;
-            let id = self.need_str(t, "id", "a cell", None)?;
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')) {
-                return Err(self.at(&t["id"], format!("cell id `{id}` is lowercase letters, digits, `-`, `_` and `.`")));
-            }
-            if !seen.insert(id.clone()) {
-                return Err(self.at(&t["id"], format!("cell id `{id}` is used twice")));
-            }
-            let platform_name = self.need_str(t, "platform", &format!("cell `{id}`"), None)?;
-            let platform = Platform::parse(&platform_name)
-                .ok_or_else(|| self.at(&t["platform"], format!("`platform` is android or ios, not `{platform_name}`")))?;
-            let form_factor = match self.str(t, "form_factor")? {
-                None => FormFactor::Phone,
-                Some(f) => FormFactor::parse(&f).ok_or_else(|| {
+        let Some(pv) = &t.platform else { return Err(at(entry, format!("cell `{id}` needs `platform`"))) };
+        let platform = Platform::parse(&pv.value).ok_or_else(|| at(pv, format!("`platform` is android or ios, not `{}`", pv.value)))?;
+        let form_factor = match (&t.form_factor, str(&t.form_factor, "form_factor")?) {
+            (Some(v), Some(f)) => {
+                let ff = FormFactor::parse(&f).ok_or_else(|| {
                     let all: Vec<_> = FormFactor::ALL.iter().map(|f| f.as_str()).collect();
-                    self.at(&t["form_factor"], format!("`form_factor` is one of {}, not `{f}`", all.join(", ")))
-                })?,
-            };
-            Kind::new(platform, form_factor).map_err(|e| self.at(&t["form_factor"], e.to_string()))?;
+                    at(v, format!("`form_factor` is one of {}, not `{f}`", all.join(", ")))
+                })?;
+                Kind::new(platform, ff).map_err(|e| at(v, e.to_string()))?;
+                ff
+            }
+            _ => FormFactor::Phone,
+        };
 
-            let (image, runtime) = (self.str(t, "image")?, self.str(t, "runtime")?);
-            match platform {
-                Platform::Android => {
-                    if let Some(r) = t.get("runtime") {
-                        return Err(self.at(r, format!("cell `{id}` is Android: it names an `image`, not a `runtime`")));
-                    }
-                    if image.is_none() {
-                        return Err(self.err(t.span(), format!("Android cell `{id}` needs `image`")));
-                    }
-                    if !has_android {
-                        return Err(self.at(&t["platform"], format!("cell `{id}` is Android but `[app]` has no `android`")));
-                    }
+        let (image, runtime) = (str(&t.image, "image")?, str(&t.runtime, "runtime")?);
+        match platform {
+            Platform::Android => {
+                if let Some(r) = &t.runtime {
+                    return Err(at(r, format!("cell `{id}` is Android: it names an `image`, not a `runtime`")));
                 }
-                Platform::Ios => {
-                    if let Some(i) = t.get("image") {
-                        return Err(self.at(i, format!("cell `{id}` is iOS: it names a `runtime`, not an `image`")));
-                    }
-                    if runtime.is_none() {
-                        return Err(self.err(t.span(), format!("iOS cell `{id}` needs `runtime`")));
-                    }
-                    if !has_ios {
-                        return Err(self.at(&t["platform"], format!("cell `{id}` is iOS but `[app]` has no `ios`")));
-                    }
+                if image.is_none() {
+                    return Err(at(entry, format!("Android cell `{id}` needs `image`")));
+                }
+                if !has_android {
+                    return Err(at(pv, format!("cell `{id}` is Android but `app:` has no `android`")));
                 }
             }
+            Platform::Ios => {
+                if let Some(i) = &t.image {
+                    return Err(at(i, format!("cell `{id}` is iOS: it names a `runtime`, not an `image`")));
+                }
+                if runtime.is_none() {
+                    return Err(at(entry, format!("iOS cell `{id}` needs `runtime`")));
+                }
+                if !has_ios {
+                    return Err(at(pv, format!("cell `{id}` is iOS but `app:` has no `ios`")));
+                }
+            }
+        }
 
-            let compat_enable = self.str(t, "compat_enable")?;
-            if compat_enable.is_some() && platform == Platform::Ios {
-                return Err(self.at(&t["compat_enable"], "compat changes are Android's: iOS has no per-app equivalent"));
-            }
-            let baseline = match t.get("baseline") {
-                None => false,
-                Some(i) => i.as_bool().ok_or_else(|| self.at(i, "`baseline` is true or false"))?,
-            };
-            out.push(Cell { id, requirement: Requirement { platform, form_factor, image, runtime }, compat_enable, baseline });
+        let compat_enable = str(&t.compat_enable, "compat_enable")?;
+        if let (Some(c), Platform::Ios) = (&t.compat_enable, platform) {
+            return Err(at(c, "compat changes are Android's: iOS has no per-app equivalent"));
         }
-        // At most one marked baseline per platform.
-        for p in Platform::ALL {
-            let marked: Vec<_> = out.iter().filter(|c| c.baseline && c.requirement.platform == p).collect();
-            if marked.len() > 1 {
-                return Err(self.err(None, format!("{} cells are marked `baseline = true` for {}: pick one", marked.len(), p.label())));
-            }
-        }
-        Ok(out)
+        let baseline = t.baseline.as_ref().is_some_and(|b| b.value);
+        out.push(Cell { id, requirement: Requirement { platform, form_factor, image, runtime }, compat_enable, baseline });
     }
-
-    fn hold(&self, root: &Table) -> R<Hold> {
-        let Some(item) = root.get("hold") else { return Ok(Hold::default()) };
-        let t = item.as_table().ok_or_else(|| self.at(item, "`hold` is a table"))?;
-        self.known(t, "hold", &["locale", "time_zone", "appearance", "animations", "clock", "status_bar", "network_mock"])?;
-        Ok(Hold {
-            locale: self.str(t, "locale")?,
-            time_zone: self.str(t, "time_zone")?,
-            appearance: self.choice(t, "appearance", &["light", "dark"])?,
-            animations: self.choice(t, "animations", &["on", "off"])?,
-            clock: self.choice(t, "clock", &["freeze", "run"])?,
-            status_bar: self.choice(t, "status_bar", &["fixed", "none"])?,
-            network_mock: self.str(t, "network_mock")?,
-        })
+    // At most one marked baseline per platform.
+    for p in Platform::ALL {
+        let marked = out.iter().filter(|c| c.baseline && c.requirement.platform == p).count();
+        if marked > 1 {
+            return Err(err(None, format!("{marked} cells are marked `baseline: true` for {}: pick one", p.label())));
+        }
     }
+    Ok(out)
+}
 
-    fn engines(&self, root: &Table) -> R<Vec<Engine>> {
-        let Some(item) = root.get("engines") else { return Ok(vec![Engine::Tree, Engine::Pixels]) };
-        let arr = item.as_array().ok_or_else(|| self.at(item, "`engines` is a list of names"))?;
-        let mut out = Vec::new();
-        for v in arr.iter() {
-            let name = v.as_str().ok_or_else(|| self.err(v.span(), "an engine is a name"))?;
-            let e = Engine::parse(name).ok_or_else(|| {
-                let all: Vec<_> = Engine::ALL.iter().map(|e| e.as_str()).collect();
-                self.err(v.span(), format!("unknown engine `{name}` (known: {})", all.join(", ")))
-            })?;
-            if out.contains(&e) {
-                return Err(self.err(v.span(), format!("engine `{name}` is listed twice")));
+fn parse_hold(root: &Raw) -> R<Hold> {
+    let Some(h) = &root.hold else { return Ok(Hold::default()) };
+    let h = &h.value;
+    Ok(Hold {
+        locale: str(&h.locale, "locale")?,
+        time_zone: str(&h.time_zone, "time_zone")?,
+        appearance: choice(&h.appearance, "appearance", &["light", "dark"])?,
+        animations: choice(&h.animations, "animations", &["on", "off"])?,
+        clock: choice(&h.clock, "clock", &["freeze", "run"])?,
+        status_bar: choice(&h.status_bar, "status_bar", &["fixed", "none"])?,
+        network_mock: str(&h.network_mock, "network_mock")?,
+    })
+}
+
+fn parse_engines(root: &Raw) -> R<Vec<Engine>> {
+    let Some(list) = &root.engines else { return Ok(vec![Engine::Tree, Engine::Pixels]) };
+    let mut out = Vec::new();
+    for v in &list.value {
+        let name = v.value.as_str();
+        let e = Engine::parse(name).ok_or_else(|| {
+            let all: Vec<_> = Engine::ALL.iter().map(|e| e.as_str()).collect();
+            at(v, format!("unknown engine `{name}` (known: {})", all.join(", ")))
+        })?;
+        if out.contains(&e) {
+            return Err(at(v, format!("engine `{name}` is listed twice")));
+        }
+        out.push(e);
+    }
+    if out.is_empty() {
+        return Err(at(list, "`engines` is empty: name at least one"));
+    }
+    Ok(out)
+}
+
+fn parse_masks(root: &Raw, cells: &[Cell]) -> R<Vec<Mask>> {
+    let mut out = Vec::new();
+    for entry in root.masks.iter().flatten() {
+        let t = &entry.value;
+        let given: Vec<_> = [("text", t.text.is_some()), ("node", t.node.is_some()), ("region", t.region.is_some())]
+            .into_iter()
+            .filter(|(_, g)| *g)
+            .map(|(k, _)| k)
+            .collect();
+        let target = match given.as_slice() {
+            [] => return Err(at(entry, "a mask needs `text`, `node` or `region`")),
+            [_, _, ..] => return Err(at(entry, format!("a mask is one of `text`, `node`, `region`, not {}", given.join(" and ")))),
+            ["text"] => {
+                let p = str(&t.text, "text")?.unwrap_or_default();
+                let re = Regex::new(&p).map_err(|e| {
+                    let first = e.to_string().lines().last().unwrap_or("").trim().to_string();
+                    at(t.text.as_ref().expect("given"), format!("`text` is not a valid pattern: {first}"))
+                })?;
+                MaskTarget::Text(re)
             }
-            out.push(e);
-        }
-        if out.is_empty() {
-            return Err(self.at(item, "`engines` is empty: name at least one"));
-        }
-        Ok(out)
-    }
-
-    fn masks(&self, root: &Table, cells: &[Cell]) -> R<Vec<Mask>> {
-        let Some(item) = root.get("masks") else { return Ok(Vec::new()) };
-        let arr = item.as_array_of_tables().ok_or_else(|| self.at(item, "`masks` is an array of tables, `[[masks]]`"))?;
-        let mut out = Vec::new();
-        for t in arr.iter() {
-            self.known(t, "mask", &["text", "node", "region", "cell"])?;
-            let given: Vec<_> = ["text", "node", "region"].into_iter().filter(|k| t.contains_key(k)).collect();
-            let target = match given.as_slice() {
-                [] => return Err(self.err(t.span(), "a mask needs `text`, `node` or `region`")),
-                [_, _, ..] => {
-                    return Err(self.err(t.span(), format!("a mask is one of `text`, `node`, `region`, not {}", given.join(" and "))));
+            ["node"] => MaskTarget::Node(str(&t.node, "node")?.unwrap_or_default()),
+            _ => {
+                let item = t.region.as_ref().expect("given");
+                let bad = || at(item, "`region` is [x, y, width, height], whole numbers, width and height above 0");
+                let n: Vec<u32> = item.value.iter().filter_map(|&n| u32::try_from(n).ok()).collect();
+                if n.len() != 4 || item.value.len() != 4 || n[2] == 0 || n[3] == 0 {
+                    return Err(bad());
                 }
-                ["text"] => {
-                    let p = self.str(t, "text")?.unwrap_or_default();
-                    let re = Regex::new(&p).map_err(|e| {
-                        let first = e.to_string().lines().last().unwrap_or("").trim().to_string();
-                        self.at(&t["text"], format!("`text` is not a valid pattern: {first}"))
-                    })?;
-                    MaskTarget::Text(re)
-                }
-                ["node"] => MaskTarget::Node(self.str(t, "node")?.unwrap_or_default()),
-                _ => {
-                    let item = &t["region"];
-                    let bad = || self.at(item, "`region` is [x, y, width, height], whole numbers, width and height above 0");
-                    let a = item.as_array().ok_or_else(bad)?;
-                    let n: Vec<u32> = a.iter().filter_map(|v| v.as_integer()).filter_map(|n| u32::try_from(n).ok()).collect();
-                    if n.len() != 4 || a.len() != 4 || n[2] == 0 || n[3] == 0 {
-                        return Err(bad());
-                    }
-                    MaskTarget::Region([n[0], n[1], n[2], n[3]])
-                }
-            };
-            let cell = self.str(t, "cell")?;
-            if let Some(c) = cell.as_ref().filter(|c| !cells.iter().any(|x| &x.id == *c)) {
-                return Err(self.at(&t["cell"], format!("mask `cell` names no cell: `{c}`")));
+                MaskTarget::Region([n[0], n[1], n[2], n[3]])
             }
-            out.push(Mask { target, cell });
+        };
+        let cell = str(&t.cell, "cell")?;
+        if let Some(c) = cell.as_ref().filter(|c| !cells.iter().any(|x| &x.id == *c)) {
+            return Err(at(t.cell.as_ref().expect("given"), format!("mask `cell` names no cell: `{c}`")));
         }
-        Ok(out)
+        out.push(Mask { target, cell });
     }
+    Ok(out)
 }

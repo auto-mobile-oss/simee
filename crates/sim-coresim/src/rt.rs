@@ -446,5 +446,9 @@ mod tests {
         assert!(!class_responds(string, sel!(length)));
         let missing = require_class_method(string, sel!(simeeNoSuchClassMethod)).expect_err("no such method");
         assert!(matches!(missing, Error::Unavailable(ref m) if m == "method +[NSString simeeNoSuchClassMethod]"), "{missing:?}");
+        // The message names this host's Xcode and CoreSimulator and the tested range (#2375).
+        let text = missing.to_string();
+        assert!(text.contains("simeeNoSuchClassMethod]. This Xcode (") && text.contains("simee is tested with Xcode 26 to 27.2"), "{text}");
+        assert!(!text.contains("xcode-select"), "{text}");
     }
 }

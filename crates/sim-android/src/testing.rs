@@ -595,7 +595,7 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// `-15`); an `exec` line, and its stop, run on the host's `sh`; and the audio commands keep a
 /// media stream (index 5 of 0..25, unmuted at first) that `dumpsys audio` reports
 /// ([`FakeAdb::image`] makes it an API 34 or an API 29 image). Airplane mode is a file
-/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads; the
+/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads, and `settings list` lists two rows of any table; the
 /// network listings (`sim_android::net`) answer with a root listing of the kernel's socket tables
 /// and an eBPF per-uid stats dump. The settle probe
 /// (`sim_android::settle::PROBE`) answers a booted guest whose uptime moves 1 s per probe and whose
@@ -1704,6 +1704,10 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
+    # guest refuses it (exit 255).
+    "settings list bogus") echo "Invalid namespace 'bogus'"; exit 255;;
+    "settings list "*|"settings --user "*" list "*) printf 'accelerometer_rotation=1\nfont_scale=1.0\n';;
     "am broadcast -a android.intent.action.AIRPLANE_MODE"*) echo "Broadcast completed: result=0";;
     # sim_android::notify: com.example.app has an FCM receiver; the broadcast goes as root unless
     # `noroot` is beside the script (no su); BOOT_COMPLETED is a protected broadcast.

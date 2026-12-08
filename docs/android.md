@@ -447,6 +447,7 @@ itself:
 
 ```bash
 emu -list-images -tag google_apis                       # stable arm64 images for this host
+emu -list-images -refresh                              # fetch the manifests again (also with -provision), whatever the cache's age
 emu -provision 36 -create-avd small36                   # platform-tools + google_apis image + renderer + AVD
 emu -provision 35 -tag google_apis_playstore -create-avd play35 -lcd 480x800@240 -cores 2 -memory 1536
 emu -provision 36 -dry-run                              # resolve only: URL, size, sha1, install dir
