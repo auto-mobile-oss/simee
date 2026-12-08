@@ -46,7 +46,7 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
     match str_param(p, "platform") {
         Some("ios") => {
             return Err("tooling_install installs Android's packages; an iOS runtime is `tooling_stage` then `tooling_apply` with \
-                        `platform: ios` (`simee create --install` runs both)"
+                        `platform: ios`"
                 .into());
         }
         Some(other) if other != "android" => return Err(format!("tooling_install installs Android's packages; '{other}' has none")),
