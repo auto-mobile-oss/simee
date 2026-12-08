@@ -15,6 +15,7 @@ pub mod apps;
 pub mod audio;
 pub mod certs;
 mod clock;
+pub mod compat;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
@@ -37,6 +38,7 @@ pub mod notify;
 pub mod procs;
 pub mod profile;
 pub mod settings;
+pub mod settings_agent;
 pub mod settle;
 pub mod state;
 pub mod tasks;
@@ -87,6 +89,9 @@ pub struct Android {
     pub xserver: Option<dhu::Xserver>,
     /// Stock emulators found by earlier lookups, so a listing asks the host only about new ones.
     stock: std::sync::Arc<listing::StockCache>,
+    /// The settings agent's dex to push (`settings_agent`), in place of the one built and cached
+    /// on this host.
+    pub settings_agent_dex: Option<PathBuf>,
 }
 
 impl Default for Android {
@@ -330,12 +335,18 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock }
+        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock, settings_agent_dex: None }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
     pub fn with_host(env: Env, host: std::sync::Arc<dyn listing::Host>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock: std::sync::Arc::new(listing::StockCache::new(host)) }
+        Android {
+            env,
+            running_dir: emu_avd::running_dir(),
+            xserver: None,
+            stock: std::sync::Arc::new(listing::StockCache::new(host)),
+            settings_agent_dex: None,
+        }
     }
 
     /// Every running emulator: simee's (their advertisements), then the stock emulator's

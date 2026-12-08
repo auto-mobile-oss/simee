@@ -225,9 +225,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
-        | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
-        | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
-        | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
+        | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
+        | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
+        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
         | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
@@ -348,6 +348,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
+        "api" | "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_apply {platform: ios} (#867)
@@ -916,6 +918,7 @@ mod tests {
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
+            (_, "tooling_install") => text(crate::tooling::install::options(p)),
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),

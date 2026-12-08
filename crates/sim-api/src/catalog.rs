@@ -148,7 +148,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The approval policy and pins (#863): each reads with no parameters and sets with them.
         "tooling_policy" | "tooling_pin" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
-        "tooling_stage" => Act,
+        "tooling_stage" | "tooling_install" => Act,
         // They replace installed packages (the old copy is kept for a week, then deleted).
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
@@ -215,6 +215,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
         "fault" => Danger,
         "fault_state" => Read,
+        // Overrides an app's compat changes (and stops it); `action: list` only reads.
+        "app_compat" => Set,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -327,6 +329,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
     }
+    // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
+    if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
+        return Some(Effect::Read);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -349,7 +355,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
 /// archives, and `tooling_setup` downloads Homebrew, formulae, an Xcode and runtimes. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply" | "tooling_setup")
+    matches!(
+        method,
+        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_setup"
+    )
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -438,8 +447,8 @@ pub fn group(method: &str) -> Option<Group> {
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
         | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory" | "tooling_check"
-        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup"
-        | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_rollback"
+        | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
@@ -481,7 +490,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" => Settings,
+        "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" => Settings,
         "connectivity" => Settings,

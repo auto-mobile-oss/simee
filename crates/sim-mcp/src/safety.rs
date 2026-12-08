@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "mem_artifact_delete",
     "recording_delete",
     "perf_retention",
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
@@ -68,7 +69,8 @@ pub const CONFIRM: &[&str] = &[
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
-const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
+const CONFIRMED_BY_SERVER: &[&str] =
+    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -903,6 +905,18 @@ fn what_it_does(
                  copies, partial downloads), or punch holes in idle images when it compacts{which}. Nothing runs if the plan changed since it \
                  was reviewed",
                 text("plan_token")
+            )
+        }
+        "tooling_install" => {
+            let what = if args.get("items").is_some_and(|v| !v.is_null()) {
+                text("items")
+            } else if args.get("api").is_some_and(|v| !v.is_null()) {
+                format!("the Android {} system image, platform-tools and the renderer (whichever the SDK lacks)", text("api"))
+            } else {
+                "platform-tools and the renderer (whichever the SDK lacks)".to_owned()
+            };
+            format!(
+                "download and install {what} into the Android SDK (gigabytes for a system image); installed packages are never replaced"
             )
         }
         "tooling_stage" => {

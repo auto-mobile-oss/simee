@@ -21,8 +21,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
-    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
-    ("settings", Platform::Android, Support::Missing, Support::All),
+    // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
+    // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Since(30), Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
@@ -47,6 +48,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
     ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
+    // client. Stock: `am compat` through the `adb` binary.
+    ("app_compat", Platform::Android, Support::Since(30), Support::Since(30)),
     // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
