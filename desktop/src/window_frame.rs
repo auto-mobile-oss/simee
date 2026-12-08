@@ -106,7 +106,7 @@ pub fn stand_in_caption(glyph: Color) -> Option<El> {
     if !emulated_windows() {
         return None;
     }
-    let h = crate::panes::TITLE_H;
+    let h = title_h_on(Host::Windows);
     let cell = |key: &'static str, glyph_icon: &'static Icon| {
         el().key(key).w(CAPTION_W).min_w(CAPTION_W).h(h).center().child(rune::icon(glyph_icon, 10.0).color(glyph))
     };
@@ -208,7 +208,7 @@ pub(crate) fn report<S>(rt: &mut rune::Runtime<S>, h: Host) {
 #[cfg(test)]
 pub(crate) fn assert_band_on<S>(rt: &mut rune::Runtime<S>, h: Host, w: f32, bar: &str) {
     let caption_x = w - trailing_on(h);
-    for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H && !e.exiting) {
+    for e in rt.elements().iter().filter(|e| e.role == "button" && e.rect[1] < title_h_on(h) && !e.exiting) {
         assert!(e.rect[0] + e.rect[2] <= caption_x + 0.5, "{h:?}: {:?} is under the caption buttons: {:?}", e.key, e.rect);
     }
     if draws_band(h) {
@@ -219,6 +219,57 @@ pub(crate) fn assert_band_on<S>(rt: &mut rune::Runtime<S>, h: Host, w: f32, bar:
         assert_eq!(rt.take_titlebar_action(), None, "{h:?} {bar}: the native frame moves the window");
         rt.pointer_up(x, y);
     }
+}
+
+/// Test support (#2017): every enabled button in the top area `bar` of `rt` takes its press, so a press
+/// on its middle asks nothing of the window (Rune answers only the band's blank parts as
+/// `HTCAPTION`). Each press lets go off the band, so it clicks nothing. Returns how many it
+/// pressed.
+#[cfg(test)]
+pub(crate) fn assert_band_controls_take_presses<S>(rt: &mut rune::Runtime<S>, bar: &str) -> usize {
+    let all = rt.elements();
+    let band = all.iter().find(|e| e.key.as_deref() == Some(bar)).unwrap_or_else(|| panic!("{bar} is on screen")).rect;
+    let inside = |r: [f32; 4]| {
+        r[0] >= band[0] - 0.5 && r[0] + r[2] <= band[0] + band[2] + 0.5 && r[1] >= band[1] - 0.5 && r[1] + r[3] <= band[1] + band[3] + 0.5
+    };
+    // A dimmed control takes no press (a press there is the band's), so only the enabled.
+    let dimmed = dimmed_paths(&serde_json::from_str(&rt.a11y_json()).unwrap_or_default());
+    let buttons: Vec<_> = all
+        .iter()
+        .filter(|e| e.role == "button" && !dimmed.contains(&e.path) && !e.exiting && inside(e.rect))
+        .map(|e| (e.key.clone(), e.rect))
+        .collect();
+    let away = band[1] + band[3] + 200.0;
+    for (key, r) in &buttons {
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        assert_eq!(rt.take_titlebar_action(), None, "{bar}: {key:?} takes its press, it doesn't move the window: {r:?}");
+        rt.pointer_move(x, away);
+        rt.pointer_up(x, away);
+        assert_eq!(rt.take_titlebar_action(), None, "{bar}: {key:?}");
+    }
+    buttons.len()
+}
+
+/// Test support: the paths of every node the accessibility tree (`Runtime::a11y_json`) marks
+/// disabled.
+#[cfg(test)]
+fn dimmed_paths(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match v {
+        serde_json::Value::Object(m) => {
+            if m.get("dis").and_then(serde_json::Value::as_bool) == Some(true)
+                && let Some(p) = m.get("p").and_then(serde_json::Value::as_str)
+            {
+                out.push(p.to_owned());
+            }
+            m.values().for_each(|c| out.extend(dimmed_paths(c)));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|c| out.extend(dimmed_paths(c))),
+        _ => {}
+    }
+    out
 }
 
 #[cfg(test)]
@@ -309,9 +360,11 @@ mod tests {
         assert_eq!(host(), Host::Windows);
         assert_eq!(leading(CHROME.titlebar_inset()), 0.0);
         assert_eq!(trailing(), 138.0);
+        assert_eq!(crate::panes::title_h(), 48.0, "Windows' band, whatever the build");
         assert_eq!(stand_in_caption(Color::WHITE).is_some(), crate::host_terms::HOST != Host::Windows);
         begin_frame(None, ChromeInsets::default());
         let _m = crate::shortcut_label::as_host(Host::Macos);
+        assert_eq!(crate::panes::title_h(), 40.0, "macOS's band");
         assert_eq!(leading(CHROME.titlebar_inset()), CHROME.titlebar_inset());
         assert_eq!(trailing(), 0.0);
         assert!(stand_in_caption(Color::WHITE).is_none());
@@ -330,9 +383,11 @@ mod tests {
         rt
     }
 
-    /// #2017: `windows-main` draws Windows' title band on any build: the list's toggle with no
-    /// traffic-light inset, every band button clear of the caption buttons, the band moving the
-    /// window, and (off Windows) the stand-in caption buttons at the top-right corner.
+    /// #2017: `windows-main` draws Windows' title band on any build, as a Windows build does: 48 pt
+    /// tall (a Mac's own band is 40), the list's toggle centered in it with no traffic-light
+    /// inset, every band button clear of the caption buttons and taking its own presses, the
+    /// band's blank part moving the window, and (off Windows) the stand-in caption buttons at the
+    /// top-right corner, the band's height.
     #[test]
     fn the_windows_main_scene_draws_the_windows_band() {
         let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
@@ -341,16 +396,26 @@ mod tests {
         let rect = |rt: &rune::Runtime<crate::State>, k: &str| {
             rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
         };
+        let band = 48.0;
+        assert_eq!(crate::panes::title_h(), band, "the frame being drawn is Windows'");
+        for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
+            let r = rect(&rt, bar);
+            assert_eq!((r[1], r[3]), (0.0, band), "{bar}: Windows' 48-pt band: {r:?}");
+        }
         let list = rect(&rt, "sidebar-toggle");
         assert!((list[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {list:?}");
+        assert!((list[1] + list[3] / 2.0 - band / 2.0).abs() < 0.5, "centered in the band: {list:?}");
         // #2018: the menu bar's titles in the band, clear of the caption buttons.
         let file = rect(&rt, "menubar-title-file");
-        assert!(file[1] + file[3] <= crate::panes::TITLE_H && file[0] + file[2] < size.0 - 138.0, "File in the band: {file:?}");
+        assert!(file[1] + file[3] <= band && file[0] + file[2] < size.0 - 138.0, "File in the band: {file:?}");
         if crate::host_terms::HOST != Host::Windows {
             let caption = rect(&rt, "caption-stand-in");
-            assert_eq!(caption, [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H], "at the top-right corner");
+            assert_eq!(caption, [size.0 - 138.0, 0.0, 138.0, band], "at the top-right corner");
+            let close = rect(&rt, "caption-stand-in-close");
+            assert_eq!(close, [size.0 - CAPTION_W, 0.0, CAPTION_W, band], "close at the corner");
         }
         let _w = crate::shortcut_label::as_host(Host::Windows);
         assert_band_on(&mut rt, Host::Windows, size.0, "stage-bar");
+        assert!(assert_band_controls_take_presses(&mut rt, "stage-bar") > 0, "the toolbar's buttons are in the band");
     }
 }

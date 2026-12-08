@@ -281,17 +281,13 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far: there the boot has no
-        // host graphics.
-        let gpu_lib64 = if cfg!(boots) { renderer(avd, opts) } else { None };
-        if cfg!(hv_kvm) && !gpu_off(opts) {
-            eprintln!("emu: no host GPU renderer on this host yet; booting without graphics");
-        }
-        if cfg!(boots) && gpu_lib64.is_none() && !gpu_off(opts) {
-            eprintln!(
-                "emu: no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without graphics \
-                 (install it with emu -provision-renderer)"
-            );
+        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
+        // has no host graphics, and Android doesn't finish booting without them (#2270).
+        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
+        if cfg!(hv_kvm) {
+            eprintln!("emu: {NO_RENDERER_KVM}");
+        } else if cfg!(boots) && gpu_lib64.is_none() {
+            eprintln!("emu: {NO_RENDERER_SDK}");
         }
         if opts.verbose
             && let Some(lib64) = &gpu_lib64
@@ -477,12 +473,18 @@ impl Instance {
             profiler: self.profiler.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
+            uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             net_segment: opts.net_segment.clone(),
             wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
+                output: !opts.no_audio,
+                input: opts.allow_host_audio && !opts.no_audio,
+                verbose: opts.verbose,
+            }),
+            hda: plan.hda.then_some(emu_vmm::audio::Options {
                 output: !opts.no_audio,
                 input: opts.allow_host_audio && !opts.no_audio,
                 verbose: opts.verbose,
@@ -578,6 +580,7 @@ impl Instance {
             gps: self.gps.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
+            uwb_serial: self.avd.uwb_serial_port(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             car: self.car.clone(),
@@ -844,13 +847,21 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-fn gpu_off(opts: &Opts) -> bool {
-    matches!(opts.gpu.as_deref(), Some("off" | "none"))
-}
+/// Why a KVM boot has no graphics, and what that means for the guest.
+#[cfg(boots)]
+const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics, so Android \
+     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
-/// The gfxstream renderer's `lib64` the AVD's SDK offers, unless `-gpu off`.
-pub fn renderer(avd: &Avd, opts: &Opts) -> Option<PathBuf> {
-    if gpu_off(opts) { None } else { avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64) }
+/// Why a boot with no renderer installed has no graphics, and the fix.
+#[cfg(boots)]
+const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
+     graphics, so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
+     emu -provision-renderer";
+
+/// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
+/// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
+pub fn renderer(avd: &Avd) -> Option<PathBuf> {
+    avd.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64)
 }
 
 fn is_xr(avd: &Avd) -> bool {
@@ -878,6 +889,8 @@ pub struct BootPlan {
     pub renderer: Option<PathBuf>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
+    /// Intel HDA as card 0 instead (API 29 and 30, #2269).
+    pub hda: bool,
     /// `qemud:xr_service`.
     pub xr: bool,
     /// The vehicle HAL channel, `qemud:car`.
@@ -924,6 +937,7 @@ impl BootPlan {
             cmdline.push_str(&extra);
         }
         let (xr, car) = (is_xr(avd), avd.is_car());
+        let virtio_snd = sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false));
         let mut plan = BootPlan {
             avd: avd.name.clone(),
             kind: avd.profile().kind.label(),
@@ -943,7 +957,8 @@ impl BootPlan {
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
             renderer,
-            sound: sound(xr, car, avd.image_feature("VirtioSndCard").unwrap_or(false)),
+            sound: virtio_snd,
+            hda: intel_hda(avd, virtio_snd),
             xr,
             car,
             sensor_mask: avd.sensor_mask(),
@@ -958,6 +973,9 @@ impl BootPlan {
             system_ca: system_ca(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if simulated_mic(avd.api_level(), plan.hda) {
+            bc.set(SIMULATE_INPUT, "1");
+        }
         if plan.wifi {
             // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
             // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
@@ -1081,6 +1099,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.hda {
+            out.push("Intel HDA (ICH6, QEMU's duplex codec) at 00:01.0");
+        }
         if self.wifi {
             out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
         }
@@ -1123,7 +1144,7 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
-            None => writeln!(f, "graphics  none: no renderer (-gpu off, or none installed: emu -provision-renderer)")?,
+            None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
@@ -1184,6 +1205,33 @@ fn sound(xr: bool, car: bool, feature: bool) -> bool {
         Ok("1" | "on" | "yes") => true,
         Ok("0" | "off" | "no") => false,
         _ => car || xr || feature,
+    }
+}
+
+/// The ranchu audio HAL's switch (`ro.boot.audio.tinyalsa.simulate_input`) that makes the
+/// built-in mic a generated tone instead of ALSA card 0's capture PCM.
+const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
+
+/// Whether the guest's mic is the HAL's generated tone ([`SIMULATE_INPUT`]): API 30 without Intel
+/// HDA (`EMU_INTEL_HDA=0`), its only sound driver, so it has no card 0. Without it the HAL asserts
+/// (`!mSource`) and restarts each time something opens the mic, about every 5 s, leaving a
+/// tombstone each time (#2094); playback already falls back to a null sink. With the card (the
+/// default, #2269) the mic is card 0's capture, as on stock. API 29's HAL is the older
+/// `audio.primary.goldfish`, which doesn't read the switch, and API 31 and later are left alone.
+fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
+    api == Some(30) && !hda
+}
+
+/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
+/// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
+/// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
+/// it out, `1` adds it to any other arm64 image without virtio-snd.
+fn intel_hda(avd: &Avd, virtio_snd: bool) -> bool {
+    let fits = !avd.is_x86_64() && !virtio_snd;
+    match std::env::var("EMU_INTEL_HDA").as_deref() {
+        Ok("0" | "off" | "no") => false,
+        Ok("1" | "on" | "yes") => fits,
+        _ => fits && matches!(avd.api_level(), Some(29 | 30)),
     }
 }
 
@@ -1258,12 +1306,7 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
     if certs.is_empty() {
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
-    if avd.is_x86_64() {
-        return Some(Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into()));
-    }
-    // An image that doesn't say its level is taken as new (as `takes_bootconfig` takes it).
-    let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
-    Some(emu_avd::system_ca::patch(&avd.system_image(), api, &certs))
+    Some(emu_avd::system_ca::for_avd(avd, &certs))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -1721,6 +1764,33 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
     }
 
+    /// API 29 and 30 get Intel HDA as card 0, as on stock, so API 30's HAL records from it rather
+    /// than the generated mic of #2094; API 31 and later (and virtio-snd images) are unchanged.
+    #[test]
+    fn api_29_and_30_get_intel_hda_and_no_simulated_mic() {
+        let s = sdk("hda");
+        add_image(&s, "q", 29, "");
+        add_image(&s, "r", 30, "");
+        add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
+        add_image(&s, "u", 34, "VirtioSndCard = on\n");
+        let p = |name: &str| plan(&s, name);
+        assert_eq!((p("q").hda, p("r").hda), (true, true));
+        for name in ["s", "u", "phone", "car", "glasses"] {
+            let plan = p(name);
+            assert!(!plan.hda, "{name}: unchanged");
+            assert_eq!(plan.bootconfig.get(SIMULATE_INPUT), None, "{name}");
+            assert!(!plan.cmdline.contains(SIMULATE_INPUT), "{name}: {}", plan.cmdline);
+        }
+        assert!(!p("u").hda && p("u").sound, "virtio-snd images keep virtio-snd alone");
+        let switch = format!("{SIMULATE_INPUT}=1");
+        assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
+        assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
+        assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
+        // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
+        assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
+        assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");
+    }
+
     #[test]
     fn legacy_command_line_renames_graphics_and_drops_what_init_cannot_split() {
         let mut bc = BootConfig::new();
@@ -2162,8 +2232,33 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         }
     }
 
+    /// Runs `body` as test `name` of this module in a process of its own: this binary again,
+    /// with only that test. A claim's lock is shared with every child spawned while it is open
+    /// (spawning copies the file table before the exec closes it), so in the harness, where
+    /// other tests spawn children at any moment, a dropped claim can stay held for as long as
+    /// such a child takes to exec. Alone, a test sees a dropped claim freed at once.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const ALONE: &str = "SIMEE_EMU_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|v| v == name) {
+            return body();
+        }
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, m)| m);
+        let exe = std::env::current_exe().expect("test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture", "--test-threads=1"])
+            .env(ALONE, name)
+            .output()
+            .expect("running the test alone");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{name} alone: {}\n{text}", out.status);
+    }
+
     #[test]
     fn parallel_launches_claim_distinct_ports() {
+        in_own_process("parallel_launches_claim_distinct_ports", parallel_launches_claim_distinct_ports_alone);
+    }
+
+    fn parallel_launches_claim_distinct_ports_alone() {
         let dir = std::env::temp_dir().join(format!("emu-ports-{}", std::process::id()));
         // Sixteen launches at once, every pair probing free: each gets its own pair.
         let picked: Vec<(u16, std::fs::File)> = std::thread::scope(|s| {
@@ -2187,6 +2282,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
     #[test]
     fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        in_own_process("a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses", a_configured_range_alone);
+    }
+
+    fn a_configured_range_alone() {
         let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
         let range = emu_avd::parse_ports("5700-5704").expect("range");
         // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.

@@ -10,18 +10,27 @@
 //! where its screen lands), [`pick`] (the screen pixel a point of the slot lands on), [`raster`]
 //! (a software render of it) and [`describe`] (what `scene_describe` answers, `scene_render` draws
 //! and `scene_locate` finds for one device).
+//!
+//! A change takes `duration_ms` and follows an [`Ease`] ([`ease`]): the scene keeps both with the
+//! change, and where the scene rested before it, so [`Scene::at`] reads the change partway
+//! through, as the window moves it (what `scene_render {at_ms}` draws).
 
 pub mod camera;
 pub mod describe;
+pub mod ease;
 pub mod frame;
+pub mod motion;
 pub mod pick;
 pub mod raster;
+pub mod record;
 pub mod timeline;
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use serde_json::{Value, json};
+
+pub use ease::Ease;
 
 /// How far the camera may tilt above or below the body, degrees.
 pub const PITCH_LIMIT_DEG: f32 = 80.0;
@@ -44,6 +53,8 @@ pub fn pan_x_limit(aspect: f32) -> f32 {
 pub const HINGE_LIMIT_DEG: f32 = 360.0;
 /// The longest a change may take, milliseconds.
 pub const MAX_DURATION_MS: u32 = 10_000;
+/// How long a change that names no `duration_ms` takes, milliseconds: the window's own pace.
+pub const DEFAULT_DURATION_MS: u32 = 250;
 /// Devices the scene remembers a turn or a hinge for: a turned device is kept, an upright one with
 /// no hinge set is not. A full table drops the one set longest ago, so a real device always fits.
 pub const MAX_TURNS: usize = 256;
@@ -194,6 +205,8 @@ pub struct Edit {
     pub hinge: Option<f32>,
     /// How long followers take to get there; none for their own default.
     pub duration_ms: Option<u32>,
+    /// How they get there; none for their own choice.
+    pub ease: Option<Ease>,
 }
 
 impl Edit {
@@ -221,7 +234,32 @@ pub struct Scene {
     set_at: BTreeMap<String, u64>,
     /// How long the last change should take to show, milliseconds.
     pub duration_ms: Option<u32>,
+    /// How the last change should ease; none for the follower's own choice.
+    pub ease: Option<Ease>,
+    /// Where the scene rested before the last change: what [`Scene::at`] moves from.
+    from: Option<Box<Rest>>,
     pub revision: u64,
+}
+
+/// What a change moves: the camera and each device's turn and hinge.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rest {
+    camera: CameraPose,
+    turns: BTreeMap<String, Turn>,
+    hinges: BTreeMap<String, f32>,
+}
+
+/// The scene partway through its last change, for one device: what a renderer draws then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub pose: CameraPose,
+    /// The device's turn as the renderer's angles (radians), partway between its two turns.
+    pub turn: camera::Turn,
+    /// The hinge's drawn angle, degrees: between the two the change went between, else the one
+    /// set now.
+    pub hinge: Option<f32>,
+    /// How far along the change is, eased: 0 where it started, 1 where it ends.
+    pub progress: f32,
 }
 
 impl Scene {
@@ -298,10 +336,48 @@ impl Scene {
         }
         if next.camera != self.camera || next.turns != self.turns || next.hinges != self.hinges {
             next.duration_ms = e.duration_ms;
+            next.ease = e.ease;
+            next.from = Some(Box::new(Rest { camera: self.camera, turns: self.turns.clone(), hinges: self.hinges.clone() }));
             next.revision = self.revision + 1;
             *self = next;
         }
         Ok(())
+    }
+
+    /// The last change `at_ms` after it set off, for `device`'s turn and hinge: eased by its
+    /// `ease` (else [`Ease::default`]) over its `duration_ms` (else [`DEFAULT_DURATION_MS`]), from
+    /// where the scene rested before it, the yaw and the turn the short way round as the window
+    /// moves them. At or past its end, and for a scene that never changed, it is the scene now.
+    pub fn at(&self, device: Option<&str>, at_ms: u32) -> Moment {
+        let duration = self.duration_ms.unwrap_or(DEFAULT_DURATION_MS);
+        let t = if duration == 0 { 1.0 } else { at_ms as f32 / duration as f32 };
+        let p = self.ease.unwrap_or_default().apply(t);
+        let now = Rest { camera: self.camera, turns: self.turns.clone(), hinges: self.hinges.clone() };
+        let from = self.from.as_deref().unwrap_or(&now);
+        let mix = |a: f32, b: f32| a + (b - a) * p;
+        let (a, b) = (from.camera, self.camera);
+        let yaw_to = near(b.yaw.to_radians(), a.yaw.to_radians()).to_degrees();
+        let pose = CameraPose {
+            yaw: mix(a.yaw, yaw_to),
+            pitch: mix(a.pitch, b.pitch),
+            zoom: mix(a.zoom, b.zoom),
+            pan: [mix(a.pan[0], b.pan[0]), mix(a.pan[1], b.pan[1])],
+            one_to_one: mix(a.one_to_one, b.one_to_one),
+        };
+        let turn_in = |r: &Rest| device.and_then(|d| r.turns.get(d)).copied().unwrap_or_default();
+        let hinge_in = |r: &Rest| device.and_then(|d| r.hinges.get(d)).copied();
+        let (t0, t1) = (turn_in(from), self.turn_or_upright(device));
+        let (f0, s0) = (t0.flip_angle_near(0.0), t0.spin_angle_near(0.0));
+        let turn = camera::Turn { flip: mix(f0, t1.flip_angle_near(f0)), spin: mix(s0, t1.spin_angle_near(s0)) };
+        let hinge = match (hinge_in(from), device.and_then(|d| self.hinge(d))) {
+            (Some(h0), Some(h1)) => Some(mix(h0, h1)),
+            (_, h1) => h1,
+        };
+        Moment { pose, turn, hinge, progress: p }
+    }
+
+    fn turn_or_upright(&self, device: Option<&str>) -> Turn {
+        device.map_or_else(Turn::default, |d| self.turn(d))
     }
 
     pub fn to_json(&self) -> Value {
@@ -318,7 +394,7 @@ impl Scene {
             })
             .collect();
         json!({"revision": self.revision, "camera": self.camera.to_json(), "devices": turns, "duration_ms": self.duration_ms,
-               "views": View::ALL.map(View::name)})
+               "ease": self.ease.map(Ease::name), "views": View::ALL.map(View::name)})
     }
 }
 
@@ -415,6 +491,70 @@ mod tests {
         assert_eq!(s.duration_ms, Some(800));
         s.apply(&Edit { yaw: Some(2.0), ..edit() }).expect("apply");
         assert_eq!(s.duration_ms, None);
+    }
+
+    #[test]
+    fn the_ease_belongs_to_its_change() {
+        let mut s = Scene::default();
+        s.apply(&Edit { yaw: Some(1.0), ease: Some(Ease::Linear), ..edit() }).expect("apply");
+        assert_eq!((s.ease, s.to_json()["ease"].clone()), (Some(Ease::Linear), json!("linear")));
+        s.apply(&Edit { yaw: Some(1.0), ease: Some(Ease::InCubic), ..edit() }).expect("nothing moves");
+        assert_eq!(s.ease, Some(Ease::Linear), "a change that changes nothing keeps the last one's");
+        s.apply(&Edit { yaw: Some(2.0), ..edit() }).expect("apply");
+        assert_eq!((s.ease, s.to_json()["ease"].clone()), (None, Value::Null));
+    }
+
+    #[test]
+    fn a_moment_follows_the_change_along_its_curve() {
+        let mut s = Scene::default();
+        s.apply(&Edit { view: Some(View::Front), duration_ms: Some(0), ..edit() }).expect("apply");
+        s.apply(&Edit { yaw: Some(100.0), pitch: Some(40.0), duration_ms: Some(1000), ease: Some(Ease::Linear), ..edit() }).expect("apply");
+        let at = |ms| s.at(None, ms);
+        assert_eq!(at(0).pose, CameraPose::preset(View::Front), "it sets off from where the scene rested");
+        assert_eq!((at(250).pose.yaw, at(250).pose.pitch, at(250).progress), (25.0, 10.0, 0.25), "linear: a quarter at a quarter");
+        assert_eq!(at(1000).pose, s.camera);
+        assert_eq!(at(5000).pose, s.camera, "past its end it rests");
+        // The same change in-cubic is behind linear at a quarter; out-cubic ahead.
+        for (ease, behind) in [(Ease::InCubic, true), (Ease::OutCubic, false)] {
+            let mut e = s.clone();
+            e.ease = Some(ease);
+            let y = e.at(None, 250).pose.yaw;
+            assert_eq!(y < 25.0, behind, "{ease:?}: {y}");
+            assert!((y - 100.0 * ease.apply(0.25)).abs() < 1e-3);
+        }
+        // No ease named: the window's own from rest, in-out; no duration named: its own pace.
+        let mut d = s.clone();
+        (d.ease, d.duration_ms) = (None, None);
+        assert!((d.at(None, DEFAULT_DURATION_MS / 2).pose.yaw - 50.0).abs() < 1e-3);
+        assert_eq!(d.at(None, DEFAULT_DURATION_MS).pose, s.camera);
+        assert_eq!(Scene::default().at(None, 0).pose, CameraPose::default(), "a scene that never changed is still");
+    }
+
+    #[test]
+    fn a_moment_turns_and_folds_the_short_way() {
+        let mut s = Scene::default();
+        s.apply(&Edit { yaw: Some(350.0), duration_ms: Some(0), ..edit() }).expect("apply");
+        s.apply(&Edit { yaw: Some(10.0), ease: Some(Ease::Linear), duration_ms: Some(100), ..edit() }).expect("apply");
+        assert!((s.at(None, 50).pose.yaw - 360.0).abs() < 1e-3, "through 0, not back the long way");
+        let d = Some("F");
+        s.apply(&Edit { device: Some("F".into()), hinge: Some(0.0), ..edit() }).expect("apply");
+        s.apply(&Edit {
+            device: Some("F".into()),
+            flip: Some(true),
+            hinge: Some(180.0),
+            ease: Some(Ease::Linear),
+            duration_ms: Some(1000),
+            ..edit()
+        })
+        .expect("apply");
+        let mid = s.at(d, 500);
+        assert!((mid.turn.flip.abs() - FRAC_PI_2).abs() < 1e-4, "half a flip: {mid:?}");
+        assert_eq!(mid.hinge, Some(90.0));
+        assert_eq!(s.at(d, 1000).turn, describe::turn_of(s.turn("F")));
+        assert_eq!(s.at(Some("G"), 500).turn, camera::Turn::default(), "another device stays upright");
+        // A hinge set by this change alone has nothing to move from: it is drawn where it is set.
+        s.apply(&Edit { device: Some("H".into()), hinge: Some(120.0), duration_ms: Some(1000), ..edit() }).expect("apply");
+        assert_eq!(s.at(Some("H"), 0).hinge, Some(120.0));
     }
 
     #[test]

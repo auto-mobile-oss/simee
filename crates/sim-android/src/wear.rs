@@ -327,7 +327,7 @@ struct Logcat {
 
 impl Logcat {
     fn start(adb: &Adb) -> Result<Logcat, String> {
-        let mut child = Command::new(&adb.adb)
+        let mut child = Command::new(adb.binary()?)
             .args(["-s", &adb.serial, "logcat", "-T", "1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

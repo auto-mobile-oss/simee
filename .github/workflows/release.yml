@@ -231,12 +231,12 @@ jobs:
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       # The desktop is its own workspace (Rune), so it builds apart, with no `dist` profile:
-      # `release`. desktop-app.sh builds into desktop/target/app.
-      - name: Cache the desktop's build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ runner.os == 'macOS' && 'desktop -> target/app' || 'desktop' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # `release`. desktop-app.sh builds into desktop/target/app. It builds cold, with no
+      # rust-cache entry (#1977): saved on main at each version bump, its four release-profile
+      # entries held gigabytes of the 10 GB cache for a build that runs every few days against a
+      # newer lockfile, and without a `shared-key` the macOS one took ci.yml's `desktop` key
+      # prefix (rust-cache names an unshared key after the job), so cache-prune.sh would delete
+      # one or the other.
       - name: Build the desktop
         if: runner.os != 'macOS'
         working-directory: desktop
@@ -322,7 +322,8 @@ jobs:
           cd dist
           sha256sum "$name.zip" > "$name.zip.sha256"
           sha256sum "$desktop.zip" > "$desktop.zip.sha256"
-      # WiX v5, pinned: packaging/windows/simee.wxs (per-user, Start menu, PATH, MajorUpgrade).
+      # WiX v5, pinned (scripts/release/windows-msi.sh): packaging/windows/simee.wxs (per-user,
+      # Start menu, PATH, MajorUpgrade).
       - name: Build the MSI (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -332,17 +333,9 @@ jobs:
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          dotnet tool install --global wix --version 5.0.2
-          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
           name="simee-v$VERSION-$TARGET"
-          src="$RUNNER_TEMP/msi-src"
-          mkdir -p "$src"
-          cp "cli/$name/simee.exe" "cli/$name/emu.exe" "cli/$name/simee-desktop.exe" "$src/"
           msi="dist/$name.msi"
-          # MSI versions are numeric: 0.3.0-rc.1 installs as 0.3.0, and the final 0.3.0 replaces
-          # it through MajorUpgrade's AllowSameVersionUpgrades; ICE61 warns about exactly that.
-          wix build packaging/windows/simee.wxs -arch x64 -sice ICE61 -d "Version=${VERSION%%-*}" \
-            -d "SourceDir=$(cygpath -w "$src")" -o "$msi"
+          scripts/release/windows-msi.sh "cli/$name" "$VERSION" "$msi"
           scripts/release/windows-sign.sh "$msi"
           cd dist
           sha256sum "$(basename "$msi")" > "$(basename "$msi").sha256"
@@ -456,3 +449,14 @@ jobs:
           # Creates the tag at this commit when it does not exist yet (release from main).
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "simee $tag" "${notes[@]}" "${prerelease[@]}"
+
+  # The user's install path on fresh windows-latest runners (#2252): the release's MSI, then its
+  # zip through the Scoop bucket's manifest, each installed, launched, smoke-tested and uninstalled
+  # (windows-install.yml). After the release exists, so it checks the published files; a failure
+  # here leaves the release in place and says what a user would hit.
+  windows-install:
+    needs: [version, github-release]
+    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.github-release.result == 'success' }}
+    uses: ./.github/workflows/windows-install.yml
+    with:
+      release: v${{ needs.version.outputs.version }}

@@ -22,7 +22,7 @@ to use fewer resources.
 | Board | Stock memory map and virtio-mmio slots, so the unmodified fstab and first-stage init find `vda`–`vde` and their by-name paths |
 | Storage | virtio-blk with indirect descriptors, event-idx, and discard/write-zeroes (hole punching). System and vendor are copy-on-write in memory; userdata, cache and metadata persist per AVD. Userdata is created by a native ext4 formatter (no `mkfs.ext4`) |
 | Boot | Full Android boot to `sys.boot_completed`: 9.5 s cold, 3.5 s warm (stock: 22.9 s and 17.1 s; [benchmarks](benchmarks.md)); first boot formats and encrypts `/data`. System images from API 29 on; emu refuses older ones up front with the reason (`EMU_ALLOW_OLD_IMAGES=1` boots them anyway, to work on them). API 29 and 30 draw with the GLES encoder over the goldfish `opengles` pipe: each pipe gets a render channel of its own in the renderer, as stock gives it ([performance notes](#performance-notes)); API 30 `google_apis` first-boots in 18.0 s (stock 17.0 s), and both idle at 2.1–2.9% of a host core (stock 3.7–5.4%; [benchmarks](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu)); the board has no virtio-gpu for them (their kernels oops on it, and stock gives them none). They also get adb over `qemud:adb` (a client that connects first waits for adbd's `accept`), the reference RIL's `qemud:gsm` modem, and `logcat -Q`'s `logcat` stream from stock's `qemu.cmdline` and `qemu.logcat` properties. API 29 `default` warm-boots in 4.8 s (stock 6.4 s) and first-boots in 3.7 s (stock 4.8 s); its first boot runs the host GLES on SwiftShader, since ANGLE on Metal faults there ([performance notes](#performance-notes)); API 29 `default` and API 30 `google_apis` pass the AutoMobile harness (40 of 41 on API 30, 35 of 41 on API 29; device snapshots and video recording fail, and rotation and dark theme on API 29 fail on stock too; since the touch screen became stock's `virtio_input_multi_touch_1` (#69), AutoMobile's injected taps, multi-touch and pinch are canceled on API 30, 2026-11-26). API 31 and 32 draw over the same pipe with no virtio-gpu (bootconfig `gltransport=pipe`, as stock gives every image): the gralloc mapper inside their `media.swcodec` opens the GLES transport to read color buffers, and their SELinux policy denies `mediaswcodec` the render node (`avc: denied { read write } ... name="renderD128" scontext=u:r:mediaswcodec:s0 tcontext=u:object_r:gpu_device:s0`) but not the goldfish pipe, so over virtio-gpu `screenrecord`'s encoder crashed ([#64](https://github.com/kaeawc/simee/issues/64)). API 33 guests set up address-space graphics with the protocol before the renderer's; the GPU translates it (`virtio/legacy_asg.rs`, [#39](https://github.com/kaeawc/simee/issues/39)). API 31 to 33's GLES is the encoder on a renderer with GL, as stock runs them, since their ANGLE finds SurfaceFlinger no EGL config. Images without `AndroidbootProps2` (API 30 and older, kernels without bootconfig) get stock's legacy kernel command line (`qemu.*` names) instead of bootconfig |
-| adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot |
+| adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot. The host's key (`~/.android/adbkey.pub`) is pre-authorized through bootconfig (`androidboot.qemu.adb.pubkey`) on API 31 and newer. API 29 and 30 user-build images (`google_apis_playstore`) can't take it: their adbd reads no key property (only `/adb_keys` on the verity-checked system partition and `/data/misc/adb/adb_keys`), and their `/data` is metadata-encrypted with `/data/misc` under an FBE policy init sets itself, so the host can't seed the file either. Such a device stays `unauthorized` in `adb devices`, and under emu no "Allow USB debugging?" prompt appeared on screen (API 30, 2026-12-07); `-create-avd` builds no golden for them (its golden step needs adb). Authorize once by hand: boot with `-debug-boot`, `adb root`, push the key to `/data/misc/adb/adb_keys` (`chown system:shell`, `chmod 640`, `restorecon`), then boot normally ([#2278](https://github.com/kaeawc/simee/issues/2278)). `google_apis` (userdebug) images of those levels don't check keys |
 | Apps | The API's `install`, `uninstall`, `launch`, `terminate`, `apps` and `open_url` run on Android devices through the host's `adb` (the SDK's platform-tools, else the PATH), so they work on a stock emulator's AVD too, with iOS's parameters and result shapes. `install` is `adb install -r` for an `.apk` (an `.aab` through `bundletool` when it is on the PATH, else an error that says so); `uninstall` is `pm uninstall`; `launch` starts the package's own first launcher activity (`cmd package query-activities --brief --components`, so an app with two, as a debug build with LeakCanary's "Leaks" alias has, never gets the system's chooser), runs `am start -W` (`-S` when `restart` is true, the default, as iOS terminates first) and returns the app's `pid` from `pidof`, polled for up to 3 s (null when no process is named for the package), with the `activity` it started; `terminate` is `am force-stop`; `apps` lists third-party packages (`all` adds the system's) as bare package names, without labels, which need `aapt` or a `dumpsys` per package; `open_url` is `am start -a android.intent.action.VIEW -d`. Package names and URLs are validated and quoted before they reach the guest's shell. Every adb call has a deadline (an install or `pm uninstall` 300 s, `am start` 30 s, the rest 10 s); one past it is killed and reported by its command line, and each `.aab` install builds in a scratch directory of its own. `launch`'s `args`, `env` and `shaped` are refused on Android. Tested against a fake adb; not yet timed on a booted device |
 | Console | `adb emu` / telnet console with token auth: `avd name`, `ping`, `kill`, `sensor set\|get\|status`, `event send\|text`, `geo fix`, `finger touch\|remove`, `power`, `rotate`, `sms send`, `gsm call\|accept\|busy\|cancel\|hold\|list\|voice\|data\|status\|signal`, `screenshot` turned upright as the guest rotated its display (as `adb screencap` is), `network speed|delay|status` (stock's presets, numbers and report, seeded by `-netspeed`/`-netdelay`; applied live in the NAT, `crates/emu-vmm/src/net/shape.rs`: a token bucket per direction, 0 = unlimited, each direction holds about a second of its rate and drops past that, as a bottleneck does (except small control frames, ARP replies and payload-free TCP segments, which take a bounded reserve of 16 frames past it), with TCP held back by the download queue's room; unshaped devices take the plain path with no shaper; inbound frames are delayed by a latency between min and max, in order. Verified in unit tests over loopback only: not yet measured in a guest under `network speed edge`, and `network speed` doesn't change the radio's reported data type), simee's `network loss <percent>|<up>:<down>|none` (stock has no loss command: each direction drops that percent of the guest's TCP, UDP and ICMP packets at the NAT, never ARP and never adb, which doesn't cross the NAT; drawn from a random stream per direction seeded once per boot; `network status` adds a download and an upload loss line while either is set; unit-tested with fixed seeds, not yet measured in a guest), simee's `network flows` (`tcp <guest end> <remote> <unix ms>` a line: when each TCP connection the guest opened reached the NAT as a SYN, on the host's clock, kept after the flow closes until the same ends open again, the 4096 most recent; `connections {bytes:true}`' Android `opened`, since the guest kernel keeps no open time), simee's `network dns` (`dns <id> <asked ms|-> <answered ms|-> <type> <rcode|-> <name> [<TYPE>=<value>/<ttl>]...` a line: the last 512 DNS messages to or from port 53 that crossed the NAT, kept raw in reused buffers behind their own lock, apart from the TCP path's (the NAT never waits on it: a message that arrives while the console copies the log goes unlogged) and joined into lookups when asked; `connections`' Android `host` and its `dns` rows, #651), `avd snapshot` (answers as stock does without snapshot support: `save`/`load` are a `KO`, `list` is empty, `del` succeeds), plus simee's `touch`, `clipboard` (`get`/`set` join words with single spaces; `get-hex`/`set-hex <hex>` carry the exact UTF-8 bytes, and a bare `set-hex` clears; `status` answers `pending`, `delivered` or `no-guest`; a command line is at most `clipboard set-hex ` plus the hex of the 16 MiB clipboard the pipe takes from the guest, so a saved clipboard always fits back: a longer line gets `KO: line over <n> bytes` and the session ends, #1420; before authentication a line is at most 4096 bytes, stock's line buffer, and at most 16 sessions wait to authenticate (64 sessions in all): a newcomer past that takes the place of the oldest one still unauthenticated after 500 ms, or is told `KO: too many console connections` and closed, #1586), `frames` (and `frames stats [window_s]`: the always-on frame monitor's rate, intervals and long frames, every guest post stamped on the host, #665), `sms list`, `xr` (Android XR), `car` (Automotive), `clock` (guest time: freeze, resume, step, rate; [Guest clock](#guest-clock)) |
 | Discovery | `-list-avds`, `pid_<pid>.ini` running-instance file, `emulator-<port>` serial on stdout |
@@ -30,7 +30,7 @@ to use fewer resources.
 | Input & sensors | `type_text` types US ASCII as key events, one every 5 ms, and pastes text with any other character whole (its control keys still pressed): it sets the guest clipboard to the exact text (`clipboard set-hex`), waits until `clipboard status` says the guest has taken it (the pipe counts the bytes the transport wrote into the guest; `no-guest` while no agent is connected), then presses Paste with `adb shell input keyevent 279`, which returns once the app has handled it. Images before API 34 map no Ctrl or Paste key (`qwerty2.idc` picks `qwerty.kl`), so `clear` there is Alt+Down, Shift+Alt+Up, Backspace (#1410, "Typing non-ASCII text: device check"). The clipboard keeps the pasted text; only with `restore_clipboard` does it save the old contents first and put them back after `clipboard_settle_ms` (default 500). Nothing tells the host when the app has read the clip, so a slow app can still paste the old text after a restore: raise the wait. A paste waits 50 ms after `delivered` and, when more text follows, 50 ms after Paste: the guest sets its clip, and Gboard learns of the paste, a moment after each step returns ("Typing non-ASCII text: device check", #1120). An app can read at most about 1 MB of clip: `clipboard_set` warns over 1,000,000 bytes ("Typing non-ASCII text: device check"). Not yet checked on a device: the clipboard pipe on API 32, and clear and select on API 29 and 32 (#1420). virtio-input touchscreen, keyboard and rotary, plus stock's dual-mode mouse on XR images. The keyboard is stock's `qwerty2` (0627:0001, stock's key set), so goldfish's `qwerty2.kl` applies: HOME, D-pad center (`KEY_CENTER`), Recents (580), media and stem keys arrive. The console takes every stock `KEY_*` name and numeric codes. `qemud:sensors` lists the AVD's sensors by stock's rules (`hw.sensor*` flags; heart rate and wrist tilt on Wear OS API 28+; the hinge on foldables) with live values, sent every `set-delay` tick as stock does, or with `-sensors-on-change` once on enable and then only on a change (at most once per `set-delay`; opt-in: the audit in #204 found the every-tick feed at 65–75 host wakeups a second on an idle phone, not yet re-measured with the flag). The flag needs API 31+: those images' multihal sensors HAL replays each continuous sensor (accelerometer, gyroscope, magnetometer) from its last value at the app's rate and already drops repeated on-change values, so apps see little change. API 29's and 30's HALs pass on only what the host sends, so continuous sensors would stop streaming; below API 31 emu prints a notice and keeps the stock feed; GNSS over `qemud:gps`; goldfish battery; fingerprint; clipboard |
 | Telephony | AT modem on a virtio-console `modem` port: the radio HAL registers on LTE with a loaded SIM; incoming SMS and calls from the console |
 | Bluetooth & UWB | A built-in Bluetooth 4.2 controller on stock's `bluetooth` port and a UCI responder on its `uwb` port (a named console, the guest's `hvc2`), with no peers: the stack starts at boot and stays up, `cmd bluetooth_manager disable`/`enable` both work, UWB reports READY, and `IUwb` is looked up once instead of about once a second (API 36, 5 minutes of logcat, 2026-11-25). Discovery finds nothing by default; with a netsim group (`-bt-netsim`, a `bt-netsim` link) devices discover and bond through netsimd ([Bluetooth and netsimd](#bluetooth-and-netsimd), [research](research/bluetooth.md), [#31](https://github.com/kaeawc/simee/issues/31), [#435](https://github.com/kaeawc/simee/issues/435)) |
-| Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36) |
+| Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36). API 29 and 30 images don't enable `VirtioSndCard` and carry no virtio-snd driver; like stock, emu gives them an Intel HDA controller (`8086:2668` at 00:01.0, QEMU's duplex codec; [stock-board.md](reference/stock-board.md#intel-hda-api-29-and-30), [#2269](https://github.com/kaeawc/simee/issues/2269)) as card 0, with the same host output, `audio capture`, `audio tee` and injection as virtio-snd: a 440 Hz tone played through each image's audio HAL reached the host's speakers and `audio tee` (2026-12-07), and 10 minutes of swipes and recordings left no audio HAL tombstones. Not yet: recording from the host's microphone (`-allow-host-audio`) on HDA. `EMU_INTEL_HDA=0` leaves the card out; API 30 then records the HAL's generated tone (`androidboot.audio.tinyalsa.simulate_input=1`, [#2094](https://github.com/kaeawc/simee/issues/2094)) and API 29's audioserver crashes whenever something records |
 | Network | virtio-net at stock's net slot (26, MAC `52:54:00:12:34:56`), so the guest has the `eth0` the radio HAL configures from the modem's `+CGCONTRDP` reply (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Behind it, a user-mode NAT in the emu process (`crates/emu-vmm/src/net`, smoltcp for TCP; no root, entitlement or host interface): TCP, UDP and ping (unprivileged ICMP sockets) to anywhere the host reaches; 10.0.2.2 is the host's loopback and 10.0.2.3 forwards to the host's resolver (`/etc/resolv.conf`), as on stock. The cellular network validates (NetworkMonitor's HTTPS probe returns 204). The guest is untrusted, so its flows are capped by emu's open-file limit (raised at start to 10240 on macOS): 1024 TCP connections (256 still connecting; a SYN past that is reset), 512 UDP and 64 ICMP flows, with 128 descriptors kept for the console, adb bridge and display; a DNS flow closes at its last answer. `EMU_NET=link` keeps the link and drops the NAT (for `scripts/net-bench.sh`). Not yet: IPv6, inbound port forwarding (`redir`), IP fragments from the guest, VPN-scoped resolvers |
 | Wi-Fi | Images that enable `VirtioWifi` (API 31 and later), with `EMU_VIRTIO_WIFI=1`: a virtio mac80211_hwsim radio (slot 13; stock's `virtio-wifi` on PCI), so the guest's `wlan0` (`02:<port>:00:00:00`) associates with an open access point in emu, "AndroidWifi" (stock's BSSID, channel 6, legacy rates to 54 Mbps), and gets 10.0.2.16/24 from the AP's DHCP server; its traffic goes through a second NAT with eth0's limits split between the two and the console's `network` conditions applied to both. Android saves the network at every boot (`googlesdksetup`) and makes it the validated default network, as on stock; `svc wifi disable` falls back to `eth0`. Code: `crates/emu-vmm/src/net/wifi/` (802.11, hwsim's netlink messages, DHCP; unit-tested on any host) and `virtio/wifi.rs`. Stock comparison: `docs/reference/stock-board.md` "Wi-Fi". Not yet: on by default, WPA networks, more than one station, IPv6, Wi-Fi between devices |
 | Images | Phone API 35, 36, 37 and Wear boot (5–8 s warm; Wear gets stock's +512 MB below 1 GB). Phone API 31, 32 and 33 (`google_apis`) boot to the launcher and API 31 and 33 show Gboard (2026-11-26; boot times not yet measured); the Bluetooth stack on API 31 and 32 stays up since the controller answers Read Encryption Key Size (#78; an API 32 phone's adapter stayed on for 5 minutes with no stack restart and 0 crashes, 2026-11-26), and `screenrecord` records on both since they draw over the goldfish pipe (#64; 5 s while swiping: 159 frames at 720x1280 on API 31, 168 on API 32, 2026-11-26). AutoMobile's harness (booted `-no-audio`): API 31 and 33 pass 40 of 43 tools and API 32 39 (all fail the two audio tools and snapshots; API 32 also `recentApps`, over virtio-gpu too, 2026-11-26). Automotive: the vehicle HAL channel (`qemud:car`) and the virtio-snd card are implemented but not yet booted ([Automotive](#automotive)). Android XR (`google-xr`, `android-xr-*`, `ai-glasses`; provisioned from the `google_xr` site) gets the dual-mode mouse and `qemud:xr_service` (console `xr`); `ai-glasses` 36 and `google-xr` 34 boot ([Device check](#device-check-435-1455)), the XR behavior is not yet exercised: it gets the virtio-snd card too |
@@ -86,9 +86,12 @@ Host requirements:
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
   virtualization).
-- **No host GPU rendering yet.** Loading the Linux gfxstream renderer (`libgfxstream_backend.so`)
-  belongs to the no-KVM work ([#55](https://github.com/kaeawc/simee/issues/55)), so Linux boots
-  have no graphics until it lands.
+- **No host GPU rendering yet**, so Android doesn't finish booting. Google ships no arm64 Linux
+  gfxstream renderer ([#2239](https://github.com/kaeawc/simee/issues/2239)). Without one, the
+  guest gets through init, apexd and zygote, but its hwcomposer exits for want of the host
+  connection, and SurfaceFlinger and zygote restart in a loop
+  ([#2270](https://github.com/kaeawc/simee/issues/2270)). `emu` says so when it boots. Until a
+  renderer lands, a KVM boot checks the kernel, the board and early userspace.
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -142,6 +145,24 @@ directory first (emu, its launcher, a clone, the `thumbnail` method) goes throug
 `emu_avd::private`, which also tightens a wider directory left from before when it is the
 user's own (another user's, or a link, is left as it is). Windows has no modes: there the
 per-user directory's access list keeps it private.
+
+## simee's own adb client (#2237)
+
+simee speaks the adb protocol itself to devices its `emu` runs: straight to the guest's adbd over
+emu's adb port (the console port + 1), with no `adb` binary and no adb server on the path. emu's
+bridge makes each TCP client its own vsock connection to adbd, so these connections sit beside a
+running adb server's and `adb devices` keeps listing the device. It signs adbd's token with
+`~/.android/adbkey` (made in adb's format, mode 0600, when there is none), the key emu
+pre-authorizes, so simee and stock adb are one host to the device.
+
+Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (push, `pm install -r`,
+remove); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
+default) uses it for simee's emu and falls back to the binary when adbd can't be reached and
+nothing ran; `native` uses it for every emulator and never falls back (a device that doesn't know
+the key is offered it, as adb does); `binary` never uses it. Informal, not a published number:
+`shell echo` took about 2.3 ms against 12.7 ms through the `adb` binary (median of 20, API 35,
+2026-12-07); a 10 MiB push was slower than the binary's (28 ms against about 10 ms), since simee
+keeps one write in flight and adb uses `delayed_ack` and `sendrecv_v2`.
 
 ## Which `emu` simee starts, and AVDs the stock emulator runs
 
@@ -212,7 +233,7 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 | `lavapipe`, `swangle`, `angle_indirect` | lavapipe, software Vulkan on the CPU | no GPU, CI, headless hosts |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader, software Vulkan on the CPU (Linux hosts only; see below) | comparing against lavapipe |
 | `software`, `guest` | lavapipe, with stock's notice that guest rendering isn't supported | an AVD configured that way keeps booting |
-| `off`, `none` | no renderer; the guest boots without graphics | boot-only checks (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
+| `off`, `none` | lavapipe, with stock's notice, as stock 37.2 does: no SDK image renders in the guest, and a guest with no renderer never finishes booting (its hwcomposer needs the host connection, #2270) | scripts written for stock (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
 | `metal` (flag only, experimental) | `host`, and posted frames also go to simee's encoder as IOSurfaces copied on the GPU instead of read back | measuring the Metal present path (#356, docs/research/metal-present.md) |
 
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
@@ -252,6 +273,14 @@ gave `höllo wörld` on 34 to 36, and `mixed ASCII then ` typed as ` then `. Wha
   keyboard stock doesn't have. So the paste is KEYCODE_PASTE injected with `adb shell input keyevent 279` on every
   level, and `clear` before API 34 is Alt+Down, Shift+Alt+Up, Backspace (keys `qwerty.kl` has; TextView and Compose
   both take them). `adb shell input keycombination 113 29` (Ctrl+A) selects on API 33 but types `a` on API 31.
+- **Each modifier of the no-Ctrl select-all is pressed once** (#2213). qwerty2's key character map is `type ALPHA`,
+  so TextView's `MetaKeyKeyListener` treats Shift and Alt as chorded or toggled: one released before a key TextView
+  handled stays RELEASED and its next press locks it, and `ArrowKeyMovementMethod.isSelecting` reads that state, not
+  the event's Shift. With Shift released and pressed again between Shift+Alt+Up and Shift+Alt+Left, `type` then
+  `select all` left nothing selected and the caret at the start (the input method's `mCursorSelStart=0
+  mCursorSelEnd=0`, composing the first word) in 1 to 5 of 10 or 20 runs on API 29 and 33 (Contacts' First name,
+  Settings' search; the dispatcher's recent queue showed the Left with Shift in its meta state). Alt held across all
+  four steps and Shift across the last two: 20 of 20 in each field on API 29, 33 and 35, 2026-12-06.
 - **The paste waits for the app.** `input` returns once the app has handled the key, so the clip has been read before
   the next `set-hex` and before later keys. The guest never echoes a clip the host set back over the pipe (checked on
   33 and 36), so there is still no signal that the guest clipboard holds it; a fixed pause covers the agent's read
@@ -280,8 +309,16 @@ arm64 AVDs, read back exactly (a test app's text listener, or `uiautomator dump`
 | Test app multi-line `EditText`, `olé\nnaïve` `auto` | 15/15 (0x2c001), 40/40 (0x20001) | 15/15 |
 | Messages "To" (Compose on 36; `MultiAutoCompleteTextView` on 31), `Zoë 東京 🎉` with `clear` | 10/10 | 4/4 |
 | Compose "To": `abc naïve 漢字 👍 x`; `select all` then `done 😀` | 5/5; pass | not run (no Compose field on the image) |
-| `android.webkit.WebView` `<textarea>` and `<input>`: `Zoë 東京 🎉`, mixed with `\n`, `clear`, `select all` | pass | WebView 91's renderer crashes at start (SIGSEGV in TrichromeLibrary), so not run |
+| `android.webkit.WebView` `<textarea>` and `<input>`: `Zoë 東京 🎉`, mixed with `\n`, `clear`, `select all` | pass | not run: WebView 91's renderer crashed at start until #2178 (below) |
 | View, WebView: `select word_left` (36) or `left` 5 (31), then `Ünïcode` | pass | pass |
+
+**WebView on API 31 (#2178, 2026-12-06).** WebView 91's renderer died at start: its seccomp SIGSYS handler
+faults at the syscall's number, and the minidump's fault address was `0xe2` (`mprotect`, `x8`) with
+`AUDIT_ARCH_AARCH64` in `x25`. Hypervisor.framework passes the M3's `ID_AA64PFR1_EL1.BT` through, so the guest
+had `bti` in `/proc/cpuinfo`, bionic maps BTI-marked libraries with `PROT_BTI`, and Chrome 91's renderer policy
+allows only read, write and exec in `mprotect`. Stock 37.2.13 on the same AVD shows no `bti` and its WebView runs.
+`emu` now clears `BT` (`vcpu::guest_id_aa64pfr1`); the license viewer's WebView then renders with no tombstone
+or minidump. The other `/proc/cpuinfo` differences from stock on an M3: `emu` shows `i8mm`, stock shows `ssbs`.
 
 Typed keys go through the input method like a hardware keyboard's: in a field that asks for capitals (Compose's
 "To", a WebView input, Contacts after `clear`), Gboard turned a typed `hello` into `Hello`. A paste isn't changed.
@@ -412,7 +449,7 @@ emu -list-images -tag google_apis                       # stable arm64 images fo
 emu -provision 36 -create-avd small36                   # platform-tools + google_apis image + renderer + AVD
 emu -provision 35 -tag google_apis_playstore -create-avd play35 -lcd 480x800@240 -cores 2 -memory 1536
 emu -provision 36 -dry-run                              # resolve only: URL, size, sha1, install dir
-emu -provision 36 -no-renderer                          # skip the renderer (boots without graphics)
+emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed)
 emu -provision 34 -tag android-automotive               # no plain 34 image: picks the newest, 34-ext9
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
@@ -894,9 +931,9 @@ doesn't use it.
 - Once Glasses Core started streaming, the phone's surfaceflinger aborted in RenderEngine
   ("Failed to create a valid texture ... [24,24] ... format:5") and system_server restarted,
   about every 15 s (the bond and the associations survived). Worked around (#1476): RenderEngine
-  now stays on Skia GL, and one run streamed 2.5 minutes without an abort; the root cause isn't
-  confirmed. See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance
-  notes.
+  now stays on Skia GL, and one run streamed 2.5 minutes without an abort. The cause is in that
+  image's guest Vulkan driver, fixed in later images (confirmed 2026-12-06): see "Glasses Core's
+  BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
 - The glasses' display stayed black because their video decoder (`media.swcodec`) aborted on
   every frame: the ranchu mapper reads a decoded YUV buffer back only through the host's YUV
   cache ("Assertion failed: !rcEnc->hasYUVCache()"), and emu's renderer didn't offer it. Stock
@@ -1476,6 +1513,18 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   SPIs off vCPU0 or suppressing more notifications would not pay yet: the MMIO handlers took
   0.15 s of vCPU0's 20.7 s over a boot and 15 s of use (`EMU_EXIT_PROFILE=1`), and blk requests
   arrive one at a time, so each is one QueueNotify and one interrupt with or without event-idx.
+  Checked again for #1650 (API 36 `google_apis`, 4 vCPUs, 2026-12-06; smoke on a host at load
+  36 to 124, not a benchmark). The guest leaves every SPI's mask at `f` and the GICv3 driver
+  picks the first CPU, so all of them land on CPU0; the stock emulator on the same AVD does the
+  same, MSI-X queues included, so spreading would exceed stock rather than match it. The
+  in-kernel GIC honors a changed route: as root, writing `/proc/irq/<n>/smp_affinity` for
+  gpu, vsock and blk moved their SPIs to CPUs 1 to 3. Interleaved, 2 runs per arm, 20 s of
+  Settings swipes and 15 s of `screenrecord`: CPU0's `/proc/stat` irq time was about 20 ticks
+  (USER_HZ) against 8 or 9 on the others, and spreading moved those extra ticks to CPU1 (gpu)
+  instead of removing them; `scripts/android-jank.sh` swung 5% to 51% janky with the host load,
+  not with the arm. No change: spreading from the VMM would mean rewriting `GICD_IROUTER`
+  behind the guest's back, so `effective_affinity` would lie and a CPU the guest takes offline
+  could keep receiving interrupts it believes are on CPU0; worth it only with a measured win.
 - **Where a boot's host time goes** (same phone, `sample <pid> 5` during boot and during
   `scripts/android-jank.sh`, 2026-11-26). Nearly all of emu's CPU is the guest running inside
   `hv_trap`; VMM code (MMIO handlers, `preadv`/`pwritev`, the wake bookkeeping) was under 2% of
@@ -1739,6 +1788,29 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `ASurfaceTransaction`) composited on the same API 37 phone under `skiavkthreaded`, client
   composition forced, with no abort (2026-12-01), so what sets Glasses Core's buffer apart is
   not yet known. SurfaceFlinger's frame cost on GL versus Vulkan is not yet measured.
+
+  Confirmed in the image, not emu (2026-12-06, release emu and stock 37.2.13, this Mac). The
+  phone above was android-37.0 `google_apis` **r6**, the last 37.0 revision tagged
+  `ai_glasses_compatible`; the repository now publishes r8, which carries neither the tag nor the
+  Glasses apps, and the only phone images tagged `ai_glasses_compatible` are the
+  `android-canary-*` `google_apis_ps16k` ones. A guest probe doing Skia's import of a 24×24
+  `AHardwareBuffer` (`vkGetAndroidHardwareBufferPropertiesANDROID`, then `vkCreateImage` with
+  `VK_FORMAT_UNDEFINED` and `VkExternalFormatANDROID`): format 5 reports `format 44, externalFormat
+  AR24` on every image, but `vkCreateImage` by external format gives
+  `VK_ERROR_VALIDATION_FAILED_EXT` on r6 (fingerprint `CE2A.260420.019`) under emu and under stock
+  with `-feature GuestAngle` alike, and succeeds on r8 (`CE2A.260420.051.A3`) and on
+  `canary-20261104` r18 under emu; RGBA (format 1, `AB24`) imports on all three. API 36
+  `google_apis` reports no external format for BGRA at all (`vkCreateImage` gives
+  `VK_ERROR_INITIALIZATION_FAILED`). The abort itself, with SurfaceFlinger restarted on
+  `skiavkthreaded` (`setprop debug.renderengine.backend skiavkthreaded; stop; start`) and the
+  glasses woken every 15 s: r6 on emu aborted 12 times in 2.5 minutes (tombstone: `abort` from
+  `GaneshBackendTexture::GaneshBackendTexture` ← `SkiaRenderEngine::mapExternalTextureBuffer`,
+  "Failed to create a valid texture. ... [24,24] ... format:5"), and ran 3 minutes with no abort on
+  `skiaglthreaded`; `canary-20261104` on emu streamed 2.5 minutes on `skiavkthreaded` with one
+  SurfaceFlinger PID and the glasses showing the phone's clock. Stock with `-feature GuestAngle`
+  gives r6 `skiavkthreaded` by itself, but in that run (headless, its host Vulkan llvmpipe) the
+  Glasses app bonded and then failed "WORKER_GLASSES_CORE_CONNECTION_FAILED" (ERR_PAIRING P1001),
+  so Glasses Core never streamed there; the probe, which needs no glasses, fails the same way on it.
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is
@@ -1905,7 +1977,14 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   default there. Whether vCPUs reach a higher tier when emu is started from Terminal or a
   launchd job, and whether that changes boot or settle time, is not yet measured.
   Since #1641 emu takes the foreground application role, so the classes hold (vCPUs 47, device
-  workers 37).
+  workers 37); `SIMEE_EMU_ROLE=0` leaves it off, and then every thread above utility runs at 31
+  (`ps -M`). Smoke A/B, not publishable (M3 Max, 2026-12-06; the host never passed the quiet
+  gate; `jank60-api36`, release emu, `-no-window -no-snapshot`, a fresh boot per round, arms
+  interleaved ABBA, 16 busy loops from the lane on top of other lanes' load 17-49): under load
+  `scripts/android-jank.sh` janky frames 54, 63, 59% with the role (p50 38-42 ms, host CPU
+  87-98%) vs 42, 41, 16% without (p50 10-22 ms, 70-82%). The role did not help frame pacing under
+  load in this smoke and may hurt it (vCPUs at 47 above the renderer at 37 is one candidate); it
+  needs the quiet-host run in research/frame-path-qos.md section 5 before the default changes.
 
 - **The renderer's threads (#1645).** gfxstream creates its own threads (the render thread per
   guest connection, the thread pool, the sync and post threads) and never calls back into emu on
@@ -2032,8 +2111,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     SwANGLE). That mode's 552 MB of heap is most of what stock uses beyond emu's default mode.
   - With no window, emu's host-GPU renderer holds 214 MB of Metal memory (stock with
     `-gpu host`: 73 MB). Software rendering costs more in heap (362 MB with lavapipe), so the
-    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` draws
-    nothing, so neither works for a device someone has to see. Not yet measured: what fills the
+    host GPU stays the lighter mode. macOS hosts refuse `-gpu swiftshader`, and `-gpu off` is
+    lavapipe, as it is in stock (#2270). Not yet measured: what fills the
     140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
     MoltenVK's heaps).
   - Not in the process: the frame ring (shared memory `/simee-<pid>-<n>`, or `<avd>/simee/frames-*.ring`) is mapped only while a

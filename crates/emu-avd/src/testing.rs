@@ -94,3 +94,50 @@ pub fn system_img(dir: &Path, init: bool) -> (PathBuf, u64) {
     std::fs::write(&img, &disk).expect("disk");
     (img, at as u64)
 }
+
+/// [`system_img`]'s disk with an EROFS `system` (as Play Store images have it from API 34):
+/// `/system/etc/init` with one script and the store with one image CA, in a partition of 1 MiB.
+/// With `footer`, AVB's layout after the filesystem: a hashtree, the partition's vbmeta and the
+/// footer naming them, none of which a new block may take. Returns the path, the partition's
+/// offset and its length.
+pub fn system_img_erofs(dir: &Path, footer: bool) -> (PathBuf, u64, u64) {
+    use emu_ext4::erofs::fixture::{Node, image};
+    let sys = "u:object_r:system_file:s0";
+    let d = |kids: Vec<(String, Node)>| Node::Dir(sys, kids);
+    let store = Node::Dir(
+        sys,
+        vec![(
+            "aaaaaaaa.0".into(),
+            Node::File("u:object_r:system_security_cacerts_file:s0", b"-----BEGIN CERTIFICATE-----\nnot one\n".to_vec()),
+        )],
+    );
+    let init = d(vec![("logd.rc".into(), Node::File(sys, b"service logd /system/bin/logd\n".to_vec()))]);
+    let etc = d(vec![("init".into(), init), ("security".into(), d(vec![("cacerts".into(), store)]))]);
+    let len: u64 = 1 << 20;
+    let (mut fs, used) = image(Node::Dir("u:object_r:rootfs:s0", vec![("system".into(), d(vec![("etc".into(), etc)]))]), len as usize);
+    if footer {
+        // A hashtree of four blocks, then a vbmeta of 1664 bytes, as avbtool lays them.
+        let (tree, vbmeta) = (used, used + 4 * 4096);
+        fs[tree..vbmeta].fill(0x5A);
+        fs[vbmeta..vbmeta + 4].copy_from_slice(b"AVB0");
+        fs[vbmeta + 4..vbmeta + 1664].fill(0x33);
+        let f = len as usize - 64;
+        fs[f..f + 4].copy_from_slice(b"AVBf");
+        fs[f + 4..f + 8].copy_from_slice(&1u32.to_be_bytes());
+        fs[f + 12..f + 20].copy_from_slice(&(used as u64).to_be_bytes());
+        fs[f + 20..f + 28].copy_from_slice(&(vbmeta as u64).to_be_bytes());
+        fs[f + 28..f + 36].copy_from_slice(&1664u64.to_be_bytes());
+    }
+    let (super_lba, sys_sector) = (2048u64, 2048u64);
+    let sectors = super_lba + sys_sector + len / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    disk[34 * 512..34 * 512 + 4].copy_from_slice(b"AVB0");
+    let meta = lp(&[("system", &[(sys_sector, len / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let at = s + (sys_sector * 512) as usize;
+    disk[at..at + fs.len()].copy_from_slice(&fs);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    (img, at as u64, len)
+}

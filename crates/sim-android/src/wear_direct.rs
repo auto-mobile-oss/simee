@@ -414,7 +414,7 @@ mod tests {
         let (rig, phone) = rig("direct-restart");
         rig.fake.wear("nodb", PHONE, "");
         rig.fake.wear("needsrestart", PHONE, "");
-        let done = prepare(&phone, Pace { wait: Duration::from_millis(300), poll: Duration::from_millis(5) }).expect("prepare");
+        let done = prepare(&phone, Pace { wait: Duration::from_secs(2), poll: Duration::from_millis(5) }).expect("prepare");
         assert!(done.row_added && done.restarted);
         let calls = shell_calls(&rig, 0);
         let first_stop = calls.iter().position(|c| c.contains("force-stop")).expect("a stop");

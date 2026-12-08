@@ -94,29 +94,30 @@ impl Host {
     }
 }
 
-/// The current host's table.
-pub const fn terms() -> Terms {
-    HOST.terms()
+/// The table of the window being drawn: this build's host, or the one a scene emulates
+/// ([`crate::shortcut_label::shown`]).
+pub fn terms() -> Terms {
+    crate::shortcut_label::shown().terms()
 }
 
-/// "Show in Finder" on this host.
+/// "Show in Finder" in the window being drawn.
 pub fn show_in_files() -> String {
-    HOST.show_in_files()
+    crate::shortcut_label::shown().show_in_files()
 }
 
-/// "Reveal in Finder" on this host.
+/// "Reveal in Finder" in the window being drawn.
 pub fn reveal_in_files() -> String {
-    HOST.reveal_in_files()
+    crate::shortcut_label::shown().reveal_in_files()
 }
 
-/// "Quit without saving" on this host.
+/// "Quit without saving" in the window being drawn.
 pub fn quit_without_saving() -> String {
-    format!("{} without saving", HOST.terms().quit)
+    format!("{} without saving", terms().quit)
 }
 
-/// "Save and quit" on this host.
+/// "Save and quit" in the window being drawn.
 pub fn save_and_quit() -> String {
-    format!("Save and {}", HOST.terms().quit.to_lowercase())
+    format!("Save and {}", terms().quit.to_lowercase())
 }
 
 /// Starts the host's file manager with `path` selected, without waiting for it.

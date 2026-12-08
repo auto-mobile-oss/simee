@@ -43,9 +43,9 @@ impl Shortcut {
         self.spelling_on(host())
     }
 
-    /// What it says here: "⌘⇧P", "Ctrl+Shift+P".
+    /// What it says in the window being drawn ([`shown`]): "⌘⇧P", "Ctrl+Shift+P".
     pub fn label(self) -> String {
-        self.label_on(host())
+        self.label_on(shown())
     }
 
     pub fn label_on(self, h: Host) -> String {
@@ -87,27 +87,39 @@ pub const SCREENSHOT: Shortcut = Shortcut::new("mod+s");
 /// Focusing the split pane toward `arrow` ("left", "right", "up", "down"): ⌘⌥ and the arrow on
 /// macOS, Alt and the arrow on Windows, as Windows Terminal moves pane focus.
 pub fn focus_pane(arrow: &str) -> String {
-    by_host(format!("mod+alt+{arrow}"), format!("alt+{arrow}"))
+    focus_pane_on(host(), arrow)
+}
+
+pub fn focus_pane_on(h: Host, arrow: &str) -> String {
+    by_host_on(h, format!("mod+alt+{arrow}"), format!("alt+{arrow}"))
 }
 
 /// Swapping the focused split pane with the one toward `arrow`: ⌘⌥⇧ on macOS, Alt+Shift on
 /// Windows.
 pub fn swap_pane(arrow: &str) -> String {
-    by_host(format!("mod+alt+shift+{arrow}"), format!("alt+shift+{arrow}"))
+    swap_pane_on(host(), arrow)
+}
+
+pub fn swap_pane_on(h: Host, arrow: &str) -> String {
+    by_host_on(h, format!("mod+alt+shift+{arrow}"), format!("alt+shift+{arrow}"))
 }
 
 /// The sidebar pane at `digit`'s place: ⌘⌥1 on macOS, Alt+1 on Windows.
 pub fn sidebar_pane(digit: char) -> String {
-    by_host(format!("mod+alt+{digit}"), format!("alt+{digit}"))
+    sidebar_pane_on(host(), digit)
 }
 
-/// A View menu toggle: ⌘⌥ and the macOS letter; Ctrl+Shift and `windows` on Windows.
-pub fn view_toggle(mac: char, windows: char) -> String {
-    by_host(format!("mod+alt+{mac}"), format!("mod+shift+{windows}"))
+pub fn sidebar_pane_on(h: Host, digit: char) -> String {
+    by_host_on(h, format!("mod+alt+{digit}"), format!("alt+{digit}"))
 }
 
-fn by_host(mac: String, windows: String) -> String {
-    if host() == Host::Windows { windows } else { mac }
+/// A View menu toggle as `h` spells it: ⌘⌥ and the macOS letter; Ctrl+Shift and `windows` on Windows.
+pub fn view_toggle_on(h: Host, mac: char, windows: char) -> String {
+    by_host_on(h, format!("mod+alt+{mac}"), format!("mod+shift+{windows}"))
+}
+
+fn by_host_on(h: Host, mac: String, windows: String) -> String {
+    if h == Host::Windows { windows } else { mac }
 }
 
 #[cfg(test)]
@@ -143,6 +155,13 @@ pub fn as_host(h: Host) -> impl Drop {
     Restore(TEST_HOST.with(|c| c.replace(Some(h))))
 }
 
+/// The host the window being drawn is for, which labels and words follow: the one a scene
+/// emulates (`State::settings_ui.frame`, a pop-out's `frame`), else [`host`]. Matching a key press
+/// stays with [`host`], the build's own.
+pub fn shown() -> Host {
+    crate::window_frame::host()
+}
+
 /// Rune's conventions for `h`.
 pub const fn platform(h: Host) -> KeyPlatform {
     match h {
@@ -166,9 +185,9 @@ pub fn matches_tx(spelling: &str, k: &KeyEvent, tx: &Tx) -> bool {
     chord(spelling).matches_tx_on(k, tx, platform(host()))
 }
 
-/// `spelling` drawn here.
+/// `spelling` drawn for the window being drawn ([`shown`]).
 pub fn label(spelling: &str) -> String {
-    label_on(host(), spelling)
+    label_on(shown(), spelling)
 }
 
 /// A modifier as `h` writes it alone: "⌘" or "Ctrl" for "mod", "⇧" or "Shift".

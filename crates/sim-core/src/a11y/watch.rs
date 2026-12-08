@@ -44,6 +44,8 @@ pub enum Cause {
         #[serde(skip_serializing_if = "Option::is_none")]
         pid: Option<i32>,
     },
+    /// A read again after one in which a process couldn't be read ([`Retry`]).
+    Retry,
 }
 
 impl Cause {
@@ -126,6 +128,65 @@ impl Causes {
 
     pub fn is_empty(&self) -> bool {
         self.causes.is_empty() && self.dropped == 0
+    }
+
+    /// The causes as a diff frame's `causes` (`wire::DiffFrame::causes`): each with its `source`
+    /// and `count`, and the ones past [`Causes::MAX`] as one `{"source": "more", "count": n}`.
+    pub fn to_wire(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self.causes.iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
+        if self.dropped > 0 {
+            out.push(json!({"source": "more", "count": self.dropped}));
+        }
+        out
+    }
+}
+
+/// When to read again after a read in which a process couldn't be read (an app or SpringBoard
+/// whose accessibility server isn't loaded yet, right after boot or launch). The watch keeps that
+/// process's last good windows ([`keep_failed`]); without this, it would read it again only at the
+/// next trigger, which a static screen never sends. The retries back off from
+/// [`Retry::FIRST`] to [`Retry::MAX_STEP`] and stop [`Retry::GIVE_UP`] after the first failed read
+/// in a row (a process that never answers costs a bounded number of reads); a good read resets
+/// them. An idle screen whose reads succeed still gets no read at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Retry {
+    since: Option<Instant>,
+    step: Duration,
+    next: Option<Instant>,
+}
+
+impl Retry {
+    pub const FIRST: Duration = Duration::from_millis(500);
+    pub const MAX_STEP: Duration = Duration::from_secs(4);
+    pub const GIVE_UP: Duration = Duration::from_secs(30);
+
+    /// A read ended at `now`; `failed` when a process in it couldn't be read.
+    pub fn after_read(&mut self, now: Instant, failed: bool) {
+        if !failed {
+            *self = Self::default();
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= Self::GIVE_UP {
+            self.next = None;
+            return;
+        }
+        self.step = if self.step.is_zero() { Self::FIRST } else { (self.step * 2).min(Self::MAX_STEP) };
+        self.next = Some(now + self.step);
+    }
+
+    /// When the next retry is due, if one is.
+    pub fn due(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// Whether a retry is due at `now`; it is taken (the next comes after the read it causes).
+    pub fn take(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|at| at <= now) {
+            self.next = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -285,19 +346,32 @@ impl Default for Debounce {
 }
 
 /// Keeps `previous`'s windows for each process whose read failed in `next` (it is in
-/// `next.errors` and has no window there), in the places they had, and finds the focus again. A
+/// `next.errors` and has no window there), at their process's place, and finds the focus again. A
 /// failed read is not a change: without this, the app's windows would seem to vanish and then come
 /// back at the next good read. `next.errors` still says the read failed.
+///
+/// A process's windows stay together (the helper lists them process by process): a kept process
+/// goes right after the last window of the processes listed before it in `previous` (first when
+/// none of them is in `next`), never in the middle of another process's windows, whose count may
+/// have changed since (#2180).
 pub fn keep_failed(previous: &Observation, next: &mut Observation) {
     let failed = |pid: i32| next.errors.iter().any(|e| e.pid == pid) && !next.windows.iter().any(|w| w.pid == pid);
-    let kept: Vec<(usize, Window)> =
-        previous.windows.iter().enumerate().filter(|(_, w)| failed(w.pid)).map(|(i, w)| (i, w.clone())).collect();
+    // The processes in `previous`'s order, each once.
+    let mut processes: Vec<i32> = Vec::new();
+    for w in &previous.windows {
+        if !processes.contains(&w.pid) {
+            processes.push(w.pid);
+        }
+    }
+    let kept: Vec<i32> = processes.iter().copied().filter(|&pid| failed(pid)).collect();
     if kept.is_empty() {
         return;
     }
-    for (i, w) in kept {
-        let at = i.min(next.windows.len());
-        next.windows.insert(at, w);
+    for pid in kept {
+        let before = &processes[..processes.iter().position(|&p| p == pid).unwrap_or(0)];
+        let at = next.windows.iter().rposition(|w| before.contains(&w.pid)).map_or(0, |i| i + 1);
+        let windows: Vec<Window> = previous.windows.iter().filter(|w| w.pid == pid).cloned().collect();
+        next.windows.splice(at..at, windows);
     }
     for w in &mut next.windows {
         w.focused = false;

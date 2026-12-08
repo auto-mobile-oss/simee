@@ -59,7 +59,15 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     }
     println!("SDK: {}", sdk.root().display());
 
-    install(&sdk, opts, "platform-tools", || sdk.manifest(&emu_sdk::repository_url())?.resolve("platform-tools", Host::current()))?;
+    match install(&sdk, opts, "platform-tools", || sdk.manifest(&emu_sdk::repository_url())?.resolve("platform-tools", Host::current())) {
+        // Google publishes no platform-tools for this host (its linux archive is x86_64 only):
+        // installing nothing beats an `adb` that can't run here.
+        Err(e) if matches!(e.downcast_ref::<emu_sdk::Error>(), Some(emu_sdk::Error::NoArchive(..))) => println!(
+            "skipping platform-tools: Google publishes no adb for {}; install your distro's adb package (android-tools-adb) and emu uses the one on the PATH",
+            Host::current()
+        ),
+        r => r?,
+    }
     let mut image = emu_sdk::system_image_path(api, tag, abi);
     if sdk.is_installed(&emu_sdk::install_dir(&image)) {
         println!("have {image}");

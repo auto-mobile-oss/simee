@@ -115,6 +115,15 @@ fn tap(out: &mut Vec<KeyEvent>, usage: u32) {
 /// person types far slower than this.
 pub const ANDROID_KEY_GAP: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// The pause before a `select` chord on an Android guest: the input method is still taking the
+/// text typed just before (it composes the last word), and a Shift or Alt chord that arrives
+/// first is applied to the composing text, not the field. Measured on API 29 (android-29
+/// google_apis, arm64), 2026-12-06, `type` then `select` in Contacts' name field and Settings'
+/// search: with no pause `select all` left nothing selected in 4 of 40 runs and `select left`
+/// x3 took 2 characters instead of 3 in 10 of 30; with a 0.7 s pause between the two calls, 20
+/// of 20 runs were right.
+pub const ANDROID_SELECT_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// The pause on each side of a paste `type` makes on an Android guest (#1120): after the guest
 /// has taken the text, before pressing Paste, and after Paste when more of the text follows.
 /// Neither step tells the host when the guest caught up. The clipboard agent reads the text and
@@ -141,7 +150,8 @@ pub fn android_paste_command() -> String {
 }
 
 /// Select-all with no Ctrl (Android before API 34): Alt+Right, Alt+Down, Shift+Alt+Up,
-/// Shift+Alt+Left, as (Shift held, arrow key), each with Alt held. In AOSP's
+/// Shift+Alt+Left, with Alt pressed once and held across all four and Shift pressed once and held
+/// across the last two. In AOSP's
 /// `BaseMovementMethod.handleMovementKey` (frameworks/base, core/java/android/text/method/) Alt
 /// with Left or Right is `lineStart`/`lineEnd` and Alt with Up or Down is `top`/`bottom`; Shift
 /// is stripped from the movement meta state and makes `ArrowKeyMovementMethod` extend the
@@ -167,7 +177,30 @@ pub fn android_paste_command() -> String {
 /// Shift+arrow selection even from adb's own key combos, and this chord leaves the caret at the
 /// start, so its Backspace deletes nothing (#1831's device check). [`clear_rest`] finishes those
 /// with [`LINE_DELETE`] where the field can be read back.
-pub const ALL_WITHOUT_CTRL: [(bool, u32); 4] = [(false, KEY_RIGHT), (false, KEY_DOWN), (true, KEY_UP), (true, KEY_LEFT)];
+///
+/// Each modifier is pressed once (#2213). qwerty2's key character map is `type ALPHA`, so
+/// TextView's `MetaKeyKeyListener` treats modifiers as chorded or toggled: a Shift or Alt released
+/// before a key TextView handled is kept as RELEASED, and pressed again it LOCKS, which
+/// `ArrowKeyMovementMethod.isSelecting` (it reads that state, not the key event's Shift) doesn't
+/// count as selecting. Releasing and pressing Shift again between Up and Left left nothing
+/// selected and the caret at the start after `type` on API 29 and 33 (Contacts' First name,
+/// Settings' search; Gboard composing the last typed word) in 1 to 5 of 10 or 20 runs; with each
+/// modifier pressed once, 20 of 20 in each field on API 29 and 33 (#2213's device check). A key the
+/// popup keeps no longer locks a modifier either.
+pub const ALL_WITHOUT_CTRL: [KeyEvent; 12] = [
+    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Down },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Up },
+    KeyEvent { usage: KEY_DOWN, direction: Direction::Down },
+    KeyEvent { usage: KEY_DOWN, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT_SHIFT, direction: Direction::Down },
+    KeyEvent { usage: KEY_UP, direction: Direction::Down },
+    KeyEvent { usage: KEY_UP, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT, direction: Direction::Down },
+    KeyEvent { usage: KEY_LEFT, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT_SHIFT, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up },
+];
 
 /// Empties the focused field: Ctrl+A then Delete, or with no Ctrl (`ctrl` false) the selection
 /// [`select_events`] makes for `all` then Backspace.
@@ -394,15 +427,7 @@ pub fn select_events(extent: Extent, count: u32, ctrl: bool) -> Result<Vec<KeyEv
     let mut out = Vec::new();
     let (mods, key, repeat): (&[u32], u32, u32) = match (extent, ctrl) {
         (Extent::All, true) => (&[KEY_LEFT_CTRL], KEY_A, 1),
-        (Extent::All, false) => {
-            for &(shift, key) in &ALL_WITHOUT_CTRL {
-                let mods: &[u32] = if shift { &[KEY_LEFT_SHIFT, KEY_LEFT_ALT] } else { &[KEY_LEFT_ALT] };
-                out.extend(mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }));
-                tap(&mut out, key);
-                out.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
-            }
-            return Ok(out);
-        }
+        (Extent::All, false) => return Ok(ALL_WITHOUT_CTRL.to_vec()),
         (Extent::Left, _) => (&[KEY_LEFT_SHIFT], KEY_LEFT, count),
         (Extent::Right, _) => (&[KEY_LEFT_SHIFT], KEY_RIGHT, count),
         (Extent::Up, _) => (&[KEY_LEFT_SHIFT], KEY_UP, count),
@@ -502,23 +527,15 @@ mod tests {
             (alt, true),
             (KEY_RIGHT, true),
             (KEY_RIGHT, false),
-            (alt, false),
-            (alt, true),
             (KEY_DOWN, true),
             (KEY_DOWN, false),
-            (alt, false),
             (sh, true),
-            (alt, true),
             (KEY_UP, true),
             (KEY_UP, false),
-            (alt, false),
-            (sh, false),
-            (sh, true),
-            (alt, true),
             (KEY_LEFT, true),
             (KEY_LEFT, false),
-            (alt, false),
             (sh, false),
+            (alt, false),
         ];
         assert_eq!(shape(&select_events(Extent::All, 1, false).expect("all")), all);
         let clear = shape(&clear_events(false));
@@ -538,21 +555,66 @@ mod tests {
         assert_eq!(select_events(Extent::Right, 2, false), select_events(Extent::Right, 2, true), "Shift alone is the same");
     }
 
+    /// A modifier's state in TextView's buffer under `MetaKeyKeyListener`'s chorded-or-toggled
+    /// behavior, which qwerty2 (`type ALPHA`) gets (#2213).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Meta {
+        Off,
+        Pressed,
+        Released,
+        Used,
+        Locked,
+    }
+
+    impl Meta {
+        fn press(self) -> Self {
+            match self {
+                Meta::Off => Meta::Pressed,
+                Meta::Released => Meta::Locked,
+                Meta::Locked => Meta::Off,
+                held => held,
+            }
+        }
+        fn release(self) -> Self {
+            match self {
+                Meta::Used => Meta::Off,
+                Meta::Pressed => Meta::Released,
+                other => other,
+            }
+        }
+        /// `adjustMetaAfterKeypress` then `resetLockedMeta`, after a key TextView handled.
+        fn after_key(self) -> Self {
+            match self {
+                Meta::Pressed => Meta::Used,
+                Meta::Released | Meta::Locked => Meta::Off,
+                other => other,
+            }
+        }
+        /// `getActive` as `isSelecting` and the movement meta state read it: on, not locked.
+        fn on(self) -> bool {
+            matches!(self, Meta::Pressed | Meta::Released | Meta::Used)
+        }
+    }
+
     /// A text field as AOSP's movement methods treat the Alt chords (see [`ALL_WITHOUT_CTRL`]),
-    /// with `popup` standing for a dropdown that keeps D-pad Up and Down. Returns the text left
-    /// after `events`.
+    /// with `popup` standing for a dropdown that keeps D-pad Up and Down. Shift extends only when
+    /// the buffer's Shift state is on (`ArrowKeyMovementMethod.isSelecting`); Alt counts when held
+    /// or on in the buffer. Returns the text left after `events`.
     fn edit(text: &str, caret: usize, popup: bool, events: &[KeyEvent]) -> String {
         let mut text = text.to_owned();
         let (mut anchor, mut focus) = (caret, caret);
-        let (mut shift, mut alt) = (false, false);
+        let (mut shift, mut alt, mut alt_held) = (Meta::Off, Meta::Off, false);
         for e in events {
             let down = e.direction == Direction::Down;
             match e.usage {
-                KEY_LEFT_SHIFT => shift = down,
-                KEY_LEFT_ALT => alt = down,
+                KEY_LEFT_SHIFT => shift = if down { shift.press() } else { shift.release() },
+                KEY_LEFT_ALT => {
+                    alt_held = down;
+                    alt = if down { alt.press() } else { alt.release() };
+                }
                 KEY_UP | KEY_DOWN if popup => {}
                 KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if down => {
-                    assert!(alt, "only the Alt forms are modeled");
+                    assert!(alt_held || alt.on(), "only the Alt forms are modeled");
                     let start = text[..focus].rfind('\n').map_or(0, |i| i + 1);
                     let end = text[focus..].find('\n').map_or(text.len(), |i| focus + i);
                     let to = match e.usage {
@@ -562,9 +624,10 @@ mod tests {
                         _ => text.len(),
                     };
                     focus = to;
-                    if !shift {
+                    if !shift.on() {
                         anchor = to;
                     }
+                    (shift, alt) = (shift.after_key(), alt.after_key());
                 }
                 KEY_BACKSPACE if down => {
                     let (a, b) = (anchor.min(focus), anchor.max(focus));
@@ -604,6 +667,31 @@ mod tests {
         assert_eq!(edit("abc", 3, true, &old), "ab");
     }
 
+    /// #2213: the chord as it was before, Shift and Alt released and pressed again for each
+    /// step. A key TextView didn't take (here the popup's Up and Down; on API 29 with Gboard
+    /// composing, a race) leaves a modifier RELEASED, its next press locks it, and Shift+Alt+Left
+    /// then moves the caret to the start instead of extending: nothing selected.
+    #[test]
+    fn select_all_presses_each_modifier_once() {
+        for usage in [KEY_LEFT_SHIFT, KEY_LEFT_ALT] {
+            let presses = ALL_WITHOUT_CTRL.iter().filter(|e| e.usage == usage && e.direction == Direction::Down).count();
+            assert_eq!(presses, 1, "{usage:#x} pressed once");
+        }
+        let mut repressed = Vec::new();
+        for (shift, key) in [(false, KEY_RIGHT), (false, KEY_DOWN), (true, KEY_UP), (true, KEY_LEFT)] {
+            let mods: &[u32] = if shift { &[KEY_LEFT_SHIFT, KEY_LEFT_ALT] } else { &[KEY_LEFT_ALT] };
+            repressed.extend(mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }));
+            tap(&mut repressed, key);
+            repressed.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
+        }
+        tap(&mut repressed, KEY_BACKSPACE);
+        assert_eq!(edit("abc", 3, true, &repressed), "abc", "the caret went to the start: nothing selected");
+        assert_eq!(edit("abc", 3, false, &repressed), "", "every key taken: it worked");
+        for caret in 0..=3 {
+            assert_eq!(edit("abc", caret, true, &clear_events(false)), "", "caret at {caret}");
+        }
+    }
+
     #[test]
     fn select_all_per_api_level() {
         let ctrl_a = [(KEY_LEFT_CTRL, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_CTRL, false)];
@@ -611,12 +699,11 @@ mod tests {
             let all = select_events(Extent::All, 1, crate::goldfish::keyboard_has_ctrl(Some(api))).expect("all");
             assert!(all.iter().all(|k| k.usage != KEY_LEFT_CTRL), "API {api}: no Ctrl key");
             assert_eq!(
-                all[..4],
+                all[..3],
                 [
                     KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Down },
                     KeyEvent { usage: KEY_RIGHT, direction: Direction::Down },
                     KeyEvent { usage: KEY_RIGHT, direction: Direction::Up },
-                    KeyEvent { usage: KEY_LEFT_ALT, direction: Direction::Up },
                 ],
                 "API {api}: Alt+Right first, which a dropdown doesn't keep"
             );

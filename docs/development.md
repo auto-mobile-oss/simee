@@ -61,13 +61,13 @@ and print a `skipped:` line saying what to install when the target or clang is m
 These lint the code but don't run it. The desktop builds the menu bar's items as data on every host
 (`panes::MenuEntry`, the pop-out's menu), and the watch bodies' pins hash their fields on the
 shared fingerprint's grid, so those tests run on Linux too (#1557). What still runs only on a Mac,
-in CI's `emu-desktop` job and on macOS hosts:
+in CI's `lint-test` job (for a change that reaches the desktop) and on macOS hosts:
 
 | Test | Why it needs macOS |
 | --- | --- |
 | `panes::tests::a_press_on_a_toggle_never_drags_the_window`, `new_device`'s `the_window_drags_under_the_sheet`, `admission`'s `the_window_still_drags_and_zooms_under_the_sheet`, and the drag half of `panes::assert_top_area_moves_window` | Only macOS draws the window's top area itself (`panes::drag_band`, a transparent titlebar). Linux and Windows keep the native frame's caption, so there is no drag to test there. |
 | Installing the menus (`panes::sync_menu`, the pop-out's `set_menu`) | Rune has a menu bar only on macOS. The items' contents and actions are tested everywhere. |
-| `camera_tool`'s movie decoding | Movies decode with AVFoundation; elsewhere the same test checks that a movie is refused. |
+| `camera_tool`'s movie decoding | Movies decode with AVFoundation or Media Foundation; on Linux the same test checks that a movie is refused. |
 | The live iOS device, IOSurface and capture (`ios.rs`, `surface.rs`) | CoreSimulator and IOSurface exist only on macOS. `device.rs`'s stub stands in, and its press-and-settle logic is compiled for tests everywhere. |
 
 ## Checking sim-core for the website (wasm)
@@ -106,7 +106,11 @@ desktop/Cargo.toml` (or any cargo build there) and commit the lock.
 
 Setup for a contributor who works on a Windows 11 machine. Each step ends with the command that
 checks it. CI's `windows` and `desktop-windows` jobs run on `windows-latest`, which has Visual
-Studio, Git and Rust preinstalled; a clean machine needs them installed.
+Studio, Git and Rust preinstalled; a clean machine needs them installed. Whether those hosted
+runners can run a guest at all is the `Windows hypervisor probe` workflow's report
+([`windows-hypervisor-probe.yml`](../.github/workflows/windows-hypervisor-probe.yml), #247): the
+host's virtualization facts and optional features, and emu-whpx's own probe, on `windows-latest`,
+`windows-2022` and `windows-11-arm`, in each run's summary.
 
 1. **Rust.** Install [rustup](https://rustup.rs) with the default host `x86_64-pc-windows-msvc`.
    `rust-toolchain.toml` pins the toolchain and cargo installs it on first use.
@@ -163,6 +167,27 @@ Not yet verified on a clean Windows 11 machine: the steps above follow what CI's
 but no one has walked them end to end, and the PIX or RenderDoc capture is untried. Record the date
 and Windows build here when someone does ([#2012](https://github.com/kaeawc/simee/issues/2012)).
 
+The install path a user takes ([install.md](install.md#windows-the-installer)) is checked on a
+fresh runner by `.github/workflows/windows-install.yml` (#2252), after every release and by hand
+(`release` names a tag; empty builds this commit's MSI and zip), and on a pull request that
+changes `packaging/windows/` or the check. `scripts/windows/install-check.ps1` runs it, on its own
+fresh runner for each way in: the MSI through `msiexec /i` and `/x`, and the zip through Scoop and
+the `kaeawc/scoop-simee` bucket's manifest. It checks the Start menu entry and what it opens, the
+user `PATH` a new terminal gets, `simee --version`, `emu -version`, `simee ui --path`, that `simee
+desktop` opens the installed window and it closes with exit code 0, runs
+`scripts/windows/desktop-smoke.ps1 -RequireMenuBar` against the installed `simee-desktop.exe`, and
+after the uninstall finds nothing of simee in Program Files, the Start menu, the user `PATH` or the
+install folder, and no program in `%LOCALAPPDATA%\simee`. Its logs, screenshots and UI Automation
+trees are the run's `windows-install-msi` and `windows-install-scoop` artifacts.
+
+What that runner can't show, and only a Windows 11 desktop machine can: `windows-latest` is Windows
+Server 2025 with an administrator account, no GPU (the window draws on WARP) and one 100% scale
+display, and its downloads carry no Mark of the Web. So SmartScreen's "Windows protected your PC"
+on the unsigned MSI and `simee-desktop.exe`, an install by a standard user with UAC on, the entry
+in Windows 11's Start menu and **Settings → Apps → Installed apps** (the check runs `msiexec /x`,
+which that page runs), Snap layouts, a hardware GPU, scaled and second displays, and Windows on
+Arm stay unverified until someone walks them on Windows 11; record the date and build here then.
+
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
@@ -190,7 +215,7 @@ equal to the script's.
 | Part | On Windows | Where it goes next |
 | --- | --- | --- |
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
-| `emu-sparse` | builds and tests; `punch_hole` answers `Unsupported` (no `FSCTL_SET_ZERO_DATA` yet), which callers treat as a filesystem without holes | |
+| `emu-sparse` | builds and tests; `punch_hole` marks the file sparse and takes `FSCTL_SET_ZERO_DATA` (NTFS, ReFS), and `allocated_bytes(&File)` reads the allocation size (`tooling_cleanup`'s compaction measures with it; `hostfs::allocated_bytes` still reports the length there); FAT and shares answer `Unsupported`, which callers treat as a filesystem without holes | |
 | `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/kaeawc/simee/issues/245) |
 | `sim-encode` | with `--features openh264` (CI's `windows` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/kaeawc/simee/issues/250), [#2024](https://github.com/kaeawc/simee/issues/2024) |
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/kaeawc/simee/issues/247) |
@@ -458,7 +483,7 @@ one is):
 ## Rustdoc
 
 Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-(and the same in `desktop/`). CI's `linux`, `lint-test`, `emu-desktop` and `desktop-linux` jobs and `scripts/check.sh` run it,
+(and the same in `desktop/`). CI's `linux`, `lint-test` and `desktop-linux` jobs and `scripts/check.sh` run it,
 on macOS too (#637).
 A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
 the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
@@ -490,6 +515,10 @@ Scripts, docs and workflows have their own linters, each configured by a file at
 `scripts/lint.sh` runs them: CI's `docs-scripts` job does, and so does `scripts/check.sh`, first,
 before its docs-only exit. A linter that isn't installed prints a skip line (`--require` makes it
 fail, as in CI). Name tools to run just those: `scripts/lint.sh shfmt shellcheck`.
+`scripts/check.sh` and `cargo xtask check` run every step even after one fails and list the failed
+steps at the end. When the local shfmt isn't the version CI pins (a newer Homebrew one formats a
+few constructs differently, #2322), `lint.sh` says so and checks only the scripts changed since
+the merge base; CI still checks them all. Never reformat the tree to a newer shfmt than CI's pin.
 
 | Tool | Checks | Config |
 | --- | --- | --- |
@@ -573,9 +602,15 @@ wasm, Windows and macOS std targets, nextest, `cargo-xwin`, the linters, jq 1.7 
 ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the workspace and
 `cargo nextest run --no-run` of the root workspace under the low-disk mode (`desktop/` and
 `website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
-tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build. The owner captures a Hive
-snapshot from the result (`hive_create_snapshot`) and makes it the default, so a worker starts with
-a toolchain, the root workspace's warm dependencies and the other workspaces' sources.
+tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build.
+
+**Hive environment** (`.hive/environment.yml`). Hive runs that script once on a fresh worker VM,
+saves the machine as a Snapshot and starts every later simee worker from it; a change to the file
+rebuilds it (Settings → Computers → Repository environments, where **Build environment** builds it
+ahead of a worker). A Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and
+`/var/lib` but never the checkout, so the file puts the toolchain under `/root`, skips the warm
+build and fetches the three workspaces' crates into `$CARGO_HOME` instead. Workers still build under
+the low-disk mode: the Snapshot saves setup time, not disk.
 
 ## Recovering a corrupted target dir
 
@@ -618,8 +653,12 @@ dependencies (#1768). The rules:
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
   dependency or toolchain change (any workspace `Cargo.toml`, so several times a day) adds a new
-  entry beside the old one. `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix
-  (the key without its two hashes, on main's ref) it keeps the newest entry. It has to run after
+  entry beside the old one; a toolchain or Chrome pin change does the same to the
+  rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries.
+  `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per prefix (rust-cache's key without
+  its two hashes, rustup's host, Chrome's OS and arch, on main's ref) it keeps the most recently
+  created entry. Created, not last used: a pull request on the old lockfile restores the old
+  entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
   `cache-prune.yml` runs after each run on main of `windows.yml`, `software-mode.yml` and
   `ci.yml` (for a run canceled after some jobs saved). (Run first thing in `cache-usage`, it deleted only the previous run's entries,
@@ -638,7 +677,8 @@ dependencies (#1768). The rules:
   (149 of 591 MB compressed, the desktop's dependencies on macOS, #1977), and 20 s of a warm
   run. Give a new step that builds in CI the `ci` profile for the same reason.
 - A build that runs rarely and is cheap enough cold gets no entry: `lint-intel`'s Intel desktop
-  build (769 MB, 13 min cold, 2 min warm) runs only when a change reaches the desktop. Add an
+  build (769 MB, 13 min cold, 2 min warm) runs only in the nightly run, and
+  `release.yml`'s desktop builds run every few days, at a version bump. Add an
   entry only with room under 8 GB for it beside the others. For the same reason the website's
   wasm build (`website.yml`) has no `rust-cache` entry, and `software-mode.yml` and
   `bench-linux.yml` provision the Android SDK with `emu -provision` on every run instead of
@@ -646,14 +686,20 @@ dependencies (#1768). The rules:
 - The `cache-usage` job of `ci.yml` runs on main's pushes once CI's saving jobs are done, with
   `actions: write` (which only it and `cache-prune.yml` have): `scripts/ci/cache-prune.sh`, then
   `scripts/ci/cache-usage.sh`, which prints the
-  usage and the largest entries, warns past 8 GB and fails past 9.5 GB. Run them by hand with
+  usage, the bytes per ref and the largest entries, warns past 8 GB and fails past 9.5 GB. Both
+  read the entry list through `scripts/ci/cache-list.sh`, page by page (`gh api --paginate` can
+  stop after the first page). `cache-usage.sh` sums that list rather than asking
+  `actions/cache/usage`, which is refreshed only every few minutes: measured right after the
+  prune, it can still count the entries just deleted (it read 12.73 GB on 2026-12-06 after a
+  Rune bump changed every desktop key). Run them by hand with
   `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`; give
-  `cache-prune.sh` a saved `gh api 'repos/kaeawc/simee/actions/caches?per_page=100'` answer to see
-  what it would delete without deleting.
+  either script a saved `GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-list.sh` answer to see
+  what it would count or delete without deleting.
 
 ## Self-hosted macOS runners
 
-CI's two macOS jobs, `lint-test` and `emu-desktop`, can run on the owner's Mac instead of GitHub's
+A pull request runs one macOS job, `lint-test` (a push to main runs none; the nightly run adds
+`lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
 simee-mac`), installed in `~/actions-runner-simee-{1,2}` as LaunchAgents. The same Mac runs other
@@ -668,24 +714,21 @@ all of these hold; otherwise it runs hosted:
 - the run is a pull request from a branch of this repository opened by `kaeawc`, and `kaeawc` is
   both the run's actor (who pushed) and its triggering actor (who started or re-ran it). A fork's
   pull request, another author's, a run started by someone else's push or re-run onto an owner's
-  branch, a push to main and a manual run always run hosted. Main never waits
-  on the Mac, and its hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
+  branch, the nightly run and a manual run always run hosted. Main never waits on the Mac, and
+  the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
   `rustup-*` cache entries every hosted job restores;
-- the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have one free for the
-  job: each idle, online `simee-mac` runner takes one job, `lint-test` first. Two free runners
-  take both jobs; one takes `lint-test` (or `emu-desktop`, when `lint-test` doesn't run); none
-  sends both hosted. No secret, a failed or slow API call or an unreadable answer sends both
-  hosted, so a Mac that is asleep or off never holds a run.
+- the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
+  `simee-mac` runner. None sends the job hosted, and so do no secret, a failed or slow API call or
+  an unreadable answer, so a Mac that is asleep or off never holds a run.
 
 The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it holds, the
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
 and it is the only step that gets the token. That job runs none of the pull request's code: it
 checks out only that script, from the base commit. The pull request's scope script
 (`scripts/ci-scope.py`) runs in the `changes` job, on another runner that never sees the token,
-so it can't read the token from the runner's memory either. `mac-route`'s `mac_*` outputs, which
-the jobs' `runs-on` read, apply the expression again and read only the `route` step; `changes`'
-`lint` output only picks between two of its answers, so the pull request can narrow the route,
-never widen it. A change to the routing script takes effect once it is on main.
+so it can't read the token from the runner's memory either. `mac-route`'s `mac_lint_test`
+output, which `lint-test`'s `runs-on` reads, applies the expression again and reads only the
+`route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
 `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
 
 Runner status is read once, when the run starts: two runs routed at the same moment can both
@@ -780,7 +823,7 @@ and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled 
 listener logs `Received Ctrl-C signal` and `Runner will be shutdown for UserCancelled`, the step's
 process gets SIGINT and then SIGTERM (exit 143), no step is marked failed, and the job log is
 never uploaded (`gh api repos/kaeawc/simee/actions/jobs/<id>/logs` answers 404 BlobNotFound). Two
-runners stopped in the same second took down `lint-test` and `emu-desktop` that way (#1662). So
+runners stopped in the same second took down `lint-test` and the job then beside it that way (#1662). So
 before `./svc.sh stop`, `launchctl bootout`, a runner update, a logout, a reboot or closing the
 laptop:
 

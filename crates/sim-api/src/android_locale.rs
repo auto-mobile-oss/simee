@@ -660,6 +660,7 @@ esac"#,
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
         let r = apply(&adb, Some(34), &req, &Fake::default()).expect("rtl");

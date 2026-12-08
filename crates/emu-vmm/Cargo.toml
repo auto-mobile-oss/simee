@@ -42,6 +42,10 @@ thiserror.workspace = true
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
 emu-kvm.workspace = true
 
+# The Windows Hypervisor Platform: the x86 machine's backend on Windows (`hv_whpx`, #247).
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+emu-whpx.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
 

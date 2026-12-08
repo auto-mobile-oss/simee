@@ -268,6 +268,37 @@ fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
 }
 
 #[test]
+fn a_kept_window_goes_back_at_its_own_process_place() {
+    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let of = |pid: i32, label: &str| {
+        let mut w = window(label, b, "{pid=0} {uid=0}");
+        w.pid = pid;
+        w.focused = false;
+        w
+    };
+    let pids = |o: &Observation| o.windows.iter().map(|w| w.pid).collect::<Vec<_>>();
+    // SpringBoard (pid 1) with one window, the app (pid 9) with two, another app (pid 12) with one.
+    let mut previous = obs(of(1, "Clock"));
+    previous.windows.extend([of(9, "A"), of(9, "B"), of(12, "C")]);
+    // The app's read failed while SpringBoard put up two more windows (an alert, a banner).
+    let mut next = obs(of(1, "Clock"));
+    next.windows.extend([of(1, "Alert"), of(1, "Banner"), of(12, "C")]);
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "-25218".into() });
+    keep_failed(&previous, &mut next);
+    // At index 1 (its old place) it would split SpringBoard's windows.
+    assert_eq!(pids(&next), [1, 1, 1, 9, 9, 12]);
+    let labels: Vec<_> = next.windows.iter().map(|w| w.root.children[0].label.clone().unwrap_or_default()).collect();
+    assert_eq!(labels, ["Clock", "Alert", "Banner", "A", "B", "C"]);
+
+    // A failed first process goes first; two failed processes keep their order.
+    let mut next = obs(of(12, "C"));
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 1, bundle_id: None, error: "x".into() });
+    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
+    keep_failed(&previous, &mut next);
+    assert_eq!(pids(&next), [1, 9, 9, 12]);
+}
+
+#[test]
 fn the_helpers_watch_frames_parse() {
     assert_eq!(
         parse_ios_watch(br#"{"t":"watching","automation":false,"enabled_app_accessibility":true}"#),
@@ -319,4 +350,59 @@ fn pokes_reach_only_the_devices_watchers_while_subscribed() {
     pokes::poke("watch-test-A", tap());
     assert!(rx.try_recv().is_err());
     drop(other);
+}
+
+#[test]
+fn causes_go_on_the_wire_with_their_source_and_count() {
+    let mut causes = Causes::default();
+    causes.add(Cause::simee("tap"));
+    causes.add(Cause::accessibility(1021, None, Some(812)));
+    causes.add(Cause::simee("tap"));
+    causes.add(Cause::Retry);
+    assert_eq!(
+        causes.to_wire(),
+        vec![
+            json!({"source": "simee", "method": "tap", "count": 2}),
+            json!({"source": "accessibility", "notification": 1021, "name": "app_switched", "pid": 812, "count": 1}),
+            json!({"source": "retry", "count": 1}),
+        ]
+    );
+    let mut many = Causes::default();
+    for n in 0..(Causes::MAX as u32 + 3) {
+        many.add(Cause::accessibility(n, None, None));
+    }
+    assert_eq!(many.to_wire().last(), Some(&json!({"source": "more", "count": 3})));
+}
+
+#[test]
+fn a_failed_read_is_retried_with_backoff_until_it_gives_up_and_a_good_read_resets() {
+    let t0 = Instant::now();
+    let mut retry = Retry::default();
+    retry.after_read(t0, false);
+    assert_eq!(retry.due(), None, "a good read schedules nothing");
+    retry.after_read(t0, true);
+    assert_eq!(retry.due(), Some(t0 + Retry::FIRST));
+    assert!(!retry.take(t0), "not before it is due");
+    assert!(retry.take(t0 + Retry::FIRST));
+    assert_eq!(retry.due(), None, "taken once");
+    // Backing off: 0.5 s, 1 s, 2 s, 4 s, 4 s...
+    let mut at = t0 + Retry::FIRST;
+    let mut steps = Vec::new();
+    loop {
+        retry.after_read(at, true);
+        let Some(next) = retry.due() else { break };
+        steps.push(next - at);
+        assert!(retry.take(next));
+        at = next;
+    }
+    assert_eq!(steps[..4], [Duration::from_secs(1), Duration::from_secs(2), Retry::MAX_STEP, Retry::MAX_STEP]);
+    assert!(
+        at - t0 >= Retry::GIVE_UP && at - t0 <= Retry::GIVE_UP + Retry::MAX_STEP,
+        "the last read is the first past GIVE_UP; gave up {:?} after the first failure",
+        at - t0
+    );
+    // A good read starts it over.
+    retry.after_read(at, false);
+    retry.after_read(at, true);
+    assert_eq!(retry.due(), Some(at + Retry::FIRST));
 }

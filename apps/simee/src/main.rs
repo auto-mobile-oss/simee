@@ -188,6 +188,7 @@ struct LinkStatusArgs {
 #[derive(Subcommand)]
 enum Cmd {
     /// List devices.
+    #[command(visible_alias = "devices")]
     List {
         /// Print JSON.
         #[arg(long)]
@@ -520,8 +521,8 @@ enum Cmd {
         json: bool,
     },
     /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
-    /// side), and print how old it is. A device that is off answers with the frame kept before it
-    /// shut down.
+    /// side), and print how old it is. A running device with none kept yet is captured now. A
+    /// device that is off answers with the frame kept before it shut down.
     Thumbnail {
         device: String,
         /// Where to write the PNG.
@@ -1006,15 +1007,26 @@ enum Cmd {
     /// as the app makes it
     Prefs(prefs_cli::PrefsArgs),
     /// Every window on every display with its accessibility tree, in one read: an observe frame of
-    /// wire format v1 (docs/observe.md) as one JSON line. Android only for now (iOS: #2118)
+    /// wire format v1 (docs/observe.md) as one JSON line (iOS: app, keyboard, alert and
+    /// SpringBoard windows, read by simee's in-device helper)
     Observe(observe_cli::ObserveArgs),
     /// The device's UI as it changes: the observe frame, then each diff as a JSON line, until the
     /// feed ends, `--count` frames, or Ctrl+C (docs/observe.md "Watching")
     Watch(observe_cli::WatchArgs),
-    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back the device's
-    /// UiAutomation connection, so uiautomator and instrumentation tests can connect; ends its
-    /// watch feed. Android only for now
+    /// Stop the device's UI reader (the one `observe` and `watch` start) and give back what it
+    /// holds: on Android the device's UiAutomation connection, so uiautomator and instrumentation
+    /// tests can connect; on iOS the accessibility helper, and an asserted automation mode. Ends
+    /// its watch feed
     ObserveStop(observe_cli::StopArgs),
+    /// Run an accessibility action on one node, addressed by its window id and key from observe
+    /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
+    /// that is gone is refused as `stale`. Android only for now (docs/observe.md "Actions")
+    Act(observe_cli::ActArgs),
+    /// Run a global action through the UI reader: back, home, recents, notifications,
+    /// quick_settings, power_dialog, lock_screen... Android only for now
+    GlobalAction(observe_cli::GlobalArgs),
+    /// The node at a screen pixel, from one observe read: its window, key and fields
+    HitTest(observe_cli::HitArgs),
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -1315,8 +1327,18 @@ fn mcp_http_config(
     Ok(config)
 }
 
+/// `simee exec --help` (or `-h`) right after `exec` is help for exec; `exec` has no help flag of
+/// its own so that `simee exec <device> <program> --help` reaches the program.
+fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    if args.get(1).is_some_and(|a| a == "exec") && args.get(2).is_some_and(|a| a == "--help" || a == "-h") {
+        args.splice(1..3, ["help".into(), "exec".into()]);
+    }
+    args
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
@@ -2166,7 +2188,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not refreshed: {e}")?;
             }
             if r["captured_ms"].is_null() {
-                anyhow::bail!("{} has no frame yet", r["device"].as_str().unwrap_or("the device"));
+                anyhow::bail!("{}", no_thumbnail(&r));
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
@@ -2452,6 +2474,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
         Cmd::Watch(a) => observe_cli::watch(a, &mut call, out, err)?,
         Cmd::ObserveStop(a) => observe_cli::stop_reader(a, &mut call, out)?,
+        Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
+        Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
+        Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();
@@ -3056,6 +3081,17 @@ fn form_factors_text(rows: &Value) -> String {
 }
 
 /// `safe-area`'s lines: the source and turn, the insets in pixels and points, each cutout.
+/// Why `thumbnail` has no frame to write: a device that is off and had none kept, or a running
+/// device whose capture failed (its reason already printed as "not refreshed").
+fn no_thumbnail(r: &Value) -> String {
+    let device = r["device"].as_str().unwrap_or("the device");
+    if r["running"] == true {
+        format!("{device} has no frame: its screen couldn't be captured")
+    } else {
+        format!("{device} is off and has no kept frame: one is kept when simee shuts it down, or by `simee thumbnail` while it runs")
+    }
+}
+
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
@@ -3353,6 +3389,30 @@ fn drag_path_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_help_before_the_program_is_help_after_it_is_the_programs() {
+        let parse = |a: &[&str]| Cli::try_parse_from(help_for_exec(a.iter().map(std::ffi::OsString::from)));
+        for flag in ["--help", "-h"] {
+            let e = parse(&["simee", "exec", flag]).err().expect("help");
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
+        }
+        match parse(&["simee", "exec", "dev", "ls", "--help"]).expect("the program's flag").command {
+            Cmd::Exec { device, program, args, .. } => {
+                assert_eq!((device.as_str(), program.as_str()), ("dev", "ls"));
+                assert_eq!(args, ["--help"]);
+            }
+            _ => panic!("not exec"),
+        }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_says_whether_the_device_is_off() {
+        let off = no_thumbnail(&json!({"device": "pixel", "running": false, "captured_ms": null}));
+        assert!(off.starts_with("pixel is off and has no kept frame"), "{off}");
+        let failed = no_thumbnail(&json!({"device": "pixel", "running": true, "captured_ms": null}));
+        assert_eq!(failed, "pixel has no frame: its screen couldn't be captured");
+    }
 
     #[test]
     fn safe_area_prints_the_source_insets_and_cutouts() {
@@ -4375,6 +4435,16 @@ mod tests {
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));
+    }
+
+    #[test]
+    fn devices_is_a_visible_alias_of_list() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["list"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices"]), Ok(Cmd::List { .. })));
+        assert!(matches!(parse(&["devices", "--booted", "--json"]), Ok(Cmd::List { booted: true, json: true, .. })));
+        let help = <Cli as clap::CommandFactory>::command().render_help().to_string();
+        assert!(help.contains("[alias: devices]"), "{help}");
     }
 
     #[test]

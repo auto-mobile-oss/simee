@@ -530,6 +530,7 @@ esac"#,
             bundletool: None,
             pid_wait: std::time::Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         assert_eq!(apply(&adb, Some(34), &Plan::Appearance(Night::Dark)), Ok(Value::Null));
         assert_eq!(std::fs::read_to_string(root.join("night")).expect("night").trim(), "yes");

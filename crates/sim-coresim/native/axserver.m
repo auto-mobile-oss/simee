@@ -755,15 +755,17 @@ static NSDictionary *settle(NSDictionary *req) {
     NSString *missing = startObserving();
     if (missing) return @{@"t": @"error", @"code": @"unavailable", @"message": missing};
     NSNumber *wait = number(req[@"wait_ms"]);
-    double deadline = t0 + (wait ? wait.doubleValue : 1000);
-    NSMutableArray<NSNumber *> *pids = [NSMutableArray array];
-    for (NSDictionary *app in visibleApps()) [pids addObject:app[@"pid"]];
-    NSNumber *sb = number(req[@"springboard"]);
-    if (!pids.count && sb.intValue > 0) [pids addObject:sb];
     unsigned idle = 0, done = 0;
     // One settle at a time: gSettlePid names the app whose answers count.
     static pthread_mutex_t settling = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&settling);
+    // The deadline and the apps on screen start once this settle has the lock (#2180): one that
+    // waited out another's wait would otherwise find its own deadline passed and wait for nothing.
+    double deadline = now_ms() + (wait ? wait.doubleValue : 1000);
+    NSMutableArray<NSNumber *> *pids = [NSMutableArray array];
+    for (NSDictionary *app in visibleApps()) [pids addObject:app[@"pid"]];
+    NSNumber *sb = number(req[@"springboard"]);
+    if (!pids.count && sb.intValue > 0) [pids addObject:sb];
     for (NSNumber *pid in pids) {
         AXUIElementRef el = CreateAppElement(pid.intValue);
         if (!el) continue;

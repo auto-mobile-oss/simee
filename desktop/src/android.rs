@@ -68,6 +68,9 @@ pub struct Screen {
     shown: AtomicBool,
     /// Frames read so far.
     read: Arc<AtomicU64>,
+    /// The ring reader's `superseded` and `torn` counts: frames announced but not read (a newer
+    /// one was already announced, or the slot was overwritten first).
+    lost: Arc<(AtomicU64, AtomicU64)>,
     /// The emulator's number of the frame last handed to `pixels`, and of the last one the view
     /// was built with (the frame trace's `Shown`).
     handed: Arc<AtomicU64>,
@@ -119,6 +122,8 @@ impl Screen {
         frame_trace::name_lane(trace_lane, udid);
         let (pixels, device, alive) = (Pixels::new(), Arc::new((AtomicU32::new(0), AtomicU32::new(0))), Arc::new(AtomicBool::new(true)));
         let read = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+        let l = lost.clone();
         let turn = Arc::new(AtomicU32::new(0));
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
         let handed = Arc::new(AtomicU64::new(0));
@@ -144,12 +149,16 @@ impl Screen {
                     && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
                 {
                     r.fetch_add(1, Ordering::Relaxed);
+                    l.0.store(frames.superseded, Ordering::Relaxed);
+                    l.1.store(frames.torn, Ordering::Relaxed);
                     d.0.store(header.device_width, Ordering::Relaxed);
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
                     spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
-                    h.store(header.frame, Ordering::Relaxed);
+                    // Stamped before `handed` moves: `mark_shown` takes the frame from `handed`,
+                    // so its `Shown` stamp can never come before this frame's `Handed`.
                     frame_trace::mark_lane(trace_lane, header.frame, Stage::Handed);
+                    h.store(header.frame, Ordering::Release);
                 }
                 a.store(false, Ordering::Relaxed);
             })
@@ -169,6 +178,7 @@ impl Screen {
             max_width,
             shown: AtomicBool::new(true),
             read,
+            lost,
             handed,
             shown_frame: AtomicU64::new(0),
             trace_lane,
@@ -214,7 +224,7 @@ impl Screen {
     /// when tracing is off.
     pub fn mark_shown(&self) {
         if frame_trace::enabled() {
-            let frame = self.handed.load(Ordering::Relaxed);
+            let frame = self.handed.load(Ordering::Acquire);
             if self.shown_frame.swap(frame, Ordering::Relaxed) != frame {
                 frame_trace::mark_lane(self.trace_lane, frame, Stage::Shown);
             }
@@ -224,6 +234,13 @@ impl Screen {
     /// Frames read from the emulator so far (the framerate HUD's `view` rate).
     pub fn frames_read(&self) -> u64 {
         self.read.load(Ordering::Relaxed)
+    }
+
+    /// Frames the ring reader passed over so far: `(superseded, torn)`. Superseded ones had a
+    /// newer frame announced behind them when the reader came for them; torn ones were
+    /// overwritten in the ring first. Neither reached the view (the HUD says them next to `view`).
+    pub fn frames_lost(&self) -> (u64, u64) {
+        (self.lost.0.load(Ordering::Relaxed), self.lost.1.load(Ordering::Relaxed))
     }
 
     /// Runs a console job for the device (looked up when the job starts), after the ones already
@@ -300,10 +317,17 @@ impl Screen {
     }
 
     fn send(&self, input: &Input) {
+        self.try_send(input);
+    }
+
+    /// Whether the display socket took the line.
+    fn try_send(&self, input: &Input) -> bool {
         let mut link = self.link.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if link.send(input).is_err() {
+        let sent = link.send(input).is_ok();
+        if !sent {
             self.alive.store(false, Ordering::Relaxed);
         }
+        sent
     }
 
     /// A touch at device pixels.
@@ -332,9 +356,9 @@ impl Screen {
     }
 
     /// Presses and releases a key by console name or Linux keycode.
-    pub fn key(&self, name: &str) {
+    pub fn key(&self, name: &str) -> Result<(), String> {
         crate::record::note_key(&self.udid, name);
-        self.send(&Input::Key(name.to_owned()));
+        if self.try_send(&Input::Key(name.to_owned())) { Ok(()) } else { Err("the emulator's display socket is closed".into()) }
     }
 
     /// Turns the rotary input.
@@ -356,14 +380,20 @@ impl Drop for Screen {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    use emu_avd::display_link::Listener;
+    use sim_core::hostfs::FileExt;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::FileExt;
-    use std::os::unix::net::UnixListener;
     use std::time::{Duration, Instant};
 
     use sim_core::stream::{FrameHeader, Record, ring};
+
+    /// Where a test's AVD directory goes: under /tmp on unix (a socket path must fit a unix socket
+    /// address, 104 bytes on macOS), the temp directory on Windows (the pipe is named from the path).
+    fn tmp_root() -> PathBuf {
+        if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() }
+    }
 
     #[test]
     fn streams_are_asked_for_at_least_the_pixels_the_view_shows() {
@@ -417,10 +447,10 @@ mod tests {
     /// A display socket that accepts one client and reads whatever it sends until the test ends.
     fn quiet_display(name: &str) -> PathBuf {
         crate::state_dir::tests::isolate();
-        let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         std::thread::spawn(move || {
             let (conn, _) = listener.accept().expect("accept");
             BufReader::new(conn).lines().map_while(Result::ok).for_each(drop);
@@ -533,10 +563,10 @@ mod tests {
     /// queued waits behind it, so keys arrive in the order they were typed.
     #[test]
     fn keystrokes_keep_their_order_across_the_socket_and_the_console() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-keys-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().expect("accept");
             let mut lines = BufReader::new(conn).lines();
@@ -572,10 +602,10 @@ mod tests {
     /// the number row's evdev codes, in order, with no console work.
     #[test]
     fn host_digits_reach_the_display_socket_as_number_row_keys() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-digits-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-digits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().expect("accept");
             let mut lines = BufReader::new(conn).lines();
@@ -592,10 +622,10 @@ mod tests {
     /// query runs taps over the display socket at once, and the query doesn't end a stroke job.
     #[test]
     fn typing_never_waits_behind_a_query() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-query-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-query-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().expect("accept");
             let mut lines = BufReader::new(conn).lines();
@@ -623,10 +653,10 @@ mod tests {
     /// as the panel lies, and the screen says how to turn it (a quarter, here).
     #[test]
     fn frames_from_the_shared_ring_reach_the_window() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-android-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-android-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let ring_path = dir.join("simee/frames-1-0.ring");
         let rp = ring_path.clone();
         let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -673,10 +703,10 @@ mod tests {
     /// freed address back.
     #[test]
     fn a_steady_stream_alternates_two_frame_buffers() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-recycle-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-recycle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let (w, h) = (64u32, 64u32);
         let len = (w * h * 4) as usize;
         let (next, go) = std::sync::mpsc::channel::<u32>();
@@ -727,7 +757,7 @@ mod tests {
     /// 4 ms, written into a two-slot ring and announced while the client's last `hello` asks for
     /// frames (a `hello 0` stops it); one frame is announced right after a `hello 0`, as if it
     /// was already on its way. A frame's pixels are its number.
-    fn fake_emulator(listener: UnixListener, ring_path: PathBuf, seen: Arc<Seen>) -> std::thread::JoinHandle<()> {
+    fn fake_emulator(listener: Listener, ring_path: PathBuf, seen: Arc<Seen>) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept");
             let (max_width, in_flight, gone) =
@@ -803,10 +833,10 @@ mod tests {
         let trace = frame_trace::enable(tick);
         let device = |name: &str| {
             crate::state_dir::tests::isolate();
-            let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
+            let dir = tmp_root().join(format!("rs-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("simee")).expect("dir");
-            let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+            let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
             std::thread::spawn(move || {
                 let (conn, _) = listener.accept().expect("accept");
                 let mut out = conn.try_clone().expect("clone");
@@ -825,7 +855,7 @@ mod tests {
         let b = Screen::connect("pixel-b", db.clone(), 1080, console(Outbox::default())).expect("connect b");
         assert!(a.trace_lane != 0 && b.trace_lane != 0 && a.trace_lane != b.trace_lane, "{} {}", a.trace_lane, b.trace_lane);
         for screen in [&a, &b] {
-            wait_until("frame 5", || screen.handed.load(Ordering::Relaxed) == 5);
+            wait_until("frame 5", || screen.handed.load(Ordering::Acquire) == 5);
             screen.mark_shown();
         }
         let s = trace.snapshot();
@@ -853,10 +883,10 @@ mod tests {
     /// once.
     #[test]
     fn a_hidden_window_reads_no_frames_and_catches_up_when_shown() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-hidden-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-hidden-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let seen = Arc::new(Seen::default());
         let server = fake_emulator(listener, dir.join("simee/frames-1-0.ring"), seen.clone());
         let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
@@ -898,10 +928,10 @@ mod tests {
     /// its way after `hello 0`, and nothing on the second `hello`.
     #[test]
     fn the_frame_on_its_way_as_the_window_hid_shows_when_it_shows_again() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-last-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-last-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let (written, on_its_way) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().expect("accept");
@@ -949,10 +979,10 @@ mod tests {
     /// the client has read frame 2, so a client that stops after one frame never sees frame 3.
     #[test]
     fn every_frame_on_its_way_as_the_window_hid_is_read() {
-        let dir = PathBuf::from("/tmp").join(format!("rs-two-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-two-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let (read_2, go_3) = std::sync::mpsc::channel::<()>();
         let (written, on_its_way) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
@@ -999,12 +1029,13 @@ mod tests {
     }
 
     /// A display socket that accepts one client and keeps the lines it sends.
+    #[cfg(unix)]
     fn listening_display(name: &str) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
         crate::state_dir::tests::isolate();
-        let dir = PathBuf::from("/tmp").join(format!("rs-{name}-{}", std::process::id()));
+        let dir = tmp_root().join(format!("rs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("simee")).expect("dir");
-        let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
         let lines = Arc::new(Mutex::new(Vec::new()));
         let seen = lines.clone();
         std::thread::spawn(move || {
@@ -1017,18 +1048,21 @@ mod tests {
     /// The recorder owner of `device` as another process would be one (`simee serve` recording it):
     /// it holds `owner.lock` in the test's private performance store, says where it answers in
     /// `owner.json`, and answers `identity` and `record_feed` on its socket, keeping each line fed.
+    #[cfg(unix)]
     struct Owner {
         fed: Arc<Mutex<Vec<serde_json::Value>>>,
         _lock: std::fs::File,
         socket: PathBuf,
     }
 
+    #[cfg(unix)]
     impl Drop for Owner {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.socket);
         }
     }
 
+    #[cfg(unix)]
     fn owner(device: &str) -> Owner {
         use std::os::unix::fs::PermissionsExt;
         crate::state_dir::tests::isolate();
@@ -1041,7 +1075,7 @@ mod tests {
         held.lock().expect("owner lock");
         let socket = PathBuf::from("/tmp").join(format!("rs-owner-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).expect("bind owner");
+        let listener = Listener::bind(&socket).expect("bind owner");
         let build = sim_api::identity()["build"].clone();
         let info = serde_json::json!({"pid": std::process::id(), "started_unix_ms": 0, "socket": socket, "build": build});
         std::fs::write(dir.join("owner.json"), info.to_string()).expect("owner.json");
@@ -1075,6 +1109,7 @@ mod tests {
 
     /// A touch drawn on the stage reaches the device over its display socket and, the device being
     /// recorded by another process, its recorder: one `input` event per phase, from the desktop.
+    #[cfg(unix)]
     #[test]
     fn a_touch_on_a_recorded_device_is_one_input_event_per_phase_at_its_owner() {
         let device = "pixel_recorded";

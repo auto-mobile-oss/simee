@@ -58,6 +58,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Stops the reader and gives the UiAutomation connection back (#2173): repeating it stops
         // nothing more.
         "observe_stop" => Set,
+        // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
+        "act" | "global_action" => Act,
+        "hit_test" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -125,6 +128,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "scene_tap" => Act,
         // Plays steps of `scene_set`; one that folds a device folds the guest.
         "scene_play" => Set,
+        // Reads the scene and the device, writes the video and frames where `output` says.
+        "scene_record" => Act,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -301,6 +306,11 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "watch" && params.get("stop").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return Some(Effect::Set);
     }
+    // `observe` and `watch` read; `automation: "assert"` turns the device's automation mode on and
+    // holds it until `observe_stop` (iOS, #2180).
+    if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
+        return Some(Effect::Set);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -411,19 +421,21 @@ pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
-        | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "tooling_inventory" | "tooling_check" | "tooling_policy"
-        | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan"
-        | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory" | "tooling_check"
+        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup"
+        | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm" => Observe,
+        | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
+        | "hit_test" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
+        "act" | "global_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance"
@@ -555,6 +567,9 @@ mod tests {
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": null})), Some(Effect::Read));
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": true})), Some(Effect::Set));
         assert_eq!(call_effect("observe_stop", &json!({"device": "d"})), Some(Effect::Set));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "report"})), Some(Effect::Read));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "assert"})), Some(Effect::Set));
+        assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "automation": "assert"})), Some(Effect::Set));
     }
 
     /// `ui_updates` reads, until `relaunch: true` lets it terminate and launch the app (#738): then

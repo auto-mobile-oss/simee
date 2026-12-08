@@ -1157,7 +1157,9 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
         .fill(Color::BLACK.alpha(0.45))
         .items_center()
         .modal(false, cancel)
-        .child(crate::panes::drag_band(row().key("new-device-drag-band").w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
+        .child(crate::panes::drag_band(
+            row().key("new-device-drag-band").w_full().h(crate::panes::title_h()).min_h(crate::panes::title_h()),
+        ))
         .child(el().h(8.0))
         .child(card);
     vec![scrim]
@@ -1650,18 +1652,24 @@ mod tests {
         assert!(form.busy.is_none() && !form.types.is_empty() && form.runtime.is_some());
     }
 
-    /// The window's top area still moves the main window, as the admission sheet's does. macOS
-    /// only: there the window draws its own top area (a transparent titlebar); Linux and Windows
-    /// keep the native frame's caption, which drags the window with no band of ours to test.
-    #[cfg(target_os = "macos")]
+    /// The window's top area still moves the main window under the sheet, as the admission
+    /// sheet's does (#2017): on macOS (a transparent titlebar, 40 pt) and on Windows (Rune's
+    /// titlebar, 48 pt) simee draws the band, so a press drags and a double press zooms; Linux
+    /// keeps the native frame's caption, and the band is a plain row.
     #[test]
     fn the_window_drags_under_the_sheet() {
-        let mut rt = runtime(fake_call);
-        press(&mut rt, "new-device-button");
-        let (x, y) = (620.0, crate::panes::TITLE_H / 2.0);
-        rt.pointer_down(x, y);
-        assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
-        rt.pointer_up(x, y);
+        use crate::host_terms::Host;
+        for h in [Host::Macos, Host::Windows, Host::Linux] {
+            let _h = crate::shortcut_label::as_host(h);
+            let mut rt = runtime(fake_call);
+            crate::window_frame::report(&mut rt, h);
+            press(&mut rt, "new-device-button");
+            let band = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("new-device-drag-band")).expect("band");
+            assert_eq!(band.rect, [0.0, 0.0, 1240.0, crate::window_frame::title_h_on(h)], "{h:?}: the band above the sheet");
+            // The band's middle: the main window's toggles and toolbar lie under the scrim, so the
+            // whole band is the sheet's to drag.
+            crate::panes::assert_point_moves_window(&mut rt, "new-device-drag-band", (620.0, crate::window_frame::title_h_on(h) / 2.0));
+        }
     }
 
     /// Whether the gated stand-ins may answer `create`.

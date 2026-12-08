@@ -60,7 +60,7 @@ for tool in adb ffmpeg; do
     exit 3
   }
 done
-ffmpeg -hide_banner -muxers 2>/dev/null | grep -q ' whip ' || {
+grep -q ' whip ' < <(ffmpeg -hide_banner -muxers 2>/dev/null) || {
   echo "live-demo: this ffmpeg has no whip muxer (ffmpeg 9.0 or newer has it)" >&2
   exit 3
 }

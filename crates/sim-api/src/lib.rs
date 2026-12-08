@@ -77,6 +77,8 @@ mod mem_artifacts;
 mod memtools;
 mod methods;
 mod observe;
+#[cfg(target_os = "macos")]
+mod observe_ios;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
@@ -84,6 +86,8 @@ mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod pointer_mark;
 pub mod prefs;
 mod procgroup;
 mod progress;
@@ -91,6 +95,7 @@ mod record;
 mod route;
 pub mod scene;
 mod scene_play;
+mod scene_record;
 mod scene_view;
 mod schema;
 pub mod settle;

@@ -298,6 +298,8 @@ fn adopt(p: &mut Popped, waker: Option<&Waker>, outbox: &work::Outbox, visible: 
         p.live.iter().for_each(|l| l.shared.set_waker(w.clone()));
     }
     p.live.iter().for_each(|l| l.set_visible(visible));
+    // Its controls' failures say so on this window's status line, not the one it left.
+    p.live.iter().for_each(|l| l.shared.set_outbox(outbox.clone()));
     if let Some(sc) = &mut p.screen {
         let find = android::lookup(p.backend.clone().unwrap_or_default(), p.info.udid.clone());
         sc.set_console(work::Worker::start("simee-android-console", find, outbox.clone()));
@@ -1611,7 +1613,7 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             view_frames: u64::from(l.shared.frames.load(std::sync::atomic::Ordering::Relaxed)),
         },
         Some(Popped { screen: Some(sc), backend, .. }) => {
-            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read() }
+            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read(), lost: sc.frames_lost() }
         }
         Some(Popped { scene_frames: Some(r), .. }) => crate::hud::Source::Fixed(*r),
         _ => crate::hud::Source::Nothing,
@@ -2281,6 +2283,20 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
         tx.close_window();
         return true;
     }
+    // Windows' F11 (full screen) and F1 (the documentation), as the main window's (#2262).
+    if crate::view::windows_window_key(k) {
+        if crate::shortcut_label::matches("f11", k) {
+            tx.toggle_full_screen();
+            return true;
+        }
+        if crate::shortcut_label::matches("f1", k) {
+            if let Err(e) = tx.open_url(crate::menubar::DOCS_URL) {
+                w.status = Some(format!("couldn't open the documentation: {e:?}"));
+            }
+            tx.request_poll();
+            return true;
+        }
+    }
     let pane = match crate::panes::ViewItem::for_key(k) {
         Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
         Some(crate::panes::ViewItem::Inspector) => {
@@ -2546,8 +2562,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         row()
             .key("popout-controls")
             .w_full()
-            .h(crate::panes::TITLE_H)
-            .min_h(crate::panes::TITLE_H)
+            .h(crate::panes::title_h())
+            .min_h(crate::panes::title_h())
             .pl(pad)
             .pr(crate::panes::TOGGLE_INSET + caption)
             .gap(8.0)
@@ -2799,6 +2815,10 @@ pub fn processes_body(w: &Window, t: Theme) -> El {
 /// Keys on the focused screen go to the device (a Vision Pro in Look around walks and turns with
 /// them instead, [`crate::vision_nav::key`]); what maps to nothing is left to the window.
 fn device_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // Windows' own window keys (F1, F11, Alt and a digit) are the window's, not the device's (#2262).
+    if crate::view::windows_window_key(k) {
+        return false;
+    }
     if crate::vision_nav::key(w, k) {
         tx.request_poll();
         return true;
@@ -3223,7 +3243,11 @@ fn press(w: &mut Window, button: Button, t: f64, tx: &mut Tx) {
     let Some(d) = &w.device else { return };
     if let Some(sc) = &d.screen {
         match button.android_key() {
-            Some(key) => sc.key(key),
+            Some(key) => {
+                if let Err(e) = sc.key(key) {
+                    w.status = Some(crate::controls::failure(button.as_str(), e));
+                }
+            }
             None => w.status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
         }
         return;
@@ -3497,7 +3521,7 @@ mod tests {
         // on the window's own background with no border, and the screen sits below it.
         let at = |win: &rune::Runtime<Window>, k: &str| win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).expect(k);
         let (root, bar, screen) = (at(&win, "popout-window"), at(&win, "popout-controls"), at(&win, "popout-screen"));
-        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::TITLE_H), "{:?}", bar.rect);
+        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::title_h()), "{:?}", bar.rect);
         assert!(bar.border_color.is_none() && bar.fill.a == 0.0, "no bar of its own");
         assert!(screen.rect[1] >= bar.rect[3], "the screen is below the toolbar: {:?}", screen.rect);
         // #627: its top area moves and zooms the window from its blank part, as the main window's do.
@@ -3706,7 +3730,7 @@ mod tests {
             let lead = crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET;
             assert!((title[0] - lead).abs() < 0.5, "{h:?}: the title starts at {lead}: {title:?}");
             let end = size.0 - crate::window_frame::trailing_on(h) - crate::panes::TOGGLE_INSET;
-            let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H).collect();
+            let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h()).collect();
             assert!(!buttons.is_empty(), "{h:?}: the toolbar is in the band");
             for b in &buttons {
                 assert!(b.rect[0] + b.rect[2] <= end + 0.5, "{h:?}: {:?} ends past {end}: {:?}", b.key, b.rect);
@@ -3716,9 +3740,10 @@ mod tests {
     }
 
     /// #2017: `windows-popout` draws Windows' band on any build, as a Mac's headless run reports
-    /// its frame (the traffic lights' inset, no caption buttons): the title at the edge, every
-    /// band button before the caption buttons, the stand-ins at the top-right off Windows, and
-    /// the band's blank part moving the window.
+    /// its frame (the traffic lights' inset, no caption buttons): 48 pt tall as on a Windows
+    /// build, the title at the edge, every band button before the caption buttons and taking its
+    /// own presses, the stand-ins at the top-right off Windows, and the band's blank part moving
+    /// the window.
     #[test]
     fn the_windows_popout_scene_draws_the_windows_band() {
         use crate::host_terms::Host;
@@ -3731,13 +3756,18 @@ mod tests {
         let rect = |win: &Runtime<Window>, k: &str| {
             win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"))
         };
+        let band = 48.0;
+        let bar = rect(&win, "popout-controls");
+        assert_eq!((bar[1], bar[3]), (0.0, band), "Windows' 48-pt band: {bar:?}");
         let title = rect(&win, "popout-title");
         assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
         if crate::host_terms::HOST != Host::Windows {
-            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, crate::panes::TITLE_H]);
+            assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, band]);
         }
         let _w = crate::shortcut_label::as_host(Host::Windows);
         crate::window_frame::assert_band_on(&mut win, Host::Windows, size.0, "popout-controls");
+        let pressed = crate::window_frame::assert_band_controls_take_presses(&mut win, "popout-controls");
+        assert!(pressed > 0, "the toolbar's buttons are in the band");
     }
 
     /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
@@ -3764,7 +3794,7 @@ mod tests {
         let keys = |win: &Runtime<Window>| -> Vec<(String, [f32; 4])> {
             win.elements()
                 .into_iter()
-                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H)
+                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h())
                 .filter_map(|e| e.key.map(|k| (k, e.rect)))
                 .collect()
         };
@@ -4360,6 +4390,28 @@ mod tests {
         main.frame(1.0 / 60.0);
         assert!(!main.state.popouts.is_open("pixel_9"), "the device is back");
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
+    }
+
+    /// #2262: F1 and F11 in a pop-out are the window's on Windows (the documentation, full screen),
+    /// not the device's; macOS and Linux have no such keys, so the window leaves them.
+    #[test]
+    fn on_windows_f1_and_f11_in_a_pop_out_are_the_windows() {
+        use crate::host_terms::Host;
+        for (host, taken) in [(Host::Windows, true), (Host::Macos, false), (Host::Linux, false)] {
+            let _h = crate::shortcut_label::as_host(host);
+            let mut main = main_window(two_running);
+            act(&mut main, Action::PopOut("pixel_9".into()));
+            let mut win = take_window(&mut main, "pixel_9");
+            for n in [1, 11] {
+                let k = KeyEvent { key: Key::Function(n), mods: Mods::default() };
+                assert_eq!(window_key(&mut win.state, &k, &mut Tx::default()), taken, "{host:?}: F{n} taken by the window");
+                assert!(!device_key(&mut win.state, &k, &mut Tx::default()), "{host:?}: F{n} sends nothing to the device");
+                assert!(win.state.inputs.is_empty(), "{host:?}: F{n} reached the device");
+            }
+            // A key the window doesn't bind still reaches the device on every host.
+            let a = KeyEvent::from(Key::Text("a".into()));
+            assert!(device_key(&mut win.state, &a, &mut Tx::default()), "{host:?}: a letter reaches the device");
+        }
     }
 
     /// Two devices out at once, each in its own window; ⌘⇧O pops the main window's out, and in

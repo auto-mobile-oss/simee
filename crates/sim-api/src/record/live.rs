@@ -73,7 +73,7 @@ pub(crate) fn guest_pair(adb: &Adb) -> Result<MonotonicPair, String> {
 
 /// A running `adb logcat` as a log source: its output, and a stop that ends the process.
 pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
-    let child = Command::new(&adb.adb)
+    let child = Command::new(adb.binary()?)
         .args(["-s", &adb.serial])
         .args(LOGCAT_ARGS)
         .stdin(Stdio::null())
@@ -197,6 +197,7 @@ mod tests {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines { query: Duration::from_secs(5), ..Default::default() },
+            native: None,
         }
     }
 
@@ -226,6 +227,7 @@ mod tests {
             bundletool: None,
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
+            native: None,
         };
         assert!(logcat(&adb).err().unwrap().contains("couldn't run /nonexistent/adb"));
     }

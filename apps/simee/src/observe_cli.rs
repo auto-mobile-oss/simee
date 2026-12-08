@@ -2,7 +2,10 @@
 //! v1 (docs/observe.md), as JSON lines. `observe` prints one observe frame; `watch` prints the frame
 //! the feed starts from and then each diff (or, after a reset, the whole frame again) as it comes,
 //! from the `watch` method's cursor long poll, until the feed ends, `--count` frames are out, or
-//! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back.
+//! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back (on iOS,
+//! the helper, which puts back automation mode an `--automation assert` turned on, #2180).
+//! `act`, `global-action` and `hit-test` (#2115) act on a node by its window and key, run a global
+//! action, and find the node at a pixel, through the same reader.
 
 use std::io::Write;
 
@@ -15,6 +18,10 @@ pub struct ObserveArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     #[arg(default_value = "booted")]
     pub device: String,
+    /// iOS: `assert` turns the device's automation mode on and holds it until `observe-stop`;
+    /// `report` (the default) never sets it.
+    #[arg(long, value_parser = ["report", "assert"])]
+    pub automation: Option<String>,
 }
 
 /// `simee watch`'s arguments.
@@ -29,6 +36,9 @@ pub struct WatchArgs {
     /// How long one poll waits for a change, in ms (the method's most is 60000).
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
+    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed.
+    #[arg(long, value_parser = ["report", "assert"])]
+    pub automation: Option<String>,
 }
 
 /// `simee observe-stop`'s arguments.
@@ -42,10 +52,59 @@ pub struct StopArgs {
     pub json: bool,
 }
 
+/// `simee act`'s arguments.
+#[derive(clap::Args)]
+pub struct ActArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// The window's `id`, from observe, watch or hit-test.
+    pub window: i64,
+    /// The node's `key` in that window.
+    pub key: String,
+    /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or `clear_text`.
+    pub action: String,
+    /// `set_text`'s text (`args.text`).
+    #[arg(long)]
+    pub text: Option<String>,
+    /// The action's arguments as a JSON object (`{"start":0,"end":4}`).
+    #[arg(long)]
+    pub args: Option<String>,
+    /// What the node must still show, as a JSON object of `label`, `value` and `identifier` from
+    /// observe (`{"label":"Battery"}`): a recycled row now showing something else answers `stale`.
+    #[arg(long)]
+    pub expect: Option<String>,
+}
+
+/// `simee global-action`'s arguments.
+#[derive(clap::Args)]
+pub struct GlobalArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`...
+    pub action: String,
+}
+
+/// `simee hit-test`'s arguments.
+#[derive(clap::Args)]
+pub struct HitArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// Screen pixels, as `tap` takes them.
+    pub x: f64,
+    pub y: f64,
+    /// A display's `id` from observe (0 by default).
+    #[arg(long)]
+    pub display: Option<i64>,
+}
+
 type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
 
 pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
-    let frame = call("observe", json!({"device": a.device}))?;
+    let mut params = json!({"device": a.device});
+    if let Some(mode) = a.automation {
+        params["automation"] = json!(mode);
+    }
+    let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
     Ok(())
 }
@@ -56,6 +115,9 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
     }
     let mut printed = 0u64;
     let mut params = json!({"device": a.device});
+    if let Some(mode) = &a.automation {
+        params["automation"] = json!(mode);
+    }
     loop {
         let answer = call("watch", params.clone())?;
         if answer["reset"] == true {
@@ -96,6 +158,50 @@ pub fn stop_reader(a: StopArgs, call: Call<'_>, out: &mut dyn Write) -> Result<(
     Ok(())
 }
 
+pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut args = match a.args.as_deref() {
+        None => serde_json::Map::new(),
+        Some(text) => match serde_json::from_str(text) {
+            Ok(Value::Object(m)) => m,
+            Ok(other) => bail!("`--args` must be a JSON object, not {other}"),
+            Err(e) => bail!("`--args` isn't JSON: {e}"),
+        },
+    };
+    if let Some(text) = a.text {
+        args.insert("text".into(), text.into());
+    }
+    let mut params = json!({"device": a.device, "window": a.window, "key": a.key, "action": a.action});
+    if !args.is_empty() {
+        params["args"] = Value::Object(args);
+    }
+    if let Some(text) = a.expect.as_deref() {
+        params["expect"] = match serde_json::from_str(text) {
+            Ok(v @ Value::Object(_)) => v,
+            Ok(other) => bail!("`--expect` must be a JSON object, not {other}"),
+            Err(e) => bail!("`--expect` isn't JSON: {e}"),
+        };
+    }
+    let answer = call("act", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
+pub fn global_action(a: GlobalArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let answer = call("global_action", json!({"device": a.device, "action": a.action}))?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
+pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device, "x": a.x, "y": a.y});
+    if let Some(d) = a.display {
+        params["display"] = d.into();
+    }
+    let answer = call("hit_test", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
 /// Ends the feed now, rather than leaving it to its idle end (a server's feed outlives the command).
 fn stop(call: Call<'_>, params: &Value, answer: &Value) -> Result<()> {
     if let Some(cursor) = answer["cursor"].as_str() {
@@ -123,6 +229,9 @@ mod tests {
         Observe(ObserveArgs),
         Watch(WatchArgs),
         ObserveStop(StopArgs),
+        Act(ActArgs),
+        GlobalAction(GlobalArgs),
+        HitTest(HitArgs),
     }
 
     struct Script {
@@ -150,6 +259,9 @@ mod tests {
                 Sub::Observe(a) => observe(a, &mut call, &mut out)?,
                 Sub::Watch(a) => watch(a, &mut call, &mut out, &mut err)?,
                 Sub::ObserveStop(a) => stop_reader(a, &mut call, &mut out)?,
+                Sub::Act(a) => act(a, &mut call, &mut out)?,
+                Sub::GlobalAction(a) => global_action(a, &mut call, &mut out)?,
+                Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -195,6 +307,21 @@ mod tests {
     }
 
     #[test]
+    fn automation_is_passed_on_when_given() {
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}));
+        let mut s = Script::new(vec![
+            Ok(json!({"cursor": "4:0", "frames": [whole(1)]})),
+            Ok(json!({"cursor": "4:0", "frames": [], "ended": true})),
+        ]);
+        s.run(&["watch", "UDID", "--automation", "assert"]).expect("watch");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}), "the call that starts the feed asks");
+        assert!(s.calls[1].1.get("automation").is_none(), "polls don't ask again");
+        assert!(Script::new(vec![]).run(&["observe", "--automation", "on"]).is_err());
+    }
+
+    #[test]
     fn count_stops_after_that_many_frames_and_stops_the_feed() {
         let mut s = Script::new(vec![
             Ok(json!({"cursor": "4:0", "frames": [whole(1)]})),
@@ -230,5 +357,30 @@ mod tests {
         let (out, _) = s.run(&["observe-stop", "--json"]).expect("observe-stop");
         assert_eq!(out, "{\"stopped\":false,\"watch_ended\":false}\n");
         assert_eq!(s.calls[1].1, json!({"device": "booted"}));
+    }
+
+    #[test]
+    fn act_global_action_and_hit_test_call_their_methods() {
+        let acted = json!({"accepted": true, "offered": true, "window": 3, "key": "k", "action": "set_text"});
+        let mut s = Script::new(vec![
+            Ok(acted.clone()),
+            Ok(acted.clone()),
+            Ok(json!({"accepted": true, "action": "back"})),
+            Ok(json!({"hit": true})),
+            Ok(acted.clone()),
+        ]);
+        let (out, _) = s.run(&["act", "pixel", "3", "k", "set_text", "--text", "wifi"]).expect("act");
+        assert_eq!(out, format!("{acted}\n"));
+        assert_eq!(s.calls[0].1, json!({"device": "pixel", "window": 3, "key": "k", "action": "set_text", "args": {"text": "wifi"}}));
+        s.run(&["act", "pixel", "3", "k", "click"]).expect("click");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "window": 3, "key": "k", "action": "click"}), "no args, none sent");
+        s.run(&["global-action", "pixel", "back"]).expect("back");
+        assert_eq!(s.calls[2], ("global_action".to_owned(), json!({"device": "pixel", "action": "back"})));
+        s.run(&["hit-test", "pixel", "10", "20.5"]).expect("hit");
+        assert_eq!(s.calls[3], ("hit_test".to_owned(), json!({"device": "pixel", "x": 10.0, "y": 20.5})));
+        assert!(s.run(&["act", "pixel", "3", "k", "set_selection", "--args", "[1]"]).is_err());
+        s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
+        assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
+        assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
     }
 }

@@ -48,6 +48,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("settle_cpu_pct", "it tunes the settle wait"),
     ("settle_window_s", "it tunes the settle wait"),
     ("settle_timeout_s", "it tunes the settle wait"),
+    ("settle_trace", "it traces the settle wait"),
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
@@ -240,7 +241,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
 fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "audio_volume" => {
-            let level = opt_u64(p, "level").ok_or("missing number parameter `level`")?.min(100) as u8;
+            let level = crate::params::volume_level(p)?;
             d.adb(android)?.set_media_volume(level).map(|_| Value::Null)
         }
         "audio_mute" => {
@@ -465,11 +466,7 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 
     fn scale(&mut self) -> Option<f64> {
-        use sim_core::form_factor::Density;
-        Some(match self.0.profile().ok()?.density {
-            Density::Dpi(dpi) => f64::from(dpi) / 160.0,
-            Density::Scale(n) => f64::from(n),
-        })
+        Some(self.0.profile().ok()?.density.scale())
     }
 
     fn set_appearance(&mut self, _: crate::contrast::Mode) -> Result<(), String> {
@@ -504,19 +501,30 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 
 /// `settle` on a running AVD: iOS's rule, parameters and result, over the guest's own process
 /// table (one adb probe a second, timed on the guest's clock), so it measures the device and not
-/// the emulator around it.
+/// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
+/// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     let (rule, timeout) = crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
-    let mut clock = crate::settle::Host(std::time::Instant::now());
+    let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: Duration::from_secs(1) };
     let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
-    let crate::settle::Settled { at, settler } = crate::settle::wait(rule, timeout, false, sample, &mut clock);
-    let settle_s = at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?;
-    let mut result = json!({"settle_s": crate::settle::round(settle_s)});
+    let settler = crate::settle::settler(rule, false, traced);
+    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
+    let settle_s = crate::settle::round(at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?);
+    // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
+    // that can't be read doesn't hold the answer up.
+    if let Ok(Some(process)) = adb.not_responding() {
+        return Err(sim_android::settle::not_ready(&process, settle_s));
+    }
+    let mut result = json!({"settle_s": settle_s});
     crate::settle::put_load(&mut result, &settler);
+    if traced {
+        crate::settle::put_trace(&mut result, &settler, rule);
+    }
     Ok(result)
 }
 
@@ -648,7 +656,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let (at, dx, dy) = scroll_params(p)?;
             let (w, h) = d.layout_size()?;
             let plan = sim_core::scroll::plan(sim_core::geometry::Size::new(f64::from(w), f64::from(h)), at, dx, dy)?;
-            d.play(&sim_core::scroll::samples(&plan)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
+            // A scroller follows the finger only past the touch slop (#2221): lead past it. With
+            // no density to size it by, the stroke plays as planned.
+            let slop = d.profile().map_or(0.0, |p| sim_core::scroll::android_slop(p.density.scale()));
+            d.play(&sim_core::scroll::samples(&plan, slop)).map(|()| json!({"strokes": plan.len(), "via": "drag"}))
         }
         // Several fingers at once (#1176) over the display socket's `touches` lines, planned on
         // the guest's layout as tap and swipe are.
@@ -1523,6 +1534,10 @@ mod tests {
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();
         assert_eq!(run(&mut s, "audio_volume", json!({})), Err("missing number parameter `level`".into()));
+        assert_eq!(
+            run(&mut s, "audio_volume", json!({"level": "loud"})),
+            Err("invalid `level`: \"loud\" is not a whole number; it takes 0 to 100".into())
+        );
         assert_eq!(adb.calls().len(), before, "refused before adb");
         std::fs::remove_dir_all(root).ok();
     }
@@ -1651,6 +1666,42 @@ mod tests {
         assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
         let probes = adb.calls().iter().filter(|c| c.starts_with("shell echo @self")).count();
         assert_eq!(probes, 3, "busy, then one quiet window");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The settle session's fake adb, with `dumpsys window displays` answering `focus` (the rest
+    /// still the fake's).
+    fn focus_is(root: &std::path::Path, focus: &str) {
+        let dir = root.join("sdk/platform-tools");
+        std::fs::rename(dir.join("adb"), dir.join("adb.fake")).expect("move the fake");
+        std::fs::write(dir.join("focus.txt"), focus).expect("focus");
+        let wrapper = "d=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  *\"shell dumpsys window displays\") cat \"$d/focus.txt\";;\n  *) exec \"$d/adb.fake\" \"$@\";;\nesac\n";
+        sim_android::testing::write_script(&dir.join("adb"), wrapper);
+    }
+
+    #[test]
+    fn a_quiet_guest_with_an_anr_dialog_in_front_is_not_settled_and_says_whose() {
+        let (mut s, root, _adb, _emulator) = session("settleanr");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}\n",
+        );
+        let e = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect_err("an ANR dialog has focus");
+        assert!(e.contains("com.android.systemui isn't responding"), "{e}");
+        assert!(e.contains("\"Application Not Responding\" dialog has focus"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_quiet_guest_with_the_launcher_in_front_still_settles() {
+        let (mut s, root, _adb, _emulator) = session("settlefocus");
+        focus_is(
+            &root,
+            "  Display: mDisplayId=0 rootTasks=2\n  mCurrentFocus=Window{4c2d1e0 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}\n",
+        );
+        let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
+        assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
+        assert_eq!(r.as_object().expect("object").len(), 7, "no new keys: {r}");
         std::fs::remove_dir_all(root).ok();
     }
 

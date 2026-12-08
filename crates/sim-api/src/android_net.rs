@@ -401,7 +401,11 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
             _ => None,
         };
         // Which stores, and which files in them, before anything changes: refused here without
-        // root unless manual. Through the image there is nothing to plan: emu writes it at boot.
+        // root unless manual. Through the image, the patch emu's next boot would lay is planned
+        // now, so an image that can't take the CA (#2279) is refused before anything changes.
+        if let (Some(_), Some(avd)) = (&image_dir, &d.avd) {
+            image_can_take(avd, pem)?;
+        }
         let trust = match image_dir {
             Some(_) => None,
             None => Some(adb.plan_inspection_ca(pem, manual)?),
@@ -489,6 +493,22 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
         }
         Ok(out)
     }
+}
+
+/// Whether emu's next boot of `avd` can lay the CA `pem` (with those already declared) over its
+/// system image: `Err` says why not and what to do instead.
+#[cfg(feature = "inspect")]
+fn image_can_take(avd: &emu_avd::Avd, pem: &str) -> Result<(), String> {
+    let mut certs = emu_avd::system_ca::declared(&avd.dir).0;
+    let cert = sim_core::cert::Cert::parse_text(pem)?;
+    if !certs.iter().any(|c| c.sha256 == cert.sha256) {
+        certs.push(cert);
+    }
+    emu_avd::system_ca::for_avd(avd, &certs).map(|_| ()).map_err(|why| {
+        format!(
+            "emu can't add the simee CA to this AVD's system image ({why}); `trust: \"manual\"` leaves the certificate for you to install"
+        )
+    })
 }
 
 /// `network_inspect {on: false}` on Android: the guest's proxy setting cleared, the store files
@@ -784,7 +804,7 @@ mod tests {
     #[cfg(feature = "inspect")]
     #[test]
     fn network_inspect_without_root_declares_the_ca_through_the_image_and_off_withdraws_it() {
-        let (mut s, root, adb, _emulator) = session_named("inspect-image", Emu::Simee, "imaged");
+        let (mut s, root, adb, _emulator) = session_with("inspect-image", Emu::Simee, "imaged", Some(Sys::Ext4));
         let run = |s: &mut Session, method: &str, p: Value| run_on(s, "imaged", method, p);
         let avd_dir = s.android.backend().device("imaged").expect("device").avd.as_ref().expect("avd").dir.clone();
         let sha = sim_netshape::inspect::pem_sha256(crate::inspect::ca().expect("ca").pem()).expect("sha");
@@ -805,12 +825,33 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// An image emu can't lay the CA over (#2279; here software mode's) is refused before
+    /// anything changes, with the manual path named; an EROFS system (a Play Store image) takes it.
+    #[cfg(feature = "inspect")]
+    #[test]
+    fn network_inspect_through_an_image_that_cant_take_the_ca_is_refused_up_front() {
+        let (mut s, root, adb, _emulator) = session_named("inspect-image-cant", Emu::Simee, "imagedcant");
+        let avd_dir = s.android.backend().device("imagedcant").expect("device").avd.as_ref().expect("avd").dir.clone();
+        adb.no_root();
+        let err = run_on(&mut s, "imagedcant", "network_inspect", json!({"on": true})).expect_err("software mode");
+        assert!(err.contains("software mode") && err.contains("trust: \"manual\""), "{err}");
+        assert!(emu_avd::system_ca::declared(&avd_dir).0.is_empty() && adb.http_proxy().is_none(), "nothing changed");
+        assert!(run_on(&mut s, "imagedcant", "network_flows", json!({})).is_err(), "no proxy left running");
+        std::fs::remove_dir_all(root).ok();
+        let (mut s, root, adb, _emulator) = session_with("inspect-image-erofs", Emu::Simee, "imagederofs", Some(Sys::Erofs));
+        adb.no_root();
+        let on = run_on(&mut s, "imagederofs", "network_inspect", json!({"on": true})).expect("EROFS");
+        assert_eq!(on["reboot_required"], json!(true), "{on}");
+        run_on(&mut s, "imagederofs", "network_inspect", json!({"on": false})).expect("off");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// `trust: "image"` on a rooted AVD declares too (and leaves the guest's stores alone); the
     /// stock emulator never reads the declaration, so it is refused there.
     #[cfg(feature = "inspect")]
     #[test]
     fn trust_image_is_asked_for_and_refused_under_the_stock_emulator() {
-        let (mut s, root, adb, _emulator) = session_named("inspect-image-rooted", Emu::Simee, "imagedroot");
+        let (mut s, root, adb, _emulator) = session_with("inspect-image-rooted", Emu::Simee, "imagedroot", Some(Sys::Erofs));
         let on = run_on(&mut s, "imagedroot", "network_inspect", json!({"on": true, "trust": "image"})).expect("on");
         assert!(on["trust"].as_str().is_some_and(|t| t.starts_with("image")) && !adb.ca_trusted(), "{on}");
         run_on(&mut s, "imagedroot", "network_inspect", json!({"on": false})).expect("off");
@@ -993,14 +1034,33 @@ mod tests {
     /// A session whose AVD is `name`: the proxies are the process's, keyed by AVD name, so tests
     /// that inspect use a name no other test clears.
     fn session_named(tag: &str, emu: Emu, name: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+        session_with(tag, emu, name, None)
+    }
+
+    /// The system image an AVD of [`session_with`] has: a placeholder (x86_64, software mode,
+    /// which takes no patch), or an arm64 image whose `system` is ext4 or EROFS. Only the
+    /// `inspect` tests build the arm64 variants.
+    #[derive(Clone, Copy)]
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    enum Sys {
+        Ext4,
+        Erofs,
+    }
+
+    fn session_with(tag: &str, emu: Emu, name: &str, sys: Option<Sys>) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
         let root = std::path::PathBuf::from("/tmp").join(format!("sa-net-{tag}-{}", std::process::id()));
-        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        let abi = if sys.is_some() { "arm64-v8a" } else { "x86_64" };
+        let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
         std::fs::create_dir_all(&image).expect("image dir");
-        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        match sys {
+            None => std::fs::write(image.join("system.img"), b"s").expect("system.img"),
+            Some(Sys::Ext4) => drop(emu_avd::testing::system_img(&image, true)),
+            Some(Sys::Erofs) => drop(emu_avd::testing::system_img_erofs(&image, true)),
+        }
         std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
         let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
         android.running_dir = Some(root.join("running"));
-        android.create(name, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        android.create(name, &format!("system-images;android-36;google_apis;{abi}"), None).expect("create");
         let adb = fake_adb(&android);
         let emulator = match emu {
             Emu::Stock => fake_stock_emulator(&android, name),

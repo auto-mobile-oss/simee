@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-sparse"
-description = "Sparse files: deallocating a file's zero ranges (hole punching) on macOS and Linux."
+description = "Sparse files: deallocating a file's zero ranges (hole punching) on macOS, Linux and Windows."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,8 +23,13 @@ rustix.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
+# Windows: `FSCTL_SET_SPARSE` and `FSCTL_SET_ZERO_DATA` (`DeviceIoControl`, `windows.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 # The workspace's lints, but `unsafe` is denied rather than forbidden: `macos.rs` has one `unsafe`
-# call (`fcntl(F_PUNCHHOLE)`), allowed on that function alone.
+# call (`fcntl(F_PUNCHHOLE)`) and `windows.rs` one `DeviceIoControl` helper, allowed on those
+# functions alone.
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

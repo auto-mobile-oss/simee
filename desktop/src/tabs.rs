@@ -15,7 +15,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use sim_core::device_groups::{self as groups, Fit, Kind, Member, Tab};
 
-use crate::panes::TITLE_H;
+use crate::panes::title_h;
 use crate::{Scene, State};
 
 /// The tabs layout's live state: what the strip laid out, its menus and a group's rename.
@@ -286,8 +286,8 @@ fn strip(s: &State, tabs: &[Tab], fit: &Fit, open: Option<usize>, t: Theme, lead
         .key("group-tabs")
         .on_layout(move |s: &mut State, r: [f32; 4]| s.tabs.strip = Some((r[2], ends)))
         .w_full()
-        .h(TITLE_H)
-        .min_h(TITLE_H)
+        .h(title_h())
+        .min_h(title_h())
         .pl(leading.max(0.0) + 12.0)
         .pr(12.0 + crate::window_frame::trailing())
         .gap(GAP)

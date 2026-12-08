@@ -189,7 +189,11 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
 /// as the unfiltered answer falls back) emu's logcat file filtered here.
 fn filtered(android: &Android, d: &sim_android::Device, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
     let why = match d.running.as_ref().map(|_| d.adb(android)) {
-        Some(Ok(adb)) => return device_lines(&adb, filters, last, lines),
+        // `logcat -d` runs the adb binary: a host with only simee's own client has none to ask.
+        Some(Ok(adb)) => match adb.binary() {
+            Ok(_) => return device_lines(&adb, filters, last, lines),
+            Err(e) => format!("adb can't reach {} ({e})", d.info.name),
+        },
         Some(Err(e)) => format!("adb can't reach {} ({e})", d.info.name),
         None => format!("{} isn't running", d.info.name),
     };

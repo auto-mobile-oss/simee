@@ -70,6 +70,21 @@ fn resolves_platform_tools_for_host() {
 }
 
 #[test]
+fn unnamed_arch_linux_and_windows_archives_are_x64_only() {
+    // platform-tools' linux and windows archives carry no host-arch: x86_64 binaries.
+    let m = repo();
+    let arm = Host { os: "linux", arch: "aarch64" };
+    assert!(matches!(m.resolve("platform-tools", arm), Err(Error::NoArchive(..))), "no x86_64 adb for arm64 Linux");
+    assert!(m.resolve("platform-tools", Host { os: "linux", arch: "x64" }).is_ok());
+    assert!(m.resolve("platform-tools", Host { os: "windows", arch: "x64" }).expect("windows").url.ends_with("-win.zip"));
+    // Darwin's is universal.
+    assert!(m.resolve("platform-tools", Host { os: "macosx", arch: "x64" }).is_ok());
+    assert!(m.resolve("platform-tools", HOST).is_ok());
+    assert_eq!(Host::unnamed_arch("linux"), Some("x64"));
+    assert_eq!(Host::unnamed_arch("macosx"), None);
+}
+
+#[test]
 fn lists_system_images_for_host() {
     let m = sys_img();
     let all: Vec<String> = m.system_images(HOST, None, "arm64-v8a").into_iter().map(|d| format!("{} r{}", d.path, d.revision)).collect();

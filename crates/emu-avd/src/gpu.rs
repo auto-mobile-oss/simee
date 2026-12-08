@@ -1,8 +1,9 @@
 //! `-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on.
 //!
 //! The mode names are the stock emulator's. SDK images ship no guest renderer (no
-//! API 34-37 image carries one), so `guest` and `software` can't render in the guest; like
-//! stock, they fall back to lavapipe and say so.
+//! API 34-37 image carries one), so `guest`, `software`, `off` and `none` can't render in the
+//! guest; like stock, they fall back to lavapipe and say so. A guest with no renderer at all
+//! never finishes booting: its hwcomposer needs the host connection (#2270).
 
 /// Every mode `-gpu` accepts, stock's current names first, then its legacy ones.
 pub const MODES: &[&str] =
@@ -15,8 +16,6 @@ pub enum Backend {
     Host,
     SwiftShader,
     Lavapipe,
-    /// No renderer at all (`-gpu off`).
-    Off,
 }
 
 /// The decision for one boot.
@@ -60,18 +59,18 @@ fn parse_flag_on(mode: &str, macos: bool) -> Result<(), String> {
 fn choose(mode: &str) -> Option<GpuChoice> {
     let (backend, guest_fallback) = match mode {
         "auto" | "host" => (Backend::Host, false),
-        "off" | "none" => (Backend::Off, false),
         "swiftshader" | "swiftshader_indirect" => (Backend::SwiftShader, false),
         "lavapipe" | "swangle" | "angle_indirect" => (Backend::Lavapipe, false),
-        "software" | "guest" => (Backend::Lavapipe, true),
+        // Stock prints the in-guest renderer notice for `-gpu off` too and boots on lavapipe.
+        "software" | "guest" | "off" | "none" => (Backend::Lavapipe, true),
         _ => return None,
     };
     Some(GpuChoice { backend, guest_fallback, notice: None })
 }
 
-/// Resolve the mode: the `-gpu` flag beats the AVD's `hw.gpu.mode`. An `off` in `config.ini`
-/// (and any name this doesn't know) keeps today's default, the host renderer; only the flag
-/// turns rendering off.
+/// Resolve the mode: the `-gpu` flag beats the AVD's `hw.gpu.mode`. An `off` or `none` in
+/// `config.ini` (and any name this doesn't know) keeps the default, the host renderer; only the
+/// flag asks for software rendering that way.
 pub fn resolve(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
     resolve_on(flag, config_mode, cfg!(target_os = "macos"))
 }
@@ -81,7 +80,7 @@ fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> Gpu
     let choice = match flag {
         Some(f) => choose(f).unwrap_or(host),
         None => match config_mode.and_then(choose) {
-            Some(c) if c.backend != Backend::Off => c,
+            Some(c) if !matches!(config_mode, Some("off" | "none")) => c,
             _ => host,
         },
     };
@@ -114,7 +113,6 @@ mod tests {
         assert_eq!(b("swiftshader_indirect"), Backend::SwiftShader);
         assert_eq!(b("lavapipe"), Backend::Lavapipe);
         assert_eq!(b("swangle"), Backend::Lavapipe);
-        assert_eq!(b("off"), Backend::Off);
         assert!(!resolve(Some("lavapipe"), None).guest_fallback);
     }
 
@@ -126,11 +124,22 @@ mod tests {
         }
     }
 
+    /// Stock 37.2 with `-gpu off` on an API 33 image: "configured with an in-guest renderer ...
+    /// Falling back to 'lavapipe' mode", then a normal boot. A guest with no renderer never
+    /// finishes booting (its hwcomposer exits without the host connection, #2270).
+    #[test]
+    fn off_and_none_use_lavapipe_like_stock() {
+        for m in ["off", "none"] {
+            assert_eq!(resolve(Some(m), None), GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None });
+            assert_eq!(resolve_on(Some(m), None, true), resolve_on(Some(m), None, false));
+        }
+    }
+
     #[test]
     fn flag_beats_config() {
         assert_eq!(resolve(Some("host"), Some("guest")), GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None });
         assert_eq!(resolve_on(Some("swiftshader"), Some("software"), false).backend, Backend::SwiftShader);
-        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Off);
+        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Lavapipe);
     }
 
     #[test]

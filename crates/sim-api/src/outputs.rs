@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "scene_fields",
         r#"revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
-            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, views: [string]"#,
+            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, ease: string|null, views: [string]"#,
     ),
     ("scene", "{...@scene_fields}"),
     (
@@ -377,12 +377,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number, progress?: number}",
     ),
     (
         "scene_play",
         r#"{state?: "planned"|"finished"|"stopped", name?: string, steps?: number, calls?: number, played?: number, total_ms?: number,
             devices?: [string], timeline?: [{at_ms: number, step: number, set: object}], running?: boolean, done?: number,
+            stopping?: boolean, stopped?: boolean}"#,
+    ),
+    (
+        "scene_record",
+        r#"{state?: "planned"|"finished"|"stopped", device?: string, name?: string, steps?: number, frames?: number, rendered?: number,
+            fps?: number, width?: number, height?: number, duration_ms?: number, renderer?: "software", source?: "synthetic"|"live"|"recording",
+            path?: string, bytes?: number, frames_dir?: string, encoder?: boolean, warnings?: [string], running?: boolean, done?: number,
             stopping?: boolean, stopped?: boolean}"#,
     ),
     ("scene_locate", "@scene_point"),
@@ -482,7 +489,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "thumbnail",
-        "{device: string, platform: string, refreshed: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
+        "{device: string, platform: string, refreshed: boolean, running: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
          height?: number, png?: string, path?: string, refresh_error?: string}",
     ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
@@ -732,10 +739,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "observe",
         "{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
-            device_uptime_ms: number, source: string, read_ms: number, displays: [object], focus: object|null, windows: [object]}",
+            device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
+            windows: [object]}",
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
+    ("global_action", "{accepted: boolean, action: string}"),
+    ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

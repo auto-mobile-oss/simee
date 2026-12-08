@@ -14,7 +14,7 @@ for both is to match the stock tools exactly and then exceed them.
   `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/openh264.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (on macOS, one call each: `clock_gettime(CLOCK_UPTIME_RAW)` for the uptime clock, `clock_gettime(CLOCK_MONOTONIC_RAW)` for the continuous clock, and `mach_timebase_info`), `crates/emu-sparse`'s `src/macos.rs` (one
-  `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
+  `fcntl(F_PUNCHHOLE)` call) and `src/windows.rs` (`DeviceIoControl` and `GetFileInformationByHandleEx`: `FSCTL_SET_SPARSE`, `FSCTL_SET_ZERO_DATA` and `FILE_STANDARD_INFO`'s allocation size; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture), `mf.rs` (Windows Media Foundation capture, device notifications and the camera privacy keys: COM and registry calls) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
@@ -170,7 +170,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
-- `crates/emu-ext4`: the ext4 formatter, reader and editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
+- `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
 - `crates/sim-api`: the JSON-lines socket API: method table, dispatcher and every backend method; modules in [crates/sim-api/MAP.md](crates/sim-api/MAP.md).
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).

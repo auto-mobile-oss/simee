@@ -70,6 +70,7 @@ BUILD_CFGS = {
     "hv": (True, False),
     "hv_hvf": (True, False),
     "hv_kvm": (False, False),
+    "hv_whpx": (False, False),
     "soft": (False, True),
     "boots": (True, True),
 }

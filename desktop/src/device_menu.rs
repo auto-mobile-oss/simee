@@ -988,7 +988,7 @@ pub fn sheet(s: &State, t: Theme) -> Option<El> {
             .fill(Color::BLACK.alpha(0.45))
             .items_center()
             .modal(false, |s: &mut State| answer(s, false))
-            .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
+            .child(crate::panes::drag_band(row().w_full().h(crate::panes::title_h()).min_h(crate::panes::title_h())))
             .child(el().h(8.0))
             .child(card),
     )

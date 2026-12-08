@@ -82,7 +82,7 @@ pub struct PersistentShell {
 
 impl PersistentShell {
     pub fn start(adb: &Adb) -> Result<PersistentShell, String> {
-        let mut child = Command::new(&adb.adb)
+        let mut child = Command::new(adb.binary()?)
             .args(["-s", &adb.serial, "shell"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

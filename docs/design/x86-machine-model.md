@@ -1,8 +1,10 @@
 # The x86_64 machine model and its hypervisor seam
 
-Status: foundation ([#247](https://github.com/kaeawc/simee/issues/247)). The backend-neutral pieces
-in `crates/emu-vmm/src/x86/` and the `crates/emu-whpx` skeleton exist and are unit-tested; no guest
-boots on them yet. This document says what the rest is and in what order it lands.
+Status: first boot in progress ([#247](https://github.com/kaeawc/simee/issues/247),
+[#2249](https://github.com/kaeawc/simee/issues/2249)). The backend-neutral pieces in
+`crates/emu-vmm/src/x86/`, the x86 machine (`x86/machine.rs`) and its WHPX backend (`hv/whpx.rs`
+over `crates/emu-whpx`) exist; the `Windows x86 boot` workflow boots an Android x86_64 kernel with
+a probe initramfs on hosted runners. This document says what the rest is and in what order it lands.
 
 Owner decision (2026-12-01, #247): a native WHPX backend in `emu-vmm` for x86_64 guests, with the
 x86 machine model built backend-neutral so Intel Macs ([#242](https://github.com/kaeawc/simee/issues/242))
@@ -35,8 +37,8 @@ choices that deviate from it are in `emu-vmm/src/x86/layout.rs`, and
 | PIC (8259) | emu's, masked after boot | the FADT declares legacy devices (IAPC `LEGACY_DEVICES`); Linux probes it, then runs on the IOAPIC |
 | Timers | PIT (8254) at ports `0x40`–`0x43` for early calibration, HPET at `0xfed00000` (3 comparators), the local APIC timer, TSC | the kernel calibrates the TSC from the PIT or HPET, and the HPET table is in the ACPI set |
 | RTC | CMOS RTC at `0x70`/`0x71`, exposing the PL031-equivalent time | the FADT's `FIX_RTC` leaves the RTC to the legacy driver |
-| Power | ACPI PM1a event `0x600`, control `0x604`, 32-bit PM timer `0x608` (3.579545 MHz), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
-| PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared |
+| Power | ACPI PM1a event `0x600`, control `0x604`, 24-bit PM timer `0x608` (3.579545 MHz; the FADT leaves `TMR_VAL_EXT` clear, as stock does), SCI on IRQ 9, reset on port `0xcf9` | stock's ports (the guest logs `PM-Timer IO Port: 0x608`). A write of `SLP_EN \| 5 << 10` to PM1a control powers off (`\_S5` in the DSDT); `0x06` to `0xcf9` resets |
+| PCI | a host bridge at `0xcf8`/`0xcfc` and virtio-pci functions at stock's slots (`layout::x86`: disks at 00:03.0–00:07.0, rng at 00:08.0) | images hard-code `boot_devices`; the arm64 board's virtio-mmio devices become virtio-pci on x86, with the queue and device logic shared. A device's `shm_region`s (virtio-gpu's host-visible blobs) are shared memory capabilities (cfg_type 8, `virtio_pci_cap64`) in a 64-bit prefetchable BAR2 placed at the regions' base |
 | Firmware | none: the VMM is the boot loader | below |
 | RAM | below 2 GiB, then a device hole to 4 GiB (APIC, HPET, PCI BARs), the rest from 4 GiB | the guest reads the e820 map, so the cut is emu's choice (`LOW_RAM_END`) |
 
@@ -45,6 +47,12 @@ choices that deviate from it are in `emu-vmm/src/x86/layout.rs`, and
 RSDP (revision 2) → XSDT → FADT (revision 6), FACS, DSDT, MADT and HPET, at `0xe0000` in the BIOS
 area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by scanning.
 
+- The DSDT holds `\_S5` and `Device (COM1)` under `\_SB`, as stock's `pc` DSDT writes it: `_HID`
+  `PNP0501`, `_UID` 1, `_CRS` of `IO (Decode16, 0x3f8, 0x3f8, 0, 8)` and `IRQNoFlags () {4}`. Without
+  it the kernel's 8250 driver registers no `ttyS0` and `/dev/console` is `ttynull`, which drops
+  userspace output (#2277). The command line also needs stock's `8250.nr_uarts=1`: the image's kernel
+  builds the driver with no runtime ports and skips its init without it. The boot probe's `/init` writes to `/dev/console`, and the Windows boot
+  check requires that line and the kernel's `00:00: ttyS0 at I/O 0x3f8 (irq = 4, ...)` registration line.
 - No RSDT: a revision 2 RSDP points at the XSDT alone, which every ACPI 2.0+ kernel reads.
 - The FADT is not hardware-reduced: the PM1 blocks above are real devices, as on stock, so the guest's
   poweroff, reset and PM-timer paths are the ones the images were tested with. A hardware-reduced
@@ -55,10 +63,14 @@ area, so a kernel that doesn't read `acpi_rsdp_addr` still finds the RSDP by sca
 - `AcpiConfig::extra` appends tables to the XSDT. The goldfish pipe's SSDT (`crate::acpi`) is the
   first user: native mode serves the pipe's registers as an MMIO device in the hole, with no vfio-user
   carrier, so its `_CRS` becomes a fixed `Memory32Fixed` and an interrupt on a GSI.
-- Not yet described: the PCI root bridge (`PNP0A03` with `_CRS` windows and `_PRT` interrupt routing
-  for the virtio-pci functions' INTx, which on stock goes through the PIIX3 PIRQ routes) and the
-  per-device `_CRS` of anything legacy. The first boot (below) needs `_PRT`; a guest that uses MSI-X
-  for every virtio function does not.
+- The DSDT also holds `\_SB.PCI0` (`PNP0A03`, bus 0): `_CRS` of buses 0–255, the config ports, port I/O
+  either side of them and the 32-bit BAR window (`PCI_MEM_START`..`PCI_MEM_END`: the device hole up to the
+  IOAPIC), and `_PRT` of all 32 slots × 4 pins. `_PRT` is static: `Source` 0 and a GSI, no PIRQ link devices.
+  The GSI is `layout::pci_intx_gsi` (`16 + ((pin + slot - 1) & 3)`, the i440FX swizzle onto IOAPIC inputs
+  16–19), which the machine's INTx wiring uses too. Emu's choice, not a stock capture: stock routes through
+  the PIIX3 PIRQ registers, and the images don't hard-code interrupts. No 64-bit window yet (a large
+  host-visible GPU BAR needs one above the top of RAM).
+- Not yet described: the per-device `_CRS` of anything legacy beyond COM1.
 
 ### Boot path for Android x86_64 images (`x86/boot.rs`)
 
@@ -103,10 +115,18 @@ interrupt controller and boot state swapped:
 | `map_ram(&GuestRam)` | `map_ram(&GuestRam)` over `boot::ram_regions` (two regions around the hole) |
 | MMIO exits as a syndrome | MMIO and port-I/O exits, decoded by the backend; the VMM serves both through `bus.rs` (port I/O is a second bus) |
 
-The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64) and `hv_vmx` (Intel macOS) next to
-`hv_hvf` and `hv_kvm`, set by `build.rs`. `hv` (any backend) is not enabled for them until the run
-loop exists, because `machine.rs` is the arm64 machine; an x86 machine (`x86/machine.rs`) is the
-first consumer.
+The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64, set by `build.rs`) and later
+`hv_vmx` (Intel macOS) next to `hv_hvf` and `hv_kvm`. `hv` stays the arm64 machine's cfg, because
+`machine.rs` is the arm64 machine; the `hv` module is built for `hv_whpx` too, and the x86 machine
+(`x86/machine.rs`) is its consumer.
+
+What `x86/machine.rs` does today: `load` lays out the kernel, initrd, command line, ACPI tables,
+zero page, GDT and page tables and checks they fit RAM without overlapping; `Board` puts the PIC,
+PIT, RTC, PM block, COM1, the POST port and the PCI configuration ports on the port bus and the
+IOAPIC and HPET on the MMIO bus, with each ISA IRQ wired to the 8259 and to the IOAPIC input of the
+same number (IRQ 0 to GSI 2); `Timers` is the thread that polls the PIT, RTC and HPET when they ask;
+`start` maps RAM, writes the image and runs one vCPU. The 8259's output isn't delivered (Linux masks
+it before enabling interrupts), and application processors (INIT/SIPI) aren't started yet.
 
 ### WHPX (`crates/emu-whpx`)
 
@@ -125,12 +145,31 @@ partitions, GPA mappings and vCPUs behind `winhvplatform.dll`.
   the local APIC in the platform, everything else in the VMM.
 - Guest RAM is host memory mapped with `WHvMapGpaRange` (the crate's `Partition::map`, `unsafe`
   because the host range must outlive the mapping). On Windows `emu-hvf`'s `GuestRam` is `VirtualAlloc`.
-- Exits: `HLT`, port I/O and unmapped memory are decoded (`Exit`); MSR, CPUID and exception exits come
-  with the first boot. Interrupt injection uses `WHvRequestInterrupt` (MSI-style: the IOAPIC's output).
+- Partition setup (`Config`) also turns on the extended exits: CPUID for the leaves in the exit list
+  (leaf 1, whose defaults carry each vCPU's APIC ID), MSRs the platform doesn't implement, and the
+  exceptions in an optional bitmap.
+- Exits (`Exit`): `HLT`, port I/O, unmapped memory, the interrupt window, CPUID, MSR, exceptions,
+  level-triggered APIC EOI and triple fault. The platform leaves `rip` on the exiting instruction;
+  the `complete_*` calls write the result and move it past (the exit context's instruction length).
+  An MMIO exit names the address but not the width or value, so `Vcpu::emulate_mmio` runs the
+  platform's instruction emulator (`winhvemulation.dll`, as QEMU's accelerator does), which calls
+  the VMM's handler for the access; `emulate_io` does the same for string port instructions.
+- CPUID and MSR policy (`cpuid_policy`, `msr_read_policy`): the platform's CPUID answers, with leaf 1
+  saying a hypervisor is present and offering only the APIC mode the partition emulates; reads of
+  unimplemented MSRs are 0 and writes are dropped, as KVM's `ignore_msrs` and QEMU's WHPX do.
+- Registers: `Vcpu::set_registers`/`registers` by name, `gp_registers`, and `set_long_mode`, which
+  takes `LongMode`: `x86/boot.rs`'s `LongModeState` field for field (`emu-whpx` doesn't depend on
+  `emu-vmm`; its `Segment` has the same fields and attribute layout, and the GDT base and limit
+  become a `Table`), plus a busy-TSS TR and an LDT for the long-mode entry checks.
+- Interrupt injection is `Partition::request_interrupt` (`WHvRequestInterrupt`: fixed, lowest
+  priority, NMI, INIT, SIPI; physical or logical destination; edge or level), the IOAPIC's and
+  MSIs' output, delivered by the platform's xAPIC or x2APIC.
 - A stop request reaches a vCPU inside the guest through `WHvCancelRunVirtualProcessor`.
 
-Not in this crate yet: register get/set (`LongModeState` into `WHvSetVirtualProcessorRegisters`),
-interrupt injection, MSR and CPUID policy, partition reset, and the XSAVE state a snapshot needs.
+Tested on GitHub's hosted Windows runners (`.github/workflows/windows-hypervisor-probe.yml`): a guest
+entered in long mode writes to port `0x3f8`, stores to and loads from unmapped memory, takes an
+injected interrupt in its IDT handler, and reads the CPUID policy. Not in this crate yet: partition
+reset and the XSAVE state a snapshot needs.
 
 ### VMX on Hypervisor.framework (Intel Macs, #242)
 
@@ -147,15 +186,24 @@ claim about that backend.
 
 1. Done here: this document, `x86/layout.rs`, `x86/acpi.rs`, `x86/boot.rs`, `emu-whpx`'s probe,
    partition, memory and vCPU skeleton.
-2. Port-I/O bus and the legacy devices on it (PIT, PIC, CMOS RTC, PM1, reset, the 16550 console),
-   unit-tested on Linux, as `devices/` are.
-3. IOAPIC and HPET as pure models over an injection trait; the PCI host bridge and virtio-pci
-   transport over the existing virtio queues.
-4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy; the x86 machine and `hv_whpx`.
+2. Done: the port-I/O bus (`x86/pio.rs`) and the legacy devices on it (`pit.rs`, `pic.rs`,
+   `rtc.rs`, `pm.rs` with reset, `uart.rs` the 16550 console), unit-tested on every host, as
+   `devices/` are, against the sequences a Linux kernel performs on each.
+3. IOAPIC and HPET as pure models over an injection trait (done: `x86/inject.rs`, `x86/ioapic.rs`,
+   `x86/hpet.rs`); the PCI host bridge and virtio-pci transport over the existing virtio queues.
+   PCI half done (#2247): `devices/pci.rs`'s `PciBus` (type 1 config access, i440FX at 00:00.0,
+   PIIX3 at 00:01.0) and `virtio/pci.rs` (modern virtio-pci, QEMU's BAR layout, MSI-X through
+   `irq::MsiSink`, INTx as fallback), unit-tested; wiring them to the port bus and the IOAPIC is the
+   machine's job.
+4. `emu-whpx`: registers, interrupt injection, MSR/CPUID policy (done, #2248); the x86 machine and `hv_whpx`
+   (#2249: one vCPU, the board above, `examples/x86_boot.rs`).
 5. First boot: a minimal kernel and initrd to a console prompt under WHPX, on a documented Windows
-   host or CI runner (GitHub's `windows-latest` has no nested virtualization, so likely a documented
-   host first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
-   comparison the benchmark rules ask for.
+   host or CI runner (the #2235 probe found WHPX available on hosted `windows-latest` and
+   `windows-2022` x64 runners, so CI first), boot time measured and recorded in `docs/benchmarks.md` with the stock-emulator
+   comparison the benchmark rules ask for. The check (#2249) is `.github/workflows/windows-x86-boot.yml`: API 36
+   google_apis x86_64's `kernel-ranchu` with `x86/probe.rs`'s initramfs, whose `/init` prints `simee-x86-boot-ok`
+   on the 16550; the job fails without the line. Its summary also lists the boot stages the console reached (`scripts/x86-boot-stage.sh`, through `sys.boot_completed`) and the furthest, so progress toward step 6 shows without reading the console. Its time to the line is a hosted-runner number, not published
+   until a run meets the quiet-host rules.
 6. Android: an AVD's x86_64 image, `_PRT` in the DSDT, the goldfish pipe natively, GPU.
 7. #242 on the same model, with a VMM local APIC.
 

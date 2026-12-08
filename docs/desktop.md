@@ -450,7 +450,9 @@ Each call lands at its own time on that clock (the frames don't depend on `--fps
 hinge on its own profile (as the slider does; the step's `duration_ms` doesn't time it). While it
 plays, the environment's motion is drawn at the script's time, its quality is pinned (the
 settings' own, else high) and its HUD holds one line, so the same script renders byte-identical
-frames twice. The script starts from the run's own view (its camera and the body's turn), so a
+frames twice. The capture settles every frame by default (`--settle`, "Panes and settings" below): content
+that arrives late, such as a playing recording's decoded frame, is waited for at its own time, so
+a scripted render needs no synchronous decode. The script starts from the run's own view (its camera and the body's turn), so a
 flip-only script under `SIMEE_SCENE_CAMERA=front` keeps the front camera. Without `--frames` or
 `--duration`, or with `--duration auto`, the run lasts the script, its end frame included (the
 frame at the script's end or the first after it); a `--frames` or `--duration` the run gives is
@@ -459,6 +461,22 @@ after its last event), so give that script an `end` mark at or after the scene s
 needs a capture flag; a missing or invalid script, or one the scene can't play (a `flip` with no
 device selected), ends the run with exit status 2 before Rune starts, leaving no capture behind. `scripts/media/loops.sh`
 renders its loops this way.
+
+**Video without ffmpeg (#2164).** A headless `--video FILE.mp4` can encode in process with
+simee's own H.264 encoder (`sim-encode`: VideoToolbox on macOS, OpenH264 on Windows, and on Linux
+in a build with `--features openh264`) instead of piping frames into ffmpeg. Rune hands each
+read-back frame with its virtual time to the desktop (Rune's `FrameSink`), and the desktop writes a
+fragmented MP4 whose sample times are those virtual times on a 90 kHz clock (frame `k` of a
+`--fps 30` run at `k/30` s; a run from `--start 2` begins at 2 s). `--video-encoder` picks:
+`simee` (in process; `.mp4` only), `ffmpeg` (Rune's path, every container and `--video-fps`), or
+`auto`, the default: ffmpeg when it's on `PATH`, otherwise simee's encoder for a `.mp4` on a build
+that has one. `--seekable` makes every frame a keyframe either way; `--out`, `--strip` and `--snap`
+work beside it. A run with no length lasts what Rune's `--video` would have (`--duration auto`),
+and a `--scene-script` run lasts its script:
+`SIMEE_VIEW=3d simee-desktop --scene foldable --scene-script tour.json --fps 30 --video tour.mp4 --video-encoder simee`.
+The in-process file is H.264 Main at about 0.2 bit a pixel a frame (4 to 80 Mbit/s), a keyframe
+every two seconds; ffmpeg's is x264 at CRF 18, smaller for the same look. The run prints
+`simee-desktop: wrote FILE (N frames, WxH, H.264 from VideoToolbox, in process)`.
 
 **Scripted windows (#251).** A window started with `--window-script` is driven by its script
 and looks like any live window, so it shows a note under the stage ("Scripted run
@@ -893,8 +911,9 @@ don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
 The empty parts of every column's top area move the window, and a double-click there zooms it as
 the system's titlebar setting says; the buttons in those areas still take clicks. That holds with
 the admission sheet or the New device sheet up too: each has a top band of its own that moves the
-window. On Linux and Windows the window keeps its native frame, and the top areas are plain rows
-under it.
+window. On Windows the top area is the title band, 48 pt tall, with Rune's caption buttons at its
+right and the menu bar in the stage's band ([desktop-windows.md](design/desktop-windows.md)). On
+Linux the window keeps its native frame, and the top areas are plain rows under it.
 
 ### The right sidebar
 
@@ -1474,7 +1493,16 @@ Each change goes to stderr with its cause, for example `simee-desktop: panes: pa
 collapsed panel and the note, on its first frame: the view reads the window's width
 (`Cx::window_size`) before it lays anything out (#1364). A headless `--snap` or `--tree` still
 settles by default (`--settle` is added when missing) for the layouts read back after a frame:
-the long device lists and grids, the overlays and the split panes. The `popped` scene's pop-out
+the long device lists and grids, the overlays and the split panes. A `--video`, `--frames`,
+`--out` or `--strip` run gets `--settle` too (#2163), and with it Rune holds every captured frame
+at that frame's virtual time until the desktop's `settle_ready` is true (Rune `a047e57`,
+anomalyco/rune#4086): what arrives late here is a recording's frame from the player's decoder
+thread, so a capture of a playing recording shows the recording at time N in frame N, and two
+runs of the same capture give identical frames. Device screens, the 3D view's textures and a
+`--scene-script`'s calls are drawn in the frame that asks for them and never hold one. A frame
+still waiting after 5 s is drawn as it is, and Rune names it on stderr. The `playback-late` scene
+plays a recording whose frames decode 25 to 85 ms late; `desktop/tests/settle_frames.rs` captures
+it twice with `--out --frames` and checks each frame's color. The `popped` scene's pop-out
 is a window of its own: `--scene popped --window popout-1-1 --snap x.png` captures it (#1362). The live window is always dark; `light` and `light-panes-hidden` draw the layout
 in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-empty` show the
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
@@ -1761,7 +1789,8 @@ around, turns and Recenter included) and ⌘S; its console
 results and errors show on its own status line. It has a [right sidebar](#the-right-sidebar) of
 its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
 440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for
-its device on API lanes of its own, and the other panes say they're the main window's. It is saved
+its device on API lanes of its own, and the other panes say they're the main window's. Its tools
+stay docked in that sidebar: no separate tool window follows a pop-out (#287). It is saved
 by device. Its Logs pane on an Android device reads the guest's log on its own lane too
 ([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside

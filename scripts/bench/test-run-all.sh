@@ -43,7 +43,7 @@ c|host|c.sh|x
 EOF
 check "SIGINT exit 130 stops the run with 130" "$([ "$rc" = 130 ] && echo ok)"
 check "the child after the interrupted one never ran" "$([ "$(ran)" = "a.sh b.sh " ] && echo ok)"
-check "the summary names the stop" "$(printf '%s' "$out" | grep -q 'STOPPED  b' && echo ok)"
+check "the summary names the stop" "$(grep -q 'STOPPED  b' <<<"$out" && echo ok)"
 
 run <<'EOF'
 a|host|a.sh|x

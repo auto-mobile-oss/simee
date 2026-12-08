@@ -7,8 +7,9 @@
 //!   (`panes::menu`, `panes::app_menu`), plus File's New Device and Exit, View's Full Screen, the
 //!   device menu's actions (`device_menu::entries`) and Help. They are rebuilt every frame from the
 //!   window's state, so checked and enabled states follow the panes as `panes::sync_menu`'s do.
-//! - **Keyboard** (Rune's in-window menus have no Windows keyboard model yet, #2007): Alt pressed
-//!   and released on its own, or F10, focuses the bar and underlines the access keys; Alt+letter
+//! - **Keyboard** (Rune's `on_menu_bar_key`, which tracks the lone-Alt tap, F10 and Alt+letter, and
+//!   the access-key cues, #2007): Alt pressed and released on its own, or F10, focuses the bar and
+//!   underlines the access keys; Alt+letter
 //!   opens that menu; ← and → move between menus, ↓ or Return opens one, ↑ ↓ move in it, a
 //!   letter picks its item, Escape steps back.
 //! - **Narrow windows:** where the stage is too narrow for the four titles, one menu button opens
@@ -57,8 +58,6 @@ pub struct Bar {
     pub line: Option<usize>,
     /// The access keys are underlined: the keyboard reached the bar.
     pub cues: bool,
-    /// Alt went down on its own; its release focuses the bar unless another key came between.
-    alt: bool,
 }
 
 /// What the bar has open.
@@ -140,28 +139,25 @@ fn entry(
 
 /// The four menus as the window is now.
 pub fn menus(s: &State) -> Vec<Menu> {
-    let quit = crate::window_frame::host().terms().quit;
+    let host = crate::window_frame::host();
+    let quit = host.terms().quit;
     // File: New Device, Settings (macOS's app menu item), Exit.
     let mut file = vec![Row::Line(Line::new(entry("file-new-device", "New Device…", "File", "", |s, _| crate::new_device::open(s))))];
-    file.extend(crate::panes::app_menu().into_iter().map(|e| Row::Line(Line::new(MenuEntry { menu: Some("File"), ..e }))));
+    file.extend(crate::panes::app_menu_on(host).into_iter().map(|e| Row::Line(Line::new(MenuEntry { menu: Some("File"), ..e }))));
     file.push(Row::Separator);
     let mut exit = Line::new(entry("file-exit", quit, "File", "alt+f4", exit));
     exit.access = Some('x');
     file.push(Row::Line(exit));
 
     // View: macOS's View menu, then Full Screen.
-    let mut view: Vec<Row> = crate::panes::menu(s).into_iter().map(|e| Row::Line(Line::new(e))).collect();
+    let mut view: Vec<Row> = crate::panes::menu_on(s, host).into_iter().map(|e| Row::Line(Line::new(e))).collect();
     view.push(Row::Separator);
     let mut full = entry("view-full-screen", "Full Screen", "View", "f11", |_, tx| tx.toggle_full_screen());
     full.checked = crate::panes::window_placement().is_some_and(|p| p.full_screen);
     view.push(Row::Line(Line::new(full)));
 
     let help = vec![
-        Row::Line(Line::new(entry("help-docs", "simee Help", "Help", "", |s, tx| {
-            if let Err(e) = tx.open_url(DOCS_URL) {
-                s.status = Some(format!("couldn't open the documentation: {e:?}"));
-            }
-        }))),
+        Row::Line(Line::new(entry("help-docs", "simee Help", "Help", "f1", open_docs))),
         Row::Separator,
         Row::Line(Line::new(entry("help-about", "About simee", "Help", "", |s, _| {
             s.status = Some(format!("simee desktop {}", env!("CARGO_PKG_VERSION")));
@@ -177,6 +173,13 @@ pub fn menus(s: &State) -> Vec<Menu> {
             Menu { title, rows }
         })
         .collect()
+}
+
+/// Help > simee Help, and F1 on Windows: the documentation in the browser.
+pub fn open_docs(s: &mut State, tx: &mut Tx) {
+    if let Err(e) = tx.open_url(DOCS_URL) {
+        s.status = Some(format!("couldn't open the documentation: {e:?}"));
+    }
 }
 
 /// Exit: as the window's close button, asking first when a kept ring would go.
@@ -197,7 +200,7 @@ fn device(s: &State) -> Vec<Row> {
         return vec![Row::Line(none)];
     };
     let line = |i: &device_menu::Item| {
-        let shortcut = if i.pick == Pick::OwnWindow { crate::shortcut_label::POP_OUT.spelling() } else { "" };
+        let shortcut = if i.pick == Pick::OwnWindow { crate::shortcut_label::POP_OUT.spelling_on(crate::window_frame::host()) } else { "" };
         let mut e = entry(device_id(i.pick), i.label.clone(), "Device", shortcut, device_action(i.pick));
         e.checked = i.checked;
         Row::Line(Line { entry: e, why: i.why.clone(), access: Some(i.letter) })
@@ -305,6 +308,12 @@ pub fn line_key(id: &str) -> String {
     format!("menubar-item-{id}")
 }
 
+/// Whether the access keys are underlined: the keyboard reached the bar, or Rune says so (Alt held
+/// over the bar, Windows' "Underline access keys when available").
+fn cues(bar: &Bar) -> bool {
+    bar.cues || rune::runtime::keyboard_cues_visible()
+}
+
 /// The bar for the stage's top area, at its leading end; `None` where the window draws none.
 pub fn band(s: &State) -> Option<El> {
     if !shown(s) {
@@ -312,18 +321,25 @@ pub fn band(s: &State) -> Option<El> {
     }
     let t = crate::host_look::current().theme();
     let bar = &s.panes.bar;
+    let cues = cues(bar);
     let lit = |on: bool| if on { t.hover } else { Color::TRANSPARENT };
     let cell = |key: String| {
         row().key(key).role("menuitem").h(28.0).px(10.0).center_y().radius(radius::SM).focusable(true).tab_index(-1).hover(t.hover)
     };
     // Focus leaving the bar (a press elsewhere) with no menu open takes its keyboard state along.
-    let band = row().key("menubar").role("menubar").label("Menu bar").min_w(0.0).center_y().on_key(bar_key).on_focus_within_change(
-        |s: &mut State, within: bool, _: &mut Tx| {
+    let band = row()
+        .key("menubar")
+        .role("menubar")
+        .label("Menu bar")
+        .min_w(0.0)
+        .center_y()
+        .on_key(bar_key)
+        .on_menu_bar_key(menu_bar_key)
+        .on_focus_within_change(|s: &mut State, within: bool, _: &mut Tx| {
             if !within && s.panes.bar.open.is_none() {
                 leave(s);
             }
-        },
-    );
+        });
     if compact(s) {
         let on = bar.open.is_some() || bar.focused.is_some();
         let button = cell(BUTTON_KEY.to_owned())
@@ -340,7 +356,7 @@ pub fn band(s: &State) -> Option<El> {
         cell(title_key(i)).label(title).fill(lit(on)).on_press(move |s: &mut State| toggle(s, Open::Menu(i))).child(label_text(
             title,
             Some(access),
-            bar.cues,
+            cues,
             t.text,
         ))
     });
@@ -370,7 +386,9 @@ pub fn dropdown(s: &State, t: Theme) -> Option<El> {
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.45))
         .anchored(anchor, Side::Bottom, Align::Start, 2.0)
         .modal(true, close)
-        .on_key_preview(menu_key);
+        .on_key_preview(menu_key)
+        // The modal card hides the bar from Rune's Alt and F10, so it takes them while it is open.
+        .on_menu_bar_key(menu_bar_key);
     let card = match open {
         Open::Overview => card.label("Menu").children(MENUS.iter().enumerate().map(|(i, &(title, access))| {
             let lit = bar.line == Some(i);
@@ -388,7 +406,7 @@ pub fn dropdown(s: &State, t: Theme) -> Option<El> {
                 .hover(t.hover)
                 .fill(if lit { t.hover } else { Color::TRANSPARENT })
                 .on_press(move |s: &mut State| open_menu(s, i, false))
-                .child(label_text(title, Some(access), bar.cues, t.text).grow(1.0))
+                .child(label_text(title, Some(access), cues(bar), t.text).grow(1.0))
                 .child(rune::icon(&crate::icons::CHEVRON_RIGHT, 12.0).color(t.text_secondary));
             if lit { line.autofocus() } else { line }
         })),
@@ -397,7 +415,7 @@ pub fn dropdown(s: &State, t: Theme) -> Option<El> {
             let menu = menus.into_iter().nth(i)?;
             let rows = menu.rows.iter().enumerate().map(|(n, r)| match r {
                 Row::Separator => el().w_full().h(1.0).my(3.0).fill(t.separator),
-                Row::Line(l) => line(l, bar.line == Some(n), bar.cues, s.dark, t),
+                Row::Line(l) => line(l, bar.line == Some(n), cues(bar), s.dark, t),
             });
             card.label(menu.title).children(rows.collect::<Vec<_>>())
         }
@@ -452,7 +470,7 @@ fn line(l: &Line, lit: bool, cues: bool, dark: bool, t: Theme) -> El {
 /// Closes everything and gives the keyboard back.
 fn leave(s: &mut State) {
     let bar = &mut s.panes.bar;
-    (bar.focused, bar.open, bar.line, bar.cues, bar.alt) = (None, None, None, false, false);
+    (bar.focused, bar.open, bar.line, bar.cues) = (None, None, None, false);
 }
 
 /// The modal's dismissal (a press outside, Escape): closes everything.
@@ -540,30 +558,6 @@ fn alt_letter(k: &KeyEvent) -> Option<char> {
     c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
 }
 
-/// Whether `k` is Alt going down or up on its own: `Some(pressed)`.
-fn alt_alone(k: &KeyEvent) -> Option<bool> {
-    match &k.key {
-        Key::Modifier { modifier: rune::Modifier::AltLeft | rune::Modifier::AltRight, pressed } => Some(*pressed),
-        _ => None,
-    }
-}
-
-/// Every key the window's root sees first (its key preview, before the focused element's own
-/// handler): any key but a modifier cancels the Alt tap, so Alt+V typed into a focused device or
-/// field never focuses the bar on Alt's release. It takes nothing.
-pub fn preview(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
-    if !matches!(k.key, Key::Modifier { .. }) {
-        s.panes.bar.alt = false;
-    }
-    false
-}
-
-/// Alt went to something other than the bar (an Alt-drag's two fingers, #1176): its release
-/// focuses nothing.
-pub(crate) fn cancel_alt_tap(s: &mut State) {
-    s.panes.bar.alt = false;
-}
-
 /// Whether a menu, sheet, form, the palette or Settings is up over the window: the bar's keys then
 /// do nothing, as its menu would open beneath them.
 fn covered(s: &State) -> bool {
@@ -575,10 +569,27 @@ fn covered(s: &State) -> bool {
         || [ViewSlot::WindowMenu, ViewSlot::WindowOverlay].into_iter().any(|slot| !views(slot, s, &cx).is_empty())
 }
 
-/// The window's keys for the bar (from `panes::on_key`): Alt alone and F10 focus it, Alt+letter
-/// opens a menu, and while a title has focus [`bar_key`]'s keys. Every modifier pressed on its own
-/// stops here: nothing else in the window asked for them. None of them do anything while
-/// something is up over the window ([`covered`]).
+/// The bar's activation keys, from Rune's `on_menu_bar_key` (lone Alt's release, plain F10, and
+/// Alt+letter nobody else took; Rune keeps them from a modal or inert subtree and from AltGr, IME
+/// composition and chords). None of them do anything while something is up over the window
+/// ([`covered`]).
+fn menu_bar_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if !shown(s) || covered(s) {
+        return false;
+    }
+    if let Some(i) = alt_letter(k).and_then(menu_for) {
+        open_menu(s, i, true);
+        return true;
+    }
+    if matches!(k.key, Key::Modifier { .. }) || k.key == Key::Function(10) {
+        toggle_focus(s, tx);
+        return true;
+    }
+    false
+}
+
+/// The window's keys for the bar (from `panes::on_key`): while a title has focus [`bar_key`]'s
+/// keys. Alt and F10 are Rune's ([`menu_bar_key`]).
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if !shown(s) {
         return false;
@@ -586,34 +597,6 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     // Focus went elsewhere with no menu open: the bar no longer has the keyboard.
     if s.panes.bar.open.is_none() && s.panes.bar.focused.is_some() && !tx.focus_within("menubar") {
         leave(s);
-    }
-    // Alt's release completes a tap only while the window has focus: the release Rune sends for a
-    // held key when the window loses it (Alt+Tab) comes after `State::focused` went false.
-    if let Some(pressed) = alt_alone(k) {
-        if pressed {
-            s.panes.bar.alt = !k.mods.ctrl && !k.mods.cmd && !k.mods.shift && s.focused;
-        } else if std::mem::take(&mut s.panes.bar.alt) && s.focused && !covered(s) {
-            toggle_focus(s, tx);
-        }
-        return true;
-    }
-    if matches!(k.key, Key::Modifier { .. }) {
-        s.panes.bar.alt = false;
-        return true;
-    }
-    s.panes.bar.alt = false;
-    let f10 = crate::shortcut_label::matches("f10", k);
-    let menu = alt_letter(k).and_then(menu_for);
-    if (f10 || menu.is_some()) && covered(s) {
-        return false;
-    }
-    if f10 {
-        toggle_focus(s, tx);
-        return true;
-    }
-    if let Some(i) = menu {
-        open_menu(s, i, true);
-        return true;
     }
     s.panes.bar.focused.is_some() && s.panes.bar.open.is_none() && bar_key(s, k, tx)
 }
@@ -674,16 +657,6 @@ fn open_keys(s: &mut State, at: usize, compact: bool) {
 /// bar, Alt alone leaves it. Every other key stays in the menu.
 fn menu_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(open) = s.panes.bar.open else { return false };
-    if let Some(pressed) = alt_alone(k) {
-        if pressed {
-            s.panes.bar.alt = !k.mods.ctrl && !k.mods.cmd && !k.mods.shift;
-        } else if std::mem::take(&mut s.panes.bar.alt) && s.focused {
-            leave(s);
-            tx.blur();
-        }
-        return true;
-    }
-    s.panes.bar.alt = false;
     // Alt+letter opens that menu in this one's place.
     if let Some(i) = alt_letter(k).and_then(menu_for) {
         open_menu(s, i, true);
@@ -885,7 +858,7 @@ mod tests {
         for (i, (title, _)) in MENUS.iter().enumerate() {
             let k = title_key(i);
             let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k.as_str())).unwrap_or_else(|| panic!("{title}")).rect;
-            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::TITLE_H, "{title} is in the title band: {r:?}");
+            assert!(r[1] >= 0.0 && r[1] + r[3] <= crate::panes::title_h(), "{title} is in the title band: {r:?}");
             assert!(r[0] + r[2] <= WIDE.0 - crate::window_frame::trailing_on(Host::Windows), "{title}: clear of the caption buttons");
         }
         alt_tap(&mut rt);
@@ -1019,6 +992,33 @@ mod tests {
         assert!(rt.find(MENU_KEY).is_none());
     }
 
+    /// Alt's tap while a menu is open closes it (a second tap leaves the bar), through Rune's
+    /// lone-Alt tap rather than the window's own key tracking (#2007).
+    #[test]
+    fn alt_tap_closes_an_open_menu() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        let (k, m) = alt('v');
+        key(&mut rt, k, m);
+        assert_eq!(rt.state.panes.bar.open, Some(Open::Menu(1)));
+        alt_tap(&mut rt);
+        assert_eq!(rt.state.panes.bar.open, None, "Alt closed the menu");
+        assert_eq!(rt.state.panes.bar.focused, None, "and left the bar");
+    }
+
+    /// The access keys' underline follows Rune's keyboard-cues setting (Windows' "Underline access
+    /// keys when available", read in the view by `cues`) apart from the bar's own state.
+    #[test]
+    fn rune_keyboard_cues_are_not_the_bars_own_state() {
+        let _h = as_host(Host::Windows);
+        let mut rt = window(crate::demo, WIDE);
+        assert!(!rt.keyboard_cues());
+        rt.set_keyboard_cues(true);
+        settle(&mut rt);
+        assert!(rt.keyboard_cues(), "Rune reports the cues on");
+        assert!(!rt.state.panes.bar.cues, "the bar's own state is untouched");
+    }
+
     fn focused_key(rt: &Runtime<State>) -> Option<String> {
         rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
     }
@@ -1071,6 +1071,9 @@ mod tests {
         let mut rt = window(crate::demo, WIDE);
         let alt = |rt: &mut Runtime<State>, pressed: bool| {
             let mods = Mods { alt: pressed, ..Mods::default() };
+            // The host's order: the modifier state first, then the key (the release's state is
+            // already Alt-less, which Rune's lone-Alt tap allows for).
+            rt.physical_input(rune::PhysicalInput::Modifiers(mods));
             rt.physical_input(rune::PhysicalInput::Key {
                 key: rune::PhysicalKeyCode::AltLeft,
                 mods,
@@ -1079,7 +1082,6 @@ mod tests {
                 text: None,
                 consumed_mods: Mods::default(),
             });
-            rt.physical_input(rune::PhysicalInput::Modifiers(mods));
             settle(rt);
         };
         let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("device-screen")).expect("the screen").rect;

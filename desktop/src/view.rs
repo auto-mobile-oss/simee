@@ -69,8 +69,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
         Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
-    // Every key passes the menu bar first, to cancel an Alt tap a focused element took (#2018).
-    let root = root.on_key_preview(crate::menubar::preview);
     // The window's own fill is the material's to show under Mica (or the base, or the contrast
     // theme's ground).
     let root = if host.windows() { root.fill(host.window_fill()) } else { root };
@@ -930,9 +928,9 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `k` is one of Windows' own window shortcuts that the device would otherwise be sent:
-/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, or F11. False off Windows, so
+/// Alt alone with a digit, Ctrl (with or without Shift) with Tab, F1 or F11. False off Windows, so
 /// macOS's Option+letter and every other host's keys still reach the device.
-fn windows_window_key(k: &KeyEvent) -> bool {
+pub(crate) fn windows_window_key(k: &KeyEvent) -> bool {
     use rune::Key;
     if crate::shortcut_label::host() != crate::host_terms::Host::Windows {
         return false;
@@ -941,7 +939,7 @@ fn windows_window_key(k: &KeyEvent) -> bool {
     match &k.key {
         Key::Text(t) => m.alt && !m.ctrl && !m.cmd && !m.logo && !m.shift && t.len() == 1 && t.chars().all(|c| c.is_ascii_digit()),
         Key::Tab => (m.ctrl || m.cmd) && !m.alt && !m.logo,
-        Key::Function(11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
+        Key::Function(1 | 11) => !m.alt && !m.ctrl && !m.cmd && !m.logo,
         _ => false,
     }
 }

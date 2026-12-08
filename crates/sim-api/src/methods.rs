@@ -270,17 +270,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
+         settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
         "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to \
-         settle), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
+         settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
          companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless \
          admitted, wait waits",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
-         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), park_spare?, set?; \
-         Android: first_port?(5554)",
+         settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
+         park_spare?, set?; Android: first_port?(5554)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
@@ -327,18 +327,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
          `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), \
          `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
-         long the last change should take, null for the view's own) and `views` (the names `scene_set` takes)",
+         long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own) and `views` (the names `scene_set` takes)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
-         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long); `reset` returns \
+         the scene keeps the angle either way. `duration_ms` (at most 10000) asks the desktop to take that long to get there (and an iPhone Duo's fold to sweep that long), \
+         and `ease` along which curve (`linear`, `in_out_cubic`, `out_cubic` or `in_cubic`; without it the desktop picks: in-out from \
+         rest, out when it interrupts a motion); `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
          desktop follows the scene, and its own drags and keys write back to it",
     ),
@@ -348,13 +350,31 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
          flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
          (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \
-         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `at_ms` (when it starts; else when the step before ends), \
+         `hinge` and `reset`, plus `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
          `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: \
          `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the \
          way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, \
          `flip` and `spin` steps are only drawn. The timing is the plan's alone (one clock from the first call), so a run records the same \
          way twice; the desktop follows the scene and eases each change. `dry_run` returns the timeline without playing it; `status` says \
          how far the run is, and `stop` ends it at its next step (the scene stays where it is). One run at a time per process",
+    ),
+    (
+        "scene_record",
+        "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
+        "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
+         `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run. Each step \
+         is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
+         is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
+         OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
+         sequence (`frame-000001.png`, ...), either or both. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
+         (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
+         (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
+         says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take restarts a motion only when its target changes; the desktop window restarts every motion on \
+         each scene change, so steps that overlap can land at different times in the window and in a take (#2309). One take at a time \
+         per process",
     ),
     (
         "scene_describe",
@@ -372,11 +392,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_render",
-        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), path?; iOS: set?",
+        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?; iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
-         `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. Studio light \
+         `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. `at_ms` draws the \
+         scene's last change that long after it set off, along its `ease` over its `duration_ms` (the window's in-out over 250 \
+         ms for none) from where the scene rested before it, and returns `progress` (0 to 1, eased); without it, where the \
+         change ends. Studio light \
          only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
     ),
     (
@@ -412,12 +435,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "settle",
-        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set?",
+        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
          only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). \
          Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own \
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
-         running in place of SpringBoard",
+         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone",
     ),
     (
         "profile",
@@ -664,8 +687,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, refresh?(false), max_size?(240), path?; iOS: set?",
         "The device's last frame at low resolution, kept on disk so a device that is shut down still shows what it last looked like \
          (the desktop's grid): a PNG at most max_size (16-1024) pixels on its long side, base64 in `png` or written to path, with \
-         captured_ms (unix ms), age_ms and label (\"12 s ago\", or \"no frame yet\" with no png when none was kept). refresh captures \
-         it first when the device is running (Android under simee: one frame off its display socket at that size; iOS: its \
+         captured_ms (unix ms), age_ms and label (\"12 s ago\", or \"no frame yet\" with no png when none was kept), and running. A \
+         running device with no kept frame is captured first; refresh captures it first anyway when the device is running (Android under simee: one frame off its display socket at that size; iOS: its \
          display's surface, leaving a parked device parked) and never boots one: on a device that is off it answers with the \
          kept frame and refresh_error. shutdown keeps the last frame first. Kept in simee/thumbnail.png in the AVD's directory \
          (Android) or thumbnails/UDID.png in simee's state directory (iOS)",
@@ -1373,18 +1396,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?",
+        "device; iOS: set?, automation?(report|assert)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
-         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: not yet (#2118). \
-         No fallback: an error starts with its code, busy (another UiAutomation client holds the connection), not_booted, \
-         not_built (the reader's dex can't be built), unsupported or extract",
+         one UiAutomation connection. A warm observe reads through the connection this process keeps to the device's reader. iOS: \
+         simee's accessibility helper in the simulator (built for its SDK on first use), kept per device by a long-lived \
+         process; every iOS frame says automation (whether the device's automation mode was on). automation: \"assert\" \
+         turns automation mode on and holds it until observe_stop puts the switches back (a set; report, the default, \
+         never writes them). No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
+         Android's dex, iOS's helper), unsupported or extract",
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(report|assert)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -1392,7 +1419,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          feed ended, with error saying why when the reader failed, or nobody read it for 5 minutes, answered to its cursor \
          from then on; a call without a cursor starts anew; stop: true with a cursor ends it now and answers stopped: true \
          and ended: true, or stopped: false with a note when the cursor's feed had already ended or isn't one this process \
-         runs). Errors as observe's",
+         runs). iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         automation as observe's. Errors as observe's",
     ),
     (
         "observe_stop",
@@ -1401,7 +1429,40 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device's one UiAutomation connection and exits, so uiautomator, instrumentation tests and AutoMobile can connect. \
          The device's watch feed ends (its cursor answers ended: true) and this process's observe connection closes. Answers \
          {stopped: whether a reader was running, watch_ended: whether a watch feed was}; the next observe or watch starts \
-         the reader again. iOS: not yet (#2118). Errors as observe's",
+         the reader again. iOS: the device's accessibility helper exits, and puts back the automation switches an assert \
+         changed. Errors as observe's",
+    ),
+    (
+        "act",
+        "device, window, key, action, args?, expect?",
+        "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
+         observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
+         (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
+         expand, dismiss... or custom:<label> / custom:<id>) or clear_text; args are the action's own: set_text {text}, \
+         set_selection {start, end}, scroll_to_position {row, column}, set_progress {value}, \
+         next_at_movement_granularity {granularity, extend_selection?}, scroll_in_direction {direction}. Answers {accepted: \
+         whether the framework accepted it, offered: whether the node listed it, window, key, action}. A window or key that \
+         is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list \
+         that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row \
+         is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
+         the device first and a node that differs is refused with stale. An action is never sent twice: an error that \
+         starts \"the action may or may not have run\" means the connection failed after it was sent, so observe \
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
+    ),
+    (
+        "global_action",
+        "device, action(back|home|recents|notifications|quick_settings|power_dialog|toggle_split_screen|lock_screen|take_screenshot|keycode_headsethook|accessibility_button|accessibility_button_chooser|accessibility_shortcut|accessibility_all_apps|dismiss_notification_shade|dpad_up|dpad_down|dpad_left|dpad_right|dpad_center|menu|media_play_pause)",
+        "Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the \
+         notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
+         an older device answers accepted: false). Answers {accepted, action}. Errors as observe's",
+    ),
+    (
+        "hit_test",
+        "device, x, y, display?; iOS: set?",
+        "The node at a screen pixel (x, y in screen pixels, as tap takes them; display a display's id from observe, 0 by \
+         default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
+         visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
+         nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
     (
         "db_list",
@@ -2035,6 +2096,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "scene_tap",
     // A scripted run of the scene: `scene_set` on a timeline (#254).
     "scene_play",
+    // The timeline rendered to a video in software.
+    "scene_record",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -2166,6 +2229,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe",
     "watch",
     "observe_stop",
+    // The node under a pixel, from an observe read (#2115).
+    "hit_test",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -2209,6 +2274,9 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // Node and global actions through the UI reader (#2115); iOS can add `act` later.
+    "act",
+    "global_action",
     // ART method tracing of one app (#723).
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
@@ -3713,6 +3781,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // The device's body, finish and turn: resolved there.
         m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
         "scene_play" => crate::scene_play::call(s, p),
+        "scene_record" => crate::scene_record::call(s, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -3914,6 +3983,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::observe::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            if platform == Platform::Ios {
+                s.observe.ios.use_set(s.ios.set()?);
+            }
             crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
         }
         m if METHODS.iter().any(|(name, ..)| *name == m) => {
@@ -4147,7 +4219,7 @@ pub(crate) mod tests {
 
     /// [`android_session`] under `/tmp`, for a fake emulator: its display socket's path must fit
     /// a unix socket address (104 bytes on macOS).
-    fn short_android_session(tag: &str) -> (Session, std::path::PathBuf) {
+    pub(crate) fn short_android_session(tag: &str) -> (Session, std::path::PathBuf) {
         android_session_in(std::path::Path::new("/tmp"), tag)
     }
 
@@ -4412,6 +4484,7 @@ pub(crate) mod tests {
         let mut render = ask.clone();
         render["transparent"] = json!(true);
         let r = call(&mut s, "scene_render", &render).expect("render");
+        assert!(r.get("progress").is_none(), "no `at_ms`: where the change ends");
         assert_eq!((r["width"].as_u64(), r["height"].as_u64(), r["frame"].as_bool()), (Some(320), Some(200), Some(false)));
         assert!(r["frame_error"].as_str().is_some_and(|e| !e.is_empty()), "{r}");
         use base64::Engine as _;
@@ -4424,6 +4497,35 @@ pub(crate) mod tests {
         assert!(e.contains("doesn't fold"), "{e}");
         let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "width": 1})).expect_err("too small");
         assert!(e.contains("`width`"), "{e}");
+        // #2154: a moment of an eased change, drawn transparent so the body's silhouette counts.
+        // Half a linear flip back over shows the body edge on; in-cubic has turned an eighth.
+        let covered = |r: &Value| {
+            let png = base64::engine::general_purpose::STANDARD.decode(r["png"].as_str().expect("png")).expect("base64");
+            let f = sim_core::frame::decode_png(&png).expect("a PNG");
+            f.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count()
+        };
+        let render_at = |s: &mut Session, ms: u64| {
+            let mut a = render.clone();
+            a["at_ms"] = json!(ms);
+            call(s, "scene_render", &a).expect("render at")
+        };
+        let back = json!({"device": "p", "platform": "android", "flip": false, "duration_ms": 1000, "ease": "linear"});
+        call(&mut s, "scene_set", &back).expect("flip back");
+        let (start, mid, end) = (render_at(&mut s, 0), render_at(&mut s, 500), render_at(&mut s, 1000));
+        let progress = |r: &Value| r["progress"].as_f64();
+        assert_eq!((progress(&start), progress(&mid), progress(&end)), (Some(0.0), Some(0.5), Some(1.0)));
+        assert!(covered(&mid) * 4 < covered(&start), "edge on at half a linear flip: {} vs {}", covered(&mid), covered(&start));
+        call(&mut s, "scene_set", &json!({"device": "p", "platform": "android", "flip": true, "duration_ms": 0})).expect("over");
+        let mut slow = back.clone();
+        slow["ease"] = json!("in_cubic");
+        call(&mut s, "scene_set", &slow).expect("flip back, in-cubic");
+        let slow = render_at(&mut s, 500);
+        assert_eq!(progress(&slow), Some(0.125));
+        assert!(covered(&slow) > covered(&mid) * 2, "in-cubic has turned an eighth: still broad");
+        let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "at_ms": -1})).expect_err("negative");
+        assert!(e.contains("`at_ms`"), "{e}");
+        let e = call(&mut s, "scene_set", &json!({"yaw": 3, "ease": "bounce"})).expect_err("unknown ease");
+        assert!(e.contains("unknown ease `bounce`"), "{e}");
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }
@@ -6508,6 +6610,15 @@ pub(crate) mod tests {
             "observe_stop",
             "takes only `device` and stops the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
         ),
+        ("act", "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader"),
+        (
+            "global_action",
+            "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "hit_test",
+            "reads through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
         (
             "accessibility",
             "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
@@ -6532,6 +6643,10 @@ pub(crate) mod tests {
         (
             "scene_play",
             "wants a `script`, a `demo`, `stop` or `status`, none required alone, and plays on a clock: scene_play/tests.rs runs it",
+        ),
+        (
+            "scene_record",
+            "wants a `device`, an `output` and a `script` or a `demo`, and renders frames on a clock: scene_record/tests.rs runs it",
         ),
         ("shutdown", "signals the advertised process, which is this one"),
         ("delete", "refuses a running device before it reads parameters"),

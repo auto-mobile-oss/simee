@@ -277,10 +277,12 @@ impl Exiting for Forced<'_> {
 fn main() -> ExitCode {
     // Before any thread starts: a shell-started process has no role, and the kernel flattens
     // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
-    emu_hvf::host::set_foreground_role();
+    if switch_on(std::env::var(ROLE_VAR).ok().as_deref()) {
+        emu_hvf::host::set_foreground_role();
+    }
     // Also before any thread starts: the GPU renderer's threads, which emu doesn't create, start
     // at user-initiated instead of the default class a host compile's threads share (#1645).
-    if render_qos(std::env::var(RENDER_QOS_VAR).ok().as_deref()) {
+    if switch_on(std::env::var(RENDER_QOS_VAR).ok().as_deref()) {
         emu_hvf::host::class_new_threads(emu_hvf::host::Qos::UserInitiated);
     }
     match real_main() {
@@ -292,13 +294,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// Turns off the foreground application role, and with it the priority of every
+/// UserInteractive and UserInitiated thread, when `0`, `off` or `false` (#1641): for A/B runs.
+const ROLE_VAR: &str = "SIMEE_EMU_ROLE";
+
 /// Turns off the user-initiated start class for threads emu doesn't create when `0`, `off` or
 /// `false` (#1645).
 const RENDER_QOS_VAR: &str = "SIMEE_EMU_RENDER_QOS";
 
-/// Whether threads emu doesn't create (the renderer's) start at user-initiated: on unless
-/// [`RENDER_QOS_VAR`] turns it off.
-fn render_qos(var: Option<&str>) -> bool {
+/// Whether a startup switch ([`ROLE_VAR`], [`RENDER_QOS_VAR`]) is on: on unless its variable is
+/// `0`, `off` or `false`.
+fn switch_on(var: Option<&str>) -> bool {
     !matches!(var.map(str::trim), Some("0" | "off" | "false"))
 }
 
@@ -307,7 +313,7 @@ fn render_qos(var: Option<&str>) -> bool {
 /// image's golden user data (`golden.rs`) unless `-no-golden`; with `-require-golden` the exit
 /// status says whether there is one.
 fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
-    let mut spec = emu_avd::NewAvd::for_image(name, sysdir);
+    let mut spec = env.new_avd_for_image(name, sysdir);
     // The profile first, so an explicit -lcd, -cores or -memory still wins over it.
     if let Some(profile) = &opts.profile {
         spec = spec.with_profile(profile)?;
@@ -482,7 +488,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = env.load(name)?;
-    let renderer = if cfg!(boots) { instance::renderer(&avd, opts) } else { None };
+    let renderer = if cfg!(any(hv_hvf, soft)) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
     let missing = plan.missing();
@@ -758,12 +764,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_qos_is_on_unless_turned_off() {
-        assert!(render_qos(None));
-        assert!(render_qos(Some("1")));
-        assert!(render_qos(Some("")));
+    fn startup_switches_are_on_unless_turned_off() {
+        assert!(switch_on(None));
+        assert!(switch_on(Some("1")));
+        assert!(switch_on(Some("")));
         for off in ["0", "off", "false", " 0 "] {
-            assert!(!render_qos(Some(off)), "{off}");
+            assert!(!switch_on(Some(off)), "{off}");
         }
     }
 

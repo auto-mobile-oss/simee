@@ -24,6 +24,10 @@ emu-avd.workspace = true
 # the class.
 emu-hvf.workspace = true
 png.workspace = true
+# `adb/key.rs`: the host's adb key (load, create, sign adbd's token).
+rsa.workspace = true
+# `adb/key.rs`: the host's entropy for a new adb key (`SysRng`, the RNG rsa takes).
+getrandom = { workspace = true, features = ["sys_rng"] }
 # `ui`: an observe frame is kept as the JSON it arrived as, stamped with `device` and `captured_ns`.
 serde_json.workspace = true
 # `ui`: `captured_ns`, when simee received a frame.

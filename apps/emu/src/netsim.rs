@@ -264,11 +264,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A fresh directory for one test.
+    /// A fresh directory for one test, private (0700) whatever the umask: a umask of 002 (Ubuntu's
+    /// default) would leave it group-writable, which `log_dir` rightly refuses.
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("emu-netsim-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("test");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).expect("test");
+        }
         d
     }
 

@@ -82,22 +82,22 @@ pub(crate) const BYTE_PREFIX: u8 = 0x0a;
 const WORD_PREFIX: u8 = 0x0b;
 const DWORD_PREFIX: u8 = 0x0c;
 const STRING_PREFIX: u8 = 0x0d;
-const SCOPE: u8 = 0x10;
+pub(crate) const SCOPE: u8 = 0x10;
 const BUFFER: u8 = 0x11;
 pub(crate) const NAME: u8 = 0x08;
 const METHOD: u8 = 0x14;
 pub(crate) const ROOT: u8 = 0x5c;
-const EXT: u8 = 0x5b;
+pub(crate) const EXT: u8 = 0x5b;
 const OP_REGION: u8 = 0x80;
 const FIELD: u8 = 0x81;
-const DEVICE: u8 = 0x82;
+pub(crate) const DEVICE: u8 = 0x82;
 const STORE: u8 = 0x70;
 const AND: u8 = 0x7b;
 const SHIFT_RIGHT: u8 = 0x7a;
 const CREATE_DWORD_FIELD: u8 = 0x8a;
 const RETURN: u8 = 0xa4;
 const SYSTEM_IO: u8 = 0x01;
-const METHOD_SERIALIZED: u8 = 0x08;
+pub(crate) const METHOD_SERIALIZED: u8 = 0x08;
 
 /// A 4-character name segment, padded with `_`.
 pub(crate) fn name_seg(s: &str) -> Vec<u8> {
@@ -129,26 +129,26 @@ pub(crate) fn byte(v: u8) -> Vec<u8> {
     vec![BYTE_PREFIX, v]
 }
 
-fn word(v: u16) -> Vec<u8> {
+pub(crate) fn word(v: u16) -> Vec<u8> {
     let mut b = vec![WORD_PREFIX];
     b.extend_from_slice(&v.to_le_bytes());
     b
 }
 
-fn dword(v: u32) -> Vec<u8> {
+pub(crate) fn dword(v: u32) -> Vec<u8> {
     let mut b = vec![DWORD_PREFIX];
     b.extend_from_slice(&v.to_le_bytes());
     b
 }
 
-fn string(s: &str) -> Vec<u8> {
+pub(crate) fn string(s: &str) -> Vec<u8> {
     let mut b = vec![STRING_PREFIX];
     b.extend_from_slice(s.as_bytes());
     b.push(0);
     b
 }
 
-fn buffer(data: &[u8]) -> Vec<u8> {
+pub(crate) fn buffer(data: &[u8]) -> Vec<u8> {
     let mut body = byte(data.len() as u8);
     body.extend_from_slice(data);
     let mut b = vec![BUFFER];
@@ -156,14 +156,14 @@ fn buffer(data: &[u8]) -> Vec<u8> {
     b
 }
 
-fn name(n: &str, value: Vec<u8>) -> Vec<u8> {
+pub(crate) fn name(n: &str, value: Vec<u8>) -> Vec<u8> {
     let mut b = vec![NAME];
     b.extend(name_seg(n));
     b.extend(value);
     b
 }
 
-fn method(n: &str, flags: u8, body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn method(n: &str, flags: u8, body: Vec<u8>) -> Vec<u8> {
     let mut inner = name_seg(n);
     inner.push(flags);
     inner.extend(body);

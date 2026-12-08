@@ -46,8 +46,13 @@ extend-ignore-re = [
 labelled_by = "labelled_by"
 
 [default.extend-words]
+# The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.
+THR = "THR"
+THRE = "THRE"
 # passt, the project (and Debian/Fedora package) that ships pasta, the container network's uplink.
 passt = "passt"
+# adb's write message, `WRTE` (A_WRTE in adb's protocol; sim-core's `adb_wire`).
+wrte = "wrte"
 # RTP's single-time aggregation packet (RFC 6184 STAP-A/STAP-B).
 stap = "stap"
 # V4L2's stream parameters (VIDIOC_S_PARM, struct v4l2_streamparm).
@@ -55,7 +60,7 @@ parm = "parm"
 # MP4 box names (ISO/IEC 14496-12): `trak` (track), `trun` (track fragment run); `fmp4.rs`.
 trak = "trak"
 trun = "trun"
-# WiX's `wix build -sice <ICE>` (suppress one ICE validation; release.yml's MSI).
+# WiX's `-sice <ICE>` (suppress one ICE validation; `wix msi validate` only).
 sice = "sice"
 # Fragments typos splits out of real tokens: "PNGs" (PN), Linux's KEY_102ND (ND), lsof's `-F pcPnT`
 # field letters (Pn), and two-letter hex/register fragments (BA).

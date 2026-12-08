@@ -481,7 +481,7 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .fill(Color::BLACK.alpha(0.45))
         .items_center()
         .modal(false, |s: &mut State| choose(s, Choice::Cancel))
-        .child(crate::panes::drag_band(row().key("admission-drag-band").w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
+        .child(crate::panes::drag_band(row().key("admission-drag-band").w_full().h(crate::panes::title_h()).min_h(crate::panes::title_h())))
         .child(el().h(8.0))
         .child(card)
 }
@@ -771,31 +771,33 @@ mod tests {
             assert!(rt.state.actions.is_empty(), "the window behind ignores input");
         }
 
-        /// #588, #607: a modal blocks the columns' own top areas, so the sheet's scrim has a band of
-        /// its own: with the sheet up, a press in the top area's blank middle still moves the window and
-        /// a double press zooms it. macOS only: elsewhere the native frame's caption does both.
-        #[cfg(target_os = "macos")]
+        /// #588, #607, #2017: a modal blocks the columns' own top areas, so the sheet's scrim has a
+        /// band of its own: with the sheet up, a press in the top area's blank middle still moves
+        /// the window and a double press zooms it, on macOS (40 pt) and on Windows (48 pt, clear
+        /// of the caption buttons). On Linux the native frame's caption does both and the band is
+        /// a plain row.
         #[test]
         fn the_window_still_drags_and_zooms_under_the_sheet() {
-            use rune::TitlebarAction;
-            let mut rt = runtime(scene);
-            assert!(rt.state.admission.sheet.is_some());
-            let band = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("admission-drag-band")).expect("band");
-            assert_eq!(band.rect, [0.0, 0.0, 1240.0, crate::panes::TITLE_H], "over the columns' top areas");
-            let (x, y) = (620.0, crate::panes::TITLE_H / 2.0);
-            rt.pointer_move(x, y);
-            rt.pointer_down(x, y);
-            assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag), "a press drags");
-            rt.pointer_up(x, y);
-            rt.pointer_down(x, y);
-            assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::DoubleClick), "a double press zooms");
-            rt.pointer_up(x, y);
-            // The pane toggles under the scrim stay shut to presses: the sheet is still modal.
-            let (tx, ty) = rt.find("sidebar-toggle").expect("toggle");
-            rt.pointer_down(tx, ty);
-            rt.pointer_up(tx, ty);
-            rt.frame(1.0 / 60.0);
-            assert!(rt.state.admission.sheet.is_some() && rt.state.actions.is_empty());
+            use crate::host_terms::Host;
+            for h in [Host::Macos, Host::Windows, Host::Linux] {
+                let _h = crate::shortcut_label::as_host(h);
+                let mut rt = runtime(scene);
+                crate::window_frame::report(&mut rt, h);
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.admission.sheet.is_some());
+                let band = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("admission-drag-band")).expect("band");
+                let tall = crate::window_frame::title_h_on(h);
+                assert_eq!(band.rect, [0.0, 0.0, 1240.0, tall], "{h:?}: over the columns' top areas");
+                // The band's middle: the main window's toggles and toolbar lie under the scrim, so the
+                // whole band is the sheet's to drag.
+                crate::panes::assert_point_moves_window(&mut rt, "admission-drag-band", (620.0, tall / 2.0));
+                // The pane toggles under the scrim stay shut to presses: the sheet is still modal.
+                let (tx, ty) = rt.find("sidebar-toggle").expect("toggle");
+                rt.pointer_down(tx, ty);
+                rt.pointer_up(tx, ty);
+                rt.frame(1.0 / 60.0);
+                assert!(rt.state.admission.sheet.is_some() && rt.state.actions.is_empty(), "{h:?}");
+            }
         }
 
         #[test]

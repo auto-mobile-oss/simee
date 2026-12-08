@@ -23,7 +23,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, row, text};
 use sim_core::device::DeviceState;
 
-use crate::panes::{Cause, TITLE_H};
+use crate::panes::{Cause, title_h};
 use crate::sidebar::PaneId;
 use crate::{Scene, State};
 
@@ -149,7 +149,7 @@ pub fn rail(s: &State, t: Theme) -> El {
     let mut r = col().key("tool-rail").w(RAIL_W).min_w(RAIL_W).h_full().pb(8.0).px(10.0).gap(4.0).fill(crate::panes::pane_fill(t));
     // The top area moves the window (on macOS and Windows), as every column's does; on Windows
     // the caption buttons sit over it, and the rail's buttons start below the band (#2017).
-    r = r.child(crate::panes::drag_band(row().key("rail-drag-band").w_full().h(TITLE_H).min_h(TITLE_H)));
+    r = r.child(crate::panes::drag_band(row().key("rail-drag-band").w_full().h(title_h()).min_h(title_h())));
     for pane in PaneId::ALL {
         let b = crate::debug::icon_button(format!("rail-{}", pane.id()), pane.icon(), pane.name(), false, t, move |s: &mut State| {
             crate::sidebar::select(s, pane, Cause::Button)
@@ -281,7 +281,7 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
     // which the open card's room (`clear`, the body's own right padding) may already keep.
     let trailing = (crate::window_frame::trailing() - clear).max(0.0);
     let bar = crate::panes::drag_band(
-        row().key("grid-bar").w_full().h(TITLE_H).min_h(TITLE_H).pl(leading.max(0.0) + 16.0).pr(16.0 + trailing).gap(12.0).center_y(),
+        row().key("grid-bar").w_full().h(title_h()).min_h(title_h()).pl(leading.max(0.0) + 16.0).pr(16.0 + trailing).gap(12.0).center_y(),
     )
     .child(text("Devices").font(type_::TITLE).color(t.text))
     .child(
@@ -325,7 +325,7 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
     let mut root = row().key("window").w_full().h_full().fill(t.bg).child(body);
     if s.layouts.card_open {
         // The band over the card, past the bar's end, moves the window too (#2017).
-        let band = el().key("grid-card-band").w(clear).h(TITLE_H).pin(None, Some(0.0), Some(0.0), None);
+        let band = el().key("grid-card-band").w(clear).h(title_h()).pin(None, Some(0.0), Some(0.0), None);
         root = root.child(crate::panes::drag_band(band)).child(card(s, t));
     }
     root
@@ -343,7 +343,7 @@ fn card(s: &State, t: Theme) -> El {
         .fill(crate::panes::pane_fill(t))
         .border(1.0, t.text_secondary.alpha(0.25))
         .shadow(6.0, 24.0, rune::Color::BLACK.alpha(0.4))
-        .pin(None, Some(TITLE_H), Some(12.0), Some(12.0));
+        .pin(None, Some(title_h()), Some(12.0), Some(12.0));
     if s.showing_screen() {
         c = c.child(col().key("card-screen").w_full().h(300.0).padding(8.0).child(crate::view::screen(s)));
     }
@@ -517,9 +517,9 @@ mod tests {
                     }
                     _ => {
                         let band = rect("rail-drag-band").expect("the rail's top area");
-                        assert_eq!((band[1], band[3]), (0.0, TITLE_H), "{h:?}: the rail's top area");
+                        assert_eq!((band[1], band[3]), (0.0, title_h()), "{h:?}: the rail's top area");
                         let first = rect(&format!("rail-{}", PaneId::ALL[0].id())).expect("a rail button");
-                        assert!(first[1] >= TITLE_H, "{h:?}: the rail's buttons start below the band: {first:?}");
+                        assert!(first[1] >= title_h(), "{h:?}: the rail's buttons start below the band: {first:?}");
                     }
                 }
                 assert_band_on(&mut rt, h, size.0, bar);

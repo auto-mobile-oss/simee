@@ -5,9 +5,12 @@
 //!   `bt_vhci_forwarder` bridges it to the kernel's `/dev/vhci` (so the guest has an `hci0`);
 //!   the HAL, `android.hardware.bluetooth-service.default`, opens hci0's user channel. The port
 //!   carries H4 ([`h4`]); [`controller`] answers it. Stock serves it from netsim (rootcanal).
-//! - UWB: `init.ranchu.rc` starts `android.hardware.uwb-service /dev/hvc2` once
-//!   `vendor.qemu.vport.uwb` is set, so the port is a named console port (the guest's third,
-//!   hvc2). It carries UCI ([`uwb`]). Stock serves it from netsim (pica).
+//! - UWB: `init.ranchu.rc` starts `android.hardware.uwb-service` once `vendor.qemu.vport.uwb`
+//!   is set. Through API 37 it opens `/dev/hvc2`, so the port is a named console port (the
+//!   guest's third, hvc2); images whose `vendor-build.prop` sets `ro.vendor.uwb.dev=/dev/uwb0`
+//!   (the canary images) link the port's `/dev/vportNpM` to `/dev/uwb0` and open that, which the
+//!   kernel refuses for a console port (ENXIO), so there it is a plain named port, as stock makes
+//!   it ([`UwbPort::new`]). It carries UCI ([`uwb`]). Stock serves it from netsim (pica).
 //!
 //! By default neither radio has peers: discovery finds nothing and ranging is refused. With a
 //! netsim group (`-bt-netsim`, or a `bt-netsim` link) the `bluetooth` port is bridged to a
@@ -68,25 +71,36 @@ impl PortBackend for BluetoothPort {
     }
 }
 
-/// The `uwb` port.
+/// The `uwb` port: a console port by default (the HAL opens `/dev/hvc2`, the tty).
 #[derive(Default)]
-pub struct UwbPort(uwb::Uwbs);
+pub struct UwbPort {
+    uwbs: uwb::Uwbs,
+    serial: bool,
+}
+
+impl UwbPort {
+    /// The port for an image whose HAL opens `/dev/uwb0`, the port's `/dev/vportNpM` (which the
+    /// kernel won't open for a console port): `serial` makes it a plain named port, as stock's
+    /// `virtserialport` for these images.
+    pub fn new(serial: bool) -> UwbPort {
+        UwbPort { uwbs: uwb::Uwbs::default(), serial }
+    }
+}
 
 impl PortBackend for UwbPort {
     fn guest_data(&mut self, data: &[u8]) -> Vec<u8> {
-        self.0.push(data)
+        self.uwbs.push(data)
     }
 
     fn guest_open(&mut self, open: bool) -> Vec<u8> {
         if !open {
-            self.0.clear();
+            self.uwbs.clear();
         }
         Vec::new()
     }
 
-    /// The HAL opens `/dev/hvc2`, the tty, not the port's `/dev/vportNpM`.
     fn console(&self) -> bool {
-        true
+        !self.serial
     }
 }
 
@@ -143,6 +157,15 @@ mod tests {
     fn the_uwb_port_answers_uci() {
         let mut port = UwbPort::default();
         assert_eq!(port.guest_data(&[0x2c, 0x01, 0x00, 0x02, b'U', b'S']), [0x4c, 0x01, 0x00, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn the_uwb_port_is_a_console_unless_the_image_opens_uwb0() {
+        assert!(UwbPort::default().console(), "hvc2 images: the HAL opens the tty");
+        assert!(UwbPort::new(false).console());
+        let mut serial = UwbPort::new(true);
+        assert!(!serial.console(), "/dev/uwb0 images: the kernel opens a vport only when it isn't a console");
+        assert_eq!(serial.guest_data(&[0x2c, 0x01, 0x00, 0x02, b'U', b'S']), [0x4c, 0x01, 0x00, 0x01, 0x00]);
     }
 
     #[test]

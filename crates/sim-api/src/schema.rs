@@ -67,11 +67,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
+        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
+        "window" if method == "act" => Int,
+        "args" | "expect" if method == "act" => Obj,
+        "display" if method == "hit_test" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" || method == "watch" => Bool,
+        // observe and watch on iOS (#2180): `report` or `assert` the device's automation mode.
+        "automation" if method == "observe" || method == "watch" => Str,
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
         "sql" => Str,
@@ -86,13 +92,15 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" => Bool,
+        "ui_trace" | "settle_trace" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
+        // scene_record: where the video and frames go, and what the screen shows (a name or a recording)
+        "output" | "source" if method == "scene_record" => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -126,10 +134,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "hinge" => Num,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
+        "ease" if method == "scene_set" => Str,
+        "at_ms" if method == "scene_render" => Int,
         // scene_play (#254): a script inline, by name a demo, the row's devices
-        "script" if method == "scene_play" => Doc,
+        "script" if method == "scene_play" || method == "scene_record" => Doc,
         "demo" => Str,
-        "dry_run" | "stop" | "status" if method == "scene_play" => Bool,
+        "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)
@@ -557,7 +568,7 @@ fn object(v: Value) -> Map<String, Value> {
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
 /// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
-const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision"];
+const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "touch", "stylus", "pointer", "vision", "hit_test"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
