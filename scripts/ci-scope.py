@@ -22,14 +22,15 @@ name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` prof
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
-`desktop`, `emu`, `streaming`, `kvm`, `arm64` and `macos` (desktop or emu) as true/false: whether
+`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
 the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
 that fetch MediaMTX and Chrome, Cargo.lock, and what every job reads), the `kvm-x86` job (what
 `simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
-lints and tests the rest the same way). It also prints `tests`: the workspace crates whose
+lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
+the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
 dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
 them; the `linux` job still tests the whole workspace on every change.
@@ -929,9 +930,11 @@ REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 # names.
 NONE = re.compile(r"^(docs/|website/|\.github/workflows/(?:software-mode|release|website)\.yml$|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
-                  r"|lychee\.toml$|_typos\.toml$)|\.md$|^scripts/")
+                  r"|lychee\.toml$|_typos\.toml$|ondevice/)|\.md$|^scripts/")
 # Scripts only the docs-scripts job runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
+# The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
+ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$)")
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")
 # What runs scripts in these jobs: the workflow and its actions (every job), and cargo's config
@@ -960,7 +963,7 @@ def script_scopes(rust_refs):
                 continue
             for m in SCRIPT_REF.finditer(read(u)):
                 ref = m.group(0).rstrip(".")
-                if ref in LINT_ONLY:
+                if ref in LINT_ONLY or ONDEVICE.match(ref):
                     continue
                 if exists(ref):
                     out.setdefault(ref, set()).update(jobs)
@@ -997,7 +1000,7 @@ def script_scopes(rust_refs):
     return out, unresolved
 
 
-JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64")
+JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64", "ondevice")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 
@@ -1084,6 +1087,8 @@ def tree_scopes(paths):
             hit.add("lint")
         if STREAMING_PATHS.match(p):
             hit.add("streaming")
+        if ONDEVICE.match(p):
+            hit.add("ondevice")
         if EVERYTHING.match(p):
             hit |= set(JOBS)
             tested = None
