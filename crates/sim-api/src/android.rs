@@ -1166,7 +1166,7 @@ mod tests {
     #[test]
     fn app_compat_expands_a_target_and_sets_each_change() {
         let (mut s, root, _adb, _emulator) = session("compat");
-        let p = json!({"action": "enable", "bundle_id": "com.example.app", "change": "target_sdk:36", "backend": "stock"});
+        let p = json!({"action": "enable", "bundle_id": "com.example.app", "change": "target_sdk:37", "backend": "stock"});
         let out = run(&mut s, "app_compat", p).expect("enable");
         assert_eq!(out["backend_used"], "stock", "{out}");
         assert_eq!(out["changes"][0]["name"], "LOCAL_NETWORK", "{out}");

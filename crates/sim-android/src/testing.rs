@@ -1552,8 +1552,7 @@ shell)
     # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd activity compat`).
     "dumpsys platform_compat")
       printf '%s\n' 'ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)' \
-        'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=36; packageOverrides={com.example.app=true})';;
-    "dumpsys package com.example.app") printf 'Packages:\n  Package [com.example.app] (1a2b):\n    versionCode=1 minSdk=24 targetSdk=35\n';;
+        'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=37; packageOverrides={com.example.app=true})';;
     "am compat "*|"cmd activity compat "*)
       set -- $2; shift 2
       [ "$1" = compat ] && shift
