@@ -120,6 +120,8 @@ const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
         let sdk = std::path::Path::new("/sdk/here");
@@ -139,7 +141,6 @@ mod tests {
             assert!(why.contains("#2239") && why.contains("-no-renderer"), "{why}");
         }
     }
-    use super::*;
 
     #[test]
     fn every_stock_mode_parses_and_unknown_lists_them() {
