@@ -1,12 +1,14 @@
 //! Service context, device sets and devices.
 
 use std::ptr;
+use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSError, NSString};
+use sim_core::boot_watch::Overran;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
@@ -15,7 +17,7 @@ use sim_core::platform::Platform;
 use crate::display::Display;
 use crate::error::{Error, Result};
 use crate::hid::Hid;
-use crate::rt::{self, CGSize, Library, Obj};
+use crate::rt::{self, CGSize, Library, Obj, SendObj};
 
 const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
 
@@ -232,6 +234,54 @@ pub enum Appearance {
     Dark,
 }
 
+/// How long connecting to the simulator service may take ([`Context::open`]) before it is
+/// abandoned as wedged.
+pub const CONNECT_WITHIN: Duration = Duration::from_secs(120);
+
+/// Runs `call`, a blocking service call, on a watchdog thread bounded by `within`
+/// ([`sim_core::boot_watch::within`]); `op` names it in [`Error::TimedOut`].
+///
+/// A call still blocked in the service at the deadline is abandoned: its thread is leaked and
+/// runs on until the service answers (or the process exits). That is safe because the thread owns
+/// everything it touches: its own retains of the objects it messages ([`SendObj`] clones, so the
+/// device and its options outlive every caller's handle and nothing is freed under it), no Rust
+/// lock or borrow of the caller's, and the frameworks it calls into are never unloaded
+/// ([`Library`] never `dlclose`s). When the service does answer, the thread drops the answer (the
+/// caller is gone), drains its own autorelease pool and releases its objects.
+fn watched<T: Send + 'static>(op: &'static str, within: Duration, call: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    match sim_core::boot_watch::within(within, move || crate::autoreleasepool(call)) {
+        Ok(answer) => answer,
+        Err(Overran::Deadline) => Err(Error::TimedOut { op, after: within }),
+        Err(Overran::Lost(why)) => Err(Error::Service { op, message: why }),
+    }
+}
+
+/// Connects to the simulator service for the developer directory within `within`: the shared
+/// service context and the SimulatorKit it loaded.
+fn connect(within: Duration) -> Result<(Obj, Library)> {
+    let dir = developer_dir()?;
+    Library::open(CORE_SIMULATOR)?;
+    let kit = open_simulator_kit(&dir)?;
+    let cls = rt::class(c"SimServiceContext")?;
+    if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
+        return Err(Error::Unavailable("sharedServiceContextForDeveloperDir:error:".into()));
+    }
+    let context = watched("connect", within, move || {
+        // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
+        let context: std::result::Result<Obj, Retained<NSError>> =
+            unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
+        context.map(SendObj).map_err(|e| rt::service_error("connect", &e))
+    })?;
+    Ok((context.0, kit))
+}
+
+/// Whether the simulator service answers within `within` (#2380): connects as [`Context::open`]
+/// does, without opening a device set. The service context is shared, so once this returns `Ok`
+/// the next [`Context::open`] connects at once.
+pub fn connect_within(within: Duration) -> Result<()> {
+    connect(within).map(drop)
+}
+
 /// A connection to the simulator service and one device set: the default set, or another
 /// directory of devices ([`Context::open`]).
 pub struct Context {
@@ -251,6 +301,12 @@ impl Context {
     /// Simulator.app opens a window for each device of the default set that boots; a device of
     /// another set (as `simctl --set` makes) boots with no window.
     pub fn open(set: Option<&str>) -> Result<Self> {
+        Self::open_within(set, CONNECT_WITHIN)
+    }
+
+    /// [`Context::open`], with connecting to the service bounded by `within` (#2380): a wedged
+    /// service is [`Error::TimedOut`] instead of a call that never returns.
+    pub fn open_within(set: Option<&str>, within: Duration) -> Result<Self> {
         if let Some(path) = set {
             if !path.starts_with('/') {
                 return Err(Error::Invalid(format!("a device set is an absolute path, not `{path}`")));
@@ -260,17 +316,7 @@ impl Context {
                 return Err(Error::Invalid(format!("the device set {path} doesn't exist: `create` a device in it to make it")));
             }
         }
-        let dir = developer_dir()?;
-        Library::open(CORE_SIMULATOR)?;
-        let kit = open_simulator_kit(&dir)?;
-        let cls = rt::class(c"SimServiceContext")?;
-        if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
-            return Err(Error::Unavailable("sharedServiceContextForDeveloperDir:error:".into()));
-        }
-        // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
-        let context: std::result::Result<Obj, Retained<NSError>> =
-            unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
-        let context = context.map_err(|e| rt::service_error("connect", &e))?;
+        let (context, kit) = connect(within)?;
         let set: std::result::Result<Obj, Retained<NSError>> = match set {
             None => {
                 rt::require(&context, sel!(defaultDeviceSetWithError:))?;
@@ -847,6 +893,23 @@ impl Device {
     pub fn boot_with(&self, opts: &BootOptions<'_>) -> Result<()> {
         let options = boot_options(opts, &disabled_jobs_key());
         device_call!(self, "boot", bootWithOptions: &*options)
+    }
+
+    /// [`Device::boot_with`], bounded by `within` (#2380): `bootWithOptions:` runs on a watchdog
+    /// thread with its own retains of the device and the options, and one still blocked at the
+    /// deadline is abandoned there (see [`watched`]) and answers [`Error::TimedOut`].
+    pub fn boot_within(&self, opts: &BootOptions<'_>, within: Duration) -> Result<()> {
+        rt::require(&self.obj, sel!(bootWithOptions:error:))?;
+        let options = SendObj(boot_options(opts, &disabled_jobs_key()));
+        let device = SendObj(self.obj.clone());
+        watched("boot", within, move || {
+            // Moved whole, so the thread owns both retains (not a capture of the fields).
+            let (device, options) = (device, options);
+            // SAFETY: the method exists (checked) and takes (NSDictionary, NSError**), returning
+            // BOOL; both objects are retained by this thread for the call.
+            let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.0, bootWithOptions: &*options.0, error: _] };
+            done.map_err(|e| rt::service_error("boot", &e))
+        })
     }
 
     /// Shuts the device down.

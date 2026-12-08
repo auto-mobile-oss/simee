@@ -24,4 +24,8 @@ pub enum Error {
     /// An argument was rejected before reaching the service.
     #[error("invalid argument: {0}")]
     Invalid(String),
+    /// A blocking service call didn't return within its deadline; it was abandoned on its own
+    /// thread (see [`crate::Device::boot_within`]).
+    #[error("{op} didn't return within {after:?}: the simulator service may be wedged")]
+    TimedOut { op: &'static str, after: std::time::Duration },
 }

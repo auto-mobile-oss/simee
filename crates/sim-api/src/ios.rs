@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sim_core::boot_watch::{self, Seen, Stage};
 use sim_core::debug;
 use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
 use sim_core::duo;
@@ -901,8 +902,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    device.boot_with_env(&env).map_err(err)?;
-    boot(device, Duration::from_secs(600))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, Duration::from_secs(600))
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -3133,20 +3133,66 @@ fn key_delays(keys: usize, gap: Duration) -> Vec<Duration> {
     (0..=keys).map(|i| if i == 0 { Duration::ZERO } else { gap }).collect()
 }
 
-/// Boots (if needed) and waits until the device reports booted and its display has a frame.
-fn boot(device: &Device, timeout: Duration) -> Result<(), String> {
-    if device.state() != DeviceState::Booted {
-        device.boot().map_err(err)?;
+/// Tells the boot call's caller that the boot reached `stage` (#2380).
+fn boot_step(stage: Stage, udid: &str) {
+    crate::progress::call_step(stage.phase(), stage.done(), Stage::TOTAL, format!("{udid}: {}", stage.reached()));
+}
+
+/// Connects to the simulator service within `timeout` before a boot (#2380): a wedged service
+/// is an error naming the service stage instead of a call that never returns. The service context
+/// is shared, so the connections the boot makes next are immediate.
+fn boot_connect(timeout: Duration) -> Result<(), String> {
+    match sim_coresim::connect_within(timeout) {
+        Ok(()) => {
+            crate::progress::call_step(Stage::Service.phase(), Stage::Service.done(), Stage::TOTAL, Stage::Service.reached());
+            Ok(())
+        }
+        Err(sim_coresim::Error::TimedOut { after, .. }) => Err(boot_watch::hung(Stage::Service, None, None, after)),
+        Err(e) => Err(err(e)),
     }
-    let deadline = std::time::Instant::now() + timeout;
-    while std::time::Instant::now() < deadline {
-        let finished = device.state() == DeviceState::Booted && device.boot_finished().unwrap_or(true);
-        if finished && device.display().is_ok_and(|d| d.surface().is_some()) {
+}
+
+/// One look at a booting device: its state and boot status, and, once it has finished, its
+/// display and the display's surface.
+fn boot_look(device: &Device) -> boot_watch::Sample {
+    let state = device.state();
+    let booted = state == DeviceState::Booted;
+    let boot_finished = device.boot_finished();
+    let display = if booted && boot_finished.unwrap_or(true) { device.display().ok() } else { None };
+    let surface = display.as_ref().is_some_and(|d| d.surface().is_some());
+    boot_watch::Sample { state: state.as_str().to_owned(), booted, boot_finished, display: display.is_some(), surface }
+}
+
+/// Boots (if needed, with `opts`) and waits until the device reports booted and its display has
+/// a frame, all within `timeout` (#2380): the service's boot call runs on a watchdog thread, each
+/// stage reached is a `call_step`, and a boot that runs out of time says how far it got.
+fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let udid = device.udid();
+    if device.state() != DeviceState::Booted {
+        boot_step(Stage::BootRequested, &udid);
+        match device.boot_within(opts, timeout) {
+            Ok(()) => {}
+            Err(sim_coresim::Error::TimedOut { after, .. }) => {
+                let state = device.state();
+                return Err(boot_watch::hung(Stage::BootRequested, Some(&udid), Some(state.as_str()), after));
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let mut seen = Seen::at(Stage::BootRequested);
+    loop {
+        for stage in seen.observe(&boot_look(device)) {
+            boot_step(stage, &udid);
+        }
+        if seen.ready() {
             return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(boot_watch::timed_out(&udid, timeout, &seen));
         }
         sleep(Duration::from_millis(100));
     }
-    Err(format!("device did not finish booting within {}s", timeout.as_secs()))
 }
 
 /// What a boot waits for and changes beyond the service's own "booted" (`boot` and `boot_many`).
@@ -3300,6 +3346,11 @@ fn delete_refusal(name: &str, state: DeviceState) -> Option<String> {
     (state != DeviceState::Shutdown).then(|| format!("{name} is running; shut it down first"))
 }
 
+/// How long a boot may take (`timeout_s`, default 300 s): the service's calls and the wait.
+fn boot_timeout(p: &Value) -> Duration {
+    Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300))
+}
+
 /// The plan for `p`, booting `concurrent` devices at once (1 for `boot`); `settle_default` when
 /// `settle` isn't given. `shapers` resolves the network shapers the devices need (built on first
 /// use), called at most once, here on the caller's thread.
@@ -3316,7 +3367,7 @@ fn boot_plan(
     };
     let shaped = p.get("shaped").and_then(Value::as_bool).unwrap_or(false);
     Ok(BootPlan {
-        timeout: Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)),
+        timeout: boot_timeout(p),
         env: pairs(p, "env"),
         shapers: if shaped { shapers()? } else { Vec::new() },
         settle: if settle { Some(settle_rule(p, "settle_")?) } else { None },
@@ -3377,10 +3428,10 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     if !matches!(device.state(), DeviceState::Booted | DeviceState::Booting) {
         launching()?;
     }
-    if !was_booted && (!env.is_empty() || !jobs.is_empty()) {
-        device.boot_with(&sim_coresim::BootOptions { env: &env, jobs: &jobs }).map_err(err)?;
-    }
-    boot(device, plan.timeout)?;
+    // A device booted (by another caller) since `was_booted` was read gets no options: it only
+    // waits.
+    let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
+    boot(device, &opts, plan.timeout)?;
     let boot_s = start.elapsed().as_secs_f64();
     let mut result = json!({"device": udid, "boot_s": round(boot_s), "was_booted": was_booted});
     if let Some(profile) = plan.profile {
@@ -4020,6 +4071,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     }
     let concurrency = crate::params::concurrency(p)?;
     let spares = park_spare(p, udids.len())?;
+    boot_connect(boot_timeout(p))?;
     // Settles by default: the slot is held through the settle wait, so K bounds the boot
     // storms in flight (what the K sweep measured), not just the service's boot calls.
     let mut exact = Vec::with_capacity(udids.len());
@@ -4236,6 +4288,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "boot" => {
+            boot_connect(boot_timeout(p))?;
             let d = s.device(p)?;
             let plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
             let timed = boot_device(&d, &plan, &crate::progress::launching)?;

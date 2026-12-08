@@ -21,6 +21,7 @@ pub mod autostart;
 pub mod avcc_stream;
 pub mod backoff;
 pub mod body;
+pub mod boot_watch;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
