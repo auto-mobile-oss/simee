@@ -1678,3 +1678,30 @@ fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
     assert!(adb::executable(sdk.root()).is_some());
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// `install_adb` waits for the package lock before it fetches: a run holding the lock owns the
+/// shared `.part`, so a second one must not touch it until the first is done.
+#[cfg(unix)]
+#[test]
+fn install_adb_takes_the_package_lock_before_fetching() {
+    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-lock-order");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let part = sdk.downloads().join("platform-tools_r37.0.3.zip.part");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let run = s.spawn(|| sdk.install_adb(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!part.exists(), "fetched while another run held the lock");
+        assert!(!run.is_finished(), "ran past a held lock");
+        drop(lock);
+        run.join().expect("thread").expect("install");
+    });
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
+}

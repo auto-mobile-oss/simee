@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(sed -n 's/^release=//p' crates/emu-sdk/adb-pin.txt)
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "adb $tag (arm64 Linux)" \
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --latest=false --title "adb $tag (arm64 Linux)" \
             --notes "adb and fastboot for arm64 Linux, built from AOSP platform-tools sources by .github/workflows/adb-arm64.yml. Apache-2.0; third-party licenses are in the archive."
           gh release upload "$tag" "$RUNNER_TEMP"/adb/*.zip --clobber
 

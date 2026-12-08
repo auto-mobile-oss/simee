@@ -120,6 +120,9 @@ impl Sdk {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let part = dl.join(format!("{}.part", d.file_name()));
+        // The package lock covers the fetch too: two runs resuming into one `.part` would corrupt
+        // it and fail the SHA-256 check.
+        let _lock = self.lock_package(&d.path)?;
         self.fetch_archive(d, &part)?;
         let got = std::fs::metadata(&part).map_err(io(&part))?.len();
         if got != pin.size {
@@ -132,7 +135,8 @@ impl Sdk {
             let _ = std::fs::remove_file(&part);
             return Err(Error::Verify { path: part, what: "sha256", expected: pin.sha256.clone(), got: sha });
         }
-        self.install(d)
+        let staged = self.stage_locked(d, false, |_| Ok(()))?;
+        Ok(self.apply_locked(&staged, "install")?.dest)
     }
 }
 
