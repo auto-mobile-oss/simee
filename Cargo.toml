@@ -99,6 +99,10 @@ sha2 = { version = "0.11", default-features = false }
 # The user-mode NAT behind virtio-net (emu-vmm): smoltcp's TCP state machine, in safe Rust. Its
 # unsafe code is only in the tap, raw-socket and bpf backends, which stay off.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
+# `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
+gdbstub = { version = "0.7", default-features = false, features = ["std"] }
+gdbstub_arch = { version = "0.3", default-features = false }
 # SDK repository manifests (emu-sdk): a small read-only XML tree.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The SDK repository publishes sha1 checksums; dependency-free pure Rust.
