@@ -467,13 +467,14 @@ impl State {
             }
             let rp = (rp + 1) & 0xff;
             self.regs.set(CORBRP, 2, u32::from(rp));
-            let Ok(verb) = mem.read_u32(corb + u64::from(rp) * 4) else { continue };
+            let Some(verb) = corb.checked_add(u64::from(rp) * 4).and_then(|at| mem.read_u32(at).ok()) else { continue };
             let Some(resp) = self.codec_command(verb) else { continue };
             if self.regs.u8(RIRBCTL) & RIRBCTL_DMAEN == 0 {
                 continue;
             }
             let wp = (self.regs.u16(RIRBWP).wrapping_add(1)) & 0xff;
-            let entry = rirb + u64::from(wp) * 8;
+            // A guest base so high the entry's address wraps is a bad address: the response is dropped.
+            let Some(entry) = rirb.checked_add(u64::from(wp) * 8) else { continue };
             let ex = verb >> 28;
             let mut b = [0u8; 8];
             b[..4].copy_from_slice(&resp.to_le_bytes());
@@ -574,7 +575,9 @@ impl State {
         for _ in 0..=lvi + 1 {
             let cursor = self.streams[i].cursor.unwrap_or(now);
             let entry = self.streams[i].entry.min(lvi);
-            let at = bdl + u64::from(entry) * 16;
+            // An entry address that wraps is as bad as one outside RAM: the stream makes no progress.
+            // (The whole 16-byte entry must fit: its length and flags are read at +8 and +12.)
+            let at = bdl.checked_add(u64::from(entry) * 16).filter(|at| at.checked_add(16).is_some())?;
             let (Ok(addr), Ok(len), Ok(flags)) = (mem.read_u64(at), mem.read_u32(at + 8), mem.read_u32(at + 12)) else {
                 return None;
             };
@@ -1084,6 +1087,50 @@ mod tests {
         assert_eq!(r.r(base + SD_STS, 1) & u32::from(SD_STS_DESE), u32::from(SD_STS_DESE));
         assert_eq!(r.r(INTSTS, 4), INT_GIE | 1 << 4);
         assert!(!r.s.streams[4].running);
+    }
+
+    /// Rings and lists a hostile guest puts at the top of the address space: every entry address
+    /// that wraps is a bad address (no response, no transfer), never an overflow panic.
+    #[test]
+    fn ring_and_list_addresses_that_overflow_are_bad_addresses() {
+        const TOP: u32 = 0xffff_ff80;
+        let mut r = Rig::new(Options::default());
+        r.init();
+        // CORB at the top: its entries past 2^64 can't be read.
+        r.w(CORBUBASE, 4, u32::MAX);
+        r.w(CORBLBASE, 4, TOP);
+        r.w(CORBWP, 2, 0xff);
+        assert_eq!(r.r(RIRBWP, 2), 0, "nothing answered");
+        // A good CORB again, the RIRB at the top: responses past 2^64 are dropped.
+        r.w(CORBUBASE, 4, 0);
+        r.w(CORBLBASE, 4, CORB as u32);
+        r.w(CORBRP, 2, 0x8000);
+        r.w(CORBRP, 2, 0);
+        r.w(RIRBUBASE, 4, u32::MAX);
+        r.w(RIRBLBASE, 4, TOP);
+        let verbs = [verb(0, 0xf00, 0); 0xff];
+        for (i, v) in verbs.iter().enumerate() {
+            r.mem.write(CORB + (i as u64 + 1) * 4, &v.to_le_bytes()).expect("guest ram");
+        }
+        r.w(CORBWP, 2, 0xff);
+        assert_eq!(r.r(CORBRP, 2), 0xff, "the CORB was consumed without a panic");
+        // A list at the top: the stream makes no progress.
+        let base = sd(4);
+        r.w(base + SD_BDPU, 4, u32::MAX);
+        r.w(base + SD_BDPL, 4, TOP);
+        r.w(base + SD_CBL, 4, 960);
+        r.w(base + SD_LVI, 2, 0xff);
+        r.s.streams[4].entry = 0xff;
+        r.w(base + SD_FMT, 2, 0x0011);
+        r.w(base + SD_CTL, 4, 1 << 20 | SD_CTL_RUN);
+        assert_eq!(r.s.service(&r.mem, r.t0 + Duration::from_millis(1)), None);
+        // An entry whose own address fits but whose length and flags would be read past 2^64.
+        r.w(base + SD_CTL, 4, 0);
+        r.w(base + SD_BDPL, 4, 0xffff_fff8);
+        r.s.streams[4].entry = 0;
+        r.s.streams[4].cursor = None;
+        r.w(base + SD_CTL, 4, 1 << 20 | SD_CTL_RUN);
+        assert_eq!(r.s.service(&r.mem, r.t0 + Duration::from_millis(2)), None);
     }
 
     #[test]
