@@ -11,7 +11,8 @@
 #        from the bucket's manifest with its url, hash and version pointed at the zip under test
 #        (-Url, or the zip served from this machine), then `scoop uninstall simee`. A bucket
 #        manifest without the Start menu entry docs/release-packages.md "Scoop shortcut" gives
-#        fails the check when the zip carries simee-desktop.exe; the entry is added to the copy
+#        fails the check when the zip carries simee-desktop.exe and the bucket is at -Version (an
+#        older bucket version is only reported: its update runs after the release); the entry is added to the copy
 #        installed here so the later steps still run.
 #
 # In between, for both: the Start menu entry opens the installed simee-desktop.exe; a new
@@ -227,6 +228,7 @@ try {
       Set-Property $target 'url' $Url
       Set-Property $target 'hash' (Get-FileHash -LiteralPath $Package -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($target.PSObject.Properties['extract_dir']) { Set-Property $target 'extract_dir' $zipRoot }
+      $bucketVersion = "$($m.version)"
       Set-Property $m 'version' $Version
       foreach ($p in 'checkver', 'autoupdate') { $m.PSObject.Properties.Remove($p) }
       # The bucket's update workflow writes "shortcuts" when the release zip carries the desktop
@@ -240,8 +242,15 @@ try {
         $hasShortcut = @($m.shortcuts | Where-Object { $_ -and $_[0] -like "*$want" -and $_[1] -eq 'simee' }).Count -gt 0
       }
       if ($zipHasDesktop) {
-        [void](Assert-That -Step '2 install' -Check 'bucket has the Start menu entry' -Ok $hasShortcut `
-          -Detail 'bucket/simee.json must have "shortcuts": [["simee-desktop.exe","simee"]] (docs/release-packages.md "Scoop shortcut")')
+        # The bucket updates on its own schedule (hourly), after the release exists: a manifest still
+        # at an older version than the zip under test has not seen this release yet, so only report.
+        if ($bucketVersion -eq $Version) {
+          [void](Assert-That -Step '2 install' -Check 'bucket has the Start menu entry' -Ok $hasShortcut `
+            -Detail 'bucket/simee.json must have "shortcuts": [["simee-desktop.exe","simee"]] (docs/release-packages.md "Scoop shortcut")')
+        } elseif (-not $hasShortcut) {
+          Add-Result -Step '2 install' -Check 'bucket has the Start menu entry' -Status 'report' `
+            -Detail "the bucket is still at $bucketVersion, not $Version, so its update has not run for this release; the entry is added to the copy"
+        }
       }
       if (-not $hasShortcut) {
         # Keep going: the install and Start menu checks below run with the entry added to this copy.
