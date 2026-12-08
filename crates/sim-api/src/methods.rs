@@ -1564,10 +1564,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          isn't built yet, so auto runs stock); iOS's native path reads the apps on screen through observe's helper (the \
          first call starts it, about 3 s) and SpringBoard's lockstate and hasBlankedScreen notification states through \
          CoreSimulator; iOS's stock path reads the same states with `simctl spawn <udid> notifyutil -g`, the running apps \
-         with `simctl spawn <udid> launchctl list`, and the front app as the one at the kernel's foreground priority (47, \
-         RunningBoard's UserInteractiveFocal role) in the host's `ps -o pid=,pri=`, SpringBoard when none is (the home \
-         screen's widget renderer counts as SpringBoard on both paths); it has no orientation or app_switcher (null). On \
-         iOS a read that fails leaves its fields null; the call fails only when every read did",
+         with `simctl spawn <udid> launchctl list`, and the front app from the host's `ps -o pid=,pri=`: the one app above the \
+         default band (31), or the highest when it is in the focal band (47, RunningBoard's UserInteractiveFocal role) and \
+         no other is, SpringBoard when no app is above 31, null when the apps can't be told apart (the home screen's \
+         widget renderer counts as SpringBoard on both paths); it has no orientation or app_switcher (null). The stock \
+         front app is a heuristic: pri is the current priority of a process's highest thread, which a busy main thread \
+         lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
+         fails leaves its fields null; the call fails only when every read did",
     ),
     (
         "db_list",

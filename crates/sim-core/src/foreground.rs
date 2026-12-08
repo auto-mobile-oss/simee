@@ -11,7 +11,7 @@
 //! and SpringBoard's Darwin notification states ([`IOS_LOCKSTATE`], [`IOS_BLANKED`]); its stock
 //! path ([`ios_stock`]) reads the same states with `notifyutil -g` ([`notify_states`]), the running
 //! apps from `launchctl list` ([`launchd_apps`]) and which of them RunningBoard made the focal one
-//! from the host's `ps -o pid=,pri=` ([`ps_priorities`], [`FOCAL_PRIORITY`]).
+//! from the host's `ps -o pid=,pri=` ([`ps_priorities`], [`ios_focal`]: a heuristic).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -315,10 +315,19 @@ pub fn springboard_hosted(bundle: &str) -> bool {
     bundle.starts_with("com.apple.chrono.WidgetRenderer")
 }
 
-/// The base priority (`ps -o pri`) of an app RunningBoard gave the darwin role
-/// `UserInteractiveFocal`: the kernel's foreground-application band. A visible but not focal app
-/// is 46, a default one 31, a background one 4 (measured on iOS 26.5 and 27.2).
+/// The priority band of an app RunningBoard gave the darwin role `UserInteractiveFocal`: the
+/// kernel's foreground-application band. A visible but not focal app is 46, a default one 31, a
+/// background one 4 (measured on iOS 26.5 and 27.2). `ps -o pri` isn't that base priority but the
+/// current priority of the process's highest thread: a busy main thread decays below 47, a
+/// display-link or audio thread reads above it.
 pub const FOCAL_PRIORITY: i32 = 47;
+
+/// The default band (`ps -o pri` 31): an app at or below it isn't in front.
+pub const DEFAULT_PRIORITY: i32 = 31;
+
+/// The highest timesharing priority (the kernel's `MAXPRI_USER`): above it, `ps -o pri` is a
+/// real-time thread's (an audio IO thread, also in a background app), which says nothing of the band.
+pub const MAX_USER_PRIORITY: i32 = 63;
 
 /// The states `notifyutil -g <name>...` prints, one `<name> <value>` per line.
 pub fn notify_states(out: &str) -> Vec<(String, u64)> {
@@ -359,7 +368,7 @@ pub fn launchd_apps(out: &str) -> LaunchdApps {
     found
 }
 
-/// Reads `ps -o pid=,pri=`: each process's pid and base priority.
+/// Reads `ps -o pid=,pri=`: each process's pid and the current priority of its highest thread.
 pub fn ps_priorities(out: &str) -> Vec<(i32, i32)> {
     out.lines()
         .filter_map(|l| {
@@ -369,16 +378,33 @@ pub fn ps_priorities(out: &str) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// The app RunningBoard made focal: the one running app (not [`springboard_hosted`]) at
-/// [`FOCAL_PRIORITY`], else SpringBoard when none is. Two focal apps can't be told apart: `None`.
+/// The app RunningBoard made focal, a heuristic over `ps -o pri` ([`FOCAL_PRIORITY`]): among the
+/// running apps (not [`springboard_hosted`]) above [`DEFAULT_PRIORITY`], the only one (a focal app
+/// whose busy main thread decayed to 44 still counts), or the highest when it is at least
+/// [`FOCAL_PRIORITY`] and no other is (a focal 47 over a visible 46). SpringBoard when no app is
+/// above the default band. Anything else can't be told apart and is `None`: two apps in the focal
+/// band, a busy app beside a visible one, an app above [`MAX_USER_PRIORITY`] (a real-time thread).
 pub fn ios_focal(apps: &LaunchdApps, priorities: &[(i32, i32)]) -> Option<(String, Option<i32>)> {
     let pri = |pid: i32| priorities.iter().find(|(p, _)| *p == pid).map(|(_, pri)| *pri);
-    let mut focal = apps.apps.iter().filter(|(pid, b)| pri(*pid) == Some(FOCAL_PRIORITY) && !springboard_hosted(b));
-    match (focal.next(), focal.next()) {
-        (Some((pid, bundle)), None) => Some((bundle.clone(), Some(*pid))),
-        (None, _) => Some((SPRINGBOARD.to_owned(), apps.springboard)),
-        (Some(_), Some(_)) => None,
+    let mut up: Vec<(i32, i32, &str)> = apps
+        .apps
+        .iter()
+        .filter(|(_, b)| !springboard_hosted(b))
+        .filter_map(|(pid, b)| pri(*pid).filter(|p| *p > DEFAULT_PRIORITY).map(|p| (p, *pid, b.as_str())))
+        .collect();
+    if up.is_empty() {
+        return Some((SPRINGBOARD.to_owned(), apps.springboard));
     }
+    if up.iter().any(|(p, _, _)| *p > MAX_USER_PRIORITY) {
+        return None;
+    }
+    up.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let (top, pid, bundle) = up[0];
+    let clear = match up.get(1) {
+        None => true,
+        Some((second, _, _)) => top >= FOCAL_PRIORITY && *second < FOCAL_PRIORITY,
+    };
+    clear.then(|| (bundle.to_owned(), Some(pid)))
 }
 
 /// An iOS device's [`Foreground`] from the stock tools: `notifyutil -g`'s states
@@ -625,14 +651,61 @@ mod tests {
             (f.bundle_id.as_deref(), f.locked, f.keyguard_showing, f.screen_on),
             (Some(SPRINGBOARD), Some(true), Some(true), Some(false))
         );
-        // Two focal apps can't be told apart; a failed read nulls only its own fields.
+        // SpringBoard's own pid in the list doesn't make it an app; a failed read nulls only its own fields.
         assert_eq!(ios_focal(&apps, &[(76417, 4), (812, 47), (40, 47)]).map(|(b, _)| b), Some("com.apple.Preferences".to_owned()));
-        let two = LaunchdApps { apps: vec![(1, "a".into()), (2, "b".into())], springboard: None };
-        assert_eq!(ios_focal(&two, &[(1, 47), (2, 47)]), None);
         let f = ios_stock(None, Some(&apps), Some(&[(812, 47)]));
         assert_eq!((f.bundle_id.as_deref(), f.locked, f.screen_on), (Some("com.apple.Preferences"), None, None));
         let f = ios_stock(Some(&locked), None, None);
         assert_eq!((f.bundle_id, f.locked, f.keyguard_showing), (None, Some(true), Some(true)));
         assert_eq!(notify_states("garbage\nnotify_get_state failed\n"), []);
+    }
+
+    fn three_apps() -> LaunchdApps {
+        LaunchdApps {
+            apps: vec![
+                (76417, "com.apple.chrono.WidgetRenderer-Default".into()),
+                (812, "com.apple.Preferences".into()),
+                (900, "com.apple.MobileSMS".into()),
+            ],
+            springboard: Some(40),
+        }
+    }
+
+    /// `ps -o pri` is the highest thread's current priority: a busy focal app's main thread decays
+    /// below 47, and a real-time thread lifts it above. Either way the one app above the default band
+    /// is in front, never SpringBoard.
+    #[test]
+    fn ios_focal_a_busy_app_and_a_real_time_thread() {
+        let apps = three_apps();
+        let settings = Some(("com.apple.Preferences".to_owned(), Some(812)));
+        for busy in [44, 45, 46] {
+            assert_eq!(ios_focal(&apps, &[(76417, 47), (812, busy), (900, 31)]), settings, "busy at {busy}");
+        }
+        for rt in [49, 55, MAX_USER_PRIORITY] {
+            assert_eq!(ios_focal(&apps, &[(76417, 4), (812, rt), (900, 4)]), settings, "a thread at {rt}");
+        }
+        // The focal app over a visible one (iPad side by side): 47 or a real-time 49 over 46.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 46)]), settings);
+        assert_eq!(ios_focal(&apps, &[(812, 49), (900, 46)]), settings);
+        // Home: only the widget renderer (SpringBoard's) above the default band.
+        assert_eq!(ios_focal(&apps, &[(76417, 47), (812, 31), (900, 4)]), Some((SPRINGBOARD.to_owned(), Some(40))));
+    }
+
+    /// What can't be told apart is null, never a guess and never SpringBoard.
+    #[test]
+    fn ios_focal_ambiguous_is_null() {
+        let apps = three_apps();
+        // Two apps tied in the focal band.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 47)]), None);
+        // Both in the focal band, one with a real-time thread.
+        assert_eq!(ios_focal(&apps, &[(812, 49), (900, 47)]), None);
+        // A busy focal app (44) beside a visible one (46): the highest isn't the focal band.
+        assert_eq!(ios_focal(&apps, &[(812, 44), (900, 46)]), None);
+        assert_eq!(ios_focal(&apps, &[(812, 46), (900, 46)]), None);
+        // An audio IO thread (97) hides the band, also when the app is alone above 31.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 97)]), None);
+        assert_eq!(ios_focal(&apps, &[(812, 4), (900, 97)]), None);
+        let f = ios_stock(None, Some(&apps), Some(&[(812, 47), (900, 47)]));
+        assert_eq!((f.bundle_id, f.pid), (None, None));
     }
 }

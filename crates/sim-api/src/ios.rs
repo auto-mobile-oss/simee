@@ -262,12 +262,7 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
 
 /// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
-    let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
-    cmd.arg("simctl");
-    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
-        cmd.arg("--set").arg(set);
-    }
+    let mut cmd = simctl_for(d);
     let out = cmd.args(["keychain", &d.info().udid, "add-root-cert"]).arg(cert).output().map_err(|e| format!("xcrun simctl: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -1807,8 +1802,8 @@ fn foreground_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> 
 
 /// `foreground`'s stock path (#2447): `simctl spawn <udid> notifyutil -g` of SpringBoard's lock
 /// and blanking states, `simctl spawn <udid> launchctl list` for the running apps, and the host's
-/// `ps -o pid=,pri=` of those apps for the one RunningBoard made focal (its darwin role
-/// `UserInteractiveFocal` is the kernel's foreground band, [`sim_core::foreground::FOCAL_PRIORITY`]).
+/// `ps -o pid=,pri=` of those apps for the one RunningBoard made focal, a heuristic
+/// ([`sim_core::foreground::ios_focal`]: `pri` is the highest thread's current priority, not the band).
 /// A read that fails nulls its own fields; the call fails only when every read did.
 fn foreground_stock(d: &Device) -> Result<Value, String> {
     use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
@@ -1929,12 +1924,7 @@ fn simctl_found() -> Result<(), String> {
 /// device's own set), then the bundle it names read as the native path reads it.
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
-    let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
-    cmd.arg("simctl");
-    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
-        cmd.arg("--set").arg(set);
-    }
+    let mut cmd = simctl_for(d);
     cmd.args(["get_app_container", &d.info().udid, id, "app"]);
     let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
     if out.code != Some(0) {
@@ -1957,12 +1947,7 @@ fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
     static SHOTS: AtomicU64 = AtomicU64::new(0);
     let n = SHOTS.fetch_add(1, Ordering::Relaxed);
     let scratch = Scratch(std::env::temp_dir().join(format!("simee-simctl-shot-{}-{n}.png", std::process::id())));
-    let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
-    cmd.arg("simctl");
-    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
-        cmd.arg("--set").arg(set);
-    }
+    let mut cmd = simctl_for(d);
     cmd.args(["io", &d.info().udid, "screenshot", "--type=png"]).arg(&scratch.0);
     let out = crate::memtools::run_command(cmd, "xcrun simctl io screenshot", SIMCTL_SHOT_LIMIT)?;
     if out.code != Some(0) {
@@ -2714,12 +2699,7 @@ fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `simctl addmedia` adds to a booted device's Photos library".into());
     }
-    let data = d.data_path();
-    let mut cmd = sim_core::xcode_host::xcrun();
-    cmd.arg("simctl");
-    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
-        cmd.arg("--set").arg(set);
-    }
+    let mut cmd = simctl_for(d);
     cmd.args(["addmedia", &d.info().udid]).args(files.iter().map(|f| &f.path));
     let out = cmd.output().map_err(|e| format!("xcrun simctl: {e}"))?;
     if !out.status.success() {
