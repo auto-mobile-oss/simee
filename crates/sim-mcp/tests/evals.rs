@@ -1117,6 +1117,8 @@ fn tools_list_bytes(toolsets: Toolsets) -> usize {
 
 struct Baseline {
     core_bytes: usize,
+    /// The hard ceiling for the `core` list, whatever the baseline: raised only by a reviewed edit.
+    core_budget: usize,
     all_bytes: usize,
     /// Per task, per setting, its tokens.
     tasks: Map<String, Value>,
@@ -1130,12 +1132,17 @@ fn read_baseline() -> Option<Baseline> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(baseline_path()).ok()?).ok()?;
     Some(Baseline {
         core_bytes: v["core_tools_list_bytes"].as_u64()? as usize,
+        core_budget: v["core_budget_bytes"].as_u64()? as usize,
         all_bytes: v["all_tools_list_bytes"].as_u64()? as usize,
         tasks: v["tasks"].as_object().cloned().unwrap_or_default(),
     })
 }
 
+/// The core list's hard ceiling and why it is there (docs/mcp.md "Size budget"). Edit by hand.
+const DEFAULT_BUDGET: u64 = 32_000;
+
 fn write_baseline(core: usize, all: usize, runs: &[Run]) {
+    let budget = read_baseline().map_or(DEFAULT_BUDGET, |b| b.core_budget as u64);
     let mut tasks = Map::new();
     for r in runs {
         let entry = tasks.entry(r.task.clone()).or_insert_with(|| json!({}));
@@ -1143,8 +1150,9 @@ fn write_baseline(core: usize, all: usize, runs: &[Run]) {
     }
     let v = json!({
         "about": "tests/evals.rs compares against this: the suite fails when the core tools/list grows more than 10% over \
-                  core_tools_list_bytes. The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 \
+                  core_tools_list_bytes, or the core list passes core_budget_bytes, the hard ceiling (docs/mcp.md \"Size budget\"; raise it by hand, with the reason in the PR). The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 \
                   cargo test -p simee-mcp --test evals rewrites it.",
+        "core_budget_bytes": budget,
         "core_tools_list_bytes": core,
         "all_tools_list_bytes": all,
         "tasks": tasks,
@@ -1262,6 +1270,13 @@ fn every_task_succeeds_and_the_core_tools_list_stays_within_its_baseline() {
         change(core as f64, baseline.core_bytes as f64),
         baseline.core_bytes,
         GROWTH * 100.0
+    );
+    assert!(
+        core <= baseline.core_budget,
+        "the core tools/list is {core} bytes, over its {} byte budget (docs/mcp.md \"Size budget\"): move descriptions shared by \
+         many tools into one place, put the tool in a toolset other than core, or raise `core_budget_bytes` in \
+         tests/evals/baseline.json with the reason in the PR",
+        baseline.core_budget
     );
 }
 
