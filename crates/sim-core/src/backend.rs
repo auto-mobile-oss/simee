@@ -187,7 +187,8 @@ impl Report {
 /// device (the tool is there, the device and options suit this path) and hands what it found to
 /// `act`, which does the work. A check's error means nothing ran, so the plan's other path may
 /// run; an act's error may have run, so a `mutating` method stops there. The first path's result
-/// wins; after a fallback the report says why. An error carries both paths' messages.
+/// wins; after a fallback the report says why. An error carries both paths' messages, or the one
+/// message both gave (a request both paths refuse, such as one missing a parameter).
 #[allow(clippy::type_complexity)]
 pub fn run<C, T, N, S>(
     plan: &Plan,
@@ -219,6 +220,7 @@ pub fn run<C, T, N, S>(
     let why = format!("{} failed: {}", plan.first.as_str(), first.message());
     match go(then, ctx) {
         Ok(value) => Ok((value, Report { used: then, fallback_reason: Some(why) })),
+        Err(second) if second.message() == first.message() => Err(second.message().to_owned()),
         Err(second) => Err(format!("{why}; then {} failed: {}", then.as_str(), second.message())),
     }
 }
@@ -387,6 +389,8 @@ mod tests {
 
         let (_, out) = run_with(&p, false, Err(Attempt::NotRun("a".into())), Err(Attempt::Failed("b".into())));
         assert_eq!(out.expect_err("both"), "native failed: a; then stock failed: b");
+        let (_, out) = run_with(&p, false, Err(Attempt::NotRun("missing `x`".into())), Err(Attempt::NotRun("missing `x`".into())));
+        assert_eq!(out.expect_err("both"), "missing `x`", "one request both paths refuse says so once");
     }
 
     #[test]

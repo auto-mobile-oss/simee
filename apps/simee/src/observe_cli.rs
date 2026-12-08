@@ -3,7 +3,7 @@
 //! the feed starts from and then each diff (or, after a reset, the whole frame again) as it comes,
 //! from the `watch` method's cursor long poll, until the feed ends, `--count` frames are out, or
 //! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back (on iOS,
-//! the helper, which puts back automation mode an `--automation assert` turned on, #2180).
+//! the helper, which puts back automation mode an observe or watch turned on, #2180, #2228).
 //! `act`, `global-action` and `hit-test` (#2115) act on a node by its window and key, run a global
 //! action, and find the node at a pixel, through the same reader.
 
@@ -18,9 +18,12 @@ pub struct ObserveArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     #[arg(default_value = "booted")]
     pub device: String,
-    /// iOS: `assert` turns the device's automation mode on and holds it until `observe-stop`;
-    /// `report` (the default) never sets it.
-    #[arg(long, value_parser = ["report", "assert"])]
+    /// iOS: left out, the call turns the device's automation mode on (device-wide; without it iOS
+    /// answers no windows) and puts it back as it was when the reader stops: as the call ends here.
+    /// If simee and its in-device helper are both killed, the next observe or watch puts it back.
+    /// `assert` fails where another simee process holds it instead of reading as it is; `off`
+    /// (`report`) never sets it. Every frame says `automation`.
+    #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
 }
 
@@ -36,8 +39,9 @@ pub struct WatchArgs {
     /// How long one poll waits for a change, in ms (the method's most is 60000).
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
-    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed.
-    #[arg(long, value_parser = ["report", "assert"])]
+    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed; the
+    /// mode is put back when the watch ends here.
+    #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
 }
 
@@ -318,6 +322,12 @@ mod tests {
         s.run(&["watch", "UDID", "--automation", "assert"]).expect("watch");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}), "the call that starts the feed asks");
         assert!(s.calls[1].1.get("automation").is_none(), "polls don't ask again");
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--automation", "off"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "off"}));
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID"}), "left out, the method's default (iOS asserts) applies");
         assert!(Script::new(vec![]).run(&["observe", "--automation", "on"]).is_err());
     }
 
