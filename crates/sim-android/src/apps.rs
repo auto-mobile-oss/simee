@@ -221,6 +221,13 @@ impl Adb {
         }
     }
 
+    /// `adb shell <command>` with its output whether or not it succeeded, as the stock tool's
+    /// commands (`am`, `pm`) report refusals in their text: `(ok, output)`. The call runs through
+    /// simee's own adb client where the device has one.
+    pub fn shell_output(&self, command: &str, limit: Duration) -> Result<(bool, String), String> {
+        self.run(&["shell", command], limit)
+    }
+
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
     /// `.aab` through `bundletool` when the host has it.
     pub fn install(&self, path: &Path) -> Result<(), String> {
