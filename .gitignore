@@ -7,6 +7,8 @@ junit.xml
 !assets/brand/**/*.png
 # Reference images tests compare renders against (`SIMEE_UPDATE_GOLDEN=1` rewrites them).
 !crates/sim-core/testdata/*.png
+# The imported fixture apps' launcher art, drawables and screenshots (#2487): app resources, not captures.
+!ondevice/android/**/*.png
 /desktop/target
 /scratch
 /bench
