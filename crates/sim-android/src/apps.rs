@@ -383,7 +383,8 @@ impl Adb {
 
     /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
     /// APK's signing block in three small `exec-out` reads (the end of central directory record,
-    /// the block's footer, the block), never the whole APK. Not installed is an error.
+    /// the block's footer, the block), never the whole APK. Not installed is an error; a signing
+    /// block that can't be read is [`AppSources::signing_error`].
     pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
         let package = package_name(package)?;
         let dumpsys = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
@@ -391,11 +392,15 @@ impl Adb {
             return Err(format!("`{package}` isn't installed on {}", self.serial));
         }
         let base = self.apk_paths(package)?.into_iter().next();
-        let signing_block = match &base {
-            Some(apk) => self.signing_block(apk)?,
-            None => None,
+        // Signing is extra: an unreadable or ZIP64 APK answers empty signing and says why.
+        let (signing_block, signing_error) = match &base {
+            Some(apk) => match self.signing_block(apk) {
+                Ok(block) => (block, None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
         };
-        Ok(AppSources { dumpsys, base_apk: base, signing_block })
+        Ok(AppSources { dumpsys, base_apk: base, signing_block, signing_error })
     }
 
     /// The signing block of the APK at `apk` on the device; `None` when it has none.
@@ -722,6 +727,9 @@ pub struct AppSources {
     pub base_apk: Option<String>,
     /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
     pub signing_block: Option<Vec<u8>>,
+    /// Why the signing block couldn't be read (an unreadable or ZIP64 APK); `None` when it was
+    /// read or the APK has none.
+    pub signing_error: Option<String>,
 }
 
 #[cfg(all(test, unix))]

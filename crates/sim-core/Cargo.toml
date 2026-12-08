@@ -37,7 +37,6 @@ unicode-segmentation.workspace = true
 regex.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
-serde-saphyr.workspace = true
 
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

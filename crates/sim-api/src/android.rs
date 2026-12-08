@@ -963,7 +963,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 &mut picked,
                 |_| None,
                 (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
-                (|_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p), crate::idle::stock_pick),
+                (
+                    |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
+                    |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
+                ),
             )?;
             let mut result = crate::idle::android_wait(picked, stamp, p)?;
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
@@ -1302,6 +1305,14 @@ mod tests {
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 3, "the end record, the footer and the block: {:?}", adb.calls());
+
+        // An APK that isn't a readable ZIP degrades to empty signing with the reason.
+        std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("degraded");
+        assert_eq!(out["version"], "1.4.2", "{out}");
+        assert_eq!(out["signing"]["scheme"], Value::Null);
+        assert_eq!(out["signing"]["certificates"], json!([]));
+        assert!(out["signing"]["unavailable"].as_str().is_some_and(|w| w.contains("ZIP")), "{out}");
 
         let e = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "native"})).expect_err("no native");
         assert!(e.contains("native"), "{e}");
@@ -1948,9 +1959,10 @@ mod tests {
         assert_eq!((&stock["backend_used"], &stock["bundle_id"]), (&json!("stock"), &json!("com.example.app")), "{stock}");
         let calls = adb.calls();
         assert!(calls.iter().any(|c| c.contains("dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'")), "{calls:?}");
-        let e =
-            run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.gone"})).expect_err("no report");
-        assert!(e.contains("com.example.gone has no frame report"), "{e}");
+        // A report that never comes is waited for to the timeout, then named.
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "timeout_ms": 200, "backend": "stock", "bundle_id": "com.example.gone"}))
+            .expect_err("no report");
+        assert!(e.contains("com.example.gone has no frame report after 200 ms"), "{e}");
         assert!(
             run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
         );
@@ -1972,6 +1984,47 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
+    /// `launch`) instead of failing, and follows another app coming to the front when no
+    /// `bundle_id` is given. The fake changes with the number of questions asked, not the clock.
+    #[test]
+    fn wait_idle_stock_waits_for_a_first_frame_and_follows_the_front_app() {
+        let (mut s, root, adb, _emulator) = session("idlelate");
+        // `late` has no report for two reads: the wait sees it appear, then reads it again.
+        let late = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}))
+            .expect("waits for the first frame");
+        assert_eq!(late["bundle_id"], "com.example.late", "{late}");
+        assert!(late["frames"].as_u64().is_some_and(|f| f >= 1), "{late}");
+        let asked = adb.calls().iter().filter(|c| c.contains("dumpsys gfxinfo com.example.late")).count();
+        assert!(asked >= 4, "two reads with a report: {asked}");
+
+        // The front app changes after the third question: followed, and counted as activity.
+        adb.put("foreground.switch", b"3 com.example.other");
+        let front = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("follows the front app");
+        assert_eq!(front["bundle_id"], "com.example.other", "{front}");
+        assert!(front["frames"].as_u64().is_some_and(|f| f >= 1), "{front}");
+        // Pinned to a `bundle_id`, a change in front is not followed.
+        let pinned = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.app"})).expect("pinned");
+        assert_eq!(pinned["bundle_id"], "com.example.app", "{pinned}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `screenshot: true` answers with the still screen, as `screenshot` does, on both paths, and
+    /// the result keeps the wait's own backend stamp.
+    #[test]
+    fn wait_idle_with_a_screenshot_answers_the_still_screen_on_android() {
+        let (mut s, root, _adb, _emulator) = session("idleshot");
+        for backend in ["native", "stock"] {
+            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "screenshot": true, "backend": backend})).expect(backend);
+            assert_eq!(r["backend_used"], backend, "{r}");
+            assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(2), Some(1)), "{backend}: {r}");
+            assert!(r["waited_ms"].as_u64().is_some(), "{backend}: {r}");
+        }
+        let plain = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("plain");
+        assert!(plain.get("width").is_none(), "{plain}");
         std::fs::remove_dir_all(root).ok();
     }
 
