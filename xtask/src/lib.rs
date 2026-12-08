@@ -208,12 +208,13 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 28] = [
+pub const SHARED_LABELS: [&str; 29] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
+    "bench checkpoint test",
     "release-changelog test",
     "check-new-crates test",
     "crate maps test",
@@ -280,6 +281,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("desktop-app test", "bash not installed"));
         steps.push(skip("bench-summary test", "bash not installed"));
         steps.push(skip("environment bench test", "bash not installed"));
+        steps.push(skip("bench checkpoint test", "bash not installed"));
         steps.push(skip("release-changelog test", "bash not installed"));
         steps.push(skip("check-new-crates test", "bash not installed"));
         steps.push(skip("crate maps test", "bash not installed"));
@@ -305,6 +307,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
+        // Needs python3 too, like the one above.
+        steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -693,6 +697,7 @@ mod tests {
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",
+                "bench checkpoint test",
                 "release-changelog test",
                 "check-new-crates test",
                 "crate maps test",
