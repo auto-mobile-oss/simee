@@ -819,15 +819,23 @@ fn spawn_xvfb(dir: &Path, program: &Path) -> Result<Xvfb, String> {
             // Killed before the wait: a server that printed something else is still running, and
             // waiting on it (with the children lock held) would hang the start. Killing one that
             // already exited is harmless.
-            let status = children(|c| {
-                c.get_mut(&pid).and_then(|ch| {
+            let (status, killed) = children(|c| {
+                c.get_mut(&pid).map_or((None, false), |ch| {
+                    let exited = ch.try_wait().ok().flatten();
+                    if exited.is_some() {
+                        return (exited, false);
+                    }
                     let _ = ch.kill();
-                    ch.wait().ok()
+                    (ch.wait().ok(), true)
                 })
             });
             children(|c| c.remove(&pid));
             let _ = std::fs::remove_file(xvfb_path(dir));
-            let how = status.map_or_else(|| "didn't report a display".to_owned(), |s| format!("exited ({s})"));
+            let how = match status {
+                _ if killed => "printed no display number on -displayfd (simee killed it)".to_owned(),
+                Some(s) => format!("exited ({s})"),
+                None => "didn't report a display".to_owned(),
+            };
             return Err(format!("Xvfb {how}: {}", log_tail(dir)));
         }
         Err(_) => {
@@ -1551,7 +1559,7 @@ while :; do sleep 1; done
             });
             let result = rx.recv_timeout(Duration::from_secs(8)).expect("the start must not hang on a live server");
             let err = result.expect_err("refused");
-            assert!(err.starts_with("Xvfb "), "{err}");
+            assert!(err.starts_with("Xvfb printed no display number") && err.contains("simee killed it"), "{err}");
             assert!(!xvfb_path(&root).exists());
             std::fs::remove_dir_all(root).ok();
         }

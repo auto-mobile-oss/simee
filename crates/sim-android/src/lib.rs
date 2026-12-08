@@ -1764,6 +1764,8 @@ impl Device {
                             };
                         }
                         Probe::Waiting => adb_seen.see(None, false),
+                        // adb wasn't asked: what it last said (and its failure streak) stands.
+                        Probe::NotAsked => {}
                         Probe::AdbFailed { line, hard } => {
                             adb_seen.see(Some(line), hard);
                             // A broken adb says nothing about the guest: judge a guest simee runs
@@ -2573,8 +2575,11 @@ impl AdbSeen {
 #[derive(Debug, PartialEq)]
 enum Probe {
     Booted,
-    /// Nothing wrong was seen; the guest isn't up yet.
+    /// adb answered and the guest isn't up yet.
     Waiting,
+    /// adb was not asked (simee's console didn't answer, or the display judges the guest): the
+    /// guest isn't known to be up, and what adb last said still stands.
+    NotAsked,
     /// adb itself failed: its last stderr line (or why it couldn't run), and whether it's the kind
     /// of failure a booting guest never causes (a hang, a version mismatch, no server).
     AdbFailed {
@@ -2616,15 +2621,15 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
             sleep(Duration::from_millis(200));
         };
     if !console_up {
-        return Probe::Waiting;
+        return Probe::NotAsked;
     }
-    let up = |yes: bool| if yes { Probe::Booted } else { Probe::Waiting };
+    let up = |yes: bool, otherwise: Probe| if yes { Probe::Booted } else { otherwise };
     match adb {
         Some(adb) => {
             let mut cmd = Command::new(adb);
             cmd.args(["-s", &r.serial(), "shell", "getprop", "sys.boot_completed"]);
             match run_limited(cmd, limit) {
-                Ok(out) if out.success => up(out.stdout.trim() == "1"),
+                Ok(out) if out.success => up(out.stdout.trim() == "1", Probe::Waiting),
                 Ok(out) => {
                     let line = last_line(&out.stderr).unwrap_or_else(|| "adb failed without a message".into());
                     let hard = adb_error_is_hard(&line);
@@ -2633,10 +2638,13 @@ fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
                 Err(line) => Probe::AdbFailed { line, hard: true },
             }
         }
-        None => up(console::send(r.console_port, &["frames".into()])
-            .ok()
-            .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
-            .is_some_and(|n| n > 0)),
+        None => up(
+            console::send(r.console_port, &["frames".into()])
+                .ok()
+                .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
+                .is_some_and(|n| n > 0),
+            Probe::NotAsked,
+        ),
     }
 }
 
@@ -4506,6 +4514,27 @@ esac
         assert_eq!((seen.failure.as_deref(), seen.hard_fails), (Some("adb server version mismatch"), 1));
         seen.see(None, false); // adb recovered; the guest is just not up yet
         assert_eq!((seen.failure, seen.hard_fails), (None, 0));
+    }
+
+    #[test]
+    fn a_probe_that_never_asked_adb_is_not_waiting() {
+        let f = fixture("probe-not-asked");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        let mut r = f.android.running().into_iter().next().expect("running");
+        // A simee guest whose console doesn't answer: adb is never run.
+        r.simee = true;
+        r.console_port = 1;
+        let hang = broken_adb(&f, "sleep 30");
+        assert_eq!(probe(&r, Some(&hang), Duration::from_millis(300)), Probe::NotAsked);
+        // The loop leaves what adb last said alone for it.
+        let mut seen = AdbSeen::default();
+        seen.see(Some("adb server version mismatch".into()), true);
+        match probe(&r, Some(&hang), Duration::from_millis(300)) {
+            Probe::NotAsked => {}
+            _ => seen.see(None, false),
+        }
+        assert_eq!((seen.failure.as_deref(), seen.hard_fails), (Some("adb server version mismatch"), 1));
     }
 
     #[test]
