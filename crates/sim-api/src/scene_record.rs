@@ -64,6 +64,20 @@ fn run_lock() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Clears the take slot when dropped, so a panic mid-take doesn't leave every later take refused.
+/// It only clears its own take (`id`), and declared before the take's sink it runs after the
+/// sink has removed its `.part` file.
+struct Slot(u64);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut g = run_lock();
+        if g.as_ref().is_some_and(|r| r.id == self.0) {
+            *g = None;
+        }
+    }
+}
+
 /// Where the screen's picture comes from.
 #[derive(Clone, Debug, PartialEq)]
 enum Source {
@@ -236,11 +250,9 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
         *g = Some(Run { id, name: plan.name.clone(), frames, done: 0, stop: false });
         id
     };
+    let slot = Slot(id);
     let result = render(s, take, &out, &source, id, frames, &mut warnings);
-    let mut g = run_lock();
-    if g.as_ref().is_some_and(|r| r.id == id) {
-        *g = None;
-    }
+    drop(slot);
     let done = result?;
     answer["state"] = json!(if done.rendered == frames { "finished" } else { "stopped" });
     answer["rendered"] = json!(done.rendered);
