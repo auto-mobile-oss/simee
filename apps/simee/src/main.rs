@@ -3406,7 +3406,7 @@ mod tests {
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
-        for d in ["crates", "apps"] {
+        for d in ["crates", "apps", "desktop/src"] {
             walk(&root.join(d), &mut files);
         }
         let needle = format!("`{prog} ");

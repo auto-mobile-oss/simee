@@ -34,10 +34,19 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
 }
 
+/// Whether `-provision-package name` goes through `install_platform_tools`, not Google's manifest.
+fn routes_to_platform_tools(name: &str) -> bool {
+    name == emu_sdk::adb::PACKAGE
+}
+
 /// `-provision-package`: install one package from the main repository.
 pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
     let sdk = sdk(env)?;
     println!("SDK: {}", sdk.root().display());
+    // platform-tools has its own path: simee's pinned adb where Google ships none (arm64 Linux).
+    if routes_to_platform_tools(name) {
+        return install_platform_tools(&sdk, opts);
+    }
     install(&sdk, opts, name, || sdk.manifest(&emu_sdk::repository_url())?.resolve(name, Host::current()))
 }
 
@@ -398,6 +407,13 @@ mod tests {
 
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn platform_tools_takes_the_adb_path_and_other_packages_do_not() {
+        assert!(routes_to_platform_tools("platform-tools"));
+        assert!(!routes_to_platform_tools("build-tools;36.0.0"));
+        assert!(!routes_to_platform_tools("platforms;android-36"));
+    }
 
     #[test]
     fn a_kept_renderer_that_is_not_current_is_not_had() {
