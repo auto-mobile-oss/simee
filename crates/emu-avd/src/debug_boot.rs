@@ -96,6 +96,83 @@ pub fn userdebug_image(sysdir: &Path) -> Result<Source> {
     )))
 }
 
+/// The SDK levels whose user-build adbd takes no key property (#2295): their only key sources are
+/// `/adb_keys` on the verity-checked system partition and [`ADB_KEYS`] in metadata-encrypted user
+/// data, so the host's key can't go in at boot the way API 31's `qemu.adb.pubkey` does.
+pub const KEYLESS_SDKS: std::ops::RangeInclusive<u32> = 29..=30;
+
+/// Where adbd reads the keys a user authorized.
+pub const ADB_KEYS: &str = "/data/misc/adb/adb_keys";
+
+/// What a boot does about the host's adb key on a user image of [`KEYLESS_SDKS`] (#2295).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstBootKey {
+    /// Nothing: not a first boot, not a user build, or a level whose adbd reads the key from
+    /// bootconfig (`androidboot.qemu.adb.pubkey`).
+    NotNeeded,
+    /// Debug-boot this first boot with `source`'s policy, push the host's key to [`ADB_KEYS`] as
+    /// root, then reboot normally.
+    Authorize(Source),
+    /// The image's userdebug sibling isn't installed: the boot goes on unauthorized, and the
+    /// message says so and how to get the sibling. The next first boot tries again.
+    NoUserdebug(String),
+}
+
+/// The marker in `<avd>/simee/` that a first boot's authorization hasn't finished: written before
+/// the first boot creates user data, removed only once [`ADB_KEYS`] is read back holding the key.
+/// A start that finds it (emu died in the debug boot or the push) is still a first boot for
+/// [`first_boot_key`], so it debug-boots and authorizes again.
+pub const AUTHORIZE_PENDING: &str = "authorize-pending";
+
+/// Whether the AVD whose simee state is `state_dir` still owes its first boot's authorization
+/// ([`AUTHORIZE_PENDING`]).
+pub fn authorize_pending(state_dir: &Path) -> bool {
+    state_dir.join(AUTHORIZE_PENDING).exists()
+}
+
+/// The policy for the image in `sysdir` on a boot that is a `first_boot` (no user data yet, or
+/// [`authorize_pending`]): a user build at an SDK in [`KEYLESS_SDKS`] needs its key authorized
+/// from a debug boot.
+pub fn first_boot_key(sysdir: &Path, first_boot: bool) -> FirstBootKey {
+    if !first_boot {
+        return FirstBootKey::NotNeeded;
+    }
+    let props = build_props(sysdir);
+    let get = |k: &str| props.get(k).map(String::as_str).unwrap_or_default();
+    let sdk = get("ro.build.version.sdk").parse::<u32>().ok();
+    if get("ro.build.type") != "user" || !sdk.is_some_and(|s| KEYLESS_SDKS.contains(&s)) {
+        return FirstBootKey::NotNeeded;
+    }
+    match userdebug_image(sysdir) {
+        Ok(source) => FirstBootKey::Authorize(source),
+        Err(e) => FirstBootKey::NoUserdebug(format!(
+            "this first boot can't authorize the host's adb key (SDK {} user images read it only from {ADB_KEYS}, \
+             written from a debug boot): {}. It boots unauthorized (`adb devices` says unauthorized); the next first \
+             boot (a new AVD, or -wipe-data) tries again",
+            sdk.unwrap_or_default(),
+            e
+        )),
+    }
+}
+
+/// Where the host's adb public key comes from for [`FirstBootKey::Authorize`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostKey {
+    /// `adbkey.pub`'s line, as adb wrote it.
+    Public(String),
+    /// No usable `adbkey.pub` in the directory: load `adbkey` (or make the pair, as adb does on
+    /// first use) and take its public line.
+    Make,
+}
+
+/// The host key in adb's directory `android_dir` (`~/.android`).
+pub fn host_key(android_dir: &Path) -> HostKey {
+    match std::fs::read_to_string(android_dir.join("adbkey.pub")) {
+        Ok(text) if !text.trim().is_empty() => HostKey::Public(text.trim().to_owned()),
+        _ => HostKey::Make,
+    }
+}
+
 /// A GPT partition's name, byte offset and length.
 pub type GptPartition = (String, u64, u64);
 
@@ -316,6 +393,70 @@ pub(crate) mod tests {
             .expect("props");
         std::fs::write(dir.join("system.img"), b"").expect("system");
         dir
+    }
+
+    /// An image at `system-images/android-<api>/<tag>/arm64-v8a` with only a `build.prop`.
+    fn image_at(sdk: &Path, api: u32, tag: &str, build_type: &str) -> PathBuf {
+        let dir = sdk.join(format!("system-images/android-{api}")).join(tag).join("arm64-v8a");
+        std::fs::create_dir_all(&dir).expect("image dir");
+        std::fs::write(dir.join("build.prop"), format!("ro.build.type={build_type}\nro.build.version.sdk={api}\nro.build.id=X\n"))
+            .expect("props");
+        std::fs::write(dir.join("system.img"), b"").expect("system");
+        dir
+    }
+
+    #[test]
+    fn a_first_boot_of_an_api_29_or_30_user_image_authorizes_from_its_userdebug_sibling() {
+        let sdk = scratch("authorize");
+        for api in [29, 30] {
+            let play = image_at(&sdk, api, "google_apis_playstore", "user");
+            let apis = image_at(&sdk, api, "google_apis", "userdebug");
+            match first_boot_key(&play, true) {
+                FirstBootKey::Authorize(s) => assert_eq!(s.sysdir, apis),
+                other => panic!("API {api}: {other:?}"),
+            }
+            // Only a first boot: user data that exists already holds whatever adbd was given.
+            assert_eq!(first_boot_key(&play, false), FirstBootKey::NotNeeded);
+        }
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn a_missing_sibling_warns_with_the_provision_command_and_boots_unauthorized() {
+        let sdk = scratch("authorize-missing");
+        let play = image_at(&sdk, 30, "google_apis_playstore", "user");
+        let FirstBootKey::NoUserdebug(why) = first_boot_key(&play, true) else { panic!("no sibling") };
+        assert!(why.contains("emu -provision 30 -tag google_apis -abi arm64-v8a"), "{why}");
+        assert!(why.contains("boots unauthorized") && why.contains("next first boot"), "{why}");
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn other_levels_and_userdebug_images_need_no_authorization() {
+        let sdk = scratch("authorize-not");
+        // API 31 and newer read the key from bootconfig; API 28 and older aren't booted.
+        for api in [28, 31, 36] {
+            let play = image_at(&sdk, api, "google_apis_playstore", "user");
+            image_at(&sdk, api, "google_apis", "userdebug");
+            assert_eq!(first_boot_key(&play, true), FirstBootKey::NotNeeded, "API {api}");
+        }
+        // A userdebug image doesn't check keys at all.
+        let apis = image_at(&sdk, 30, "google_apis", "userdebug");
+        assert_eq!(first_boot_key(&apis, true), FirstBootKey::NotNeeded);
+        // No build.prop: nothing is known, so nothing is done.
+        assert_eq!(first_boot_key(&sdk.join("nowhere"), true), FirstBootKey::NotNeeded);
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn the_host_key_is_adbkey_pub_else_made_as_adb_makes_it() {
+        let dir = scratch("host-key");
+        assert_eq!(host_key(&dir), HostKey::Make, "no adbkey.pub");
+        std::fs::write(dir.join("adbkey.pub"), " \n").expect("blank");
+        assert_eq!(host_key(&dir), HostKey::Make, "a blank one isn't a key");
+        std::fs::write(dir.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
+        assert_eq!(host_key(&dir), HostKey::Public("QAAAAB== user@host".into()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
