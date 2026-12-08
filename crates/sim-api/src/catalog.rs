@@ -213,6 +213,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
         "fault" => Danger,
         "fault_state" => Read,
+        // Overrides an app's compat changes (and stops it); `action: list` only reads.
+        "app_compat" => Set,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -472,7 +474,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" => Settings,
+        "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" => Settings,
         // Beside `type`, which pastes through the same clipboard.

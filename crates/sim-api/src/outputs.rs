@@ -848,6 +848,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
     ("fault_state", "{...@fault_state_fields}"),
     (
+        "app_compat",
+        "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
+         logging_only: boolean, overridable: boolean, override: boolean|null}]} | {action: string, bundle_id: string, \
+         changes: [{change: string, name: string|null, result: string}], app_killed: boolean}",
+    ),
+    (
         "inspect_ca",
         r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,
             expired: boolean, certificate: string}|null, directory: string, devices: [{platform: string, device: string, inspecting: boolean,

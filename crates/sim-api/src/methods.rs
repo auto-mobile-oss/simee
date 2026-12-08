@@ -1696,6 +1696,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
+        "app_compat",
+        "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
+        "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
+         turns on at, and, with bundle_id, the override set for that app (override: true, false or null); change filters it. enable, \
+         disable and reset set one app's override (bundle_id and change, a change id or name, are required; reset without change \
+         clears the app's every override). change `target_sdk:N` is every change a target SDK of N turns on (not the logging-only \
+         ones), so an app can be run as if built for N without rebuilding it. Setting an override stops the app's process (app_killed). \
+         Native: `cmd platform_compat` over simee's own adb client; stock: `am compat` through adb. A release build's app can be \
+         overridden only for a debuggable one: the device's refusal is the error. Overrides persist until reset; reverting them on \
+         release as mutation-journal entries waits on the journal (#2462). iOS has no per-app equivalent",
+    ),
+    (
         "fault_state",
         "device",
         "Which faults are active (active, by kind) and what the device reports for each, null where it can't say: doze \
@@ -2333,6 +2345,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
     "settings",

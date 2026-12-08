@@ -38,6 +38,7 @@ pub mod clipboard;
 pub mod clock;
 pub mod codesign;
 pub mod colorvision;
+pub mod compat;
 pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;

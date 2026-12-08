@@ -26,6 +26,7 @@
 - `choreographer.rs` (Android frames from a Perfetto trace's `Choreographer#doFrame` slices, no `trace_processor_shell`: the emulator emits no FrameTimeline; counts over the refresh budget, percentiles, the worst; #668)
 - `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer, staleness after a `clock` step/freeze/rate and the tightest fresh pair; the raw reading is injected, callers pass `sim_hostclock::mono_ns`)
 - `codesign.rs` (a Mach-O's code signature read in process, #2443: a thin or universal file's `LC_CODE_SIGNATURE` superblob, the signing identifier, team, ad hoc flag and SHA-256 cdhash of its CodeDirectory, and the entitlements, a simulator build's `__TEXT,__entitlements` section first; `testing` builds small Mach-Os)
+- `compat.rs` (Android's app compatibility framework: `dumpsys platform_compat`'s changes, `target_sdk:N` expanded to the changes a target turns on, the `am compat` / `cmd platform_compat` commands and their output; #2589)
 - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app)
 - `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
