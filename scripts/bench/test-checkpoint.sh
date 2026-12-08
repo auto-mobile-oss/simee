@@ -42,7 +42,7 @@ killed_run() { # rounds
 }
 
 r3=$(killed_run 3)
-check "one result file, written by the checkpoints" "$([ -n "$r3" ] && [ "$(wc -l <<<"$r3")" = 1 ] && echo ok)"
+check "one result file, written by the checkpoints" "$([ -n "$r3" ] && [ "$(grep -c . <<<"$r3")" = 1 ] && echo ok)"
 check "the killed run's result says 3 rounds" "$(python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["record"]["rounds"] != 3)' "$r3" && echo ok)"
 check "its medians are those of the finished rounds" "$(python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["medians"]["arm-a"]["boot, s"] != 12)' "$r3" && echo ok)"
 verdict=$(python3 -I "$here/summarize.py" check "$r3" 2>&1)
@@ -53,7 +53,7 @@ verdict=$(python3 -I "$here/summarize.py" check "$r2" 2>&1)
 check "check refuses 2 finished rounds, and says so: $verdict" "$(grep -q '2 rounds (publishing needs 3' <<<"$verdict" && echo ok)"
 
 # A checkpoint rewrites one file: it never leaves a file per round.
-check "a 3-round run left one result and one host record" "$([ "$(find "$work/out-3" -name '*.json' | wc -l)" = 2 ] && echo ok)"
+check "a 3-round run left one result and one host record" "$([ "$(find "$work/out-3" -name '*.json' | grep -c .)" = 2 ] && echo ok)"
 
 # bench_finish after checkpoints writes the same file.
 (
@@ -70,7 +70,25 @@ check "a 3-round run left one result and one host record" "$([ "$(find "$work/ou
   bench_sample arm-a "boot, s" 6
   bench_finish "arm-a" >/dev/null
 ) 2>/dev/null
-check "bench_finish overwrites the checkpoint's file" "$([ "$(find "$work/out-final" -name '*.json' ! -name '*.host.json' | wc -l)" = 1 ] && python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["record"]["rounds"] != 2)' "$(find "$work/out-final" -name 'checkpoint-test-*.json' ! -name '*.host.json')" && echo ok)"
+check "bench_finish overwrites the checkpoint's file" "$([ "$(find "$work/out-final" -name '*.json' ! -name '*.host.json' | grep -c .)" = 1 ] && python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["record"]["rounds"] != 2)' "$(find "$work/out-final" -name 'checkpoint-test-*.json' ! -name '*.host.json')" && echo ok)"
+
+# A write that fails midway leaves the previous result whole and no temp file behind.
+atomic=$(
+  python3 -I - "$here" "$work/atomic.json" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import summarize
+path = sys.argv[2]
+summarize.write_json(path, {'rounds': 1})
+try:
+    summarize.write_json(path, {'rounds': object()})
+except TypeError:
+    pass
+ok = json.load(open(path)) == {'rounds': 1} and not [f for f in os.listdir(os.path.dirname(path)) if '.tmp' in f]
+print('ok' if ok else 'bad')
+PY
+)
+check "a failed write keeps the old result and leaves no temp file" "$atomic"
 
 # The budget: minutes, then seconds used, the longest round so far, rounds done.
 # shellcheck disable=SC1091

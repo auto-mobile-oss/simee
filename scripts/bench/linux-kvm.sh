@@ -357,10 +357,12 @@ write_result() {
   table=$(bench_checkpoint "$columns" "GitHub runner, Linux with KVM (-accel on); image $config; ${settle} s settle, ${window} s idle window, ${shots} screenshots per round, frame pacing in $pacing. Not comparable with a quiet-host row.${1:+ $1}")
   result=$BENCH_RESULT
   python3 -I - "$result" "$profile" <<'EOF'
-import json, sys
+import json, os, sys
 r = json.load(open(sys.argv[1]))
 r['runner'] = json.load(open(sys.argv[2]))
-json.dump(r, open(sys.argv[1], 'w'), indent=1)
+tmp = sys.argv[1] + '.tmp'
+json.dump(r, open(tmp, 'w'), indent=1)
+os.replace(tmp, sys.argv[1])
 EOF
   {
     echo "### Linux with KVM (GitHub runner)"

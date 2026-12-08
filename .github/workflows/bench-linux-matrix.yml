@@ -23,10 +23,6 @@ on:
         description: "Narrow the cells, e.g. 'api=35,36 tag=default shape=4x4096 gpu=auto' (blank: the default 15; api=30 or 33 adds those probes)"
         default: ""
         type: string
-      cache_images:
-        description: "Cache each system image per API and tag (off by default: the repository cache budget, issue 1977)"
-        default: false
-        type: boolean
   push:
     branches: [bench/linux-matrix]
 
@@ -92,8 +88,10 @@ jobs:
           shared-key: software-mode
           save-if: false
       # The QEMU cache key of bench-linux.yml and software-mode.yml: main's entry is a hit here.
+      # Restore only: a miss builds QEMU for this run and saves nothing (a save would be an entry
+      # for this branch, which cache-prune.yml doesn't cover); main's own runs save the entry.
       - id: qemu-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qemu
           key: qemu-${{ env.QEMU_VERSION }}-x86_64-${{ runner.os }}-v1
@@ -115,6 +113,12 @@ jobs:
           make -j"$(nproc)"
           make install
       - run: cargo build --locked --release -p simee-emu -p simee
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-matrix-qemu
+          path: ${{ runner.temp }}/qemu
+          retention-days: 3
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-linux-matrix-bin
@@ -175,23 +179,17 @@ jobs:
         run: |
           read -r -a pkgs <<<"$PACKAGES"
           scripts/ci/apt-install.sh "${pkgs[@]}"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The QEMU of the build job, which restored main's cache entry or built it: an artifact, so a
+      # miss costs one build and no cell fails or saves a cache entry.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: bench-linux-matrix-qemu
           path: ${{ runner.temp }}/qemu
-          key: qemu-${{ env.QEMU_VERSION }}-x86_64-${{ runner.os }}-v1
-          fail-on-cache-miss: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-linux-matrix-bin
           path: ${{ runner.temp }}/bin
-      - run: chmod +x "$BENCH_EMU" "$BENCH_SIMEE" && "$EMU_QEMU" -version
-      # Off by default: ten images are 10 to 15 GB, past the repository's cache budget (#1977).
-      - id: image-cache
-        if: inputs.cache_images
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sdk/system-images/android-${{ matrix.api }}/${{ matrix.tag }}/x86_64
-          key: sysimg-android-${{ matrix.api }}-${{ matrix.tag }}-x86_64-v1
+      - run: chmod -R u+x "$BENCH_EMU" "$BENCH_SIMEE" "$QEMU_PREFIX/bin" && "$EMU_QEMU" -version
       # Once per job: this cell's image, platform-tools and the renderer (fetched now, so the first
       # cold boot doesn't pay for it).
       - name: Provision

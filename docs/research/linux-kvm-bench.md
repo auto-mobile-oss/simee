@@ -258,15 +258,16 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
 - **`-gpu swiftshader_indirect` beyond one tag and shape.** emu renders on SwiftShader in software
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
   against `swiftshader_indirect`, so one tag and shape per API is enough.
-- **Image caching is off by default.** Ten images are 10 to 15 GB. That is past the repository's
-  cache budget ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` fails at
-  9.5 GB). Each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
-  `cache_images` input turns on a cache per API and tag (`sysimg-android-<api>-<tag>-x86_64-v1`).
+- **No image cache.** Ten images are 10 to 15 GB. That is past the repository's cache budget
+  ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` fails at 9.5 GB), so
+  each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
+  workflow only restores QEMU's entry (`actions/cache/restore`); the build job hands QEMU to the
+  cells as an artifact.
 
 **Cost.** A `build` job builds emu and simee once and uploads them. It builds or restores QEMU
 under `bench-linux.yml`'s cache key. Each cell job then:
 
-- restores that QEMU;
+- downloads that QEMU;
 - downloads the binaries;
 - provisions its image and the renderer;
 - installs the stock emulator;
