@@ -187,6 +187,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
+- `ondevice`: what runs inside a device: the Android Gradle build and the iOS xcodegen project, MIT; modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
@@ -194,6 +195,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
-  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).
+  `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),
+  `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`).
   Android: `docs/android.md` (status, provisioning, benchmarks, performance notes),
   `docs/reference/stock-board.md`, `docs/design/desktop-and-display.md`, `docs/roadmap-android.md`.
