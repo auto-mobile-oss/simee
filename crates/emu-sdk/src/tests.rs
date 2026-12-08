@@ -1705,3 +1705,83 @@ fn install_adb_takes_the_package_lock_before_fetching() {
     assert!(sdk.is_installed(Path::new("platform-tools")));
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn each_curl_exit_code_gets_its_hint() {
+    let sdk = std::path::Path::new("/nonexistent/sdk");
+    for (code, needle) in [
+        (6, "HTTPS_PROXY"),
+        (7, "HTTPS_PROXY"),
+        (22, "-refresh"),
+        (22, "SDK_TEST_BASE_URL"),
+        (23, "disk is full"),
+        (60, "CURL_CA_BUNDLE"),
+        (35, "CURL_CA_BUNDLE"),
+        (33, "start it over"),
+        (56, "rerun to resume"),
+    ] {
+        let msg = curl_failure("downloading", "https://x/a.zip", Some(code), "", sdk, Some(1));
+        assert!(msg.contains(needle), "exit {code}: {msg}");
+        assert!(msg.contains(&format!("curl exit {code}")) && msg.contains("https://x/a.zip"), "{msg}");
+    }
+    assert!(curl_hint(2).is_none());
+}
+
+#[test]
+fn a_failure_keeps_curls_last_stderr_line() {
+    let sdk = std::path::Path::new("/nonexistent/sdk");
+    let msg = curl_failure("fetching", "https://x/m.xml", Some(60), "curl: (60) SSL certificate problem", sdk, None);
+    assert!(msg.contains(": curl: (60) SSL certificate problem; "), "{msg}");
+    // Unknown codes keep the old advice for a resumable download only.
+    assert!(curl_failure("downloading", "u", Some(2), "", sdk, Some(1)).ends_with("rerun to resume"));
+    assert!(!curl_failure("fetching", "u", Some(2), "", sdk, None).contains("resume"));
+}
+
+#[test]
+fn too_little_room_is_refused_with_the_shortfall() {
+    let d = Download {
+        path: "system-images;android-36;google_apis;arm64-v8a".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: vec![],
+        channel: "stable".into(),
+        url: "https://x/img.zip".into(),
+        size: 1_000_000_000,
+        sha1: String::new(),
+    };
+    let need = sim_core::tooling_apply::space_needed(d.size);
+    let sdk = std::path::Path::new("/sdk");
+    let err = check_free_space(Some(need - 1), &d, 0, sdk).expect_err("refused").to_string();
+    assert!(err.contains("1 B short") || err.contains("short"), "{err}");
+    assert!(err.contains("/sdk") && err.contains("system-images;android-36"), "{err}");
+    check_free_space(Some(need), &d, 0, sdk).expect("exactly enough");
+    check_free_space(Some(need - 500), &d, 500, sdk).expect("a partial download counts");
+    check_free_space(None, &d, 0, sdk).expect("unknown free space passes");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_provision_with_no_room_downloads_nothing() {
+    let work = scratch("noroom");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.quiet = true;
+    // A curl that records being run: it must not be.
+    let ran = work.join("curl-ran");
+    let curl = work.join("curl");
+    std::fs::write(&curl, format!("#!/bin/sh\ntouch {}\n", ran.display())).expect("curl");
+    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    sdk.curl = curl;
+    let d = Download {
+        path: "system-images;android-36;google_apis;arm64-v8a".into(),
+        revision: Revision { major: 1, minor: 0, micro: 0, preview: None },
+        api_level: None,
+        tags: vec![],
+        channel: "stable".into(),
+        url: "https://x/img.zip".into(),
+        size: u64::MAX / 8,
+        sha1: String::new(),
+    };
+    let err = sdk.install(&d).expect_err("no room").to_string();
+    assert!(err.contains("not enough disk space"), "{err}");
+    assert!(!ran.exists(), "curl ran");
+}
