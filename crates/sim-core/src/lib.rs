@@ -73,6 +73,7 @@ pub mod gesture;
 pub mod goldfish;
 pub mod grpc;
 pub mod guest_time;
+pub mod gym;
 pub mod hang;
 pub mod headnav;
 pub mod hid;

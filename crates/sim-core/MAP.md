@@ -45,6 +45,7 @@
 - gesture planning
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
 - `grpc/` (what a gRPC server speaks: HTTP/2 frames, HPACK with Huffman, length-prefixed messages and status trailers, the stock emulator's audio messages)
+- `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
 - `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
 - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154)
