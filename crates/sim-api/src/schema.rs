@@ -188,6 +188,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // settings (#2444): an Android user id or `current` (a number is taken too).
+        "user" if method == "settings" => Str,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,

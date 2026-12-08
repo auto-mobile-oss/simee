@@ -802,6 +802,29 @@ enum Cmd {
     Location { device: String, latitude: f64, longitude: f64 },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
+    /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
+    /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
+    /// key), list prints `key=value` lines, put and delete print nothing once read back.
+    #[command(allow_negative_numbers = true)]
+    Settings {
+        device: String,
+        /// get, put, delete or list.
+        action: String,
+        /// system, secure or global.
+        namespace: String,
+        /// The setting (get, put, delete).
+        key: Option<String>,
+        /// What put sets it to.
+        value: Option<String>,
+        /// Whose settings: a user id or `current` (default: the system user, 0).
+        #[arg(long)]
+        user: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -2348,6 +2371,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
+        }
+        Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
+            let params = json!({"device": device, "action": action, "namespace": namespace, "key": key, "value": value, "user": user, "backend": backend});
+            let r = call("settings", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if action == "list" {
+                for (k, v) in r["settings"].as_object().into_iter().flatten() {
+                    writeln!(out, "{k}={}", v.as_str().unwrap_or("null"))?;
+                }
+            } else if action == "get" {
+                writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
+            }
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -3961,6 +3997,7 @@ mod tests {
         for m in [
             "location",
             "privacy",
+            "settings",
             "memory_warning",
             "repair_input",
             "exec",

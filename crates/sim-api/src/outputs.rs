@@ -609,6 +609,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
          physical_resolution: string|null, override_resolution: string|null, commands: [string]}",
     ),
+    (
+        "settings",
+        r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
+            count?: number, settings?: {*: string|null}}"#,
+    ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
     (

@@ -1045,6 +1045,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its \
          device type's",
     ),
+    // Android's settings provider (#2444).
+    (
+        "settings",
+        "device, action(get|put|delete|list), namespace(system|secure|global), key?, value?, user?, backend?(auto|native|stock)",
+        "Get, put, delete or list keys of Android's settings provider (the system, secure or global table) for the default user \
+         (0) or user (a user id or current). key names the setting for get, put and delete; value (a string, number or boolean, \
+         sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back \
+         and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was \
+         there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
+         stock is `adb shell settings`; native (the guest channel's provider call) isn't built yet, so auto runs stock. A value \
+         of null reads as no key; in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
+         exactly). Not on iOS",
+    ),
     (
         "clipboard_get",
         "device; iOS: set?",
@@ -2291,6 +2304,8 @@ const ANDROID_ONLY: &[&str] = &[
     "fault",
     "fault_state",
     "display_density",
+    // The settings provider's tables (#2444).
+    "settings",
     "phone_call",
     "sms",
     "sensor",

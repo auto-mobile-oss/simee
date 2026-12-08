@@ -21,6 +21,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
+    // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
