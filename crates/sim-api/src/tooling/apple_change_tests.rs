@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use sim_core::apple_tooling::{self as at, DeviceSet, Inventory, Xcode};
+use sim_apple_tooling::apple_tooling::{self as at, DeviceSet, Inventory, Xcode};
 use sim_core::support::Version;
 
 use super::*;
@@ -37,7 +37,7 @@ fn fixture() -> Value {
     at::inventory(
         &Inventory {
             xcodes: vec![xcode],
-            runtimes: at::parse_runtimes(RUNTIMES),
+            runtimes: sim_core::apple_runtime::parse_runtimes(RUNTIMES),
             sets,
             sizes: true,
             goldens: Vec::new(),

@@ -35,6 +35,7 @@ on:
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
+      - "crates/sim-apple-tooling/**"
       - "crates/sim-audio/**"
       - "crates/sim-bundle/**"
       - "crates/sim-camera/**"

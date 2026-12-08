@@ -17,9 +17,10 @@
 //! (`xcodes` in the user's own terminal, as `tooling_setup` prints it).
 
 use serde_json::Value;
+use sim_core::apple_runtime::Runtime;
+use sim_core::platform::AppleOs;
 
-use super::{Runtime, SimDevice};
-use crate::platform::AppleOs;
+use super::SimDevice;
 use crate::tooling_apply::Use;
 
 /// Where stages live under the state directory: `<state>/apple-staged/<os>-<build>/`.
@@ -179,7 +180,7 @@ pub fn match_after_add(inventory: &Value, item: &Item) -> Vec<Value> {
 /// The command line a person would type, `xcrun` first.
 pub fn command(argv: &[String]) -> String {
     let mut parts = vec!["xcrun".to_owned()];
-    parts.extend(argv.iter().map(|a| crate::apple_setup::quote(a)));
+    parts.extend(argv.iter().map(|a| sim_core::shell::quote(a)));
     parts.join(" ")
 }
 
@@ -285,13 +286,16 @@ pub fn delete_blocked(image_id: &str, runtimes: &[Runtime], sets: &[(String, Res
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DeviceSet, Inventory, Xcode, inventory, parse_devices, parse_matches, parse_runtimes};
-    use super::*;
-    use crate::support::Version;
+    use sim_core::apple_runtime::parse_runtimes;
+    use sim_core::support::Version;
 
-    const RUNTIMES: &str = include_str!("../../testdata/simctl-runtime-list-xcode27.2.json");
-    const MATCHES: &str = include_str!("../../testdata/simctl-runtime-match-list-xcode27.2.json");
-    const DEVICES: &str = include_str!("../../testdata/simctl-list-devices-xcode27.2.json");
+    use super::super::{DeviceSet, Inventory, Xcode, inventory, parse_devices, parse_matches};
+    use super::*;
+
+    // The fixtures stay with `sim_core::apple_runtime`'s own.
+    const RUNTIMES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-list-xcode27.2.json");
+    const MATCHES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-match-list-xcode27.2.json");
+    const DEVICES: &str = include_str!("../../../sim-core/testdata/simctl-list-devices-xcode27.2.json");
 
     fn fixture() -> Value {
         let xcode = Xcode {
