@@ -554,7 +554,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again. \
          created_by tags the new device as `create`'s does (#1495), returned as `device.created_by`; the bundle's own tag never carries over",
     ),
-    ("shutdown", "device; iOS: set?", "Shut down"),
+    (
+        "shutdown",
+        "device; iOS: set?, force?",
+        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
+         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
+         service's call) and killed (of those, the ones that needed SIGKILL)",
+    ),
     (
         "erase",
         "device; iOS: set?",
@@ -6718,7 +6725,15 @@ pub(crate) mod tests {
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
-            "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
+            "drag_and_drop" => vec![
+                ("from", json!({"x": 10, "y": 10})),
+                ("to", json!({"x": 10, "y": 300})),
+                ("hold_ms", json!(0)),
+                ("duration_ms", json!(1)),
+                ("release_hold_ms", json!(0)),
+            ],
+            // A recording samples for its whole duration (5 s by default).
+            "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
             _ => Vec::new(),
