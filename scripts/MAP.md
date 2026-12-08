@@ -30,8 +30,10 @@
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-windows-matrix-summary.sh`: `windows-matrix-summary.sh` on fixture cell files
 - `test-worktree-init.sh`: `worktree-init.sh` with fake `uname`, `cp` and `cargo`: refusals, spaces in paths, which fingerprints are stripped
 - `test-x86-boot-stage.sh`: `x86-boot-stage.sh` on fixture logs
+- `windows-matrix-cell.sh` (one cell of `windows-matrix.yml`: provision an x86_64 image, boot its kernel under WHPX, record the furthest stage) and `windows-matrix-summary.sh` (the job summary's table) (#2251)
 - `windows/`: the desktop's live-window smoke on Windows (`desktop-smoke.ps1`, with `SimeeDesktop.psm1`, `uia-tree.ps1`, `window-shot.ps1`; #2071), and `install-check.ps1`, the MSI or Scoop install, launch, smoke and uninstall on a fresh profile (windows-install.yml, #2252)
 - `x86-boot-stage.sh` (the boot stages an x86 console log reached and the furthest, for `windows-x86-boot.yml`'s summary) (#2250)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)

@@ -241,6 +241,29 @@ The Windows job's `rust-cache` entry is saved by `main` and restored by pull req
 Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
 with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
+### The exploration matrix on `windows-latest`
+
+`.github/workflows/windows-matrix.yml` ([#2251](https://github.com/kaeawc/simee/issues/2251)) runs by
+hand (`workflow_dispatch`) and every Monday, never on a pull request. One cell per (image tag, API
+level) with an x86_64 image provisions it with `emu -provision` and boots its `kernel-ranchu` on
+emu's x86 board under the Windows Hypervisor Platform, as `windows-x86-boot.yml` does for one image
+(`scripts/windows-matrix-cell.sh`). The job summary (`scripts/windows-matrix-summary.sh`) has a row
+per cell: whether the image exists, the furthest boot stage (`scripts/x86-boot-stage.sh`) and the
+seconds, and the cell's console log is an artifact. A form factor is an image tag: phone, tablet and
+foldable boot `default`, `google_apis` or `google_apis_playstore` (the AVD profile changes the display
+and sensors, not the image), TV `android-tv`, Wear `android-wear`, Automotive `android-automotive`,
+XR `android-xr`.
+
+It reports and never fails on a cell that doesn't boot yet. What it doesn't do, and why: run Android's
+userspace, the stock emulator on the same cell or the AutoMobile harness (`scripts/automobile-harness-android.sh`),
+all of which need an x86 AVD that boots to `sys.boot_completed`
+([#2250](https://github.com/kaeawc/simee/issues/2250)); "no x86_64 image published" cells (some
+tag and level pairs have none) are an expected gap, not a bug. The workflow caches nothing new: images
+are provisioned each run, and the binaries are built once, with `windows-x86-boot`'s `rust-cache` entry
+read and never saved (`save-if: false`; "CI cache" below). What it can't tell yet, until it has run:
+which cells reach which stage. The Windows column of [android.md](android.md) waits for those runs,
+and each failing cell becomes its own issue with its log then.
+
 ### The live window on `windows-latest`
 
 The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
