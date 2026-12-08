@@ -206,7 +206,7 @@ mod tests {
     fn hv_denied_hint_writes_the_plist_and_names_the_full_command() {
         let dir = std::env::temp_dir().join(format!("emu-help-{}", std::process::id()));
         let hint = sign_hint(Some(&dir), Path::new("/opt/homebrew/bin/emu"));
-        let want = format!("codesign -s - -f --entitlements {}/hypervisor.entitlements /opt/homebrew/bin/emu", dir.display());
+        let want = format!("codesign -s - -f --entitlements {} /opt/homebrew/bin/emu", dir.join("hypervisor.entitlements").display());
         assert!(hint.contains(&want), "{hint}");
         assert_eq!(std::fs::read_to_string(dir.join("hypervisor.entitlements")).expect("written"), ENTITLEMENTS);
         assert!(sign_hint(None, Path::new("emu")).contains("com.apple.security.hypervisor"));
