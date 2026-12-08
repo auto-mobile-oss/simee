@@ -118,6 +118,17 @@ pub fn stand_in_caption(glyph: Color) -> Option<El> {
     Some(row().key("caption-stand-in").h(h).child(minimize).child(maximize).child(close).pin(None, Some(0.0), Some(0.0), None))
 }
 
+/// The ink an inactive window's title band takes on `h` (#2017): Windows 11 dims an inactive
+/// window's title text and caption glyphs, to `TextFillColorTertiary` in the Windows neutrals and
+/// to the system's disabled text (`GrayText`) under a contrast theme. `None` keeps the band's own
+/// ink: an active window, and macOS and Linux, whose frames show the window's state themselves.
+pub fn inactive_ink(h: Host, focused: bool, dark: bool, contrast: Option<rune::SystemContrast>) -> Option<Color> {
+    if h != Host::Windows || focused {
+        return None;
+    }
+    Some(contrast.map_or_else(|| crate::host_look::neutrals::TEXT_TERTIARY.get(dark), |c| c.disabled))
+}
+
 /// The title band's height on `h`: 48 pt on Windows (its tall title bar, for a band with
 /// interactive content), 40 pt elsewhere (macOS's top area, and Linux's row under its native
 /// frame).
@@ -368,6 +379,79 @@ mod tests {
         assert_eq!(leading(CHROME.titlebar_inset()), CHROME.titlebar_inset());
         assert_eq!(trailing(), 0.0);
         assert!(stand_in_caption(Color::WHITE).is_none());
+    }
+
+    /// #2017: an inactive window on Windows dims its band's text and caption glyphs to
+    /// `TextFillColorTertiary` (a contrast theme to its disabled text); an active one, and every
+    /// window on macOS and Linux, keeps its ink.
+    #[test]
+    fn an_inactive_windows_band_dims() {
+        use crate::host_look::neutrals::TEXT_TERTIARY;
+        for dark in [false, true] {
+            assert_eq!(inactive_ink(Host::Windows, false, dark, None), Some(TEXT_TERTIARY.get(dark)), "dark {dark}");
+            assert_eq!(inactive_ink(Host::Windows, true, dark, None), None, "an active window keeps its ink");
+            for h in [Host::Macos, Host::Linux] {
+                assert_eq!(inactive_ink(h, false, dark, None), None, "{h:?}'s own frame dims");
+            }
+        }
+        let contrast = rune::SystemContrast {
+            window: Color::BLACK,
+            text: Color::WHITE,
+            highlight: Color::WHITE,
+            highlight_text: Color::BLACK,
+            disabled: rune::color::hex("#3FF23F").unwrap_or(Color::BLACK),
+            button: Color::BLACK,
+            button_text: Color::WHITE,
+            link: Color::WHITE,
+        };
+        assert_eq!(inactive_ink(Host::Windows, false, true, Some(contrast)), Some(contrast.disabled));
+    }
+
+    /// #2017: `windows-main` with its window inactive dims the stand-in caption glyphs as Windows
+    /// dims Rune's (`Cx::caption_color`), and an active one draws them in the theme's text.
+    #[test]
+    fn the_windows_main_scene_dims_when_inactive() {
+        if crate::host_terms::HOST == Host::Windows {
+            return; // Rune draws the real buttons there; nothing stands in.
+        }
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let glyph = |rt: &rune::Runtime<crate::State>| {
+            let close = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("caption-stand-in-close")).expect("close").path;
+            rt.elements().into_iter().find(|e| e.path.starts_with(&close) && e.path != close).map(|e| (e.fill, e.text_color))
+        };
+        let settle = |rt: &mut rune::Runtime<crate::State>, focused: bool| {
+            rt.update(|s, _| s.focused = focused);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let mut rt = mac_reported(scene, (1340.0, 870.0));
+        let ink = |g: Option<(Color, Option<Color>)>| g.and_then(|(_, c)| c);
+        let active = glyph(&rt);
+        assert_eq!(ink(active), Some(crate::host_look::neutrals::TEXT.get(rt.state.dark)), "the theme's text");
+        settle(&mut rt, false);
+        let dim = crate::host_look::neutrals::TEXT_TERTIARY.get(rt.state.dark);
+        assert_eq!(ink(glyph(&rt)), Some(dim), "the glyphs dim");
+        settle(&mut rt, true);
+        assert_eq!(glyph(&rt), active, "and come back");
+    }
+
+    /// #2017: a maximized window on Windows keeps its 48-pt band, its buttons clear of the caption
+    /// buttons and its blank part moving the window (Rune starts the client area below the 8-px
+    /// border Windows hangs off the display, so nothing in the band is clipped).
+    #[test]
+    fn a_maximized_windows_band_keeps_its_height() {
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let size = (1340.0, 870.0);
+        let mut rt = mac_reported(scene, size);
+        rt.set_maximized(true);
+        rt.frame(1.0 / 60.0);
+        for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
+            let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(bar)).map(|e| e.rect).expect(bar);
+            assert_eq!((r[1], r[3]), (0.0, 48.0), "{bar}: maximized: {r:?}");
+        }
+        let _w = crate::shortcut_label::as_host(Host::Windows);
+        assert_band_on(&mut rt, Host::Windows, size.0, "stage-bar");
     }
 
     /// The main window under `scene` (`windows-main` and its variants), as a Mac's headless run
