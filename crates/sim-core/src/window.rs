@@ -210,6 +210,22 @@ pub fn not_responding(text: &str) -> Option<String> {
     })
 }
 
+/// The process of the first "Application Not Responding" dialog window that `dumpsys window
+/// windows` lists (`Window #3 Window{3f59ea2 u0 Application Not Responding: com.android.systemui}:`),
+/// whether it is on screen yet or not: after a first boot on a starved host the dialog's window is
+/// listed, hidden and waiting to show, while the launcher still has the focus, and takes the focus
+/// (and every tap and key) seconds later (#2403), so [`not_responding`] alone misses it at
+/// `boot_completed`. A window animating away (`... EXITING}`) is already answered and isn't
+/// counted. Reads the whole dump or only its lines that name the dialog.
+pub fn anr_dialog(text: &str) -> Option<String> {
+    const TITLE: &str = "Application Not Responding: ";
+    text.lines().map(str::trim_start).filter(|l| l.starts_with("Window #")).find_map(|l| {
+        let inner = l.split_once("Window{")?.1.split('}').next()?;
+        let process = inner[inner.find(TITLE)? + TITLE.len()..].trim();
+        (!process.is_empty() && !process.ends_with(" EXITING")).then(|| process.to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +442,36 @@ mod tests {
   mCurrentFocus=Window{8f1c2a3 u0 Application Not Responding: com.android.systemui}
   mFocusedApp=ActivityRecord{3e9d7a2 u0 com.android.settings/.Settings t7}
 ";
+
+    /// `dumpsys window windows` captured from an API 36 guest booted under `taskpolicy -c
+    /// background` (#2403), at `sys.boot_completed`: System UI's ANR dialog listed but not shown
+    /// yet (`mPolicyVisibility=false`, `READY_TO_SHOW`), the launcher focused; and 30 s later, the
+    /// dialog shown and focused.
+    const ANR_PENDING: &str = include_str!("../testdata/dumpsys-window-windows-anr-pending-api36.txt");
+    const ANR_FOCUSED: &str = include_str!("../testdata/dumpsys-window-windows-anr-focused-api36.txt");
+
+    #[test]
+    fn an_anr_dialog_listed_but_not_shown_yet_is_found() {
+        assert_eq!(anr_dialog(ANR_PENDING).as_deref(), Some("com.android.systemui"));
+        assert_eq!(anr_dialog(ANR_FOCUSED).as_deref(), Some("com.android.systemui"));
+        // The boot probe's lines only (grep on the guest).
+        let grepped: String = ANR_PENDING.lines().filter(|l| l.contains("Application Not Responding")).map(|l| format!("{l}\n")).collect();
+        assert_eq!(anr_dialog(&grepped).as_deref(), Some("com.android.systemui"));
+    }
+
+    #[test]
+    fn no_anr_dialog_listed_is_none() {
+        let settled: String = ANR_FOCUSED.replace("Application Not Responding: com.android.systemui", "InputMethod");
+        assert_eq!(anr_dialog(&settled), None);
+        assert_eq!(anr_dialog(""), None);
+        assert_eq!(anr_dialog("adb: device offline"), None);
+        // The animator and surface lines name it too, but only a window record counts.
+        assert_eq!(anr_dialog("    WindowStateAnimator{8b2e2f1 Application Not Responding: com.android.systemui}:"), None);
+        let exiting = "  Window #3 Window{3f59ea2 u0 Application Not Responding: com.android.systemui EXITING}:";
+        assert_eq!(anr_dialog(exiting), None, "already answered");
+        assert_eq!(anr_dialog("  Window #3 Window{3f59ea2 u0 Application Not Responding: }:"), None, "no process named");
+        assert_eq!(anr_dialog("  Window #3 Window{3f59ea2 u0 Application Not Respon"), None, "a cut line");
+    }
 
     #[test]
     fn an_anr_dialog_with_focus_names_the_process_not_responding() {
