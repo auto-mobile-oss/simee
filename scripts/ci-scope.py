@@ -6,6 +6,8 @@
                                          # software-mode.yml's PR paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py range            # `<base> <head>` the running Actions event's change
+                                         # spans, or nothing: scope everything
 
 The `linux` job runs the whole workspace's tests; the macOS `lint-test` job lints the whole
 workspace (cfg(macos) code only compiles there) but tests only the crates in
@@ -689,6 +691,12 @@ def cmd_check():
     for k in JOBS + (TESTS,):
         if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
             errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
+    # The merge queue: ci-ok is the required check, so a merge group must run CI, scoped by the
+    # group's own range (`range`), not by everything or by nothing.
+    if not re.search(r"(?m)^  merge_group:", ci):
+        errors.append(".github/workflows/ci.yml: no `merge_group:` trigger, so the merge queue never gets its `ci-ok`")
+    if "python3 scripts/ci-scope.py range" not in ci:
+        errors.append(".github/workflows/ci.yml: the `changes` job doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
     for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
@@ -1247,6 +1255,35 @@ def cmd_changes(args):
     return 0
 
 
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def event_range(event, payload):
+    """(base, head) revisions an Actions event's change spans, or None: scope everything."""
+    if event == "pull_request":
+        return ("HEAD^1", "HEAD")
+    if event == "merge_group":
+        group = (payload or {}).get("merge_group") or {}
+        base, head = group.get("base_sha"), group.get("head_sha")
+        if isinstance(base, str) and isinstance(head, str) and SHA.match(base) and SHA.match(head):
+            return (base, head)
+    return None
+
+
+def cmd_range():
+    event, payload = os.environ.get("GITHUB_EVENT_NAME", ""), None
+    if event == "merge_group":
+        try:
+            with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+                payload = json.load(f)
+        except (KeyError, OSError, ValueError) as e:
+            print("ci-scope: can't read the merge_group payload (%s): running everything" % e, file=sys.stderr)
+    r = event_range(event, payload)
+    if r:
+        print("%s %s" % r)
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -1258,6 +1295,8 @@ def main(argv):
         return cmd_check()
     if cmd == "changes":
         return cmd_changes(args)
+    if cmd == "range":
+        return cmd_range()
     print("ci-scope: unknown command %s" % cmd, file=sys.stderr)
     return 2
 

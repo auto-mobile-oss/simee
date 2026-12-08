@@ -468,7 +468,7 @@ check "ci.yml: the pull request's scope script runs in another job" "$(is test -
 steps=$(grep -E '^      - ' <<<"$route_job")
 check "ci.yml: mac-route has two steps, checkout then route" "$(is test "${steps// \# v7.0.1/}" = "$(printf '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: route')")"
 # shellcheck disable=SC2016 # a workflow expression, matched literally
-check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.sha }}' <<<"$route_job")"
+check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}' <<<"$route_job")"
 check "ci.yml: mac-route checks out only the routing script" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
 check "ci.yml: mac-route runs the routing script" "$(is grep -qx '        run: bash scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
 # The mac_* outputs: in mac-route only, reading its route step (and `changes`' lint), never the
