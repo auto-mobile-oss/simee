@@ -923,6 +923,8 @@ pub struct BootPlan {
     pub screen: (u32, u32, u32),
     /// The gfxstream renderer's `lib64`; None boots without graphics.
     pub renderer: Option<PathBuf>,
+    /// Why that `lib64` was chosen (`emu_sdk::renderer::Choice::reason`), for the plan line.
+    pub renderer_why: Option<String>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
     /// Intel HDA as card 0 instead (API 29 and 30, #2269).
@@ -1004,6 +1006,10 @@ impl BootPlan {
             cpus: opts.cores.unwrap_or_else(|| avd.cpus()),
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
+            renderer_why: renderer.as_ref().and_then(|r| {
+                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_from_env)?;
+                (&c.lib64 == r).then_some(c.reason)
+            }),
             renderer,
             sound: virtio_snd,
             hda: intel_hda(avd, virtio_snd, hda_override),
@@ -1191,7 +1197,10 @@ impl std::fmt::Display for BootPlan {
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
-            Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
+            Some(lib64) => match &self.renderer_why {
+                Some(why) => writeln!(f, "graphics  gfxstream from {} ({why})", lib64.display())?,
+                None => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
+            },
             None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
         writeln!(f, "devices   {}", self.devices().join(", "))?;

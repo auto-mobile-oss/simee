@@ -50,7 +50,7 @@ impl Fixture {
         let renderer = sdk.join("simee/renderer/37.3.10");
         write(&renderer.join(emu_sdk::renderer::MARKER), &marker.to_string());
         write(&renderer.join("lib64").join(emu_sdk::renderer::BACKEND), "lib");
-        write(&sdk.join("emulator/source.properties"), "Pkg.Revision=37.2.13\n");
+        write(&sdk.join("emulator/source.properties"), "Pkg.Revision=38.0.0\n");
         write(&sdk.join("emulator/package.xml"), "<r/>");
         write(&sdk.join("emulator/lib64").join(emu_sdk::renderer::BACKEND), "lib");
         write(&sdk.join("platform-tools/source.properties"), "Pkg.Revision=37.0.3\n");
@@ -158,12 +158,19 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     assert_eq!(r["managed"], true);
     assert_eq!(r["installed_by"], "simee");
     assert_eq!(r["in_use"], true, "a simee emu runs and may have it mapped");
-    assert!(r["note"].as_str().expect("note").contains("SDK's own emulator"));
+    let n = r["note"].as_str().expect("note");
+    assert!(n.contains("the SDK's emulator package, r38"), "{n}");
     let e = item(&v, "sdk_emulator", "emulator");
-    assert_eq!(e["revision"], "37.2.13");
+    assert_eq!(e["revision"], "38");
     assert_eq!(e["loaded"], true);
     assert_eq!(e["managed"], false, "sdkmanager's: listed, never managed");
     assert_eq!(e["in_use"], true);
+
+    // An older SDK package loses to simee's newer renderer, and says so.
+    write(&f.sdk.join("emulator/source.properties"), "Pkg.Revision=37.2.13\n");
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(item(&v, "renderer", "emulator;37.3.10")["loaded"], true);
+    assert_eq!(item(&v, "sdk_emulator", "emulator")["loaded"], false);
 
     // Without the SDK's package, simee's renderer is the one loaded.
     fs::remove_dir_all(f.sdk.join("emulator")).expect("rm");

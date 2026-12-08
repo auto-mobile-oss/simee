@@ -215,6 +215,7 @@ fn auto_start_starts_one_server_and_later_commands_use_it() {
             .env("SIMEE_AUTOSTART", "1")
             .env("SIMEE_SOCKET", &at.path)
             .env("SIMEE_STATE_DIR", &state)
+            .env("SIMEE_ANY_GUEST", "1")
             .env("SIMEE_TOOLING_CHECK", "off")
             .output()
             .expect("simee runs");
