@@ -6,18 +6,20 @@
 #
 #   bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg")   # prints the ffmpeg binary's path
 #
-# Everything but the path goes to stderr. The build is BtbN/FFmpeg-Builds' LGPL one (libvpx and
-# libopus included, the VP9 and Opus encoders the transcode needs; no GPL encoders). The archive
+# Everything but the path goes to stderr. The build is BtbN/FFmpeg-Builds' GPL one: libvpx and
+# libopus for the transcode, and libx264, which the record tests encode with (CI only; nothing
+# simee ships links or bundles it). Daily autobuild tags are deleted after 14 days; then the
+# fetch fails and the jobs fall back to apt with a warning, so bump the pin when that shows. The archive
 # is checked against the pin every run. To bump: pick a release at
 # https://github.com/BtbN/FFmpeg-Builds/releases, set TAG, ASSET and SHA256 from its
-# `linux64-lgpl-<major>.<minor>` asset (the API's `digest` field), nothing else.
+# `linux64-gpl-<major>.<minor>` asset (the API's `digest` field), nothing else.
 # FFMPEG_BASE_URL replaces the download location. A failure exits non-zero: the caller falls back
 # to apt.
 set -euo pipefail
 
 TAG=autobuild-2026-12-08-12-40
-ASSET=ffmpeg-n8.1.4-6-gb017be31ff-linux64-lgpl-8.1
-SHA256=d54231b9c818d66482ca473882488eb4d9b955a3a744659d0f93138f532589db
+ASSET=ffmpeg-n8.1.4-6-gb017be31ff-linux64-gpl-8.1
+SHA256=b979d3dc0e574da03186e30704e220a12118ea631adb5cdaf5f26704c9c3a019
 
 if [[ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]]; then
   echo "ffmpeg-fetch: the pin is for x86_64 Linux only, not $(uname -s)-$(uname -m)" >&2
@@ -51,7 +53,7 @@ bin=$dir/$ASSET/bin/ffmpeg
 # The encoders the transcode needs (sim-core's `ffmpeg` module), so a build that lacks one fails
 # here, by name, rather than as a test failure later.
 encoders=$("$bin" -hide_banner -encoders 2>/dev/null)
-for e in libvpx-vp9 libopus; do
+for e in libvpx-vp9 libopus libx264; do
   if ! grep -q " $e " <<<"$encoders"; then
     echo "ffmpeg-fetch: $ASSET has no $e encoder" >&2
     exit 1

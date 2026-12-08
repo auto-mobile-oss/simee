@@ -118,8 +118,8 @@ merge, compared as "Comparing a CI change" below says.
 
 - **ffmpeg** (#2631): `apt-get install ffmpeg` was 88 packages, 40-48 s per Linux job, of which
   3 s was the download; the rest was unpacking, triggers and a 9 s needrestart scan. The Linux jobs
-  now fetch a pinned static build (`scripts/ci/ffmpeg-fetch.sh`, BtbN's LGPL 8.1, checked against
-  its SHA-256 and for the `libvpx-vp9` and `libopus` encoders) and fall back to the package. Every
+  now fetch a pinned static build (`scripts/ci/ffmpeg-fetch.sh`, BtbN's GPL 8.1, checked against
+  its SHA-256 and for the `libvpx-vp9`, `libopus` and `libx264` encoders) and fall back to the package. Every
   other `apt-install.sh` install skips dpkg's fsyncs, needrestart and man-db's trigger.
 - **`linux-tls-off`** (#2630): `linux`'s second test run (`tls` and `inspect` off; 56 s of
   compile, 88 s in all) is its own job, restoring `linux`'s cache entry without saving one.
