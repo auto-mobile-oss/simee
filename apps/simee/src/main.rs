@@ -237,18 +237,22 @@ enum Cmd {
     },
     /// Create a device; prints its UDID (an Android device's UDID is its AVD name).
     ///
-    /// iOS: `create NAME DEVICE_TYPE RUNTIME`. Android: `create NAME --platform android
-    /// --system-image system-images;android-36;google_apis;arm64-v8a`.
+    /// iOS: `create NAME DEVICE_TYPE [RUNTIME]`. Android: `create NAME [--system-image
+    /// system-images;android-36;google_apis;arm64-v8a]`. Left out, the runtime is the newest
+    /// installed one of the device type's OS and the system image is the newest installed one that
+    /// fits the form factor (the host ABI first); stderr says which was picked.
     Create {
         name: String,
         /// iOS device type (name or identifier).
         device_type: Option<String>,
-        /// iOS runtime (name or identifier).
+        /// iOS runtime: a name, an identifier, or a bare version (`26.5`, `26`, `iOS 26`: the
+        /// newest match). Default: the newest installed runtime of the device type's OS.
         runtime: Option<String>,
-        /// ios (default) or android.
+        /// ios or android. Default: android when --system-image is given, else ios.
         #[arg(long)]
         platform: Option<String>,
-        /// Android system image, as an SDK package or a path.
+        /// Android system image, as an SDK package or a path. Default: the newest installed image
+        /// that fits the form factor (the host ABI first). Implies --platform android.
         #[arg(long)]
         system_image: Option<String>,
         /// Fail unless the device type or system image is this form factor; shapes a new AVD.
@@ -1832,6 +1836,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
+            }
+            // What the call left out and simee picked; stdout stays the UDID alone.
+            for key in ["runtime_picked", "system_image_picked"] {
+                if let Some(picked) = d[key].as_str() {
+                    writeln!(err, "{}: {picked}", key.trim_end_matches("_picked").replace('_', " "))?;
+                }
             }
             // The device is made either way; stdout stays the UDID alone.
             // `applied` true says nothing; false or null (not measured on this runtime) says why.
@@ -4773,7 +4783,7 @@ mod tests {
         let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
-        assert_eq!(err.to_string(), "no device matches `nope` (searched the Android AVDs)");
+        assert!(err.to_string().starts_with("no device matches `nope` (searched the Android AVDs in `"), "{err}");
         assert!(seen.lock().expect("lock").is_empty(), "boot doesn't even handshake");
         assert_eq!(transport.call("devices", json!({"platform": "android"})).expect("devices"), json!([]));
         assert_eq!(*seen.lock().expect("lock"), ["identity", "devices"]);

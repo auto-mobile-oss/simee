@@ -3924,7 +3924,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         None => {
                             let images = s.android.backend().runtimes();
                             let found = sim_core::device::default_system_image(&images, form_factor, sim_core::form_factor::host_abi())
-                                .ok_or_else(|| sim_core::device::no_default_system_image(&images))?;
+                                .ok_or_else(|| sim_core::device::no_default_system_image(&images, form_factor))?;
                             (found.identifier.clone(), true)
                         }
                     };
@@ -4304,7 +4304,7 @@ pub(crate) mod tests {
         let made = call(&mut s, "create", &json!({"name": "implied", "system_image": mobile})).expect("implied");
         assert_eq!(made["platform"], "android");
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "x", "form_factor": "tv"})).expect_err("no image fits");
-        assert!(err.contains("installed:") && err.contains("sdkmanager"), "{err}");
+        assert!(err.contains("installed:") && err.contains("emu -provision 36"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4717,13 +4717,15 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": avd})), Ok((Platform::Android, avd.to_owned())));
         assert!(resolve(&mut s, &json!({"device": udid, "platform": "android"})).is_err(), "no such AVD");
         // A mistyped UDID with AVDs around says "no device matches", not a platform mismatch.
-        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs)");
+        let missing = format!("no device matches `{udid}` (searched the iOS default device set and the Android AVDs in `");
         let err = call(&mut s, "boot_many", &json!({"devices": ["phone", udid]})).expect_err("mixed");
-        assert_eq!(err, missing);
+        assert!(err.starts_with(&missing) && err.ends_with("`)"), "{err}");
         let err = call(&mut s, "boot_many", &json!({"devices": [udid, "phone"]})).expect_err("mixed");
-        assert_eq!(err, missing);
-        assert_eq!(call(&mut s, "xr", &json!({"device": udid})).expect_err("no such device"), missing);
-        assert_eq!(call(&mut s, "console", &json!({"device": udid})).expect_err("no such device"), missing);
+        assert!(err.starts_with(&missing), "{err}");
+        for m in ["xr", "console"] {
+            let err = call(&mut s, m, &json!({"device": udid})).expect_err("no such device");
+            assert!(err.starts_with(&missing), "{err}");
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4955,7 +4957,7 @@ pub(crate) mod tests {
         // An unknown name with no `platform` would list every simulator too, and the simulator
         // service's first start on a fresh runner can outlast the test (#110).
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel", "nope"], "platform": "android"})).expect_err("unknown");
-        assert_eq!(err, "no device matches `nope` (searched the Android AVDs)");
+        assert!(err.starts_with("no device matches `nope` (searched the Android AVDs in `") && err.ends_with("`)"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "settle": true})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");

@@ -4091,8 +4091,6 @@ fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Re
     parked
 }
 
-/// Rejects a `create` whose device type isn't the requested form factor. CarPlay (auto) is valid
-/// for iOS but isn't a device type of its own.
 /// The OS name a bare runtime number means for a device type of `form_factor` (iOS when unknown).
 fn ios_family(form_factor: Option<FormFactor>) -> &'static str {
     match form_factor {
@@ -4103,6 +4101,8 @@ fn ios_family(form_factor: Option<FormFactor>) -> &'static str {
     }
 }
 
+/// Rejects a `create` whose device type isn't the requested form factor. CarPlay (auto) is valid
+/// for iOS but isn't a device type of its own.
 fn check_form_factor(ctx: &Context, device_type: &str, form_factor: FormFactor) -> Result<(), String> {
     if form_factor == FormFactor::Auto {
         return Err("CarPlay is a display attached to an iPhone simulator, not a device type: create an iPhone, boot it, then call \
@@ -4232,9 +4232,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 }
                 None => {
                     let found = sim_core::device::default_runtime(&runtimes, ff).ok_or_else(|| {
+                        let list: Vec<String> =
+                            runtimes.iter().filter(|r| r.available).map(|r| format!("{} ({})", r.name, r.identifier)).collect();
                         format!(
-                            "no `runtime` given and no usable runtime runs `{device_type}`; {}",
-                            sim_core::device::runtime_not_installed(&runtimes, ios_family(ff))
+                            "no installed {} runtime runs `{device_type}`; installed: {}. `simee runtimes` lists them; \
+                             `simee tooling setup` or Xcode's Settings > Components downloads one",
+                            ios_family(ff),
+                            if list.is_empty() { "none".to_owned() } else { list.join(", ") }
                         )
                     })?;
                     (found.identifier.clone(), Some(found.name.clone()))

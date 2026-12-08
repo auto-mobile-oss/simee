@@ -200,13 +200,20 @@ pub fn default_system_image<'a>(
 }
 
 /// The error for a `create` that named no system image when none fits: lists the installed ones
-/// and says how to get one.
-pub fn no_default_system_image(images: &[RuntimeInfo]) -> String {
+/// and gives the `emu -provision` command for one (the tag the form factor needs, the host's ABI).
+pub fn no_default_system_image(images: &[RuntimeInfo], form_factor: Option<crate::form_factor::FormFactor>) -> String {
+    use crate::form_factor::FormFactor;
     let list =
         if images.is_empty() { "none".to_owned() } else { images.iter().map(|r| r.identifier.as_str()).collect::<Vec<_>>().join(", ") };
+    let tag = match form_factor.unwrap_or(FormFactor::Phone) {
+        FormFactor::Watch => " -tag android-wear",
+        FormFactor::Tv => " -tag android-tv",
+        FormFactor::Auto => " -tag android-automotive",
+        _ => "",
+    };
     format!(
         "`create` on Android needs a `system_image` and none installed fits; installed: {list}. \
-         `simee tooling setup` or `sdkmanager \"system-images;android-36;google_apis;{}\"` provisions one",
+         `emu -provision 36{tag} -abi {}` installs one (`emu -list-images` lists what can be installed)",
         crate::form_factor::host_abi()
     )
 }
@@ -1007,8 +1014,8 @@ mod tests {
         let best = default_system_image(&all, None, "arm64-v8a").expect("one");
         assert_eq!(best.identifier, "system-images;android-36;google_apis;arm64-v8a");
         assert!(default_system_image(&[], None, "arm64-v8a").is_none());
-        let none = no_default_system_image(&all[..0]);
-        assert!(none.contains("installed: none") && none.contains("sdkmanager"), "{none}");
+        let none = no_default_system_image(&all[..0], None);
+        assert!(none.contains("installed: none") && none.contains("emu -provision 36 -abi") && !none.contains("sdkmanager"), "{none}");
     }
 
     #[test]
