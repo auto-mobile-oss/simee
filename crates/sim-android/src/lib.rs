@@ -1381,7 +1381,11 @@ impl Device {
     pub fn boot_blocker(&self) -> Option<String> {
         let avd = self.avd.as_ref()?;
         let tag = avd.sysdir.parent().and_then(|p| p.file_name()).and_then(|t| t.to_str());
-        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), tag)
+        // `emu` boots API 28 and older images anyway when `EMU_ALLOW_OLD_IMAGES=1` (its `allow_old_images`).
+        let api = avd.api_level().filter(|_| {
+            std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v != "1") || std::env::var_os("EMU_ALLOW_OLD_IMAGES").is_none()
+        });
+        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), api, tag)
     }
 
     fn running(&self) -> Result<&Running, String> {

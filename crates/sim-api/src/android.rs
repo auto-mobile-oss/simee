@@ -456,7 +456,10 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let blocked = udids
         .iter()
         .map(|u| {
-            let d = s.backend().device(u).ok().filter(|_| s.checks_guest())?;
+            if !s.checks_guest() {
+                return None;
+            }
+            let d = s.backend().device(u).ok()?;
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
