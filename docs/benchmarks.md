@@ -1442,6 +1442,40 @@ it" did not allow for. They are under [Not yet measured](benchmarks-pending.md) 
 run publishes them. The clean-build wins are what a fresh checkout, a CI cache miss or a Rune bump
 pays; the incremental loop is what an edit pays.
 
+### Shared sccache across worktrees (internal)
+
+An internal measurement of a local dev build, not a published comparison and not quiet-gated:
+the shared lane Mac (Apple M3 Max, 16 CPUs, 128 GB, macOS 26.6.2) on 2026-12-08, with other
+lanes building throughout (1-minute load average 6 to 21), rustc 1.99.1, sccache 0.21.0 with
+a local-disk cache. Each row is `cargo build -q -p simee-core -p simee-api`, `hyperfine --runs 3`,
+median, with `--prepare` emptying the target dir (`--prepare` also emptied the cache for the cold
+rows). How to opt in and the recommendation: [development.md](development.md#shared-sccache).
+It stays under [Not yet measured](benchmarks-pending.md) for a quiet-host run.
+
+| Build | Wall (median of 3) | sccache hits | Environment |
+|---|---|---|---|
+| Empty target, no sccache | 30.3 s and 31.6 s (two sets) | | `RUSTC_WRAPPER=` |
+| Empty target, no sccache, incremental off | 21.8 s | | `CARGO_INCREMENTAL=0` |
+| Empty target, cold cache | 26.4 s | 0 of 151 | `RUSTC_WRAPPER=sccache` |
+| Empty target, cold cache, incremental off | 25.1 s | 0 of 169 | `scripts/sccache-env.sh --lane` |
+| Empty target, warm cache | 22.8 s | 150 of 151 (54 not cacheable, 18 of them incremental) | `RUSTC_WRAPPER=sccache` |
+| Empty target, warm cache, incremental off | 3.7 s | 168 of 169 | `--lane` |
+| Another checkout path, its own target, warm cache, incremental off | 5.2 s (one run) | 168 of 169 | `--lane` |
+| The same without `SCCACHE_BASEDIRS` | 24.3 s (one run) | 141 of 169 | `--lane`, `SCCACHE_BASEDIRS=` |
+| Seeded target (APFS clone, workspace units stripped as `worktree-init.sh` does), no sccache | 22.4 s | | `RUSTC_WRAPPER=` |
+| Seeded, no sccache, incremental off | 18.8 s | | `CARGO_INCREMENTAL=0` |
+| Seeded, warm cache | 21.4 s | none requested (dependencies fresh) | `RUSTC_WRAPPER=sccache` |
+| Seeded, warm cache, incremental off | 2.0 s (first run 20.0 s) | 18 of 18 | `--lane` |
+| Edit loop: a comment appended to `sim-core`'s `lib.rs`, warm target | 4.0 s | | no sccache |
+| The same with sccache | 3.7 s | | `RUSTC_WRAPPER=sccache` |
+| The same, incremental off | 20.2 s | | `CARGO_INCREMENTAL=0` |
+
+Disk: one build of this set stores 113 MiB in the cache with incremental kept and 179 MiB with it
+off; the target dir is 1.8 GB and 964 MB. Reproduce a row with
+`hyperfine --runs 3 --prepare 'rm -rf $T' "scripts/sccache-env.sh --lane run -- env CARGO_TARGET_DIR=$T cargo build -q -p simee-core -p simee-api"`
+(drop `--lane` or the script for the other rows; `sccache --zero-stats` in `--prepare` and
+`sccache --show-stats` after give the hits).
+
 ## iOS: the slim profile's jobs (62 against 74)
 
 Moved from [farm.md](farm.md#the-slim-profile), which explains which jobs and why.

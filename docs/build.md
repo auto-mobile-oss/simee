@@ -58,7 +58,7 @@ inherit it.
 - Dependency feature trimming: workspace dependencies are already `default-features = false`
   with explicit feature lists, and the workspace builds in 124 units, so I found nothing worth
   trimming and did not try it. No Cargo.lock change.
-- sccache: not installed (not installed for this change either). With a 10 s clean build there is
+- sccache: not installed for this change (#2595 later measured a shared local cache: [development.md](development.md#shared-sccache)). With a 10 s clean build there is
   little for a shared compiler cache to save across worktrees; `desktop/` (86-103 s, 300+ units,
   Rune's GPU stack) is where it would matter.
 

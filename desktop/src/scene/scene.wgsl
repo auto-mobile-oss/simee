@@ -25,6 +25,10 @@ struct Frame {
     stage: vec4f,
     // The body's footprint on the floor: center x, center z, half width, half depth (world, mm).
     foot: vec4f,
+    // The studio light (#2157): xyz the key, fill and rim multipliers (1 as it always was).
+    studio: vec4f,
+    // xyz: the key's direction in the camera's frame (unit).
+    key_dir: vec4f,
     // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none. The
     // glass's slots, which every environment shares.
     env: array<vec4f, 14>,
@@ -108,7 +112,6 @@ fn soft_box(d: vec3f, k: vec3f, half: vec2f, soft: f32) -> f32 {
     return e.x * e.y;
 }
 
-const KEY: vec3f = vec3f(-0.50, 0.62, 0.60);
 const RIM: vec3f = vec3f(0.80, 0.22, -0.56);
 const BOUNCE: vec3f = vec3f(-0.72, -0.40, 0.56);
 const FILL: vec3f = vec3f(0.62, 0.05, 0.78);
@@ -122,29 +125,29 @@ fn studio(d: vec3f, rough: f32) -> f32 {
     // A dim room: darker toward the floor, a little lighter overhead.
     var l = mix(0.035, 0.30, smoothstep(-0.7, 0.9, d.y));
     // The key: a large box up and to the left of the camera.
-    l += 3.2 * soft_box(d, normalize(KEY), vec2f(0.55, 0.42), soft);
+    l += 3.2 * fr.studio.x * soft_box(d, fr.key_dir.xyz, vec2f(0.55, 0.42), soft);
     // A strip behind and to the right: the rim along the body's far edges.
-    l += 2.6 * soft_box(d, normalize(RIM), vec2f(0.22, 0.95), soft);
+    l += 2.6 * fr.studio.z * soft_box(d, normalize(RIM), vec2f(0.22, 0.95), soft);
     // A panel overhead, reaching back: the top edge.
     l += 1.5 * soft_box(d, vec3f(0.0, 1.0, 0.0), vec2f(1.6, 1.9), soft + 0.15);
     // A card low on each side, its upper edge running on a slant: what a face turned toward a
     // 3/4 camera mirrors, so a sheet of glass there shows a sheen with an edge across it.
     let low = vec3f(-abs(d.x), d.y, d.z);
     let card = soft_box(low, normalize(BOUNCE), vec2f(0.9, 0.8), soft + 0.25);
-    l += 1.1 * card * smoothstep(-soft, soft, dot(low, normalize(SLANT)) + 0.58);
+    l += 1.1 * fr.studio.y * card * smoothstep(-soft, soft, dot(low, normalize(SLANT)) + 0.58);
     // A window behind the camera's left shoulder: the glint in the corner of a face seen square on.
     l += 1.2 * soft_box(d, normalize(WINDOW), vec2f(0.10, 0.13), soft);
     // A weak fill from the right front.
-    l += 0.35 * soft_box(d, normalize(FILL), vec2f(0.5, 0.7), soft + 0.3);
+    l += 0.35 * fr.studio.y * soft_box(d, normalize(FILL), vec2f(0.5, 0.7), soft + 0.3);
     return l;
 }
 
 // What a matte surface facing n (camera frame) gathers from the studio.
 fn gathered(n: vec3f) -> f32 {
     let sky = mix(0.06, 0.34, n.y * 0.5 + 0.5);
-    let key = 0.95 * max(dot(n, normalize(KEY)), 0.0);
-    let rim = 0.30 * max(dot(n, normalize(RIM)), 0.0);
-    let fill = 0.22 * max(dot(n, normalize(FILL)), 0.0) + 0.16 * max(dot(n, normalize(BOUNCE)), 0.0);
+    let key = 0.95 * fr.studio.x * max(dot(n, fr.key_dir.xyz), 0.0);
+    let rim = 0.30 * fr.studio.z * max(dot(n, normalize(RIM)), 0.0);
+    let fill = fr.studio.y * (0.22 * max(dot(n, normalize(FILL)), 0.0) + 0.16 * max(dot(n, normalize(BOUNCE)), 0.0));
     return sky + key + rim + fill;
 }
 

@@ -200,8 +200,8 @@ Which simee method replaces each platform call AutoMobile makes, read statically
 commit `dfb9bedc7a6e2b27f5be94093a8a36102360e394` (nothing was run for this section; the sweep above is the
 run one). Rows are call families, not every call site. Status: `covered` means the simee method and
 parameters exist (checked against `crates/sim-api/src/methods.rs` and [api.md](api.md)); `partial` says what is
-missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot`
-declares two backends today, so for every other method `covered` means the native path; the stock-tool path is
+missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot` and `key` (`android_keycode`)
+declare two backends today, so for every other method `covered` means the native path; the stock-tool path is
 [#2451](https://github.com/kaeawc/simee/issues/2451) (iOS) and [#2452](https://github.com/kaeawc/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
 
@@ -266,7 +266,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `dumpsys fingerprint`, enroll through settings UI (features/deviceCondition/fingerprintSettingsEnrollment.ts:178) | biometricAuth enroll | `biometric` (console `finger`) | partial: no screen-lock credential or settings-UI enrollment | #2473 |
 | `input tap X Y` (features/navigation/DefaultUIStateSetup.ts:759) | tapAt fallback | `tap` | covered | |
 | `input swipe X1 Y1 X2 Y2 ms` (features/prototype/pinConfirmation.ts:147) | swipeAt fallback | `swipe` | covered | |
-| `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: no raw Android keycode, key combination or long press | #2437 |
+| `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: raw Android keycodes, combinations and long press are in (`key {android_keycode, modifiers, long_press, hold_ms}`, native and stock); the e2e test and parity check are not done | #2437 |
 | `input text` and asciiKeyEvents (utils/android-cmdline-tools/AndroidInputText.ts:38; utils/android-cmdline-tools/asciiKeyEvents.ts) | sendKeys eventAll, eventLast | `type` (`mode: keys\|paste\|auto`) | covered | |
 | `ime list -s`, `ime enable`, `ime set`, `ime disable` (features/action/sendkeys/ImeRestore.ts:217) | AutoMobile IME install and restore | `none` | gap | #2438 |
 | IME commit through CtrlProxy input connection, keyboard profiles (features/action/InstalledImeKeySession.ts:83) | sendKeys, keyboard | `none` | gap | #2516 |

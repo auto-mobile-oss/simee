@@ -599,8 +599,40 @@ fn screenshot_stock_check(d: &sim_android::Device, android: &Android, p: &Value)
 /// `screenshot`'s stock path (#2428): `adb exec-out screencap -p` (of the default display: the
 /// active one is all this path reaches), shaped and written as the native path's PNG is.
 fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, String> {
+    // `None`: the default display. Dispatch never passes a display id here (`-d <id>` is reached
+    // only by tests); wiring `display` through would make a folded foldable's fallback match native.
     let (w, h, png) = adb.screencap_png(None)?;
     shaped_png_result(w, h, png, p)
+}
+
+/// `key {android_keycode}`'s native check (#2437): every key has a scan code on emu's keyboard.
+fn key_native_check(p: &Value) -> Result<(crate::params::AndroidKey, Vec<u16>), String> {
+    let key = crate::params::android_key(p)?.ok_or("missing `android_keycode`")?;
+    let scans = sim_core::keys::scancodes(&key.keys)?;
+    Ok((key, scans))
+}
+
+/// `key`'s native path: the scan codes pressed together over the console, held as asked.
+fn key_native(d: &sim_android::Device, key: &crate::params::AndroidKey, scans: &[u16]) -> Result<Value, String> {
+    d.press_scancodes(scans, key.hold.unwrap_or(sim_core::keys::PRESS_HOLD))?;
+    Ok(key.answer())
+}
+
+/// `key`'s stock check: the request reads and the device has adb.
+fn key_stock_check(
+    d: &sim_android::Device,
+    android: &Android,
+    p: &Value,
+) -> Result<(sim_android::apps::Adb, crate::params::AndroidKey), String> {
+    let key = crate::params::android_key(p)?.ok_or("missing `android_keycode`")?;
+    let adb = d.adb(android)?;
+    Ok((adb, key))
+}
+
+/// `key`'s stock path: `adb shell input keyevent|keycombination`.
+fn key_stock(adb: &sim_android::apps::Adb, key: &crate::params::AndroidKey) -> Result<Value, String> {
+    adb.input_keys(&key.stock_command(), key.hold.unwrap_or_default())?;
+    Ok(key.answer())
 }
 
 /// Dispatches one device method for the AVD named `udid`.
@@ -791,12 +823,27 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }
             Ok(answer)
         }
-        "key" => {
-            let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
+        // By HID usage: simee's one path, as on iOS.
+        "key" if crate::params::android_key(p)?.is_none() => {
+            crate::backend::refuse_on_bypass("key", p, "by HID usage")?;
+            if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
+                return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
+            }
+            let usage = opt_u64(p, "usage").ok_or("missing parameter `usage` (a HID usage) or `android_keycode`")? as u32;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
         }
+        // Any KEYCODE_*, combinations and long presses (#2437): emu's keyboard or `adb shell input`.
+        "key" => crate::backend::run(
+            "key",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
+            (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
+        ),
         "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
         m if crate::app_bundle::METHODS.contains(&m) => crate::app_bundle::android(&android, &d, m, p),
@@ -1008,6 +1055,7 @@ mod tests {
     fn backend_params(method: &str) -> Value {
         match method {
             "screenshot" => json!({}),
+            "key" => json!({"android_keycode": "CTRL+C"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1036,6 +1084,53 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `key {android_keycode}` (#2437): native presses the scan codes over the console, downs in
+    /// order and ups in reverse; stock runs `input keyevent|keycombination`; auto falls back to
+    /// stock for a key emu's keyboard lacks (META), before anything reached the device.
+    #[test]
+    fn key_presses_android_keycodes_by_either_path() {
+        let (mut s, root, adb, emulator) = session("keycodes");
+        let sent =
+            || emulator.console.lock().expect("log").iter().filter(|l| l.starts_with("event send EV_KEY")).cloned().collect::<Vec<_>>();
+        let out = run(&mut s, "key", json!({"android_keycode": "C", "modifiers": ["CTRL"], "backend": "native"})).expect("native");
+        assert_eq!(
+            out,
+            json!({"keys": ["KEYCODE_CTRL_LEFT", "KEYCODE_C"], "keycodes": [113, 31], "long_press": false, "backend_used": "native"})
+        );
+        assert_eq!(sent(), ["event send EV_KEY:29:1", "event send EV_KEY:46:1", "event send EV_KEY:46:0", "event send EV_KEY:29:0"]);
+
+        let stock = run(&mut s, "key", json!({"android_keycode": "CTRL+C", "backend": "stock"})).expect("stock");
+        assert_eq!(sim_core::backend::parity_diff(&out, &stock, &[]), Vec::<String>::new(), "both paths answer alike");
+        assert!(adb.calls().iter().any(|c| c == "shell input keycombination 113 31"), "{:?}", adb.calls());
+
+        let meta = run(&mut s, "key", json!({"android_keycode": "META+A"})).expect("auto");
+        assert_eq!(meta["backend_used"], "stock");
+        assert!(meta["fallback_reason"].as_str().is_some_and(|r| r.contains("KEYCODE_META_LEFT has no key")), "{meta}");
+        assert_eq!(sent().len(), 4, "nothing reached the console for META");
+        let e = run(&mut s, "key", json!({"android_keycode": "META+A", "backend": "native"})).expect_err("no meta key");
+        assert!(e.contains("META_LEFT"), "{e}");
+
+        run(&mut s, "key", json!({"android_keycode": "KEYCODE_WAKEUP", "backend": "stock"})).expect("wakeup");
+        run(&mut s, "key", json!({"android_keycode": 26, "long_press": true, "backend": "stock"})).expect("long press");
+        let calls = adb.calls();
+        assert!(
+            calls.iter().any(|c| c == "shell input keyevent 224") && calls.iter().any(|c| c == "shell input keyevent --longpress 26"),
+            "{calls:?}"
+        );
+        let held =
+            run(&mut s, "key", json!({"android_keycode": "POWER", "long_press": true, "hold_ms": 20, "backend": "native"})).expect("held");
+        assert_eq!((held["hold_ms"].as_u64(), held["long_press"].as_bool()), (Some(20), Some(true)), "{held}");
+        assert_eq!(sent()[4..], ["event send EV_KEY:116:1", "event send EV_KEY:116:0"]);
+
+        let e = run(&mut s, "key", json!({"usage": 40, "backend": "stock"})).expect_err("usage has one path");
+        assert!(e.contains("by HID usage"), "{e}");
+        let e = run(&mut s, "key", json!({"usage": 40, "hold_ms": 100})).expect_err("hold_ms with usage");
+        assert!(e.contains("`hold_ms`") && e.contains("android_keycode"), "{e}");
+        let e = run(&mut s, "key", json!({"usage": 40, "android_keycode": "ENTER"})).expect_err("both");
+        assert!(e.contains("not both"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

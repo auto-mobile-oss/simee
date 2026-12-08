@@ -485,7 +485,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -570,7 +570,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("touch", "null"),
     ("button", "null"),
     ("type", "null"),
-    ("key", "null"),
+    // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
+    (
+        "key",
+        r#"null|{keys: [string], keycodes: [number], long_press: boolean, hold_ms?: number, backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
     (
         "repair_input",
         r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string},

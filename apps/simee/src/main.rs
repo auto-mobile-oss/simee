@@ -237,18 +237,22 @@ enum Cmd {
     },
     /// Create a device; prints its UDID (an Android device's UDID is its AVD name).
     ///
-    /// iOS: `create NAME DEVICE_TYPE RUNTIME`. Android: `create NAME --platform android
-    /// --system-image system-images;android-36;google_apis;arm64-v8a`.
+    /// iOS: `create NAME DEVICE_TYPE [RUNTIME]`. Android: `create NAME [--system-image
+    /// system-images;android-36;google_apis;arm64-v8a]`. Left out, the runtime is the newest
+    /// installed one of the device type's OS and the system image is the newest installed one that
+    /// fits the form factor (the host ABI first); stderr says which was picked.
     Create {
         name: String,
         /// iOS device type (name or identifier).
         device_type: Option<String>,
-        /// iOS runtime (name or identifier).
+        /// iOS runtime: a name, an identifier, or a bare version (`26.5`, `26`, `iOS 26`: the
+        /// newest match). Default: the newest installed runtime of the device type's OS.
         runtime: Option<String>,
-        /// ios (default) or android.
+        /// ios or android. Default: android when --system-image is given, else ios.
         #[arg(long)]
         platform: Option<String>,
-        /// Android system image, as an SDK package or a path.
+        /// Android system image, as an SDK package or a path. Default: the newest installed image
+        /// that fits the form factor (the host ABI first). Implies --platform android.
         #[arg(long)]
         system_image: Option<String>,
         /// Fail unless the device type or system image is this form factor; shapes a new AVD.
@@ -702,8 +706,27 @@ enum Cmd {
     },
     /// Type text on the hardware keyboard (US layout).
     Type { device: String, text: String },
-    /// Press a key by HID usage (page 7), e.g. 40 for Return.
-    Key { device: String, usage: u32 },
+    /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
+    /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
+    Key {
+        device: String,
+        key: String,
+        /// Read KEY as an Android keycode even when it is a number (26 is KEYCODE_POWER).
+        #[arg(long)]
+        keycode: bool,
+        /// A modifier held first (Android): CTRL, ALT, SHIFT, META, FN, SYM or any keycode; repeat it for more.
+        #[arg(long = "modifier")]
+        modifiers: Vec<String>,
+        /// Hold it as a long press (Android; 1 s unless --hold).
+        #[arg(long)]
+        long_press: bool,
+        /// Hold time in milliseconds (Android keycodes).
+        #[arg(long)]
+        hold: Option<u64>,
+        /// Which path presses it (Android keycodes): `native` (emu's keyboard), `stock` (adb shell input) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Open a URL.
     OpenUrl { device: String, url: String },
     /// Install an .app bundle.
@@ -1836,6 +1859,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
             }
+            // What the call left out and simee picked; stdout stays the UDID alone.
+            for key in ["runtime_picked", "system_image_picked"] {
+                if let Some(picked) = d[key].as_str() {
+                    writeln!(err, "{}: {picked}", key.trim_end_matches("_picked").replace('_', " "))?;
+                }
+            }
             // The device is made either way; stdout stays the UDID alone.
             // `applied` true says nothing; false or null (not measured on this runtime) says why.
             let p = &d["profile"];
@@ -2263,8 +2292,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("type", json!({"device": device, "text": text}))?;
             input = true;
         }
-        Cmd::Key { device, usage } => {
-            call("key", json!({"device": device, "usage": usage}))?;
+        Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
+            let answer = call("key", key_params(&device, &key, keycode, &modifiers, long_press, hold, backend.as_deref()))?;
+            if !answer.is_null() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
+            }
             input = true;
         }
         Cmd::OpenUrl { device, url } => drop(call("open_url", json!({"device": device, "url": url}))?),
@@ -3333,6 +3365,39 @@ fn pinch_line(r: &Value) -> String {
     line
 }
 
+/// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
+/// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
+/// flags given are sent.
+fn key_params(
+    device: &str,
+    key: &str,
+    keycode: bool,
+    modifiers: &[String],
+    long_press: bool,
+    hold: Option<u64>,
+    backend: Option<&str>,
+) -> Value {
+    let mut params = json!({"device": device});
+    match key.parse::<u64>() {
+        Ok(usage) if !keycode => params["usage"] = json!(usage),
+        Ok(code) => params["android_keycode"] = json!(code),
+        Err(_) => params["android_keycode"] = json!(key),
+    }
+    if !modifiers.is_empty() {
+        params["modifiers"] = json!(modifiers);
+    }
+    if long_press {
+        params["long_press"] = json!(true);
+    }
+    if let Some(h) = hold {
+        params["hold_ms"] = json!(h);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `simee launch`'s parameters for the `launch` method: only the flags given.
 fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
     let mut params = json!({"device": device, "bundle_id": bundle_id});
@@ -3803,6 +3868,28 @@ mod tests {
         assert_eq!(multi_touch_action("swipe").expect("swipe"), "swipe");
         let err = multi_touch_action("long-pres").expect_err("a typo is refused").to_string();
         assert!(err.contains("`long-pres`") && err.contains("long-press"), "{err}");
+    }
+
+    /// #2437: `simee key` sends a number as a HID usage, a name or `--keycode` as an Android keycode.
+    #[test]
+    fn key_sends_a_usage_or_an_android_keycode() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend }) => {
+                key_params(&device, &key, keycode, &modifiers, long_press, hold, backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(params(&["key", "iPhone", "40"]), json!({"device": "iPhone", "usage": 40}));
+        assert_eq!(
+            params(&["key", "Pixel", "26", "--keycode", "--long-press"]),
+            json!({"device": "Pixel", "android_keycode": 26, "long_press": true})
+        );
+        assert_eq!(
+            params(&["key", "Pixel", "C", "--modifier", "CTRL", "--hold", "200", "--backend", "stock"]),
+            json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
+        );
+        assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
@@ -4872,7 +4959,7 @@ mod tests {
         let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
-        assert_eq!(err.to_string(), "no device matches `nope` (searched the Android AVDs)");
+        assert!(err.to_string().starts_with("no device matches `nope` (searched the Android AVDs in `"), "{err}");
         assert!(seen.lock().expect("lock").is_empty(), "boot doesn't even handshake");
         assert_eq!(transport.call("devices", json!({"platform": "android"})).expect("devices"), json!([]));
         assert_eq!(*seen.lock().expect("lock"), ["identity", "devices"]);

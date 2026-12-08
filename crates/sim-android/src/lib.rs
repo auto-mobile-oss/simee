@@ -540,6 +540,11 @@ impl Android {
         Device { info, avd, load_error, running }
     }
 
+    /// The AVD home this backend searches (`ANDROID_AVD_HOME`, else `~/.android/avd`).
+    pub fn avd_home(&self) -> &Path {
+        &self.env.avd_home
+    }
+
     /// Installed system images, as runtimes (`system-images;android-36;google_apis;arm64-v8a`).
     pub fn runtimes(&self) -> Vec<RuntimeInfo> {
         let Some(root) = &self.env.sdk_root else { return Vec::new() };
@@ -2096,6 +2101,28 @@ impl Device {
         session.command(&up).map(drop)
     }
 
+    /// Presses Linux key `scancodes` together (#2437): downs in order, held `hold`, ups in
+    /// reverse, in one console session paced like typed keys
+    /// ([`sim_core::keys::console_presses`]).
+    pub fn press_scancodes(&self, scancodes: &[u16], hold: Duration) -> Result<(), String> {
+        let (down, up) = sim_core::keys::console_presses(scancodes);
+        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut send = |lines: &[String]| {
+            lines.iter().try_for_each(|c| {
+                session.command(c)?;
+                sleep(textedit::ANDROID_KEY_GAP);
+                Ok::<_, String>(())
+            })
+        };
+        let pressed = send(&down);
+        if pressed.is_ok() {
+            sleep(hold);
+        }
+        // Released even after a failed down, so no key is left held.
+        let released = send(&up);
+        pressed.and(released)
+    }
+
     /// Presses or releases a key by HID usage.
     pub fn key(&self, usage: u32, direction: Direction) -> Result<(), String> {
         let code = linux_keycode(usage).ok_or_else(|| format!("HID usage {usage:#x} has no Android key"))?;
@@ -2147,7 +2174,7 @@ impl Device {
     /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
     /// [`sim_core::goldfish::keyboard_has_ctrl`]). The level is the AVD's image's; when that is
     /// unknown, the running guest's `ro.build.version.sdk` over adb; with neither, no Ctrl.
-    fn api_level(&self, android: &Android) -> Option<u32> {
+    pub fn api_level(&self, android: &Android) -> Option<u32> {
         self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok())
     }
 

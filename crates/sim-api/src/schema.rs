@@ -132,6 +132,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
         "hinge" => Num,
+        // scene_set's studio light (#2157): {key?, fill?, rim?, key_yaw?, key_pitch?}
+        "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
@@ -188,6 +190,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
+        // modifiers held first; whether to hold it as a long press.
+        "android_keycode" => Str,
+        "modifiers" => Strings,
+        "long_press" => Bool,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,
@@ -734,7 +741,7 @@ mod tests {
         let create = schema("create");
         assert_eq!(create["required"], json!(["name"]));
         assert_eq!(create["properties"]["device_type"]["description"], "iOS only");
-        assert_eq!(create["properties"]["system_image"]["description"], "Android only");
+        assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")));
         // #421: bundles on both platforms; `allow_mismatch` is Android's, a device set iOS's.
         let (export, import) = (schema("export"), schema("import"));
         assert_eq!((&export["required"], &export["properties"]["to"]["type"]), (&json!(["device", "to"]), &json!("string")));
