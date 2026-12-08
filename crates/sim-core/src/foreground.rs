@@ -62,10 +62,11 @@ impl Foreground {
 const MARK: &str = "@@simee-foreground:";
 
 /// The one shell [`android`] reads: four dumps, each after a marker line. Every part runs
-/// whatever the one before it did (`;`), and the last is an `echo`, so the shell succeeds.
-pub const ANDROID_COMMAND: &str = "dumpsys activity activities; echo @@simee-foreground:policy; dumpsys window policy; \
-     echo @@simee-foreground:power; dumpsys power | grep -E 'mWakefulness=|Display Power: state='; \
-     echo @@simee-foreground:displays; dumpsys window displays; echo @@simee-foreground:end";
+/// whatever the one before it did (`;`), and the last is an `echo`, so the shell succeeds. Each
+/// `dumpsys` has its own 3 s limit (`-t`), so one hung service costs its section, not the read.
+pub const ANDROID_COMMAND: &str = "dumpsys -t 3 activity activities; echo @@simee-foreground:policy; dumpsys -t 3 window policy; \
+     echo @@simee-foreground:power; dumpsys -t 3 power | grep -E 'mWakefulness=|Display Power: state='; \
+     echo @@simee-foreground:displays; dumpsys -t 3 window displays; echo @@simee-foreground:end";
 
 /// Reads [`ANDROID_COMMAND`]'s output.
 pub fn android(out: &str) -> Foreground {
@@ -87,7 +88,10 @@ pub fn android(out: &str) -> Foreground {
     let keyguard = keyguard(section("policy"));
     if let Some(k) = keyguard {
         f.keyguard_showing = Some(k.showing);
-        f.locked = Some(k.showing && !k.occluded);
+        // The policy's delegate and `KeyguardController` (in the activities dump) each say
+        // whether an activity occludes the keyguard; either one is enough.
+        let occluded = k.occluded || controller_occluded(activities, 0) == Some(true);
+        f.locked = Some(k.showing && !occluded);
         f.secure = k.secure;
     }
     f.screen_on = awake(section("power")).or(keyguard.and_then(|k| k.screen_on));
@@ -220,6 +224,18 @@ pub fn keyguard(policy: &str) -> Option<Keyguard> {
         (s, i) => s.or(i),
     };
     Some(Keyguard { showing, occluded: flag("occluded").unwrap_or(false), secure: flag("secure"), screen_on })
+}
+
+/// `Occluded=` of display `display` in `KeyguardController`'s part of `dumpsys activity
+/// activities` (API 29 and later print it on the line with `at display=N`; the dump's
+/// `mKeyguardOccluded=` is another field). `None` when the dump has no such line.
+pub fn controller_occluded(activities: &str, display: u32) -> Option<bool> {
+    let tail = format!("at display={display}");
+    activities
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.ends_with(&tail))
+        .find_map(|l| l.split_whitespace().find_map(|t| t.strip_prefix("Occluded=")).and_then(|v| v.parse::<bool>().ok()))
 }
 
 /// Whether the screen is on by `dumpsys power`'s `mWakefulness=` (`Awake` or `Dreaming`: on;
@@ -487,6 +503,29 @@ mod tests {
         let old = "    KeyguardServiceDelegate\n      showing=true\n      occluded=true\n      screenState=2\n      interactiveState=2\n";
         assert_eq!(keyguard(old), Some(Keyguard { showing: true, occluded: true, secure: None, screen_on: Some(true) }));
         assert_eq!(keyguard("mKeyguardOccluded=false\n"), None, "no delegate block: unknown");
+    }
+
+    #[test]
+    fn keyguard_controller_occlusion_from_activities() {
+        for api in 29..=36 {
+            assert_eq!(controller_occluded(&fixture(&format!("activities-api{api}.txt")), 0), Some(false), "api {api}");
+        }
+        let occluded = "   KeyguardShowing=true AodShowing=false  Occluded=true DismissingKeyguardActivity=null at display=0\n";
+        assert_eq!(controller_occluded(occluded, 0), Some(true));
+        assert_eq!(controller_occluded(occluded, 1), None);
+        assert_eq!(controller_occluded("    mKeyguardOccluded=true at display=0\n", 0), None);
+        // The policy says showing and not occluded, the controller says occluded: not locked.
+        let out = format!(
+            "{occluded}{MARK}policy\n    KeyguardServiceDelegate\n      showing=true\n      occluded=false\n{MARK}power\n{MARK}displays\n{MARK}end\n"
+        );
+        let f = android(&out);
+        assert_eq!((f.keyguard_showing, f.locked), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn dumpsys_sections_have_their_own_timeout() {
+        assert_eq!(ANDROID_COMMAND.matches("dumpsys -t 3 ").count(), 4);
+        assert_eq!(ANDROID_COMMAND.matches("dumpsys ").count(), 4);
     }
 
     #[test]
