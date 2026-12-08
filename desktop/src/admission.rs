@@ -386,8 +386,8 @@ fn sheet_button(choice: Choice, primary: bool, t: Theme) -> El {
         .h(28.0)
         .px(12.0)
         .center_y()
-        .radius(radius::SM)
-        .fill(if primary { tok::accent(0, true) } else { t.control_off })
+        .radius(crate::host_look::control_radius())
+        .fill(if primary { crate::host_look::accent() } else { t.control_off })
         .on_press(move |s: &mut State| choose(s, choice))
         .child(text(choice.label()).font(type_::LABEL).color(t.text))
 }
@@ -402,8 +402,8 @@ fn switch(on: bool, t: Theme) -> El {
     track.child(knob)
 }
 
-/// The sheet, at the top of the window as a macOS sheet is, over a dimmed window that ignores
-/// input; Escape cancels. Resource mode, in the device list, stays in sight beside it.
+/// The sheet over a window that ignores input, on the host's dialog layer
+/// ([`crate::palette::dialog_layer`]); Escape cancels. Resource mode, in the device list, stays in sight beside it.
 fn scrim(sheet: &Sheet, t: Theme) -> El {
     let color = verdict_color(&sheet.verdict);
     let title = if sheet.verdict == "hold" { "The host is near its limit" } else { "The host is overloaded" };
@@ -472,18 +472,8 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .child(why)
         .child(dont_ask)
         .child(buttons);
-    // The modal is the whole scrim, with a top band of its own: a modal blocks the columns' top
-    // areas' `.window_drag()` beneath it, so without the band the window couldn't be moved or
-    // zoomed while the sheet is up (#588, #607). The traffic lights are AppKit's, outside Rune's hit-test.
-    col()
-        .key("admission-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .items_center()
-        .modal(false, |s: &mut State| choose(s, Choice::Cancel))
-        .child(crate::panes::drag_band(row().key("admission-drag-band").w_full().h(crate::panes::title_h()).min_h(crate::panes::title_h())))
-        .child(el().h(8.0))
-        .child(card)
+    // On the host's dialog layer: a sheet at the top on macOS, a content dialog on Windows.
+    crate::palette::dialog_layer("admission", card, |s: &mut State| choose(s, Choice::Cancel))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------

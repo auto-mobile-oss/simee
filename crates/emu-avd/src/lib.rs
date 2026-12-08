@@ -3,6 +3,7 @@
 //! Reads the same files the SDK tools write (`~/.android/avd/<name>.ini`,
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
+pub mod adbkey;
 mod bootconfig;
 pub mod bundle;
 mod cache;

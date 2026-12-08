@@ -205,7 +205,8 @@ pub fn docs_only(changed: &[String]) -> bool {
 
 /// Whether the stub tests of the scripts can see the change: a script, a workflow or a hook
 /// changed, or git couldn't say what changed. They take about 45 s together, and CI's
-/// `docs-scripts` and `fmt` jobs run them on every pull request.
+/// `docs-scripts` and `fmt` jobs run all but two of them on every pull request (docs/development.md
+/// "What a pull request runs" names the two).
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
@@ -215,12 +216,13 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 29] = [
+pub const SHARED_LABELS: [&str; 30] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
+    "bench checkpoint test",
     "release-changelog test",
     "check-new-crates test",
     "crate maps test",
@@ -248,7 +250,7 @@ pub const SHARED_LABELS: [&str; 29] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 16;
+const STUB_TESTS: usize = 17;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -311,6 +313,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
+        // Needs python3 too, like the one above.
+        steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -701,6 +705,7 @@ mod tests {
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",
+                "bench checkpoint test",
                 "release-changelog test",
                 "check-new-crates test",
                 "crate maps test",

@@ -176,6 +176,15 @@ jobs:
       - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
+      - run: bash scripts/bench/test-checkpoint.sh
+      # The cargo-free script tests run here, on every change, not in `linux`, which ci-scope.py
+      # scopes: test-release-changelog.sh also lints the tree's changelog.d fragments, and a
+      # fragment-only PR must not go unchecked.
+      - run: bash scripts/test-release-changelog.sh
+      - run: bash scripts/test-ios-safe-areas.sh
+      - run: bash scripts/test-farm-bench-ios.sh
+      - run: bash scripts/test-android-bench-summary.sh
+      - run: bash scripts/test-qemu-build.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -270,10 +279,8 @@ jobs:
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
-      - run: scripts/test-release-changelog.sh
+      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
-      - run: scripts/test-ios-safe-areas.sh
-      - run: scripts/test-farm-bench-ios.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {

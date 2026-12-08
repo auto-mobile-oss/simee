@@ -10,8 +10,8 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs them on every
-# pull request); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
+# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
@@ -107,7 +107,8 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
   fi
 done
 # The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
-# or git can't say what did: CI's docs-scripts and fmt jobs run them on every pull request.
+# or git can't say what did: CI runs all but two of them on every pull request
+# (docs/development.md "What a pull request runs").
 stub_tests() {
   [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
 }
@@ -126,6 +127,8 @@ if stub_tests; then
   step "bench-summary test" bash scripts/test-android-bench-summary.sh
   # The environment effects bench and its frame-log reader, against a fake desktop.
   step "environment bench test" bash scripts/bench/test-environment.sh
+  # The bench partial results and round budget (lib.sh), on a run killed between rounds.
+  step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
   step "release-changelog test" bash scripts/test-release-changelog.sh
   step "check-new-crates test" bash scripts/test-check-new-crates.sh
   # The crate maps checker, on a fixture tree (needs python3 like the step below).

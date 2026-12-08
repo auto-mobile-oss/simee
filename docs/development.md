@@ -714,8 +714,13 @@ the scope of representative paths. `windows.yml` and `software-mode.yml` scope t
 
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
-(about 45 s; CI runs them on every pull request), then the docs-only exit, then fmt, clippy,
-rustdoc with CI's `-D warnings`, the cross-clippies and the tests.
+(about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
+cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
+`fmt` runs the ci-scope and crate maps tests, and `docs-scripts` runs the rest that need no
+cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
+fragments, so a fragment-only pull request is still checked. Two are the exceptions:
+`test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
+`test-windows-matrix-summary.sh` runs in `windows-matrix.yml`.
 
 ## CI cache
 
