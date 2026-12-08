@@ -9,10 +9,10 @@ pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;
 pub mod androidmem;
+pub mod app_links;
 // Not on wasm: its metric names are the store's (perf), and the store is files on the host.
 pub mod apk_sign;
 #[cfg(not(target_family = "wasm"))]
-pub mod app_links;
 pub mod app_usage;
 // Not on wasm: its install time is formatted by `recording`'s HAR writer.
 #[cfg(not(target_family = "wasm"))]
