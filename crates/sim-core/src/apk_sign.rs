@@ -196,6 +196,16 @@ mod tests {
     }
 
     #[test]
+    fn v3_1_is_reported_as_v3_1_and_v3_alone_as_v3() {
+        let both = apk(Some(&block(&[(V3_ID, scheme_value(&[b"old"])), (V31_ID, scheme_value(&[b"new"]))])));
+        let got = read(&both).expect("signed");
+        assert_eq!(got.scheme, Some("v3.1"));
+        assert_eq!(got.certificates, [crate::cert::hex(&sha2::Sha256::digest(b"new"))]);
+        let only = apk(Some(&block(&[(V3_ID, scheme_value(&[b"old"]))])));
+        assert_eq!(read(&only).expect("signed").scheme, Some("v3"));
+    }
+
+    #[test]
     fn v2_alone_and_several_certificates() {
         let file = apk(Some(&block(&[(V2_ID, scheme_value(&[b"a", b"b", b"a"]))])));
         let got = read(&file).expect("signed");

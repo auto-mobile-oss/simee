@@ -44,6 +44,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
+    // `intent` and `app_links` (#2440). Native (missing, #2617): a `Context` / `DomainVerificationManager` call from the
+    // app_process server. Stock: adb `am start|broadcast|startservice` and `pm get-app-links|set-app-links|
+    // set-app-links-user-selection|verify-app-links|reset-app-links`.
+    ("intent", Platform::Android, Support::Missing, Support::All),
+    ("app_links", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an

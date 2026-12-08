@@ -11,6 +11,15 @@ use crate::args::Opts;
 /// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
 /// Linux in software mode. KVM on arm64 Linux boots without one so far.
 const BOOTS: bool = cfg!(any(hv_hvf, soft));
+/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs): KVM on arm64 Linux
+/// boots arm64 guests though it needs no renderer ([`BOOTS`]).
+const HOST_ABI: Option<&str> = if cfg!(soft) {
+    Some("x86_64")
+} else if cfg!(any(hv_hvf, hv_kvm)) {
+    Some("arm64-v8a")
+} else {
+    None
+};
 const DEFAULT_TAG: &str = "google_apis";
 /// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
@@ -41,7 +50,7 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
 fn abi_warning(api: &str, tag: &str, abi: &str, host_abi: Option<&str>) -> Option<String> {
     let host_abi = host_abi.filter(|h| *h != abi)?;
     Some(format!(
-        "this host boots {host_abi} images, not {abi}: an AVD made from this image won't boot here (`emu -provision {api} -tag {tag} -abi {host_abi}` fetches one that does)"
+        "this host boots {host_abi} images, not {abi}: an AVD made from this image won't boot here (try `emu -provision {api} -tag {tag} -abi {host_abi}`; `emu -list-images -tag {tag} -abi {host_abi}` shows what Google publishes)"
     ))
 }
 
@@ -92,7 +101,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
-    if let Some(warning) = abi_warning(api, tag, abi, BOOTS.then_some(DEFAULT_ABI)) {
+    if let Some(warning) = abi_warning(api, tag, abi, HOST_ABI) {
         eprintln!("emu: warning: {warning}");
     }
     // Refuse before a multi-gigabyte download, not after (also under -dry-run, which says so).
@@ -430,6 +439,20 @@ mod tests {
         assert!(w.contains("`emu -provision 36 -tag google_apis -abi arm64-v8a`"), "{w}");
         assert_eq!(super::abi_warning("36", "google_apis", "arm64-v8a", Some("arm64-v8a")), None);
         assert_eq!(super::abi_warning("36", "google_apis", "x86_64", None), None, "a host that boots nothing: no warning");
+    }
+
+    #[test]
+    fn host_abi_is_what_this_host_boots() {
+        let want = if cfg!(soft) {
+            Some("x86_64")
+        } else if cfg!(any(hv_hvf, hv_kvm)) {
+            Some("arm64-v8a")
+        } else {
+            None
+        };
+        assert_eq!(super::HOST_ABI, want);
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!(super::HOST_ABI, Some("arm64-v8a"), "arm64 Linux boots arm64 guests under KVM");
     }
 
     use super::*;

@@ -1162,13 +1162,15 @@ mod tests {
         let _ = tls.read_to_string(&mut got);
         assert!(got.contains(r#"{"path":"/later"}"#), "{got}");
         drop(tls);
-        let flows = settle(&r.proxy, 5);
+        // The tunnel that carried a request logs the request, not a row of its own: four rows.
+        let flows = settle(&r.proxy, 4);
+        assert_eq!(flows.len(), 4, "{flows:?}");
         assert!(flows.iter().any(|f| f.path.as_deref() == Some("/later") && f.inspect.as_deref() == Some("decrypted")), "{flows:?}");
         // The request cleared the strikes: two more early closes still pin nothing.
         for _ in 0..2 {
             drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
         }
-        settle(&r.proxy, 7);
+        assert_eq!(settle(&r.proxy, 6).len(), 6);
         assert!(r.proxy.pinned().is_empty());
         std::fs::remove_dir_all(&r.dir).ok();
     }

@@ -34,6 +34,9 @@ pub(crate) fn android_stock(android: &sim_android::Android, d: &sim_android::Dev
     let signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();
     let mut v = sim_core::app_info::android_json(&pkg, Some(&signing));
     v["apk"] = json!(sources.base_apk);
+    if let Some(why) = &sources.signing_error {
+        v["signing"]["unavailable"] = json!(why);
+    }
     Ok(v)
 }
 
@@ -69,6 +72,34 @@ pub(crate) fn app_in(container: &Path) -> Option<PathBuf> {
     std::fs::read_dir(container).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app"))
 }
 
+/// The most of an app's executable read: a signature sits in its load commands and at its tail,
+/// and a real executable is far smaller.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_EXECUTABLE: u64 = 512 << 20;
+
+/// The bytes of the executable `name` (the plist's own `CFBundleExecutable`, so untrusted) in
+/// `app`. `None` for a name with a separator or `..`, anything but a regular file directly in the
+/// bundle (a link, a FIFO or device), or one over [`MAX_EXECUTABLE`]; the read is capped too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    if name.is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") {
+        return None;
+    }
+    let path = app.join(name);
+    if !std::fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_EXECUTABLE {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_EXECUTABLE).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 /// The iOS answer for the app bundle at `app` (a `.app` directory on the host): its
 /// `Info.plist`, its executable's signature and entitlements, and the bundle's modification time
 /// as its install time. `bundle_id` is checked against the plist's.
@@ -86,7 +117,7 @@ pub(crate) fn ios_bundle(app: &Path, bundle_id: &str) -> Result<Value, String> {
         .map(str::to_owned)
         .or_else(|| Some(app.file_stem()?.to_string_lossy().into_owned()))
         .ok_or("no executable name")?;
-    let sig = std::fs::read(app.join(&exe)).ok().and_then(|b| sim_core::codesign::read(&b));
+    let sig = read_executable(app, &exe).and_then(|b| sim_core::codesign::read(&b));
     let installed = std::fs::metadata(app)
         .and_then(|m| m.modified())
         .ok()
@@ -176,6 +207,38 @@ mod tests {
         assert_eq!(v["signing"]["kind"], "unsigned");
         std::fs::write(app.join("Info.plist"), b"garbage").expect("bad");
         assert!(ios_bundle(&app, "com.example.demo").expect_err("bad plist").contains("Info.plist"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hostile_executable_name_is_not_read() {
+        use sim_core::codesign::testing::{code_directory, macho, superblob};
+        let exe = macho(&superblob(&[(0, code_directory("com.example.demo", None, 2))]), None);
+        let (data, app) = bundle("hostile", &info(), &exe);
+        assert!(read_executable(&app, "Demo").is_some());
+        for name in ["", "../Demo", "..", "a/../Demo", "/bin/sh", "sub/Demo", "Demo\0"] {
+            assert!(read_executable(&app, name).is_none(), "{name:?}");
+        }
+        // A link out of the bundle, a link inside it, a FIFO, a directory.
+        std::os::unix::fs::symlink("/dev/zero", app.join("zero")).expect("link");
+        std::os::unix::fs::symlink(app.join("Demo"), app.join("inside")).expect("link");
+        std::fs::create_dir(app.join("dir")).expect("dir");
+        let fifo = app.join("fifo");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        for name in ["zero", "inside", "dir", "fifo", "missing"] {
+            assert!(read_executable(&app, name).is_none(), "{name}");
+        }
+        // Through ios_bundle: a hostile name answers unsigned and returns at once.
+        for name in ["zero", "fifo", "../../etc/passwd"] {
+            let hostile = Plist::Dict(vec![
+                ("CFBundleIdentifier".into(), Plist::String("com.example.demo".into())),
+                ("CFBundleExecutable".into(), Plist::String(name.into())),
+            ]);
+            std::fs::write(app.join("Info.plist"), crate::prefs::plist::encode(&hostile).expect("encode")).expect("info");
+            let v = ios_bundle(&app, "com.example.demo").expect("answer");
+            assert_eq!(v["signing"]["kind"], "unsigned", "{name}");
+        }
         let _ = std::fs::remove_dir_all(&data);
     }
 
