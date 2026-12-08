@@ -47,6 +47,7 @@ sim-android.workspace = true
 sim-api.workspace = true
 sim-a11y.workspace = true
 sim-core.workspace = true
+sim-apple-tooling.workspace = true
 sim-host.workspace = true
 sim-mcp.workspace = true
 toml_edit.workspace = true

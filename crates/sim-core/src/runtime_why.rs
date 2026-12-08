@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::apple_tooling::Runtime as Image;
+use crate::apple_runtime::Runtime as Image;
 use crate::boot_watch::RESTART_SERVICE;
 use crate::device::RuntimeInfo;
 

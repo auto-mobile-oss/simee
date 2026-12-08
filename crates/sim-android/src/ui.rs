@@ -180,23 +180,44 @@ pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 fn dex_in(dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
-    let out = dir.join(dex_name());
+    dex_of(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, sdk_root)
+}
+
+/// A one-file Java program simee runs on a device through `app_process`: this server, or the
+/// settings agent (`crate::settings_agent`).
+pub(crate) struct Program {
+    /// Its main class (the source has no package).
+    pub class: &'static str,
+    pub source: &'static str,
+    /// Its dex's file name, on the host and on the device.
+    pub dex: String,
+}
+
+/// Builds (or reuses) `program`'s dex in `dir` and returns its path on the host.
+pub(crate) fn dex_of(program: &Program, dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
+    let out = dir.join(&program.dex);
     if out.is_file() {
         return Ok(out);
     }
     let tools = Toolchain::find(sdk_root)?;
-    build_cached(dir, &tools)
+    build_program(program, dir, &tools)
 }
 
-/// Builds into a directory of this build's own and renames the dex into place, so concurrent
-/// builds never see each other's files; a build that fails while another put the dex in place
-/// returns that one.
+/// The UI server's [`build_program`].
+#[cfg(test)]
 fn build_cached(dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
-    let out = dir.join(dex_name());
+    build_program(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, tools)
+}
+
+/// Builds `program` into a directory of this build's own and renames the dex into place, so
+/// concurrent builds never see each other's files; a build that fails while another put the dex in
+/// place returns that one.
+pub(crate) fn build_program(program: &Program, dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
+    let out = dir.join(&program.dex);
     let work = dir.join(format!("build.{}.{}", std::process::id(), BUILDS.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let source = work.join(format!("{CLASS}.java"));
-    let built = std::fs::write(&source, SOURCE)
+    let source = work.join(format!("{}.java", program.class));
+    let built = std::fs::write(&source, program.source)
         .map_err(|e| format!("{}: {e}", source.display()))
         .and_then(|()| tools.build(&source, &work))
         .and_then(|dex| std::fs::rename(&dex, &out).map_err(|e| format!("{}: {e}", out.display())));

@@ -101,6 +101,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // It may fetch the SDK's repository manifests.
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",

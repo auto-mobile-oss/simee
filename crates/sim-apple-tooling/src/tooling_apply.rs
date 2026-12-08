@@ -3,8 +3,8 @@
 //! lets the call go on, and whether a running device uses the target. `sim-api` reads the host and
 //! does the work; the rules are here, tested without one.
 
-use crate::apple_setup::quote;
-use crate::tooling_policy::Decision;
+use sim_core::shell::quote;
+use sim_core::tooling_policy::Decision;
 
 /// Headroom left on the volume after a stage, beyond the estimate.
 pub const MARGIN: u64 = 512 << 20;

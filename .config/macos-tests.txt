@@ -8,6 +8,7 @@
 simee
 simee-android
 simee-api
+simee-apple-tooling
 simee-audio
 simee-bundle
 simee-camera

@@ -42,7 +42,7 @@ fn who(item: &Value, key: &str) -> Vec<String> {
 /// (`ios_golden`, or a device carrying its `golden` record): its clones start from them.
 pub fn device_kept(item: &Value) -> Option<String> {
     if item["kind"] == "ios_golden" || item.get("golden").is_some_and(Value::is_object) {
-        return crate::tooling_cleanup::never_planned_why("ios_golden").map(str::to_owned);
+        return sim_core::tooling_cleanup::never_planned_why("ios_golden").map(str::to_owned);
     }
     match item["in_use"].as_bool() {
         Some(false) => None,
