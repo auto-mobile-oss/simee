@@ -1896,6 +1896,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
             let timed = call("boot", params)?;
+            // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
+            if let Some(note) = timed["note"].as_str() {
+                writeln!(err, "{note}")?;
+            }
             for c in timed["companions"].as_array().into_iter().flatten() {
                 match c["error"].as_str() {
                     Some(why) => writeln!(err, "companion {} ({}) did not boot: {why}", text(&c["name"]), text(&c["role"]))?,
@@ -2931,6 +2935,11 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
     }
     for d in items(&r["devices"]).iter().filter(|d| d["settled"] == json!(false)) {
         writeln!(err, "{}", not_settled_line(d))?;
+    }
+    for d in items(&r["devices"]) {
+        if let Some(note) = d["note"].as_str() {
+            writeln!(err, "simee: {}: {note}", text(&d["device"]))?;
+        }
     }
     if !json {
         for d in items(&r["devices"]) {
@@ -4420,6 +4429,16 @@ mod tests {
         failed["failed"] = json!(1);
         let e = print_boot_many(&failed, 2, true, &mut Vec::new(), &mut Vec::new()).expect_err("a failed boot fails");
         assert_eq!(e.to_string(), "1 of 2 devices failed to boot");
+    }
+
+    #[test]
+    fn a_boot_many_device_that_waited_out_an_anr_says_so() {
+        let note = "System UI ANR after boot: waited it out; its \"isn't responding\" dialog cleared after 8.2s";
+        let r = json!({"concurrency": 1, "all_s": 90.0, "failed": 0, "unsettled": 0,
+            "devices": [{"device": "A", "boot_s": 90.0, "note": note}, {"device": "B", "boot_s": 80.0}]});
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        print_boot_many(&r, 2, false, &mut out, &mut err).expect("a note is no failure");
+        assert_eq!(String::from_utf8(err).expect("utf-8"), format!("simee: A: {note}\n"));
     }
 
     #[test]
