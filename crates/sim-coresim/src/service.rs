@@ -906,7 +906,7 @@ impl Device {
 
     /// [`Device::boot_with`], bounded by `within` (#2380): `bootWithOptions:` runs on a watchdog
     /// thread with its own retains of the device and the options, and one still blocked at the
-    /// deadline is abandoned there (see [`watched`]) and answers [`Error::TimedOut`]. While an
+    /// deadline is abandoned there (see `watched`) and answers [`Error::TimedOut`]. While an
     /// abandoned connect or boot is still blocked in the service it answers [`Error::Stuck`] at
     /// once.
     pub fn boot_within(&self, opts: &BootOptions<'_>, within: Duration) -> Result<()> {
