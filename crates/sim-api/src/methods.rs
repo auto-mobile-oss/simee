@@ -1112,6 +1112,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly; native keeps each row whole). Not on iOS",
     ),
+    // Android's device-wide state (#2446).
+    (
+        "system",
+        "device, dnd?(off|priority|alarms|none), animation_scale?, brightness?, screen_timeout_ms?, backend?(auto|native|stock)",
+        "Set and read back Android's do not disturb filter (dnd: off, priority, alarms or none, and on or true for none, as `set_dnd on` reads; `cmd notification set_dnd`, API 30+), the \
+         window, transition and animator animation scales (animation_scale: 0 to 10, one value for all three; 0 turns \
+         animations off), the screen brightness (brightness: 0 to 255, and the manual mode so it applies) and the screen-off \
+         timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set \
+         is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), \
+         animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a \
+         setting no one has set. backend: stock is adb's shell; native (the guest channel's settings call) isn't built yet, so \
+         auto runs stock. Not on iOS",
+    ),
+    (
+        "clock",
+        "device, time_s?, offset_s?, backend?(auto|native|stock)",
+        "Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from \
+         what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, \
+         commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` \
+         (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. emu's console `clock` is the guest's \
+         timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
+    ),
     (
         "connectivity",
         "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
@@ -1584,15 +1606,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "foreground",
         "device, backend?(auto|native|stock); iOS: set?",
-        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app \
-         is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in \
-         front: the keyguard shows and no app shows over it), and on Android keyguard_showing, secure (unlocking needs a \
-         credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A \
-         field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path is one `adb shell` of \
-         dumpsys activity, window policy, power and window displays (native, emu's guest channel, isn't built yet, so auto \
-         runs stock); iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 \
-         s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator (stock, simctl, isn't \
-         built yet)",
+        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no \
+         app is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock \
+         screen is in front: the keyguard shows and no app shows over it), keyguard_showing (the keyguard, iOS: \
+         SpringBoard's lockstate, shows at all, an app such as Camera may be over it), and on Android secure (unlocking \
+         needs a credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and \
+         app_switcher. A field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path \
+         is one `adb shell` of dumpsys activity, window policy, power and window displays (native, emu's guest channel, \
+         isn't built yet, so auto runs stock); iOS's native path reads the apps on screen through observe's helper (the \
+         first call starts it, about 3 s) and SpringBoard's lockstate and hasBlankedScreen notification states through \
+         CoreSimulator; iOS's stock path reads the same states with `simctl spawn <udid> notifyutil -g`, the running apps \
+         with `simctl spawn <udid> launchctl list`, and the front app from the host's `ps -o pid=,pri=`: the one app above the \
+         default band (31), or the highest when it is in the focal band (47, RunningBoard's UserInteractiveFocal role) and \
+         no other is, SpringBoard when no app is above 31, null when the apps can't be told apart (the home screen's \
+         widget renderer counts as SpringBoard on both paths); it has no orientation or app_switcher (null). The stock \
+         front app is a heuristic: pri is the current priority of a process's highest thread, which a busy main thread \
+         lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
+         fails leaves its fields null; the call fails only when every read did",
     ),
     (
         "db_list",
@@ -2445,6 +2475,9 @@ const ANDROID_ONLY: &[&str] = &[
     "settings",
     "connectivity",
     "display_profile",
+    // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
+    "system",
+    "clock",
     // Intents and app links over adb (`android_intent.rs`, #2440).
     "intent",
     "app_links",

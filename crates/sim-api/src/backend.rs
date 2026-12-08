@@ -24,15 +24,21 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
     // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
     ("settings", Platform::Android, Support::Since(30), Support::All),
+    // `system` and `clock` (#2446). Native: the guest channel's settings call and emu's console
+    // clock (not built yet). Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm
+    // set-time` and `date`.
+    ("system", Platform::Android, Support::Missing, Support::All),
+    ("clock", Platform::Android, Support::Missing, Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
     // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
     // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
-    // states through CoreSimulator; stock (`simctl spawn`) isn't built yet.
+    // states through CoreSimulator; stock is `simctl spawn`'s `notifyutil -g` and `launchctl
+    // list`, and the host's `ps -o pri` for the app RunningBoard made focal.
     ("foreground", Platform::Android, Support::Missing, Support::All),
-    ("foreground", Platform::Ios, Support::All, Support::Missing),
+    ("foreground", Platform::Ios, Support::All, Support::All),
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
     // `pm path` and the base APK's signing block (three small `exec-out` ranges).
@@ -144,13 +150,16 @@ pub fn run<C, N, S>(
 
 /// The fields of `method`'s result that legitimately differ between its two paths, which the
 /// parity harness leaves out of its comparison (`sim_core::backend::parity_diff`): the image
-/// bytes of a screenshot (compared by pixels instead), and where they went.
+/// bytes of a screenshot (compared by pixels instead), and where they went; what only one path
+/// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
         "screenshot" => &["png", "jpeg", "raw", "path"],
         // How long each waited and how many changes it saw: the paths poll at different rates and
         // count different frames (every window vs the app's). Which app stock counted is its own.
         "wait_idle" => &["waited_ms", "frames", "bundle_id"],
+        // iOS's stock tools have no source for the interface orientation or the App Switcher.
+        "foreground" => &["orientation", "app_switcher"],
         _ => &[],
     }
 }
