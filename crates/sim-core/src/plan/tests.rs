@@ -107,6 +107,12 @@ fn launch_maps_to_launch_and_clears_data_first() {
 }
 
 #[test]
+fn a_plain_launch_does_not_restart() {
+    let m = mapped("  - tool: launchApp\n    appId: com.a\n");
+    assert_eq!(m[0].calls[0].args, json!({"bundle_id": "com.a", "restart": false}).as_object().unwrap().clone());
+}
+
+#[test]
 fn tap_resolves_a_selector_or_takes_coordinates() {
     let m = mapped(
         "  - tool: tapOn\n    text: Save\n  - tool: tapOn\n    x: 10\n    y: 20\n  - tool: tapOn\n    selector:\n      textAny: [A, B]\n    action: longPress\n    duration: 700\n  - tool: tapOn\n    id: a\n    action: doubleTap\n",

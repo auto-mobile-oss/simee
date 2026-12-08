@@ -240,11 +240,8 @@ fn launch(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
         }
         calls.push(call("clear_container", object(json!({"path": format!("data/data/{id}"), "pm_clear": true}))));
     }
-    let mut args = object(json!({"bundle_id": id}));
-    if cold {
-        args.insert("restart".into(), true.into());
-    }
-    calls.push(call("launch", args));
+    // `launch` restarts by default; a plan's plain launch keeps a running app, so say so.
+    calls.push(call("launch", object(json!({"bundle_id": id, "restart": cold}))));
     Ok(calls)
 }
 
