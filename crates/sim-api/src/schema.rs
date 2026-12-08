@@ -192,6 +192,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "format" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
+        // screen-off timeout, and the clock's Unix time and signed offset in seconds.
+        "dnd" => Str,
+        "animation_scale" | "time_s" | "offset_s" => Num,
+        "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
         "user" if method == "settings" => Str,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
@@ -311,6 +316,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "device_port" | "host_port" => Int,
         // fault (#165): an app standby bucket, `am send-trim-memory`'s level, the space storage_fill leaves.
         "bucket" | "trim_level" => Str,
+        // fault (#2514): the MiB memory_pressure holds (`profile` is typed with boot's).
+        "mb" => Int,
         // locale (#164): which of language, locale, app_language, time_zone and rtl.
         "setting" => Str,
         // add_media (#163): the host files, and Android's album under /sdcard/DCIM.

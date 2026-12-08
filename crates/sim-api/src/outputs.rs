@@ -59,7 +59,9 @@ const DEFS: &[(&str, &str)] = &[
         r#"active: [string], doze: boolean|null, idle_state: string|null, battery_saver: boolean|null, data_saver: boolean|null,
             thermal_override: boolean|null, thermal_status: string|null, always_finish_activities: boolean|null,
             storage: {total_bytes: number, free_bytes: number}|null, ballast_bytes: number|null,
-            packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null}]"#,
+            selinux: string|null, data_readonly: boolean|null, memory_pressure_mb: number|null,
+            packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null,
+            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null}]"#,
     ),
     ("device", "{...@device_fields}"),
     (
@@ -644,6 +646,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
+    (
+        "system",
+        r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
+            transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
+            screen_timeout_ms: number|null, commands: [string]}"#,
+    ),
+    (
+        "clock",
+        r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
+            skew_s: number, commands: [string]}"#,
+    ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
     (
@@ -872,7 +885,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
     ),
-    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
+    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string]}"#),
     ("fault_state", "{...@fault_state_fields}"),
     (
         "app_compat",

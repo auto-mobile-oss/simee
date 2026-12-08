@@ -93,7 +93,12 @@ purge() {
   local dir
   for dir in "${targets[@]}"; do
     [[ -d $dir ]] || continue
-    "$cargo" clean --offline --profile ci --target-dir "$dir" "${packages[@]}"
+    # Not --offline: when Cargo.lock changed, `clean` resolves crates the restored registry may
+    # not hold yet. If it still fails, the whole profile goes: a full build, never a stale one.
+    if ! "$cargo" clean --profile ci --target-dir "$dir" "${packages[@]}"; then
+      echo "cache-mtimes: cargo clean failed; removing $dir/ci instead (a full build)"
+      rm -rf "${dir:?}/ci"
+    fi
   done
 }
 
