@@ -122,6 +122,28 @@ impl Device {
     }
 }
 
+impl Device {
+    /// adb through simee's own client only, no `adb` binary and no adb server: what a method's
+    /// native path (#2428) runs over. Fails on a device the stock emulator runs, whose adbd simee's
+    /// client doesn't claim, so `backend: auto` falls back to [`Device::adb_stock`].
+    pub fn adb_native(&self) -> Result<Adb, String> {
+        let running = self.running()?;
+        if !running.simee {
+            return Err("simee's own adb client is for devices simee's emu runs; this one is the stock emulator's".into());
+        }
+        let serial = running.serial();
+        let native =
+            crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(running.adb_port, &serial, false) };
+        Ok(Adb { native: Some(native), ..Adb::bound(PathBuf::new(), serial) })
+    }
+
+    /// adb through the `adb` binary only: a method's stock path (#2428).
+    pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
+        let serial = self.running()?.serial();
+        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
+    }
+}
+
 impl Adb {
     /// The adb binary, or the "adb not found" error when this device has only simee's own client
     /// (`adb` is empty): what every call that still runs the binary starts with.

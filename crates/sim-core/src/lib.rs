@@ -40,6 +40,7 @@ pub mod codesign;
 pub mod colorvision;
 pub mod compose_inspector;
 pub mod compose_trace;
+pub mod connectivity;
 pub mod console;
 pub mod contrast;
 pub mod db_stamp;
