@@ -696,11 +696,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?, display?(main|outer|inner|carplay), set?",
+        "device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), set?; \
+         Android: bundle_id?, backend?(auto|native|stock)",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
-         Follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
-         ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Returns waited_ms and frames (seed \
-         changes seen), and with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
+         iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
+         ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
+         native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
+         app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, \
+         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Returns waited_ms and \
+         frames (changes seen), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
+         with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
     (
         "frames",
@@ -2159,6 +2164,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // The frame monitor (#665): Android from emu's console, iOS from the frame callback.
     "frames",
     "frame_stats",
+    // A still screen: iOS's frame callback (#114), Android's frame count, native or stock (#2448).
+    "wait_idle",
     "stream_start",
     "stream_status",
     "stream_stop",

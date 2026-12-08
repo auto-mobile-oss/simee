@@ -284,7 +284,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `am task resize`, `cmd activity`, freeform and split settings (features/windowing/windowModeCommands.ts:45; features/windowing/FreeformSettings.ts) | windowMode | `none` | gap | #2483 |
 | `cmd device_state state`, `print-states` (features/observe/ObservationDisplay.ts:137; features/utility/SetPostureControl.ts:27) | setPosture | `fold` | covered | |
 | `dumpsys gfxinfo <pkg>`, `reset` (features/observe/AwaitIdle.ts:130, :400; features/performance/PerformanceAudit.ts:308) | frame jank, idle wait | `frame_stats` | covered | |
-| idle wait on the Android UI and frames (features/observe/AwaitIdle.ts) | awaitIdle | `wait_idle` (iOS only) | partial: Android missing | #2448 |
+| idle wait on the Android UI and frames (features/observe/AwaitIdle.ts) | awaitIdle | `wait_idle` (Android: emu's frame count, or `dumpsys gfxinfo` with `backend: stock`) | covered | #2448 |
 | `dumpsys meminfo [--unreachable] <pkg>` (features/memory/MemoryMetricsCollector.ts:17) | memory metrics | `mem_meminfo`, `mem_leaks` | covered | |
 | `am dumpheap` to an hprof file (features/profiling/AndroidHeapDump.ts:59) | heapDump | `mem_heap` (class histogram), `mem_artifacts` | partial: hprof capture as a stored record is #669; `mem_heap` is a class histogram | #669 |
 | `perfetto --background`, trace files in /data/misc/perfetto-traces, `adb pull` (features/performanceTrace/perfettoDevice.ts:52) | performanceTrace, captureTrace | `none` (`profile_vm` is a hypervisor CPU profile, not Perfetto on the guest) | gap | #668 |
