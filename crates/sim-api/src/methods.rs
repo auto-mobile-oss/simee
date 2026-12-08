@@ -554,7 +554,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "shutdown",
         "device; iOS: set?, force?",
         "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
-         true asks the service whatever the state, then stops that device's own launchd_sim and its process tree (up to about 42 s)",
+         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
+         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
+         service's call) and killed (of those, the ones that needed SIGKILL)",
     ),
     (
         "erase",

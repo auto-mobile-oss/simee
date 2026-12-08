@@ -2188,7 +2188,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Shutdown { device, force } => {
             let p = if force { json!({"device": device, "force": true}) } else { json!({"device": device}) };
-            drop(call("shutdown", p)?)
+            let r = call("shutdown", p)?;
+            // A forced shutdown says how many of the device's processes it had to stop (#2381).
+            if let Some(swept) = r.get("swept").and_then(Value::as_u64).filter(|&n| n > 0) {
+                let killed = r.get("killed").and_then(Value::as_u64).unwrap_or(0);
+                writeln!(out, "stopped {swept} leftover processes of the device's tree ({killed} with SIGKILL)")?;
+            }
         }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.

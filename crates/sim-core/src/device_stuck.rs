@@ -10,9 +10,13 @@ use crate::park::{self, Proc, Row};
 /// How long `boot` waits for a `Shutting Down` device to reach `Shutdown` before it gives up.
 pub const BOOT_WAITS_FOR_SHUTDOWN: Duration = Duration::from_secs(20);
 
-/// The command that restarts the simulator service (the last way out), and what it costs.
-pub const SERVICE_RESTART: &str =
-    "`launchctl kickstart -k user/$(id -u)/com.apple.CoreSimulator.CoreSimulatorService` (it shuts down every simulator on this Mac)";
+/// The command that restarts the simulator service (the last way out, [`RESTART_SERVICE`]), and
+/// what it costs.
+///
+/// [`RESTART_SERVICE`]: crate::boot_watch::RESTART_SERVICE
+pub fn service_restart() -> String {
+    format!("`{}` (it shuts down every simulator on this Mac)", crate::boot_watch::RESTART_SERVICE)
+}
 
 /// What `boot` does first, by the device's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +84,95 @@ pub fn force_kill_survivors(recorded: &[Proc], mut now: impl FnMut(i32) -> Optio
     recorded.iter().filter(|p| p.pid > 1 && now(p.pid).is_some_and(|r| r.start == p.start)).map(|p| p.pid).collect()
 }
 
+/// A signal `shutdown --force` sends to a recorded process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sig {
+    Term,
+    Kill,
+}
+
+/// What `shutdown --force` ([`force_stop`]) does on the host: the device's service calls and the
+/// host's process table. The real one is the simulator service and the kernel; the tests' is a
+/// fake.
+pub trait ForceHost {
+    /// The answer of the service's own shutdown call.
+    type Asked;
+    /// One read of the host's process table.
+    fn table(&mut self) -> Vec<Row>;
+    /// A fresh read of one process, `None` once it has exited.
+    fn row(&mut self, pid: i32) -> Option<Row>;
+    /// Sends `sig` to `pid` (a failure, such as the process having exited, is ignored).
+    fn signal(&mut self, pid: i32, sig: Sig);
+    /// Waits `d`.
+    fn pause(&mut self, d: Duration);
+    /// The service's own shutdown call, bounded.
+    fn ask_service(&mut self) -> Self::Asked;
+    /// Whether the device reaches Shutdown within the host's settle bound.
+    fn settled(&mut self) -> bool;
+}
+
+/// What a sweep of a device's recorded process tree did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// Processes recorded from the tree before the service was asked.
+    pub recorded: usize,
+    /// Of those, the ones still running (same pid and start time) after the service's call: each got SIGTERM.
+    pub swept: usize,
+    /// Of the swept, the ones still running after [`FORCE_TERM_GRACE`]: each got SIGKILL.
+    pub killed: usize,
+}
+
+/// What `shutdown --force` did: the service's answer, the sweep, and whether the device reached
+/// Shutdown.
+#[derive(Debug)]
+pub struct Forced<A> {
+    pub asked: A,
+    pub swept: Swept,
+    pub shut_down: bool,
+}
+
+/// `shutdown --force` on a device whose `launchd_sim` is `root` (`None`: none found): records the
+/// tree by pid and start time BEFORE the service is asked, because a service that shuts the device
+/// down itself takes `launchd_sim` with it and leaves its SpringBoard, apps and daemons running,
+/// re-parented to the host's launchd, where no parent link finds them again. Then asks the
+/// service, gives the device the settle bound to reach Shutdown, and whatever the service
+/// answered (done, an error or a timeout) sweeps every recorded process still running with the
+/// same start time ([`sweep`]). A device not yet shut down gets the settle bound once more after
+/// a sweep that found something.
+pub fn force_stop<H: ForceHost>(host: &mut H, root: Option<i32>) -> Forced<H::Asked> {
+    let recorded = match root {
+        Some(root) => force_kill_record(&host.table(), root),
+        None => Vec::new(),
+    };
+    let asked = host.ask_service();
+    let settled = host.settled();
+    let swept = sweep(host, &recorded);
+    let shut_down = settled || (swept.swept > 0 && host.settled());
+    Forced { asked, swept, shut_down }
+}
+
+/// Stops each process of `recorded` ([`force_kill_record`]) still running with the same start
+/// time: SIGTERM, up to [`FORCE_TERM_GRACE`] for them to exit, then SIGKILL to each still running
+/// as recorded. A pid that exited, or was reused by a process started since, is left alone.
+pub fn sweep(host: &mut impl ForceHost, recorded: &[Proc]) -> Swept {
+    const STEP: Duration = Duration::from_millis(100);
+    let alive = force_kill_survivors(recorded, |pid| host.row(pid));
+    for &pid in &alive {
+        host.signal(pid, Sig::Term);
+    }
+    let mut left = alive.clone();
+    let mut waited = Duration::ZERO;
+    while !left.is_empty() && waited < FORCE_TERM_GRACE {
+        host.pause(STEP);
+        waited += STEP;
+        left = force_kill_survivors(recorded, |pid| host.row(pid));
+    }
+    for &pid in &left {
+        host.signal(pid, Sig::Kill);
+    }
+    Swept { recorded: recorded.len(), swept: alive.len(), killed: left.len() }
+}
+
 /// Why `delete` refuses device `name` (`udid`) in `state`; `None` once it is shut down.
 pub fn delete_refusal(name: &str, udid: &str, state: DeviceState) -> Option<String> {
     match state {
@@ -103,9 +196,10 @@ pub fn shutdown_advice(udid: &str, state: DeviceState) -> Option<String> {
 /// was asked and its `launchd_sim` stopped; `now` is its state then.
 pub fn force_failed(name: &str, udid: &str, now: DeviceState) -> String {
     format!(
-        "{name} is still {} after a forced shutdown; restart the simulator service with {SERVICE_RESTART}, then `simee delete {udid}` \
+        "{name} is still {} after a forced shutdown; restart the simulator service with {}, then `simee delete {udid}` \
          or `simee boot {udid}`",
-        now.as_str()
+        now.as_str(),
+        service_restart()
     )
 }
 
@@ -119,8 +213,9 @@ fn stuck(udid: &str, state: DeviceState) -> String {
     let wait = if state == DeviceState::ShuttingDown { "wait for it to finish, or if it stays there run " } else { "run " };
     format!(
         "it is in state {}; {wait}`simee shutdown {udid} --force`, then `simee delete {udid}` if you want it gone. If that fails, \
-         restart the simulator service with {SERVICE_RESTART}",
-        state.as_str()
+         restart the simulator service with {}",
+        state.as_str(),
+        service_restart()
     )
 }
 
@@ -208,6 +303,110 @@ mod tests {
         assert_eq!(force_kill_survivors(&recorded, |_| None), [] as [i32; 0]);
     }
 
+    /// A host for [`force_stop`]: `procs` is the process table, `log` what was called in order.
+    /// `service_shuts_down`: the service's call shuts the device down itself, taking only its
+    /// launchd_sim (100) and re-parenting the rest of the tree to launchd, as #2381's device
+    /// showed. `ignores_term`: pids SIGTERM leaves running.
+    struct Fake {
+        procs: Vec<Row>,
+        log: Vec<String>,
+        service_shuts_down: bool,
+        shut_down: bool,
+        ignores_term: Vec<i32>,
+    }
+
+    impl Fake {
+        fn new(service_shuts_down: bool) -> Fake {
+            Fake { procs: table(), log: Vec::new(), service_shuts_down, shut_down: false, ignores_term: Vec::new() }
+        }
+
+        fn exit(&mut self, pid: i32) {
+            self.procs.retain(|r| r.pid != pid);
+            for r in &mut self.procs {
+                if r.ppid == pid {
+                    r.ppid = 1;
+                }
+            }
+            if pid == 100 {
+                self.shut_down = true;
+            }
+        }
+    }
+
+    impl ForceHost for Fake {
+        type Asked = Result<(), &'static str>;
+        fn table(&mut self) -> Vec<Row> {
+            self.log.push("table".into());
+            self.procs.clone()
+        }
+        fn row(&mut self, pid: i32) -> Option<Row> {
+            self.procs.iter().find(|r| r.pid == pid).copied()
+        }
+        fn signal(&mut self, pid: i32, sig: Sig) {
+            self.log.push(format!("{sig:?} {pid}"));
+            if sig == Sig::Kill || !self.ignores_term.contains(&pid) {
+                self.exit(pid);
+            }
+        }
+        fn pause(&mut self, _: Duration) {}
+        fn ask_service(&mut self) -> Self::Asked {
+            self.log.push("ask".into());
+            if self.service_shuts_down {
+                self.exit(100);
+                Ok(())
+            } else {
+                Err("timed out")
+            }
+        }
+        fn settled(&mut self) -> bool {
+            self.shut_down
+        }
+    }
+
+    #[test]
+    fn force_records_the_tree_before_asking_and_sweeps_orphans_after_an_ok() {
+        let mut host = Fake::new(true);
+        let forced = force_stop(&mut host, Some(100));
+        assert_eq!(forced.asked, Ok(()));
+        assert!(forced.shut_down);
+        assert_eq!(host.log[..2], ["table", "ask"], "recorded before the service call");
+        // The service took launchd_sim; SpringBoard and the app, re-parented to launchd, are swept.
+        assert_eq!(forced.swept, Swept { recorded: 3, swept: 2, killed: 0 });
+        assert_eq!(host.log[2..], ["Term 110", "Term 120"]);
+        assert!(host.procs.iter().all(|r| r.pid != 110 && r.pid != 120), "{:?}", host.procs);
+        // Device B's tree and the host process are untouched.
+        assert!([200, 210, 300].iter().all(|p| host.procs.iter().any(|r| r.pid == *p)));
+    }
+
+    #[test]
+    fn force_kills_what_sigterm_leaves_and_skips_reused_pids() {
+        let mut host = Fake::new(true);
+        host.ignores_term = vec![110];
+        // Recorded before the call; then 120 exits and its pid is reused by an unrelated process.
+        let recorded = force_kill_record(&host.table(), 100);
+        host.procs.retain(|r| r.pid != 120);
+        host.procs.push(row(120, 1, 99));
+        let _ = host.ask_service();
+        assert_eq!(sweep(&mut host, &recorded), Swept { recorded: 3, swept: 1, killed: 1 });
+        assert!(host.log.ends_with(&["Term 110".to_string(), "Kill 110".to_string()]), "{:?}", host.log);
+        assert!(host.procs.iter().any(|r| r.pid == 120 && r.start.s == 99), "the reused pid is left alone");
+    }
+
+    #[test]
+    fn force_stops_the_tree_when_the_service_fails_and_settles_again() {
+        let mut host = Fake::new(false);
+        let forced = force_stop(&mut host, Some(100));
+        assert_eq!(forced.asked, Err("timed out"));
+        assert!(forced.shut_down, "stopping launchd_sim shut it down");
+        assert_eq!(forced.swept, Swept { recorded: 3, swept: 3, killed: 0 });
+        assert_eq!(host.log, ["table", "ask", "Term 100", "Term 110", "Term 120"]);
+        // No launchd_sim found: nothing recorded, nothing signalled, still asked.
+        let mut host = Fake::new(false);
+        let forced = force_stop(&mut host, None);
+        assert_eq!((forced.swept, forced.shut_down), (Swept::default(), false));
+        assert_eq!(host.log, ["ask"]);
+    }
+
     #[test]
     fn delete_names_the_real_state_and_a_fix_for_each() {
         assert_eq!(delete_refusal("P", UDID, DeviceState::Shutdown), None);
@@ -224,8 +423,7 @@ mod tests {
             Some(
                 "P can't be deleted yet: it is in state Shutting Down; wait for it to finish, or if it stays there run \
                  `simee shutdown 5F0D --force`, then `simee delete 5F0D` if you want it gone. If that fails, restart the simulator \
-                 service with `launchctl kickstart -k user/$(id -u)/com.apple.CoreSimulator.CoreSimulatorService` (it shuts down \
-                 every simulator on this Mac)"
+                 service with `killall -9 com.apple.CoreSimulator.CoreSimulatorService` (it shuts down every simulator on this Mac)"
             )
         );
         for state in [DeviceState::Creating, DeviceState::Unknown] {
@@ -252,7 +450,8 @@ mod tests {
     #[test]
     fn a_failed_force_names_the_service_restart() {
         let why = force_failed("P", UDID, DeviceState::Unknown);
-        assert!(why.starts_with("P is still Unknown after a forced shutdown; restart the simulator service with `launchctl kickstart -k"));
+        assert!(why.starts_with("P is still Unknown after a forced shutdown; restart the simulator service with `killall -9 com"));
+        assert!(why.contains(crate::boot_watch::RESTART_SERVICE) && why.contains("every simulator on this Mac"), "{why}");
         assert!(why.ends_with("then `simee delete 5F0D` or `simee boot 5F0D`"), "{why}");
     }
 }

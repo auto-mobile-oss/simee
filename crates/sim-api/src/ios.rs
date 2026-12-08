@@ -2730,41 +2730,48 @@ const FORCE_SHUTDOWN_CALL: Duration = Duration::from_secs(20);
 const FORCE_SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 
 /// `shutdown --force` (#2381): for a device stuck in Creating, Shutting Down or Unknown, where a
-/// plain shutdown only gets the service's "current state" error. Asks the service to shut it
-/// down (bounded, whatever its state), and if it is still not shut down, stops this device's own
-/// `launchd_sim` (found by its UDID; no other device's process is touched) and its process tree
-/// ([`stop_device_tree`]), which the service sees as the device going down. Still stuck after
-/// both: the error names the service restart, which simee never does itself (it stops every
-/// simulator on the host).
-fn force_shutdown(device: &Device) -> Result<(), String> {
+/// plain shutdown only gets the service's "current state" error. Records this device's own
+/// `launchd_sim` (found by its UDID; no other device's process is touched) and its process tree by
+/// pid and start time, asks the service to shut the device down (bounded, whatever its state),
+/// then stops every recorded process still running ([`sim_core::device_stuck::force_stop`]): a
+/// service that shuts a wedged device down itself leaves its SpringBoard, apps and daemons
+/// running. Returns `swept` (processes stopped after the service's call) and `killed` (of those,
+/// the ones that needed SIGKILL). Still stuck after both: the error names the service restart,
+/// which simee never does itself (it stops every simulator on the host).
+fn force_shutdown(device: &Device) -> Result<Value, String> {
     let info = device.info();
     if device.state() == DeviceState::Shutdown {
-        return Ok(());
+        return Ok(json!({"swept": 0, "killed": 0}));
     }
     if device.state() == DeviceState::Booted {
         carplay_before_shutdown(device);
     }
-    let asked = device.shutdown_within(FORCE_SHUTDOWN_CALL).err();
-    let abandoned = matches!(asked, Some(sim_coresim::Error::TimedOut { .. }));
-    if reached_shutdown(device, FORCE_SHUTDOWN_SETTLE) {
-        return Ok(());
-    }
-    if let Some(root) = sim_coresim::procs::launchd_sim(&info.udid)
-        && let Some((recorded, killed)) = stop_device_tree(root)
-        && reached_shutdown(device, FORCE_SHUTDOWN_SETTLE)
-    {
+    let root = sim_coresim::procs::launchd_sim(&info.udid);
+    let forced = sim_core::device_stuck::force_stop(&mut ForceIos(device), root);
+    let swept = forced.swept;
+    if swept.swept > 0 {
         // A farm's log shows the forced stop happened, and how much of the tree it took.
         eprintln!(
-            "simee: forced shutdown of {} ({}): SIGTERM to its launchd_sim (pid {root}), then SIGKILL to {killed} of the {recorded} \
-             processes of its tree still running after {} s",
+            "simee: forced shutdown of {} ({}): stopped {} of the {} processes recorded from its launchd_sim's tree (pid {}) \
+             still running after the service's shutdown, {} of them with SIGKILL after {} s",
             info.name,
             info.udid,
+            swept.swept,
+            swept.recorded,
+            root.unwrap_or_default(),
+            swept.killed,
             sim_core::device_stuck::FORCE_TERM_GRACE.as_secs()
         );
-        return Ok(());
+    }
+    if forced.shut_down {
+        return Ok(json!({"swept": swept.swept, "killed": swept.killed}));
     }
     let mut e = sim_core::device_stuck::force_failed(&info.name, &device_arg(device), device.state());
-    if let Some(asked) = asked {
+    if swept.swept > 0 {
+        e.push_str(&format!(" (stopped {} leftover processes of its tree)", swept.swept));
+    }
+    let abandoned = matches!(forced.asked, Err(sim_coresim::Error::TimedOut { .. }));
+    if let Err(asked) = forced.asked {
         e.push_str(&format!(" (the service's shutdown: {asked})"));
     }
     if abandoned {
@@ -2776,34 +2783,37 @@ fn force_shutdown(device: &Device) -> Result<(), String> {
     Err(e)
 }
 
-/// Stops a device's `launchd_sim` (`root`) and its process tree: records the tree by pid and start
-/// time from one read of the host's process table, sends SIGTERM to the root, waits up to
-/// [`FORCE_TERM_GRACE`] for the tree to exit, then sends SIGKILL to each recorded process still
-/// running with the same start time (SIGKILL on the root alone leaves its SpringBoard and apps
-/// running, re-parented to the host's launchd; a pid reused meanwhile is left alone). Returns
-/// how many processes were recorded and how many got SIGKILL; `None` when the root had already
-/// exited.
-///
-/// [`FORCE_TERM_GRACE`]: sim_core::device_stuck::FORCE_TERM_GRACE
-fn stop_device_tree(root: i32) -> Option<(usize, usize)> {
-    use rustix::process::{Pid, Signal, kill_process};
-    use sim_core::device_stuck::{FORCE_TERM_GRACE, force_kill_record, force_kill_survivors};
-    let recorded = force_kill_record(&sim_coresim::procs::park_table(), root);
-    let (first, pid) = (recorded.first()?, Pid::from_raw(root)?);
-    // The record's root is the pid the lookup found, still the same process: signal it.
-    if sim_coresim::procs::park_row(root).is_none_or(|r| r.start != first.start) {
-        return None;
+/// `shutdown --force`'s host for an iOS device: the simulator service's calls and the host's
+/// process table, signalled through rustix.
+struct ForceIos<'a>(&'a Device);
+
+impl sim_core::device_stuck::ForceHost for ForceIos<'_> {
+    type Asked = Result<(), sim_coresim::Error>;
+    fn table(&mut self) -> Vec<sim_core::park::Row> {
+        sim_coresim::procs::park_table()
     }
-    let _ = kill_process(pid, Signal::TERM);
-    let deadline = Instant::now() + FORCE_TERM_GRACE;
-    while Instant::now() < deadline && !force_kill_survivors(&recorded, sim_coresim::procs::park_row).is_empty() {
-        sleep(Duration::from_millis(100));
+    fn row(&mut self, pid: i32) -> Option<sim_core::park::Row> {
+        sim_coresim::procs::park_row(pid)
     }
-    let survivors = force_kill_survivors(&recorded, sim_coresim::procs::park_row);
-    for pid in survivors.iter().filter_map(|&p| Pid::from_raw(p)) {
-        let _ = kill_process(pid, Signal::KILL);
+    fn signal(&mut self, pid: i32, sig: sim_core::device_stuck::Sig) {
+        use rustix::process::{Pid, Signal, kill_process};
+        let sig = match sig {
+            sim_core::device_stuck::Sig::Term => Signal::TERM,
+            sim_core::device_stuck::Sig::Kill => Signal::KILL,
+        };
+        if let Some(pid) = Pid::from_raw(pid) {
+            let _ = kill_process(pid, sig);
+        }
     }
-    Some((recorded.len(), survivors.len()))
+    fn pause(&mut self, d: Duration) {
+        sleep(d);
+    }
+    fn ask_service(&mut self) -> Self::Asked {
+        self.0.shutdown_within(FORCE_SHUTDOWN_CALL)
+    }
+    fn settled(&mut self) -> bool {
+        reached_shutdown(self.0, FORCE_SHUTDOWN_SETTLE)
+    }
 }
 
 /// Whether `device` reaches Shutdown within `within`, looking every 100 ms.
@@ -4654,9 +4664,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 if opt_bool(p, "force")?.unwrap_or(false) {
                     force_shutdown(&d)
                 } else {
-                    shutdown_device(&d).map_err(|e| with_way_out(&d, e))
+                    shutdown_device(&d).map_err(|e| with_way_out(&d, e)).map(|()| Value::Null)
                 }
-                .map(|()| Value::Null)
             } else {
                 ok(d.erase())
             };
@@ -4665,10 +4674,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))
                     .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
             }
-            done?;
+            let done = done?;
             crate::camera::ios_stopped(&d.info().udid);
             forget_vision(&d.info().udid);
-            Ok(Value::Null)
+            Ok(done)
         }
         "screen" => {
             let (w, h) = screen_size(s, p)?;
