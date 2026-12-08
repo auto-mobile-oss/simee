@@ -161,7 +161,7 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     let n = r["note"].as_str().expect("note");
     assert!(n.contains("the SDK's emulator package, r38"), "{n}");
     let e = item(&v, "sdk_emulator", "emulator");
-    assert_eq!(e["revision"], "38.0.0");
+    assert_eq!(e["revision"], "38");
     assert_eq!(e["loaded"], true);
     assert_eq!(e["managed"], false, "sdkmanager's: listed, never managed");
     assert_eq!(e["in_use"], true);
