@@ -46,6 +46,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
         "button" if method == "stylus" => Bool,
+        // app_links (#2440): a state name or a verification code.
+        "state" if method == "app_links" => Doc,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
@@ -195,6 +197,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,
+        // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
+        // app_links' state is a name or a code.
+        "component" => Str,
+        "categories" | "domains" => Strings,
+        "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
@@ -214,9 +221,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
-        | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
-        | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
-        | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
+        | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
+        | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
+        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
         | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.

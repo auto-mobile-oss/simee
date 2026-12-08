@@ -280,7 +280,7 @@ overrides with `am compat`. `enable: target_sdk:37` expands to every change whos
 `enableAfterTargetSdk` is 36, so a cell can preview "this app targeting 37" without rebuilding it.
 Each override is a journal entry of kind `compat:<package>:<change>` (#2462), reverted on release;
 toggling kills the app, which the setter reports. The stock path is `adb shell am compat`; the native
-path sends the same `cmd platform_compat` through simee's own adb wire client
+path sends the same command (`cmd activity compat`, which `am compat` runs) through simee's own adb wire client
 (`sim_core::adb_wire`, #2237), with no adb binary, per #2428. iOS has no per-app equivalent, which
 `help` says.
 

@@ -30,6 +30,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     "boot",
     "boot_many",
+    // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
+    "foreground",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",

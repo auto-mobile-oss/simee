@@ -132,7 +132,7 @@ fn read_superblob(blob: &[u8], sig: &mut Signature) {
     let mut best_cd: Option<(u8, &[u8])> = None;
     for i in 0..count.min(64) {
         let Some(off) = be32(blob, 12 + i * 8 + 4).map(|o| o as usize) else { break };
-        let (Some(magic), Some(len)) = (be32(blob, off), be32(blob, off + 4)) else { continue };
+        let (Some(magic), Some(len)) = (be32(blob, off), off.checked_add(4).and_then(|at| be32(blob, at))) else { continue };
         let Some(inner) = blob.get(off..off.saturating_add(len as usize)) else { continue };
         match magic {
             CODE_DIRECTORY => {
@@ -297,6 +297,16 @@ mod tests {
         assert!(sig.adhoc && !sig.has_certificate);
         assert_eq!(sig.team_id, None);
         assert_eq!(sig.entitlements_xml.as_deref(), Some(ENT), "the section wins over the signature's");
+    }
+
+    #[test]
+    fn a_blob_offset_near_the_top_of_the_range_is_skipped() {
+        let mut sig = Signature::default();
+        let mut blob = superblob(&[(0, code_directory("x", None, 0))]);
+        // Point the one index entry at usize-range's top: `off + 4` must not overflow.
+        blob[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        read_superblob(&blob, &mut sig);
+        assert_eq!(sig, Signature::default());
     }
 
     #[test]

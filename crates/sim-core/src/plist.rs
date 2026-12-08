@@ -120,7 +120,16 @@ fn node_json(node: roxmltree::Node, depth: usize) -> Option<serde_json::Value> {
         }
         "string" | "date" => Value::String(text()),
         "data" => Value::String(text().split_whitespace().collect()),
-        "integer" => Value::from(text().trim().parse::<i64>().ok()?),
+        "integer" => {
+            // One value out of range is kept as its digits; it doesn't reject the plist.
+            let digits = text();
+            let digits = digits.trim();
+            digits
+                .parse::<i64>()
+                .map(Value::from)
+                .or_else(|_| digits.parse::<u64>().map(Value::from))
+                .unwrap_or_else(|_| Value::String(digits.to_owned()))
+        }
         "real" => serde_json::Number::from_f64(text().trim().parse().ok()?).map(Value::Number)?,
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
@@ -190,6 +199,13 @@ mod tests {
         assert_eq!(parse_dict("<plist><dict><key>a</key><integer>x</integer></dict></plist>"), None);
         assert_eq!(parse_dict("<plist><dict><key>a</key></dict></plist>"), None, "a key without a value");
         assert_eq!(parse_dict("<plist><array/></plist>"), None);
+    }
+
+    #[test]
+    fn an_out_of_range_integer_keeps_the_rest_of_the_plist() {
+        let text = "<plist><dict><key>big</key><integer>18446744073709551615</integer><key>huge</key><integer>99999999999999999999999</integer>\
+            <key>neg</key><integer>-5</integer><key>ok</key><string>x</string></dict></plist>";
+        assert_eq!(xml_to_json(text), Some(serde_json::json!({"big": u64::MAX, "huge": "99999999999999999999999", "neg": -5, "ok": "x"})));
     }
 
     #[test]

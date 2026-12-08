@@ -61,6 +61,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
         "act" | "global_action" => Act,
         "hit_test" => Read,
+        // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
+        "foreground" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -213,6 +215,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Fault injection (#165): kills apps and fills /data; repeating a trim or kill can differ.
         "fault" => Danger,
         "fault_state" => Read,
+        // Overrides an app's compat changes (and stops it); `action: list` only reads.
+        "app_compat" => Set,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -220,6 +224,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
+        // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
+        "app_links" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -257,6 +263,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "startup_time"
         | "push"
         | "notify"
+        | "intent"
         | "network_shape"
         | "network_mock"
         | "network_breakpoints"
@@ -318,6 +325,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
+    }
+    // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
+    if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
         return Some(Effect::Read);
     }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
@@ -440,14 +451,14 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" => Observe,
+        | "hit_test" | "foreground" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
         "act" | "global_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" => Apps,
+        "app_info" | "intent" | "app_links" => Apps,
         "appearance"
         | "location"
         | "status_bar"
@@ -474,7 +485,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" => Settings,
+        "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" => Settings,
         "connectivity" => Settings,
