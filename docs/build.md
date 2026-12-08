@@ -111,8 +111,22 @@ change (runs 48019618245, 48023394385, 48034375095), each step after the last. I
   table and the `--fail-under-lines` floor now come from one call. The `lcov.info` artifact the
   second call wrote had no reader and is gone.
 
-GitHub runner, not quiet-host. The after numbers are the first three warm main runs after the
-merge, compared as "Comparing a CI change" below says.
+Result, GitHub runner, not quiet-host, compared as "Comparing a CI change" below says. Before:
+main's three green pushes 48019618245, 48023394385 and 48034375095. After: the first three green
+pushes after 48105080958 (#2558's merge, which saved `linux-coverage`'s first entry):
+48109700072, 48113677466 and 48116972237. Medians, with the three runs in brackets.
+
+| Job or step | Before | After |
+|---|---|---|
+| The longest of `linux` and `linux-coverage` (what a change waits for) | 704 s [689-781] | 376 s [361-519] (-47%) |
+| `linux` | 704 s [689-781] | 376 s [320-519] |
+| `linux-coverage` | (in `linux`) | 353 s [346-361] |
+| `coverage-prune.sh` | 118 s [107-129] (two runs) | 40 s [38-41] |
+| The coverage report | 83 s [75-91] (two runs) | 48 s [48-55] |
+
+The slowest `linux` (519 s, run 48116972237) spent 124 s in `apt-install.sh` on a slow mirror
+against 18-19 s in the other two, which #2631 takes off the path. `desktop-linux` (395-425 s on
+`ubuntu-latest`) is now the longest Linux job for a change that reaches the desktop.
 
 ## CI linker
 
