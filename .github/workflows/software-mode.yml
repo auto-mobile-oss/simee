@@ -47,6 +47,7 @@ on:
       - "crates/sim-hostclock/**"
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
+      - "crates/sim-recording/**"
       - "crates/sim-rtc/**"
       - "Cargo.lock"
       - "Cargo.toml"

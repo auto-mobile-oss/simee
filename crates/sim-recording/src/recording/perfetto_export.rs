@@ -2,7 +2,7 @@
 //! docs/design/record-playback.md section 6): a hand-written `Trace { repeated TracePacket packet
 //! = 1; }` that ui.perfetto.dev and `trace_processor` open, with no protobuf crate. Field numbers
 //! are from Perfetto's `protos/perfetto/trace/*.proto` (Apache-2.0), the same ones
-//! [`crate::perfetto`]'s reader walks.
+//! [`sim_core::perfetto`]'s reader walks.
 //!
 //! Pure: [`fn@write`] takes rows already read (and, unless the caller reveals them, redacted) and
 //! returns the bytes.

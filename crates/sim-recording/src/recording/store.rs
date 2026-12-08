@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::cert::datetime_ms;
-use crate::entropy;
-use crate::perf::record::valid_path;
-use crate::perf::{private_dir, private_file, replace_file, valid_device};
+use sim_core::cert::datetime_ms;
+use sim_core::entropy;
+use sim_core::perf::record::valid_path;
+use sim_core::perf::{private_dir, private_file, replace_file, valid_device};
 
 use super::manifest::{
     Attachment, Audio, Clock, Device, EventsTrack, LogTrack, Manifest, NetworkTrack, Origin, OriginKind, PerfTrack, State, Video,
@@ -563,7 +563,7 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::platform::Platform;
+    use sim_core::platform::Platform;
 
     struct Tmp(PathBuf);
 
@@ -673,7 +673,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn directories_are_0700_and_files_0600() {
-        use crate::hostfs::PermissionsExt;
+        use sim_core::hostfs::PermissionsExt;
         let tmp = Tmp::new("modes");
         let store = tmp.store();
         let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
