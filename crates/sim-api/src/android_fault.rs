@@ -1524,7 +1524,7 @@ esac"#;
         let sh = fake(|line| match line {
             l if l.starts_with("cmd app_hibernation") => ("cmd: Can't find service: app_hibernation\n".into(), 0),
             l if l.starts_with("pm disable-user") => {
-                ("Error: java.lang.IllegalArgumentException: Unknown package: com.exampel.app\n".into(), 1)
+                ("Error: java.lang.IllegalArgumentException: Unknown package: com.example.missing\n".into(), 1)
             }
             "setenforce 0" => ("setenforce: Couldn't set enforcing status to '0': Permission denied\n".into(), 1),
             "getenforce" => ("Enforcing\n".into(), 0),
@@ -1532,7 +1532,7 @@ esac"#;
         });
         let plans = [
             Plan::Hibernate { package: "com.example.app".into(), on: true },
-            Plan::PackageDisable { package: "com.exampel.app".into(), on: true },
+            Plan::PackageDisable { package: "com.example.missing".into(), on: true },
             Plan::Selinux(true),
         ];
         for plan in &plans {
