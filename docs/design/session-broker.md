@@ -6,8 +6,8 @@ admission, leases and ownership, a per-device mutation journal with revert on re
 keep-awake, receipts and plan execution. AutoMobile becomes a client of it. This document fixes
 the model, the API, storage and recovery so the implementation issues in milestone 21 (#2461 to
 #2469) can be built in order without re-deciding them. The owner's answers to its open questions
-(two rounds, 2026-12-08, on #2538), an architecture review and a concept re-review are folded in
-below.
+(three rounds, 2026-12-08, on #2538), an architecture review and two concept re-reviews are folded
+in below.
 
 What AutoMobile has, and what is not ported:
 
@@ -131,21 +131,28 @@ device key, `incarnation`, `owner` (a label: `automobile:<run>`, an MCP client's
 The token is `sl1.<lease id>.<secret>`: a version prefix, the lease's id so the gate finds its
 row without a scan, and 128 random bits (base32, from `getrandom` in `sim-broker`). It is
 returned once by the call that made the lease; the store keeps only the secret's SHA-256 and
-compares digests in constant time. A token of an unknown version is refused as
+compares digests in constant time. Each rotation (below) bumps the lease's `token_gen`, and the
+store keeps the previous generation's digest beside the current one, so a token of the previous
+generation fails as `lease_token_rotated` and any other wrong secret as `lease_token_invalid`. A token of an unknown version is refused as
 `lease_token_unknown`, never parsed as another. A client holding several devices passes the one
 token for the call, or `SIMEE_LEASE` holds several separated by commas and the gate uses the one
 whose lease is on the named device.
 
 **Delivery on replay.** A token can be lost with the reply that carried it (a dropped connection,
 a client that crashed after `session_open` committed), and a session that was pending becomes
-ready after the reply. So a call keyed by `request_id` that finds its session ready
-(`session_open` replayed, or `session_status {request_id}`) rotates the secret: it generates a
-new one, stores its digest in place of the old, and returns the new token. The old token then
-fails with `lease_token_rotated`. The `request_id` is therefore a credential for its session: it
-is stored as a digest, never listed or logged, and must carry at least 122 bits of the client's
-randomness (a UUIDv4 or 26 base32 characters; a shorter id is refused as
-`invalid_request_id`). `session_status {session}` (a session id is public, `sessions` lists it)
-returns the receipt without a token. `device_lease` has no replay: a lost reply leaves a lease
+ready after the reply. So `session_open` replayed with its `request_id`, or called with
+`{request_id, reissue: true}` (which never acquires: no session for the id is
+`session_not_found`), rotates the secret when its session is ready: the session is `ready` and its
+lease `held` and not past `expires_at`. It generates a new secret, stores its digest as the
+current generation, and returns the new token; the old one then fails with `lease_token_rotated`.
+Rotation is a write (`session_open`'s effect is `Act`), so a build below `min_writer` can't
+reissue. `session_status` is `Read`: it never rotates and never returns a token, so a status poll
+or a retry racing the first reply can't kill the live token. The `request_id` is a credential for
+its session: it is stored as a digest, never listed or logged, and must carry at least 122 bits
+of the client's randomness (a UUIDv4 or 26 base32 characters). AutoMobile's broker validates
+session ids with zod's `.uuid()`; `from_automobile_v1` accepts its v4 UUIDs (122 random bits) and
+refuses any other version as `invalid_request_id`, with a message naming the 122-bit floor, as it
+does a shorter id. `device_lease` has no replay: a lost reply leaves a lease
 nobody can present, which lapses at its TTL.
 
 ```text
@@ -183,10 +190,12 @@ nobody can present, which lapses at its TTL.
   `sim-hostclock`'s uptime clock, which agrees across processes and doesn't count sleep
   (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux, `QueryUnbiasedInterruptTime` on
   Windows), so a laptop that sleeps for an hour doesn't come back to every lease lapsed while its
-  clients were frozen with it. The Windows clock is one `unsafe` call in `sim-hostclock` (owner
-  decision, 2026-12-08); #2461 adds it to AGENTS.md's list of where `unsafe` may live.
-  `sim-hostclock` also gains `boot_id()` (`kern.bootsessionuuid` on macOS,
-  `/proc/sys/kernel/random/boot_id` on Linux; Windows is open question 1). A `ttl` or
+  clients were frozen with it. `sim-hostclock` also gains `boot_id()` (`kern.bootsessionuuid` on
+  macOS, `/proc/sys/kernel/random/boot_id` on Linux; on Windows the boot's wall-clock second,
+  `SystemTime::now()` minus `GetTickCount64()`, with two Windows ids compared within 60 s so a
+  clock step doesn't read as a reboot). On Windows these are two `unsafe` calls in `sim-hostclock`,
+  `QueryUnbiasedInterruptTime` and `GetTickCount64` (owner decision, 2026-12-08); #2461 adds both
+  to AGENTS.md's list of where `unsafe` may live. A `ttl` or
   `connection` lease stored under another boot id lapsed with the host's reboot (its clients and
   booted devices are gone too) and is released with `outcome: "host_rebooted"`. A `pool` lease
   has no boot id, so a reboot leaves idle members in their pools: the maintainer finds them shut
@@ -221,6 +230,9 @@ and release in any order.
   the base prior when none is left), after the same divergence check as a device entry (below);
   if it wasn't, nothing changes on the host and the frame above inherits its prior. The stack's
   order lives in `sim_core::broker::journal` and is unit-tested.
+- A host-key frame needs no booted device, so it is reverted at its lease's release and never
+  deferred. Host-volatile keys (port forwards, `network_shape` and its proxies) carry the host's
+  boot id and are skipped after a host reboot, which already undid them.
 - `farm_ceiling` and the Xcode pin are operator settings, not test state: `COVERAGE` marks them
   `Exempt(host administration)`; no lease reverts them.
 
@@ -287,7 +299,8 @@ boot-volatile kinds, `state` (`intent`, `applied`, `failed`, `reverted`, `diverg
   written part of it (state `failed`, which is reverted like the rest). An entry left at `intent`
   by a crash is handled the same way: the current value equal to the prior, to `applied` (the
   setter didn't run) or to `pending` (it ran) is ours, and the divergence check below treats
-  anything else as someone else's.
+  anything else as someone else's. `pending` is the requested value, not canonicalized, so a
+  setter that ran and canonicalized it reads as diverged: left alone and reported (fail-safe).
 - **Applied is a read-back.** Devices canonicalize what they're given (`en_US` stored as
   `en-US`, a time zone alias resolved), so after a setter succeeds the prior reader reads the
   value again and that is `applied`; comparisons go through the kind's normalizer in
@@ -360,7 +373,8 @@ from the table. Methods that can wait for many seconds are in `tools::LONG_RUNNI
 `force` takes a held device: the old holder's lease goes to `releasing` and its journal is
 reverted first, so the taker starts from the state before the old holder. A forced release
 never goes past `journal`: a takeover can leave a device dirty (reported to both sides), never
-rebuilt or destroyed under someone. The old holder's next call fails with `lease_taken` naming
+rebuilt or destroyed under someone. On a device that isn't booted, a forced release defers its
+persistent entries (as for a device the broker didn't create) instead of starting at `baseline`. The old holder's next call fails with `lease_taken` naming
 who took it. Over MCP, `force` is destructive and needs confirmation. A non-holder's reads
 (`screenshot`, `observe`, `watch`, `logs`, ...) always run: watching a leased device needs no
 registration, so AutoMobile's observer sessions have no counterpart.
@@ -419,8 +433,8 @@ retried forever.
 
 | Method | Effect | Parameters | Result |
 | --- | --- | --- | --- |
-| `session_open` (task) | Act | requirements, request_id?, owner?, pool?, ttl_s?(300), bind?, admission?(wait\|refuse), timeout_s?(600), backend?, apps? | session id, lease token, device, profile, receipt (`ready`), or a pending/failed receipt |
-| `session_status` | Read | session? \| request_id? | the receipt as it stands; by `request_id` on a ready session, a fresh lease token too |
+| `session_open` (task) | Act | requirements, request_id?, reissue?(false), owner?, pool?, ttl_s?(300), bind?, admission?(wait\|refuse), timeout_s?(600), backend?, apps? | session id, lease token, device, profile, receipt (`ready`), or a pending/failed receipt; with `reissue`, a fresh token for a ready session |
+| `session_status` | Read | session? \| request_id? | the receipt as it stands, never a token |
 | `session_close` (task) | Act | session, lease, disposition?, reply_budget_s?(30) | the final receipt, or `cleanup_pending` past the budget (the release goes on) |
 | `sessions` | Read | state?, owner? | sessions with device, owner, state, age |
 | `session_requirement_check` | Read | requirements | normalized and resolved requirement, or the refusal code, without acquiring anything |
@@ -507,8 +521,8 @@ Windows form yet.
   a lease or finish a release. So a call that leaves future work (a live `ttl` lease, a release
   past its reply budget) with no live maintainer starts `simee broker maintain`, detached, with
   its PID recorded in the heartbeat row. It takes the maintainer lock (exits at once if someone
-  holds it), runs passes, and exits once no live lease, pending operation or pool needing work
-  remains for one minute.
+  holds it), runs passes, and exits once no live or lapsed lease, pending operation or pool
+  needing work remains for one minute.
 - **Device work out of transactions.** A transaction claims an operation (state to `releasing`,
   `op_holder` to its holder slot and nonce) and commits; the device work then runs without the
   database locked; a second transaction records the outcome. A claim whose holder is gone is
@@ -555,7 +569,12 @@ A prior read before step 4's lease check is safe: under the device lock no other
 change the device through simee, and if the check then refuses, the read is discarded.
 
 A revert, a forced takeover and every rung of the reset ladder take the same locks in the same
-order, so a holder's call and its revert never interleave. Host-key and device lock files are
+order, so a holder's call and its revert never interleave. A release takes all of its lease's
+host-key locks up front, in digest order. Reverting a key whose value names a device
+(`host:forward:<port>` back to the frame below) also needs that lower frame's lease's device
+lock, so the release reads its stacks, takes every device lock it needs (its own and those) in
+key-digest order, then the host-key locks, and rereads the stacks under them; if a stack changed,
+it lets go and starts again. Host-key and device lock files are
 never deleted, like the others. Code that holds a device lock passes a
 `Held` context down (`DevicePort::call`'s `held`), so a revert that calls the dispatcher for the
 same device doesn't wait on its own lock. Every lock wait has an `Instant` deadline (default
@@ -660,11 +679,16 @@ does device work has a durable claimed state (`acquiring`, `releasing`, `resetti
   - A device the broker created (a pool member): marked dirty, and the ladder skips `journal` and
     `clean_apps` and starts at `baseline` (re-cloned from the golden, which needs no boot) or
     `destroy`. The pool boots it again under the verdict like any member.
-  - Any other device: its persistent entries go to `deferred`, the release completes (the device
-    is not held hostage to a boot), and the release report lists them. The next boot of that
-    incarnation through simee runs them, after settle and before `boot` returns, under the
-    divergence check; a boot outside simee leaves them for the next one, and
-    `journal_revert {device}` runs them on demand. They are pruned with the receipt.
+  - Any other device, or any device under a forced release: its persistent entries go to
+    `deferred`, the release completes (the device is not held hostage to a boot), and the release
+    report lists them. They run under the divergence check the first time simee takes the
+    device's lock on a booted incarnation (checked once per device boot id): a simee boot (`boot`,
+    `boot_many` and the desktop's boot, after settle and before they return), or the first
+    mutating call or lease acquire after a boot outside simee (Android Studio, `simctl`), before
+    anything else journals. A failed deferred revert fails neither the boot nor the call: the
+    entry stays `deferred`, the boot or call reports it, and a new entry on the same key takes the
+    deferred entry's prior instead of reading one. `journal_revert {device}` runs them on demand.
+    They are pruned with the receipt.
 - **A device lost.** A pool member or leased device that no longer exists, or an emulator that
   exited without a shutdown: the maintainer records a `device_incident`, fails the session with
   `device_lost`, and the pool replaces the member.
@@ -770,16 +794,17 @@ backups) stay off: rows are mapped by hand to `sim-core`'s types.
   - At open, every process asserts that `sqlite_version()` is fixed, and records it in its
     `holders` row. A release build that fails the assert loaded a different library than it was
     built with (an interposed `libsqlite3`, a packaging mistake) and refuses as below.
-  - Before opening, a process reads bytes 18 and 19 of `broker.db`'s header (the file format's
-    write and read versions: 1 is the rollback journal, 2 is WAL) with plain file I/O. A process
-    whose library is not fixed decides from these bytes without ever opening the database, since
-    opening a WAL file runs recovery and can checkpoint.
+  - Creation is atomic: a process that finds no `broker.db` builds `broker.db.<nonce>.tmp` (WAL
+    mode, schema v1), closes it (which checkpoints and removes its `-wal`), hard-links it to
+    `broker.db` (which fails if another process won the race) and removes the temporary name. A
+    racing opener sees no file or a complete WAL store, never a 0-byte or half-written header.
   - A process whose library is not fixed (only a `--no-default-features` build on an affected
     system library) never creates, opens or writes the store: broker methods and every mutating
     device call fail with `broker_sqlite_affected`, naming its version, the fixed versions and
     "build with default features". It fails closed, because without the store it can't tell a
     leased device from a free one. Reads of devices still work.
-  - A header that says rollback journal on an existing store means it wasn't made by simee or was
+  - A header that says rollback journal (bytes 18 and 19 are 1, not WAL's 2) on an existing store
+    means it wasn't made by simee or was
     damaged: every process refuses with `broker_store_foreign` and leaves the file alone.
   - `simee broker doctor` reports the library version, whether it is fixed, the header's mode and
     every live holder's version.
@@ -827,7 +852,9 @@ switches. The steps keep AutoMobile working throughout:
 2. **simee as the provider** (#2465, #2466). AutoMobile gains a provider switch: with it, its
    `daemon/prepareSession`, `sessionRequestStatus`, `releaseBrokerSession` and
    `sessionRequirementCapability` call `session_open`, `session_status`, `session_close` and
-   `session_requirement_check`. Its operator JSON (limits, defaults, reuse modes) converts to
+   `session_requirement_check`. `sessionRequestStatus` polls `session_status` (no token); when it
+   finds the session ready and has no token in hand, it calls `session_open {request_id, reissue:
+   true}` once. Its operator JSON (limits, defaults, reuse modes) converts to
    `broker_config` and `pool_set` calls (a `sim-core` converter with AutoMobile's documented
    configs as fixtures; `simee broker import-config <file>`). Before switching a host, AutoMobile
    drains its own pool (`daemon/drainBrokerPool`); its receipts stay in its own database.
@@ -850,13 +877,13 @@ it to bring it in line with this design (the issues still need these edits).
 | # | Issue | Lands | Changes to the issue |
 | --- | --- | --- | --- |
 | 1 | #2428 backend selection | prerequisite (outside `area:broker`) | Accept a `host` declaration for bookkeeping methods |
-| 2 | #2461 leases and per-device order | `crates/sim-broker` with the store, schema v1 (`min_reader`, `min_writer`), the bundled SQLite (`bundled-sqlite` in the default features) and the checks at open (the `sqlite_version()` assert, the header's journal mode read before opening, `min_sqlite`, network filesystem), `fullfsync` on macOS, holder slots recording their SQLite version, the maintainer with its heartbeat and `simee broker maintain`; `sim_core::broker` device key, lease state machine and `sl1` token parsing; token generation, the gate and the lease cache in `sim-broker`; `boot_id()` and uptime expiry in `sim-hostclock`, with `QueryUnbiasedInterruptTime` on Windows and AGENTS.md's `unsafe` list updated to name it; the `lapsed` state (blocks other writers, never revived); `bind: "pool"` leases with `force` refused; the `lease` parameter (several in `SIMEE_LEASE`); `device_lease*` methods; strict mode (off); the gate in `methods::call`, the desktop's HID and console paths (with the implicit lease), `route.rs`, `stream.rs` and `tag_made`; the device lock in the order above with `Held` and deadlines, several devices in key-digest order; `Session` renamed `Conn` | Store lands here (the `b-store` placeholder in #2465 is this issue); devices are typed keys, never serials; the gate checks every device a call names; no observer registration (reads are open); MCP policy allowlist gains `lease`; `@leased` |
-| 3 | #2462 journal | `journal`, `journal_revert`, the kind enum in `sim-core` with `kind_v`, `COVERAGE` and its test, prior and applied values with the divergence check, entry states, `pending` kept beside the last confirmed `applied`, `applied` as a read-back, Android incarnation nonces (written by create, clone and `golden_ensure`), boot-volatile kinds, `deferred` entries for a device that isn't booted (run by its next boot through simee), the `host` key space with its holder stacks and host-key locks, redaction | Journal belongs to a lease (`device_lease {journal}`), no separate start; side-effecting reverts are `Dirty`; a missing target counts as reverted; `farm_ceiling` and the Xcode pin are `Exempt` |
+| 2 | #2461 leases and per-device order | `crates/sim-broker` with the store, schema v1 (`min_reader`, `min_writer`), the bundled SQLite (`bundled-sqlite` in the default features) and the checks at open (the `sqlite_version()` assert, atomic creation by temporary file and hard link, `min_sqlite`, network filesystem), `fullfsync` on macOS, holder slots recording their SQLite version, the maintainer with its heartbeat and `simee broker maintain`; `sim_core::broker` device key, lease state machine and `sl1` token parsing; token generation, the gate and the lease cache in `sim-broker`; `boot_id()` and uptime expiry in `sim-hostclock`, with `QueryUnbiasedInterruptTime` and `GetTickCount64` on Windows and AGENTS.md's `unsafe` list updated to name both; `token_gen` with the previous generation's digest; the `lapsed` state (blocks other writers, never revived); `bind: "pool"` leases with `force` refused; the `lease` parameter (several in `SIMEE_LEASE`); `device_lease*` methods; strict mode (off); the gate in `methods::call`, the desktop's HID and console paths (with the implicit lease), `route.rs`, `stream.rs` and `tag_made`; a minimal refusal message for desktop input the gate refuses (the holder and when its lease ends; #2494's badge replaces it); the device lock in the order above with `Held` and deadlines, several devices in key-digest order; `Session` renamed `Conn` | Store lands here (the `b-store` placeholder in #2465 is this issue); devices are typed keys, never serials; the gate checks every device a call names; no observer registration (reads are open); MCP policy allowlist gains `lease`; `@leased` |
+| 3 | #2462 journal | `journal`, `journal_revert`, the kind enum in `sim-core` with `kind_v`, `COVERAGE` and its test, prior and applied values with the divergence check, entry states, `pending` kept beside the last confirmed `applied`, `applied` as a read-back, Android incarnation nonces (written by create, clone and `golden_ensure`), boot-volatile kinds, `deferred` entries for a device that isn't booted (run at the first device lock on a booted incarnation, per device boot id, by every boot path), the `host` key space with its holder stacks and host-key locks, redaction | Journal belongs to a lease (`device_lease {journal}`), no separate start; side-effecting reverts are `Dirty`; a missing target counts as reverted; `farm_ceiling` and the Xcode pin are `Exempt` |
 | 4 | #2463 keep-awake, appearance | `screen_awake`, `appearance {follow_host}` on the journal; the host appearance watcher in the maintainer | "Restored on server exit" becomes: on lease end; a `ttl` lease survives a server restart, so its keep-awake does too |
-| 5 | #2464 reset | `reset` and the disposition ladder; quarantine; a broker-created device that isn't booted starts at `baseline` | The ladder is also the release disposition; it stops at `journal` for devices the broker didn't create and for forced takeovers |
+| 5 | #2464 reset | `reset` and the disposition ladder; quarantine; a broker-created device that isn't booted starts at `baseline`, except under a forced release, which defers | The ladder is also the release disposition; it stops at `journal` for devices the broker didn't create and for forced takeovers |
 | 6 | #2467 plan format | `sim_core::plan` (pure; can start any time after this design) | Stays in `sim-core`; choose a pure-Rust YAML parser that reports line and column, tested against AutoMobile's plan corpus |
 | 7 | #2466 pools | `sim_core::broker::pool`, `pool_*` methods, warm-up and shedding by verdict | Warm-up uses `admission: refuse` and yields to waiting sessions; `backoff` sheds idle members |
-| 8 | #2465 sessions | `sim_core::broker::admission` and its decision order, `session_*`, `sessions`, `session_requirement_check`, `broker_config` (strict, per-kind retention), `broker_stats`, receipts, `from_automobile_v1`, the config converter, restart recovery tests | Storage is SQLite (decided here); `request_id` replay, which rotates the lease secret when it finds the session ready, and `request_id` of at least 122 random bits; refusal codes; retention 30 days by default, per kind; no adoption of `ambroker-*` devices or receipts |
+| 8 | #2465 sessions | `sim_core::broker::admission` and its decision order, `session_*`, `sessions`, `session_requirement_check`, `broker_config` (strict, per-kind retention), `broker_stats`, receipts, `from_automobile_v1`, the config converter, restart recovery tests | Storage is SQLite (decided here); `request_id` replay and `reissue: true` on `session_open` rotate the lease secret when the session is ready (`session_status` never does), and `request_id` of at least 122 random bits (AutoMobile's v4 UUIDs accepted); refusal codes; retention 30 days by default, per kind; no adoption of `ambroker-*` devices or receipts |
 | 9 | #2468 plan runs | `plan_*` methods over the dispatcher, run rows, artifacts, perf series | Runs are not resumed after a crash (`interrupted`) |
 | 10 | #2469 feeds and incidents | `watch` feeds, `device_incident(s)` rows in the broker store; strict mode on by default once AutoMobile's broker is removed | Incidents live in the broker store |
 | 11 | #2494 desktop ownership | Holder badge, take over, pools and sessions view | Reads `device_leases`, `sessions`, `pools`; the implicit input lease itself lands in #2461 |
@@ -876,13 +903,3 @@ of them; #2468 needs #2467, and #2465 for `plan_run {session}`.
   used them for; add them only if a client needs a receipt past its retention.
 - One broker across state directories: two state directories are two brokers that can't see
   each other's leases, as two farm queues can't.
-
-## Open questions for the owner
-
-1. **A boot id on Windows.** `boot_id()` needs a value that changes at each boot and only then.
-   Windows has no safe, cheap source: the proposal is the boot's wall-clock second,
-   `SystemTime::now()` minus `GetTickCount64()` (which counts sleep), compared within 60 s so a
-   clock step doesn't read as a reboot. That is a second `unsafe` call beside
-   `QueryUnbiasedInterruptTime` in the same `sim-hostclock` entry of AGENTS.md's list. Accept
-   that, or name another source (the registry's `BootId`, readable through a safe wrapper, is
-   undocumented)?
