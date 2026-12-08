@@ -48,9 +48,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with platform, form factor, sub-platform and links",
+        "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it)",
     ),
-    ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
+    (
+        "runtimes",
+        "platform?; iOS: explain?, set?",
+        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most)",
+    ),
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
@@ -73,6 +77,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against \
          what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't \
          installed)",
+    ),
+    (
+        "tooling_install",
+        "platform?(android), api?, tag?, abi?, items?, channel?(stable|beta|dev|canary), dry_run?, confirm?",
+        "Install what the SDK lacks, from nothing (#2374, part of #2361): an Android system image (`api`, such as 36; `tag` default \
+         google_apis; `abi` default this host's: arm64-v8a, or x86_64 on x86_64 hosts), platform-tools and simee's renderer. `items` \
+         names `system-image` (needs `api`), `platform-tools` and `simee-renderer`; default: all three with `api`, the last two without. \
+         A package the SDK already has is `have` and never fetched again or replaced (`tooling_stage` and `tooling_apply` update). \
+         Goes through the policy's `download` class like `tooling_stage` (a pin or `never` refuses; `ask` needs `confirm: true`, which \
+         the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock names) and \
+         refuses with the numbers when the SDK's volume lacks room. Creates the SDK root when there is none. Per item `status`: \
+         `installed`, `have`, `needs_confirmation`, `refused`, `skipped` (no archive for this host), `would_install` (`dry_run`), \
+         `failed`, `canceled`. A long call: progress per item, and a cancel stops the download (a partial file stays to resume). iOS \
+         runtimes are `tooling_stage` and `tooling_apply` with `platform: ios`",
     ),
     (
         "tooling_stage",
@@ -550,7 +568,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again. \
          created_by tags the new device as `create`'s does (#1495), returned as `device.created_by`; the bundle's own tag never carries over",
     ),
-    ("shutdown", "device; iOS: set?", "Shut down"),
+    (
+        "shutdown",
+        "device; iOS: set?, force?",
+        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+         true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each \
+         recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the \
+         service's call) and killed (of those, the ones that needed SIGKILL)",
+    ),
     (
         "erase",
         "device; iOS: set?",
@@ -1080,9 +1105,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back \
          and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was \
          there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
-         stock is `adb shell settings`; native (the guest channel's provider call) isn't built yet, so auto runs stock. A value \
-         of null reads as no key; in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
-         exactly). Not on iOS",
+         native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call \
+         (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, \
+         when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
+         as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
+         exactly; native keeps each row whole). Not on iOS",
+    ),
+    (
+        "connectivity",
+        "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
+        "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
+         (`svc bluetooth`), NFC (`svc nfc`), airplane mode (`cmd connectivity airplane-mode`) and location services (`cmd \
+         location set-location-enabled`) to true or false, and every one of the six is read back: {wifi, data, bluetooth, nfc, \
+         airplane, location: boolean|null (null: no such radio), commands, backend_used}. Airplane mode is applied first, so a \
+         radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
+         asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
+         devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
         "clipboard_get",
@@ -1204,6 +1242,30 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          only with bundle_id; only an exported receiver hears the shell user, so one with android:exported=\"false\" or registered \
          RECEIVER_NOT_EXPORTED gets nothing while the call still succeeds), with extras by JSON type (string, null, boolean, \
          integer: int or long, other numbers: float); a protected system broadcast is refused, and a broadcast has no state",
+    ),
+    (
+        "intent",
+        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, backend?(auto|native|stock)",
+        "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
+         data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
+         bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
+         bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
+         float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
+         wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` \
+         error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result \
+         code. Stock path only (adb's `am`); the native path (a `Context` call from the app_process server) is missing: \
+         backend native is refused, auto runs stock",
+    ),
+    (
+        "app_links",
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
+        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+         state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
+         state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
+         verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
+         verify again (`verify-app-links --re-verify`, which finishes after it returns: get reads the result); reset clears \
+         the package's state. Every action but get answers the links as they read afterwards. Stock path only (adb's `pm`); \
+         the native path (`DomainVerificationManager` from the app_process server) is missing",
     ),
     (
         "biometric",
@@ -1504,6 +1566,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
          nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
+    // What is in front (#2447): AutoMobile reads it around most observes and actions.
+    (
+        "foreground",
+        "device, backend?(auto|native|stock); iOS: set?",
+        "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app \
+         is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in \
+         front: the keyguard shows and no app shows over it), and on Android keyguard_showing, secure (unlocking needs a \
+         credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A \
+         field the platform doesn't have, or the read didn't say, is null. backend: Android's stock path is one `adb shell` of \
+         dumpsys activity, window policy, power and window displays (native, emu's guest channel, isn't built yet, so auto \
+         runs stock); iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 \
+         s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator (stock, simctl, isn't \
+         built yet)",
+    ),
     (
         "db_list",
         "device, bundle_id; iOS: set?",
@@ -1694,6 +1770,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
          processes; an app still running afterwards is an error saying it is in the foreground) act once. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+    ),
+    (
+        "app_compat",
+        "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
+        "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
+         turns on at, and, with bundle_id, the override set for that app (override: true, false or null); change filters it. enable, \
+         disable and reset set one app's override (bundle_id and change, a change id or name, are required; reset without change \
+         clears the app's every override). change `target_sdk:N` is every change that bumping the app from its own targetSdk (`dumpsys \
+         package`) T to N turns on, those with T < since <= N, not the logging-only or default-off ones, so an app can be run as \
+         if built for N without rebuilding it; N <= T is refused. In `list` without a bundle_id there is no T: it is the changes \
+         that turn on at N itself (the step from N - 1). Setting an override stops the app's process (app_killed: only when one changed; a reset with nothing to clear says already). \
+         Native: `cmd activity compat` over simee's own adb client; stock: `am compat` through adb. A release build's app can be \
+         overridden only for a debuggable one: the device's refusal is the error. Overrides persist until reset; reverting them on \
+         release as mutation-journal entries waits on the journal (#2462). iOS has no per-app equivalent",
     ),
     (
         "fault_state",
@@ -2277,6 +2367,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
+    "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -2333,9 +2425,14 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "app_compat",
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    "connectivity",
+    // Intents and app links over adb (`android_intent.rs`, #2440).
+    "intent",
+    "app_links",
     "phone_call",
     "sms",
     "sensor",
@@ -2354,6 +2451,8 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_policy",
     // Roll back what an apply switched (#862); an iOS runtime has no rollback copy (#867).
     "tooling_rollback",
+    // Install what the SDK lacks: a system image, platform-tools, the renderer (#2374).
+    "tooling_install",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it
@@ -3954,7 +4053,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "runtimes" => {
             let platform = opt_platform(p)?;
-            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) { Vec::new() } else { ios_list(s, method)? };
+            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
+                Vec::new()
+            } else {
+                // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
+                let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+                serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({ "explain": explain }))?).map_err(|e| e.to_string())?
+            };
             if platform != Some(Platform::Ios) {
                 list.extend(s.android.backend().runtimes());
             }
@@ -6644,7 +6749,15 @@ pub(crate) mod tests {
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
-            "drag_and_drop" => vec![("from", json!({"x": 10, "y": 10})), ("to", json!({"x": 10, "y": 300}))],
+            "drag_and_drop" => vec![
+                ("from", json!({"x": 10, "y": 10})),
+                ("to", json!({"x": 10, "y": 300})),
+                ("hold_ms", json!(0)),
+                ("duration_ms", json!(1)),
+                ("release_hold_ms", json!(0)),
+            ],
+            // A recording samples for its whole duration (5 s by default).
+            "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
             _ => Vec::new(),
@@ -6744,6 +6857,10 @@ pub(crate) mod tests {
             "every parameter is optional, so it would read the fake adb's host sh: android_settings.rs runs it on a fake guest",
         ),
         ("accessibility_reset", "it takes no parameters: android_settings.rs runs it on a fake guest"),
+        (
+            "connectivity",
+            "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
         (
             "crash_reports",
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",

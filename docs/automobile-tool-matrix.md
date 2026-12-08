@@ -229,7 +229,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `pm grant`, `pm revoke` (ctrlProxy/grantRecordAudioPermission.ts:44) | setAppPermissions | `privacy` | covered | |
 | `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (returns the read-back per permission) | partial: no read-only or reset action | #2470 |
 | `dumpsys package <pkg>` and `pm dump` for version, SDK, debuggable, signing, activities (features/observe/GetAppMetadata.ts:119; features/action/AndroidLaunchActivity.ts:179) | getAppInfo, inspectPackageSigning | `none` | gap | #2443 |
-| `pm get-app-links`, `set-app-links`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `none` | gap | #2440 |
+| `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | partial: stock path only; native path, e2e case and parity check not done | #2617 |
 | `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (no package kind) | gap | #2514 |
 | `pm list users`, `am get-current-user`, `am switch-user` (ctrlProxy/setupUser.ts:26) | user targeting, automotive driver user | `none` | gap | #2474 |
 | `pm has-feature` (utils/android-cmdline-tools/touchscreenFeature.ts:27) | touchscreen, form factor detection | `devices` (carries `form_factor`, `sub_platform`) | unverified | |
@@ -237,7 +237,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `am start -a VIEW -d <url>` (features/action/OpenURL.ts:353) | openLink | `open_url` | covered | |
 | `am start -W` and `-S` timing (features/performance/AndroidStartupMeasurement.ts:341) | measureStartup | `startup_time` | covered | |
 | `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | unfiled |
-| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `notify` (Android: `bundle_id?`, `extras?`) | partial: broadcast only, no `am start`; app links | #2440 |
+| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | partial: stock path only; native path, e2e case and parity check not done | #2617 |
 | `monkey` launch fallback (features/action/AndroidLaunchActivity.ts:340) | launchApp fallback | `launch` | covered | |
 | `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `none` | gap | #2440 |
 | `am force-stop [--user]` (daemon/sessionBroker/androidDeviceMutationResetPort.ts:716) | terminateApp | `terminate` | covered | |
@@ -258,7 +258,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `none` | gap | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
 | `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `accessibility` (animation scales only, via `reduce_motion`) | partial: no brightness, screen timeout or stay-on | #2446 |
-| `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `console` (network and signal only) | gap | #2445 |
+| `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |
 | `date -u @N`, `settings put global auto_time`, `cmd alarm set-timezone` (daemon/sessionBroker/androidDeviceStateRevert.ts:314; features/utility/AndroidDeviceClockAdapter.ts:14) | clock, time zone | `locale` (setting `time_zone`) | partial: time zone only, no clock set or read | #2446 |
 | `cmd locale set-app-locales`, `get-app-locales`, language, RTL (server/utilityTools.ts:627) | changeLocalization | `locale` | covered | |
 | `locksettings set-pin`, `clear`, `get-disabled`, `wm dismiss-keyguard` (features/utility/screenLock/AndroidLockSettings.ts:17; features/androidAuto/AndroidAutoPhone.ts:114) | screen lock credential | `none` | gap | #2473 |

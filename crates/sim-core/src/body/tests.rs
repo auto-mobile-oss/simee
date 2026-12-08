@@ -239,36 +239,77 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// The volume the parts enclose if, with positions welded, every edge is shared by exactly two
 /// triangles that run it in opposite directions (closed and consistently wound).
 fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
-    let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
-    let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
+    // Bodies share parts (a family's buttons, a cabin's panels): a part whose triangles are
+    // bit-for-bit one already measured has its answer, so each distinct shape is walked once.
+    thread_local! {
+        static SEEN: std::cell::RefCell<HashMap<u64, Result<f32, String>>> = std::cell::RefCell::new(HashMap::new());
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: u32| h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3).rotate_left(5);
+    for part in parts {
+        mix(part.count);
+        for &i in m.part_indices(part) {
+            m.positions[i as usize].iter().for_each(|c| mix(c.to_bits()));
+        }
+    }
+    if let Some(r) = SEEN.with(|s| s.borrow().get(&h).cloned()) {
+        return r;
+    }
+    let r = closed_volume_of(m, parts);
+    SEEN.with(|s| s.borrow_mut().insert(h, r.clone()));
+    r
+}
+fn closed_volume_of(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
+    // Vertices that sit at one point (to a thousandth) are one vertex. Sorted vectors stand in for
+    // hash maps: the same answer several times faster in an unoptimized test build.
+    // Resolve each vertex once: `ids[i]` is the number of the point (to a thousandth) vertex `i`
+    // sits at, `usize::MAX` for one these parts don't use.
+    let mut used: Vec<([i64; 3], u32)> = parts
+        .iter()
+        .flat_map(|p| m.part_indices(p).iter().map(|&i| (m.positions[i as usize].map(|c| (f64::from(c) * 1000.0).round() as i64), i)))
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    // Sized to the vertices these parts span, not the whole mesh: a mesh has hundreds of parts.
+    let base = used.iter().map(|e| e.1).min().unwrap_or(0) as usize;
+    let top = used.iter().map(|e| e.1).max().map_or(0, |i| i as usize + 1);
+    let mut ids = vec![usize::MAX; top - base];
+    let mut next = 0;
+    for (n, &(k, i)) in used.iter().enumerate() {
+        if n > 0 && used[n - 1].0 != k {
+            next += 1;
+        }
+        ids[i as usize - base] = next;
+    }
+    let id = |i: u32| ids[i as usize - base];
+    let mut edges: Vec<(usize, usize)> = Vec::new();
     let mut volume = 0.0f64;
     // Measured from a point of the parts' own, in f64: a small part far from the origin (a stitch
     // on a wide dash) has a volume far below f32's rounding of the big terms about the origin.
     let o = parts.first().and_then(|p| m.part_indices(p).first()).map_or([0.0; 3], |&i| m.positions[i as usize]);
     for part in parts {
         for t in m.part_indices(part).chunks(3) {
-            let p = [0, 1, 2].map(|i| m.positions[t[i] as usize]);
-            let id = p.map(|q| {
-                let key = q.map(|c| (f64::from(c) * 1000.0).round() as i64);
-                let next = ids.len();
-                *ids.entry(key).or_insert(next)
-            });
+            let id = [id(t[0]), id(t[1]), id(t[2])];
             if id[0] == id[1] || id[1] == id[2] || id[0] == id[2] {
                 continue;
             }
-            for (a, b) in [(id[0], id[1]), (id[1], id[2]), (id[2], id[0])] {
-                *edges.entry((a, b)).or_default() += 1;
-            }
-            let q = p.map(|v| [0, 1, 2].map(|k| f64::from(v[k]) - f64::from(o[k])));
+            edges.extend([(id[0], id[1]), (id[1], id[2]), (id[2], id[0])]);
+            let q = [0, 1, 2].map(|i| {
+                let v = m.positions[t[i] as usize];
+                [0, 1, 2].map(|k| f64::from(v[k]) - f64::from(o[k]))
+            });
             volume += (q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1])
                 + q[0][1] * (q[1][2] * q[2][0] - q[1][0] * q[2][2])
                 + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]))
                 / 6.0;
         }
     }
-    for (&(a, b), &n) in &edges {
-        if n != 1 || edges.get(&(b, a)) != Some(&1) {
-            return Err(format!("edge {a}-{b} used {n} times, back {:?}", edges.get(&(b, a))));
+    edges.sort_unstable();
+    for run in edges.chunk_by(|a, b| a == b) {
+        let (a, b) = run[0];
+        if run.len() != 1 || edges.binary_search(&(b, a)).is_err() {
+            let back = edges.binary_search(&(b, a)).map(|_| 1);
+            return Err(format!("edge {a}-{b} used {} times, back {:?}", run.len(), back.ok()));
         }
     }
     Ok(volume as f32)
@@ -358,8 +399,8 @@ fn unlisted_foldables() -> Vec<Arc<Body>> {
 
 #[test]
 fn meshes_are_well_formed() {
-    for b in bodies_to_mesh() {
-        let m = mesh(&b);
+    let check = |b: &Arc<Body>| {
+        let m = mesh(b);
         let id = &b.id;
         let n = m.positions.len();
         assert!(n > 0 && m.normals.len() == n && m.uvs.len() == n, "{id}");
@@ -443,13 +484,26 @@ fn meshes_are_well_formed() {
             assert!([x0 - l, x1 - r, y0 - bottom, y1 - t].iter().all(|d| d.abs() < 1e-3), "{id} {:?}: face is the rect", s.display);
             // A foldable's inner screen is two halves, one per panel, that meet at the hinge.
             if b.fold.is_some() && s.display == Display::Inner {
-                halves_meet(&b, &m);
+                halves_meet(b, &m);
             }
             let z = m.positions[verts[0]][2];
             let face = if s.face == Face::Front { b.size[2] / 2.0 } else { -b.size[2] / 2.0 };
             assert!((z - face).abs() < 1e-4, "{id} {:?}: on its face", s.display);
         }
-    }
+    };
+    for_each_parallel(&bodies_to_mesh(), check);
+}
+
+/// Runs `check` on every item, spread over a few threads: the items are independent and each is
+/// the cost, so a sweep's wall time is its work over the cores (at most four) instead of the sum.
+fn for_each_parallel<T: Sync>(items: &[T], check: impl Fn(&T) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+    std::thread::scope(|scope| {
+        for k in 0..threads {
+            let check = &check;
+            scope.spawn(move || items.iter().skip(k).step_by(threads).for_each(check));
+        }
+    });
 }
 
 #[test]
@@ -1451,20 +1505,20 @@ fn the_duos_have_their_cameras_where_the_devices_do() {
 /// carries an occlusion term in range on every vertex (#1450).
 #[test]
 fn every_sculpt_is_closed_and_faces_out() {
-    for b in all().iter().filter(|b| !b.sculpts.is_empty()) {
-        for (i, s) in b.sculpts.iter().enumerate() {
-            for detail in [Detail::High, Detail::Low] {
-                if detail == Detail::Low && s.minor {
-                    continue;
-                }
-                let m = mesh::sculpt_mesh(s, detail);
-                assert_eq!(m.ao.len(), m.positions.len());
-                assert!(m.ao.iter().all(|a| (0.0..=1.0).contains(a)), "{} sculpt {i}", b.id);
-                let v = closed_volume(&m, &m.parts).unwrap_or_else(|e| panic!("{} sculpt {i} {:?} {:?}: {e}", b.id, s.role, detail));
-                assert!(v > 0.0, "{} sculpt {i} {:?} faces in", b.id, s.role);
+    let sculpts: Vec<_> = all().iter().flat_map(|b| b.sculpts.iter().enumerate().map(move |(i, s)| (b.id.clone(), i, s.clone()))).collect();
+    assert!(!sculpts.is_empty());
+    for_each_parallel(&sculpts, |(id, i, s)| {
+        for detail in [Detail::High, Detail::Low] {
+            if detail == Detail::Low && s.minor {
+                continue;
             }
+            let m = mesh::sculpt_mesh(s, detail);
+            assert_eq!(m.ao.len(), m.positions.len());
+            assert!(m.ao.iter().all(|a| (0.0..=1.0).contains(a)), "{id} sculpt {i}");
+            let v = closed_volume(&m, &m.parts).unwrap_or_else(|e| panic!("{id} sculpt {i} {:?} {detail:?}: {e}", s.role));
+            assert!(v > 0.0, "{id} sculpt {i} {:?} faces in", s.role);
         }
-    }
+    });
 }
 
 fn listed_device(platform: Platform, ty: &str, state: crate::device::DeviceState) -> DeviceInfo {

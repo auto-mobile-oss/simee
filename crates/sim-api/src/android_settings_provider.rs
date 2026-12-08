@@ -1,9 +1,12 @@
 //! `settings` on Android (#2444): get, put, delete and list a key of the settings provider's
 //! system, secure or global table, for the default user or the one `user` names. Two backends
-//! (#2428): stock is adb's `settings` command (`sim_android::settings`); native, the guest
-//! channel's settings provider call, isn't built yet (`backend::DECLARED` says missing), so
-//! `auto` runs stock. put and delete read the key back, and a reading that isn't what they did
-//! is an error. The request and the reading of the output are `sim_core::settings_provider`'s.
+//! (#2428): native is simee's settings agent in the guest (`sim_android::settings_agent`, #2603),
+//! which calls the provider directly over a guest socket; stock is adb's `settings` command
+//! (`sim_android::settings`). Both are a [`Provider`]: put and delete read the key back, and a
+//! reading that isn't what they did is an error. The request and the reading of each path's
+//! output are `sim_core::settings_provider`'s.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use sim_core::settings_provider::{self as provider, Action, Request, User};
@@ -22,6 +25,72 @@ impl SettingsCmd for sim_android::apps::Adb {
     }
 }
 
+/// The provider's four calls, on `req`'s namespace and user.
+pub(crate) trait Provider {
+    fn get(&self, req: &Request, key: &str) -> Result<Option<String>, String>;
+    fn put(&self, req: &Request, key: &str, value: &str) -> Result<(), String>;
+    /// The rows removed, when the path counts them.
+    fn delete(&self, req: &Request, key: &str) -> Result<Option<u64>, String>;
+    fn list(&self, req: &Request) -> Result<BTreeMap<String, Option<String>>, String>;
+}
+
+/// The stock path: the `settings` command, one `adb shell` per call.
+pub(crate) struct Stock<'a, T: SettingsCmd>(pub &'a T);
+
+/// `req` with its action replaced: the same namespace and user.
+fn with(req: &Request, action: Action) -> Request {
+    Request { namespace: req.namespace, user: req.user.clone(), action }
+}
+
+impl<T: SettingsCmd> Provider for Stock<'_, T> {
+    fn get(&self, req: &Request, key: &str) -> Result<Option<String>, String> {
+        self.0.settings(&with(req, Action::Get { key: key.to_owned() }).args()).map(|o| provider::parse_get(&o))
+    }
+
+    fn put(&self, req: &Request, key: &str, value: &str) -> Result<(), String> {
+        self.0.settings(&with(req, Action::Put { key: key.to_owned(), value: value.to_owned() }).args()).map(|_| ())
+    }
+
+    fn delete(&self, req: &Request, key: &str) -> Result<Option<u64>, String> {
+        self.0.settings(&with(req, Action::Delete { key: key.to_owned() }).args()).map(|o| provider::parse_deleted(&o))
+    }
+
+    fn list(&self, req: &Request) -> Result<BTreeMap<String, Option<String>>, String> {
+        self.0.settings(&with(req, Action::List).args()).map(|o| provider::parse_list(&o))
+    }
+}
+
+/// The native path: simee's settings agent in the guest, started on first use.
+pub(crate) struct Agent<'a> {
+    pub adb: &'a sim_android::apps::Adb,
+    pub android: &'a sim_android::Android,
+}
+
+impl Agent<'_> {
+    fn call(&self, req: &Request, op: &str, key: Option<&str>, value: Option<&str>) -> Result<Value, String> {
+        let call = sim_android::settings_agent::Call { op, namespace: req.namespace, user: req.user.as_ref(), key, value };
+        self.adb.settings_agent_call(&|| sim_android::settings_agent::local_dex(self.android), &call)
+    }
+}
+
+impl Provider for Agent<'_> {
+    fn get(&self, req: &Request, key: &str) -> Result<Option<String>, String> {
+        provider::agent_value(&self.call(req, "get", Some(key), None)?).map_err(|e| e.to_string())
+    }
+
+    fn put(&self, req: &Request, key: &str, value: &str) -> Result<(), String> {
+        self.call(req, "put", Some(key), Some(value)).map(|_| ())
+    }
+
+    fn delete(&self, req: &Request, key: &str) -> Result<Option<u64>, String> {
+        self.call(req, "delete", Some(key), None).map(|r| provider::agent_deleted(&r))
+    }
+
+    fn list(&self, req: &Request) -> Result<BTreeMap<String, Option<String>>, String> {
+        provider::agent_rows(&self.call(req, "list", None, None)?).map_err(|e| e.to_string())
+    }
+}
+
 /// The call's parameters, checked before anything reaches the device.
 pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     let (action, namespace) = (need_str(p, "action")?, need_str(p, "namespace")?);
@@ -33,8 +102,8 @@ pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     Request::parse(action, namespace, key, p.get("value"), user)
 }
 
-/// Carries out `req` with `sh`.
-pub(crate) fn run(sh: &impl SettingsCmd, req: &Request) -> Result<Value, String> {
+/// Carries out `req` with `with`. The result's shape is the same whichever path ran.
+pub(crate) fn run(with: &impl Provider, req: &Request) -> Result<Value, String> {
     let mut out = json!({"namespace": req.namespace.as_str()});
     if let Some(user) = &req.user {
         out["user"] = user.to_json();
@@ -42,11 +111,11 @@ pub(crate) fn run(sh: &impl SettingsCmd, req: &Request) -> Result<Value, String>
     match &req.action {
         Action::Get { key } => {
             out["key"] = json!(key);
-            out["value"] = json!(provider::parse_get(&sh.settings(&req.args())?));
+            out["value"] = json!(with.get(req, key)?);
         }
         Action::Put { key, value } => {
-            sh.settings(&req.args())?;
-            let now = read_back(sh, req)?;
+            with.put(req, key, value)?;
+            let now = with.get(req, key)?;
             if now.as_deref() != Some(value.as_str()) {
                 return Err(format!(
                     "{}/{key} reads {} after putting {value:?}",
@@ -58,28 +127,22 @@ pub(crate) fn run(sh: &impl SettingsCmd, req: &Request) -> Result<Value, String>
             out["value"] = json!(value);
         }
         Action::Delete { key } => {
-            let deleted = provider::parse_deleted(&sh.settings(&req.args())?);
-            if let Some(left) = read_back(sh, req)? {
+            let deleted = with.delete(req, key)?;
+            if let Some(left) = with.get(req, key)? {
                 return Err(format!("{}/{key} still reads {left:?} after delete", req.namespace.as_str()));
             }
             out["key"] = json!(key);
             out["value"] = Value::Null;
-            // Whether there was a row to delete, as the command counted it (null if it didn't say).
+            // Whether there was a row to delete, as the path counted it (null if it didn't say).
             out["deleted"] = json!(deleted.map(|n| n > 0));
         }
         Action::List => {
-            let rows = provider::parse_list(&sh.settings(&req.args())?);
+            let rows = with.list(req)?;
             out["count"] = json!(rows.len());
             out["settings"] = json!(rows);
         }
     }
     Ok(out)
-}
-
-/// The value of the key `req` names, read again after a put or delete.
-fn read_back(sh: &impl SettingsCmd, req: &Request) -> Result<Option<String>, String> {
-    let args = req.read_back_args().ok_or("list reads nothing back")?;
-    sh.settings(&args).map(|o| provider::parse_get(&o))
 }
 
 #[cfg(test)]
@@ -128,7 +191,7 @@ mod tests {
     }
 
     fn go(g: &Guest, p: Value) -> Result<Value, String> {
-        run(g, &parse(&p)?)
+        run(&Stock(g), &parse(&p)?)
     }
 
     #[test]
