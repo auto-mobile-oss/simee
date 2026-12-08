@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 #[cfg(unix)]
-use sim_core::recording::State;
+use sim_recording::recording::State;
 
 use super::read_tests::{Rig, event, events_fixture, logs_fixture, ms, write_track};
 

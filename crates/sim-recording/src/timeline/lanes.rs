@@ -1,0 +1,772 @@
+//! The timeline's render model (#1066; docs/design/record-playback.md section 7, "Timeline"):
+//! what each lane of an open recording draws for the span on screen, one pixel column at a time.
+//!
+//! - [`View`] is the span on screen and its width: time to x and back, zoom about a point, pan.
+//! - [`Data`] is what the lanes draw, read once from a recording's tracks (`recording_events`
+//!   pages): events by lane, log times (all and errors), flows packed into rows, perf series and
+//!   attachments. It keeps no log text: a million lines are two `Vec<u64>`s.
+//! - The lane functions ([`marks`], [`flows`], [`logs`], [`spark`], [`attachments`]) turn a view
+//!   and the data into a bounded number of primitives per column, so drawing costs the width, not
+//!   the row count. Logs are counted with two binary searches per column edge; events, flows and
+//!   samples visit only the rows that overlap the view.
+//! - [`hit`] says what is under the pointer (the hover's tooltip and a double-click's target),
+//!   [`press`] what a click or a drag does, [`ruler`] where the time axis' labels go, and
+//!   [`layout`] where each shown lane sits.
+
+use std::collections::BTreeMap;
+
+use super::Track;
+use crate::recording::events::{Event, Flow, Sample};
+use crate::recording::manifest::Attachment;
+use sim_core::logview::Level;
+
+/// The narrowest span the view zooms to (or the whole recording, when it is shorter).
+pub const MIN_SPAN_NS: u64 = 1_000_000;
+/// Wheel points that zoom by 2x: a positive `dy` zooms in about the pointer, a `dx` pans.
+pub const WHEEL_POINTS: f64 = 120.0;
+/// How far, in points, a press may move and still be a click, and how near the pointer an item
+/// is under it.
+pub const SLOP: f32 = 4.0;
+/// Rows the network lane packs overlapping flows into; more at once share the last.
+pub const FLOW_ROWS: usize = 3;
+/// The perf lane's sparklines, top to bottom.
+pub const PERF_METRICS: [&str; 4] = ["frames.fps", "frames.long", "cpu.pct", "mem.footprint"];
+/// The time axis' height above the lanes, in points.
+pub const RULER_H: f32 = 16.0;
+/// The least room between two of the ruler's labels, in points.
+pub const RULER_STEP_MIN: f32 = 72.0;
+
+/// A lane's height in points.
+pub fn height(track: Track) -> f32 {
+    match track {
+        Track::Video => 28.0,
+        Track::Network => 6.0 * FLOW_ROWS as f32,
+        Track::Perf => 14.0 * PERF_METRICS.len() as f32,
+        _ => 16.0,
+    }
+}
+
+/// A lane's name, as its header says it.
+pub fn label(track: Track) -> &'static str {
+    match track {
+        Track::Video => "Video",
+        Track::Input => "Input",
+        Track::Device => "Device",
+        Track::App => "App",
+        Track::Network => "Network",
+        Track::Logs => "Logs",
+        Track::Perf => "Perf",
+        Track::Attachments => "Attachments",
+        Track::Markers => "Markers",
+    }
+}
+
+/// One shown lane's place: `y` from the top of the lanes (under the ruler).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lane {
+    pub track: Track,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// The lanes not in `hidden`, in [`Track::ALL`]'s order, stacked with `gap` between them.
+pub fn layout(hidden: &[Track], gap: f32) -> Vec<Lane> {
+    let mut y = 0.0;
+    let mut out = Vec::new();
+    for track in Track::ALL.into_iter().filter(|t| !hidden.contains(t)) {
+        let h = height(track);
+        out.push(Lane { track, y, h });
+        y += h + gap;
+    }
+    out
+}
+
+/// The lane at `y` and how far down it `y` is (0 to 1); none in a gap or past the last.
+pub fn lane_at(lanes: &[Lane], y: f32) -> Option<(Track, f32)> {
+    lanes.iter().find(|l| y >= l.y && y < l.y + l.h).map(|l| (l.track, (y - l.y) / l.h))
+}
+
+/// The span of a recording on screen, `width` points wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    t0: u64,
+    t1: u64,
+    width: f32,
+    duration: u64,
+}
+
+impl View {
+    /// The whole recording of `duration_ns` across `width` points.
+    pub fn new(duration_ns: u64, width: f32) -> View {
+        let duration = duration_ns.max(1);
+        View { t0: 0, t1: duration, width: width.max(1.0), duration }
+    }
+
+    pub fn t0(&self) -> u64 {
+        self.t0
+    }
+
+    pub fn t1(&self) -> u64 {
+        self.t1
+    }
+
+    pub fn span(&self) -> u64 {
+        self.t1 - self.t0
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    pub fn duration_ns(&self) -> u64 {
+        self.duration
+    }
+
+    /// Whether the whole recording is on screen.
+    pub fn is_whole(&self) -> bool {
+        self.t0 == 0 && self.t1 == self.duration
+    }
+
+    /// A new width keeps the span.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width.max(1.0);
+    }
+
+    /// One column per whole point.
+    pub fn columns(&self) -> usize {
+        (self.width.floor() as usize).max(1)
+    }
+
+    /// Where `t` is, in points from the left (outside `0..width` when it is off screen).
+    pub fn x_of(&self, t: u64) -> f32 {
+        ((t as f64 - self.t0 as f64) / self.span() as f64 * f64::from(self.width)) as f32
+    }
+
+    /// The time at `x`, clamped to the view.
+    pub fn t_at(&self, x: f32) -> u64 {
+        let f = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
+        self.t0 + (f * self.span() as f64).round() as u64
+    }
+
+    /// Column `c`'s start (`c` from 0 to [`View::columns`], the last being the view's end).
+    pub fn edge(&self, c: usize) -> u64 {
+        self.t0 + (u128::from(self.span()) * c as u128 / self.columns() as u128) as u64
+    }
+
+    /// The column `t` is drawn in, when it is on screen.
+    pub fn column_of(&self, t: u64) -> Option<usize> {
+        (t >= self.t0 && t < self.t1).then(|| (u128::from(t - self.t0) * self.columns() as u128 / u128::from(self.span())) as usize)
+    }
+
+    /// The column of `t` clamped to the view.
+    fn clamp_column(&self, t: u64) -> usize {
+        self.column_of(t.clamp(self.t0, self.t1 - 1)).unwrap_or(0)
+    }
+
+    fn min_span(&self) -> u64 {
+        MIN_SPAN_NS.min(self.duration)
+    }
+
+    fn set(&mut self, t0: u64, span: u64) {
+        let span = span.clamp(self.min_span(), self.duration);
+        self.t0 = t0.min(self.duration - span);
+        self.t1 = self.t0 + span;
+    }
+
+    /// Zoom by `factor` (over 1 zooms in) keeping the time under `x` under it.
+    pub fn zoom(&mut self, factor: f64, x: f32) {
+        if !(factor.is_finite() && factor > 0.0) {
+            return;
+        }
+        let frac = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
+        let at = self.t_at(x) as f64;
+        let span = (self.span() as f64 / factor).round().clamp(self.min_span() as f64, self.duration as f64);
+        self.set((at - frac * span).round().max(0.0) as u64, span as u64);
+    }
+
+    /// Move the content `dx` points right (earlier time comes into view).
+    pub fn pan(&mut self, dx: f32) {
+        let dt = (f64::from(dx) / f64::from(self.width) * self.span() as f64).round() as i64;
+        let t0 = (self.t0 as i64).saturating_sub(dt).max(0) as u64;
+        self.set(t0, self.span());
+    }
+
+    /// A wheel event at `x`: `dy` zooms ([`WHEEL_POINTS`] for 2x), `dx` pans. Whether it moved.
+    pub fn wheel(&mut self, dx: f32, dy: f32, x: f32) -> bool {
+        let before = (self.t0, self.t1);
+        if dy != 0.0 {
+            self.zoom(2f64.powf(f64::from(dy) / WHEEL_POINTS), x);
+        }
+        if dx != 0.0 {
+            self.pan(dx);
+        }
+        before != (self.t0, self.t1)
+    }
+
+    /// Back to the whole recording.
+    pub fn fit(&mut self) {
+        self.t0 = 0;
+        self.t1 = self.duration;
+    }
+
+    /// Show `[a, b]` with a little room each side.
+    pub fn show_range(&mut self, a: u64, b: u64) {
+        let (a, b) = (a.min(b), a.max(b));
+        let pad = (b - a) / 20;
+        self.set(a.saturating_sub(pad), (b - a) + 2 * pad);
+    }
+
+    /// Pan just enough to bring `t` on screen (a playing cursor the view follows).
+    pub fn reveal(&mut self, t: u64) {
+        let span = self.span();
+        if t < self.t0 {
+            self.set(t, span);
+        } else if t >= self.t1 {
+            self.set((t + 1).saturating_sub(span), span);
+        }
+    }
+}
+
+/// How a mark or a flow is colored, mildest first: where several share a column, the worst
+/// shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tone {
+    Plain,
+    Ok,
+    Redirect,
+    ClientError,
+    ServerError,
+    /// A call that failed, or a flow with no response.
+    Failed,
+    Crash,
+}
+
+impl Tone {
+    /// A flow's tone by its status.
+    pub fn of_status(status: Option<u16>) -> Tone {
+        match status {
+            None => Tone::Failed,
+            Some(200..=299) => Tone::Ok,
+            Some(300..=399) => Tone::Redirect,
+            Some(400..=499) => Tone::ClientError,
+            Some(500..) => Tone::ServerError,
+            Some(_) => Tone::Plain,
+        }
+    }
+
+    /// An event's tone: a crash, a failed call, or plain.
+    pub fn of_event(e: &Event) -> Tone {
+        if e.kind.contains("crash") {
+            Tone::Crash
+        } else if e.ok == Some(false) {
+            Tone::Failed
+        } else {
+            Tone::Plain
+        }
+    }
+}
+
+/// One row a lane can point at: its span (`end == t` for an instant), tone and one-line text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub t: u64,
+    pub end: u64,
+    pub tone: Tone,
+    pub text: String,
+}
+
+/// One lane's rows, by start time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Items {
+    pub items: Vec<Item>,
+    /// The longest span, so a query reaches back far enough for rows that started before it.
+    longest: u64,
+}
+
+impl Items {
+    fn push(&mut self, item: Item) {
+        self.longest = self.longest.max(item.end - item.t);
+        self.items.push(item);
+    }
+
+    fn finish(&mut self) {
+        self.items.sort_by_key(|i| i.t);
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The rows that may overlap `[t0, t1)`, as an index range: everything starting before `t1`
+    /// and no earlier than the longest span before `t0`.
+    fn around(&self, t0: u64, t1: u64) -> std::ops::Range<usize> {
+        let from = t0.saturating_sub(self.longest);
+        self.items.partition_point(|i| i.t < from)..self.items.partition_point(|i| i.t < t1)
+    }
+}
+
+/// An attachment as the lane draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub t: u64,
+    pub end: u64,
+    pub name: String,
+    pub kind: String,
+    /// The perf store's record: a double-click opens it with `perf_record_open`.
+    pub record_id: Option<String>,
+}
+
+/// What the lanes draw, read from a recording's tracks. Push rows in any order, then
+/// [`Data::finish`].
+#[derive(Clone, Debug, Default)]
+pub struct Data {
+    pub input: Items,
+    pub device: Items,
+    pub app: Items,
+    pub markers: Items,
+    pub flows: Items,
+    /// Each flow's row in the network lane, by the flow's index.
+    pub flow_rows: Vec<u8>,
+    pub logs: Vec<u64>,
+    /// The error and fatal lines' times, also in `logs`.
+    pub log_errors: Vec<u64>,
+    /// Each metric's `(t, value)` samples by time.
+    pub perf: BTreeMap<String, Vec<(u64, f64)>>,
+    pub attachments: Vec<Attached>,
+}
+
+fn ns(t: i64) -> u64 {
+    t.max(0) as u64
+}
+
+impl Data {
+    /// An events-track row, into its lane (`input`, `device`, `app` or `marker`).
+    pub fn push_event(&mut self, e: &Event) {
+        let lane = match e.track.as_str() {
+            "input" => &mut self.input,
+            "device" => &mut self.device,
+            "app" => &mut self.app,
+            "marker" => &mut self.markers,
+            _ => return,
+        };
+        let t = ns(e.t);
+        lane.push(Item { t, end: t + ns(e.d_ns.unwrap_or(0)), tone: Tone::of_event(e), text: e.summary() });
+    }
+
+    /// A log line's time and `lvl`.
+    pub fn push_log(&mut self, t: i64, lvl: &str) {
+        self.logs.push(ns(t));
+        if Level::of(lvl).is_some_and(|l| l >= Level::Error) {
+            self.log_errors.push(ns(t));
+        }
+    }
+
+    pub fn push_flow(&mut self, f: &Flow) {
+        let t = ns(f.t);
+        let status = f.status.map_or_else(|| "no response".to_owned(), |s| s.to_string());
+        let text = format!("{} {} · {status}", f.method, f.url);
+        self.flows.push(Item { t, end: ns(f.end).max(t), tone: Tone::of_status(f.status), text });
+    }
+
+    pub fn push_sample(&mut self, s: &Sample) {
+        if s.v.is_finite() {
+            self.perf.entry(s.m.clone()).or_default().push((ns(s.t), s.v));
+        }
+    }
+
+    pub fn push_attachment(&mut self, a: &Attachment) {
+        self.attachments.push(Attached {
+            t: a.t0_ns,
+            end: a.t1_ns.max(a.t0_ns),
+            name: a.name.clone(),
+            kind: a.kind.clone(),
+            record_id: a.record_id.clone(),
+        });
+    }
+
+    /// Sorts every lane and packs the flows into rows.
+    pub fn finish(&mut self) {
+        for lane in [&mut self.input, &mut self.device, &mut self.app, &mut self.markers, &mut self.flows] {
+            lane.finish();
+        }
+        self.logs.sort_unstable();
+        self.log_errors.sort_unstable();
+        for s in self.perf.values_mut() {
+            s.sort_by_key(|&(t, _)| t);
+        }
+        self.attachments.sort_by_key(|a| a.t);
+        // Greedy packing: a flow takes the first row free at its start, else the one freeing soonest.
+        let mut ends = [0u64; FLOW_ROWS];
+        let mut used = [false; FLOW_ROWS];
+        self.flow_rows = self
+            .flows
+            .items
+            .iter()
+            .map(|f| {
+                let row = (0..FLOW_ROWS)
+                    .find(|&r| !used[r] || ends[r] <= f.t)
+                    .unwrap_or_else(|| (0..FLOW_ROWS).min_by_key(|&r| ends[r]).unwrap_or(0));
+                used[row] = true;
+                ends[row] = ends[row].max(f.end.max(f.t + 1));
+                row as u8
+            })
+            .collect();
+    }
+
+    /// An event lane's rows.
+    pub fn items(&self, track: Track) -> Option<&Items> {
+        match track {
+            Track::Input => Some(&self.input),
+            Track::Device => Some(&self.device),
+            Track::App => Some(&self.app),
+            Track::Markers => Some(&self.markers),
+            Track::Network => Some(&self.flows),
+            _ => None,
+        }
+    }
+}
+
+/// A dot (an instant) or a bar (a span) over columns `c0..=c1`, in sub-row `row`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glyph {
+    pub c0: usize,
+    pub c1: usize,
+    pub row: u8,
+    pub tone: Tone,
+    /// Rows drawn in it.
+    pub count: u32,
+    pub bar: bool,
+}
+
+/// Columns of worst tone and count, run together into glyphs.
+fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mut Vec<Glyph>) {
+    for (c, cell) in cells.iter().enumerate() {
+        let Some((tone, count)) = *cell else { continue };
+        match out.last_mut() {
+            Some(g) if merge && g.bar == bar && g.row == row && g.tone == tone && g.c1 + 1 == c => {
+                g.c1 = c;
+                g.count += count;
+            }
+            _ => out.push(Glyph { c0: c, c1: c, row, tone, count, bar }),
+        }
+    }
+}
+
+fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
+    *cell = Some(match *cell {
+        Some((t, n)) => (t.max(tone), n + 1),
+        None => (tone, 1),
+    });
+}
+
+/// An event lane: a dot per column with instants in it, and bars where spans (a swipe) cover
+/// columns, adjacent ones of one tone run together. At most two glyphs a column.
+pub fn marks(view: &View, items: &Items) -> Vec<Glyph> {
+    let cols = view.columns();
+    let mut dots = vec![None; cols];
+    let mut bars = vec![None; cols];
+    for i in &items.items[items.around(view.t0, view.t1)] {
+        if i.end > i.t {
+            if i.end <= view.t0 {
+                continue;
+            }
+            for cell in &mut bars[view.clamp_column(i.t)..=view.clamp_column(i.end - 1)] {
+                worst(cell, i.tone);
+            }
+        } else if let Some(c) = view.column_of(i.t) {
+            worst(&mut dots[c], i.tone);
+        }
+    }
+    let mut out = Vec::new();
+    runs(&bars, 0, true, true, &mut out);
+    runs(&dots, 0, false, false, &mut out);
+    out
+}
+
+/// The network lane: per row, the columns flows cover colored by the worst status among them,
+/// run together. At most [`FLOW_ROWS`] glyphs a column.
+pub fn flows(view: &View, data: &Data) -> Vec<Glyph> {
+    let cols = view.columns();
+    let mut cells = vec![vec![None; cols]; FLOW_ROWS];
+    let range = data.flows.around(view.t0, view.t1);
+    for (i, f) in data.flows.items[range.clone()].iter().enumerate() {
+        if f.end < view.t0 || (f.end == view.t0 && f.end > f.t) {
+            continue;
+        }
+        let row = usize::from(data.flow_rows.get(range.start + i).copied().unwrap_or(0)).min(FLOW_ROWS - 1);
+        let last = if f.end > f.t { f.end - 1 } else { f.t };
+        for cell in &mut cells[row][view.clamp_column(f.t)..=view.clamp_column(last)] {
+            worst(cell, f.tone);
+        }
+    }
+    let mut out = Vec::new();
+    for (row, cells) in cells.iter().enumerate() {
+        runs(cells, row as u8, true, true, &mut out);
+    }
+    out
+}
+
+/// The logs lane: lines per column, errors per column and the busiest column's count.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Density {
+    pub counts: Vec<u32>,
+    pub errors: Vec<u32>,
+    pub max: u32,
+}
+
+impl Density {
+    /// Column `c`'s bar height, 0 to 1, on a log scale so a lone line still shows beside a burst.
+    pub fn level(&self, c: usize) -> f32 {
+        let n = self.counts.get(c).copied().unwrap_or(0);
+        if n == 0 || self.max == 0 { 0.0 } else { ((1.0 + n as f32).ln() / (1.0 + self.max as f32).ln()).max(0.15) }
+    }
+}
+
+/// How many of `times` fall in each column: one binary search per column edge.
+fn per_column(view: &View, times: &[u64]) -> Vec<u32> {
+    let cols = view.columns();
+    let mut at = times.partition_point(|&t| t < view.edge(0));
+    (1..=cols)
+        .map(|c| {
+            let edge = view.edge(c);
+            let next = at + times[at..].partition_point(|&t| t < edge);
+            let n = (next - at) as u32;
+            at = next;
+            n
+        })
+        .collect()
+}
+
+/// The logs lane for the view: density and error ticks, costing two binary searches per column
+/// whatever the line count.
+pub fn logs(view: &View, data: &Data) -> Density {
+    let counts = per_column(view, &data.logs);
+    let errors = per_column(view, &data.log_errors);
+    let max = counts.iter().copied().max().unwrap_or(0);
+    Density { counts, errors, max }
+}
+
+/// One metric's sparkline: per column its samples' least, greatest and last value scaled to 0
+/// (`lo`) to 1 (`hi`), `None` where the column has no sample.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spark {
+    pub metric: String,
+    pub lo: f64,
+    pub hi: f64,
+    pub cols: Vec<Option<[f32; 3]>>,
+}
+
+/// The sparkline of `metric` over the view, scaled to the values on screen.
+pub fn spark(view: &View, data: &Data, metric: &str) -> Spark {
+    let cols = view.columns();
+    let mut out = Spark { metric: metric.to_owned(), lo: 0.0, hi: 0.0, cols: vec![None; cols] };
+    let Some(samples) = data.perf.get(metric) else { return out };
+    let a = samples.partition_point(|&(t, _)| t < view.t0);
+    let b = samples.partition_point(|&(t, _)| t < view.t1);
+    let shown = &samples[a..b];
+    if shown.is_empty() {
+        return out;
+    }
+    let (lo, hi) = shown.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
+    let scale = |v: f64| if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 0.5 };
+    let mut raw: Vec<Option<[f64; 3]>> = vec![None; cols];
+    for &(t, v) in shown {
+        let c = view.clamp_column(t);
+        raw[c] = Some(match raw[c] {
+            Some([mn, mx, _]) => [mn.min(v), mx.max(v), v],
+            None => [v, v, v],
+        });
+    }
+    out.lo = lo;
+    out.hi = hi;
+    out.cols = raw.into_iter().map(|c| c.map(|[mn, mx, last]| [scale(mn), scale(mx), scale(last)])).collect();
+    out
+}
+
+/// An attachment's bar: columns `c0..=c1`, its index in [`Data::attachments`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bar {
+    pub c0: usize,
+    pub c1: usize,
+    pub index: usize,
+}
+
+/// The attachments lane: one bar each that overlaps the view (there are a handful).
+pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
+    data.attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.t < view.t1 && (a.end > view.t0 || a.t >= view.t0))
+        .map(|(index, a)| Bar { c0: view.clamp_column(a.t), c1: view.clamp_column(a.end.max(a.t + 1) - 1), index })
+        .collect()
+}
+
+/// What a lane's item under the pointer is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// A time with nothing on it.
+    Time,
+    /// Row `.1` of an event lane or the network lane.
+    Row(Track, usize),
+    /// Log lines in a column.
+    Logs { lines: u32, errors: u32 },
+    /// A sample of a metric.
+    Sample(String),
+    /// Attachment `.0` of [`Data::attachments`].
+    Attachment(usize),
+}
+
+/// What is under the pointer: the time a click there seeks to, the tooltip and the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub track: Track,
+    pub t: u64,
+    pub text: String,
+    pub target: Target,
+}
+
+/// A time as the timeline writes it, `m:ss` with as many decimals as `step` needs.
+pub fn clock(t: u64, step: u64) -> String {
+    let decimals = match step {
+        s if s >= 1_000_000_000 => 0,
+        s if s >= 100_000_000 => 1,
+        s if s >= 10_000_000 => 2,
+        s if s >= 1_000_000 => 3,
+        _ => 6,
+    };
+    let secs = t / 1_000_000_000;
+    let mut out = format!("{}:{:02}", secs / 60, secs % 60);
+    if decimals > 0 {
+        let frac = t % 1_000_000_000 / 10u64.pow(9 - decimals);
+        out.push_str(&format!(".{frac:0w$}", w = decimals as usize));
+    }
+    out
+}
+
+/// The item of `track` under `x` (and `fy`, 0 to 1 down the lane, for the network lane's row and
+/// the perf lane's metric): the nearest within [`SLOP`] points, else just the time.
+pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
+    let t = view.t_at(x);
+    let step = (view.span() / view.columns() as u64).max(1);
+    let (lo, hi) = (view.t_at(x - SLOP), view.t_at(x + SLOP).saturating_add(1));
+    let at = |text: String, target| Hit { track, t, text, target };
+    let time = || Hit { track, t, text: clock(t, step), target: Target::Time };
+    match track {
+        Track::Video => at(format!("Frame at {}", clock(t, step)), Target::Time),
+        Track::Input | Track::Device | Track::App | Track::Markers | Track::Network => {
+            let Some(items) = data.items(track) else { return time() };
+            let want_row = (track == Track::Network).then(|| ((fy.clamp(0.0, 0.999) * FLOW_ROWS as f32) as u8).min(FLOW_ROWS as u8 - 1));
+            let range = items.around(lo, hi);
+            let near = items.items[range.clone()]
+                .iter()
+                .enumerate()
+                .map(|(i, it)| (range.start + i, it))
+                .filter(|(i, it)| it.end.max(it.t) >= lo && want_row.is_none_or(|r| data.flow_rows.get(*i) == Some(&r)))
+                .min_by_key(|(_, it)| if t < it.t { it.t - t } else { t.saturating_sub(it.end) });
+            let Some((i, it)) = near else { return time() };
+            let others = items.items[range].iter().filter(|o| o.end.max(o.t) >= lo).count().saturating_sub(1);
+            let mut text = format!("{} · {}", it.text, clock(it.t, step));
+            if it.end > it.t {
+                text.push_str(&format!(" for {}", span_label(it.end - it.t)));
+            }
+            if others > 0 && track != Track::Network {
+                text.push_str(&format!(" (+{others} near)"));
+            }
+            let seek = if it.t <= t && t <= it.end { t } else { it.t };
+            Hit { track, t: seek, text, target: Target::Row(track, i) }
+        }
+        Track::Logs => {
+            let lines = (data.logs.partition_point(|&l| l < hi) - data.logs.partition_point(|&l| l < lo)) as u32;
+            let errors = (data.log_errors.partition_point(|&l| l < hi) - data.log_errors.partition_point(|&l| l < lo)) as u32;
+            if lines == 0 {
+                return time();
+            }
+            let what = match (lines, errors) {
+                (1, 0) => "1 line".to_owned(),
+                (n, 0) => format!("{n} lines"),
+                (n, e) => format!("{n} lines, {e} error{}", if e == 1 { "" } else { "s" }),
+            };
+            at(format!("{what} · {}–{}", clock(lo, step), clock(hi, step)), Target::Logs { lines, errors })
+        }
+        Track::Perf => {
+            let metric = PERF_METRICS[((fy.clamp(0.0, 0.999) * PERF_METRICS.len() as f32) as usize).min(PERF_METRICS.len() - 1)];
+            let Some(samples) = data.perf.get(metric) else { return at(format!("{metric}: no samples"), Target::Time) };
+            let i = samples.partition_point(|&(s, _)| s <= t);
+            let near = [i.checked_sub(1), (i < samples.len()).then_some(i)].into_iter().flatten().min_by_key(|&j| samples[j].0.abs_diff(t));
+            match near {
+                Some(j) => {
+                    at(format!("{metric} {} · {}", value_label(samples[j].1), clock(samples[j].0, step)), Target::Sample(metric.to_owned()))
+                }
+                None => at(format!("{metric}: no samples"), Target::Time),
+            }
+        }
+        Track::Attachments => {
+            let found = data.attachments.iter().enumerate().rev().find(|(_, a)| a.t <= hi && a.end.max(a.t) >= lo);
+            let Some((i, a)) = found else { return time() };
+            let mut text = format!("{} ({}) · {}–{}", a.name, a.kind, clock(a.t, step), clock(a.end, step));
+            if a.record_id.is_some() {
+                text.push_str(" · double-click to open");
+            }
+            at(text, Target::Attachment(i))
+        }
+    }
+}
+
+/// A span as a tooltip says it: `850 ms`, `2.5 s`.
+pub fn span_label(ns: u64) -> String {
+    match ns {
+        n if n >= 1_000_000_000 => format!("{:.1} s", n as f64 / 1e9),
+        n if n >= 1_000_000 => format!("{} ms", n / 1_000_000),
+        n => format!("{} µs", n / 1_000),
+    }
+}
+
+fn value_label(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v:.2}") }
+}
+
+/// What a press on the lanes does when it lifts (or, for a range, while it moves).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Move the cursor there (and clear its anchor).
+    Seek(u64),
+    /// Select the range between the two times.
+    Select(u64, u64),
+}
+
+/// A press from `start_x` now at `x`: on the ruler (`scrub`) it seeks wherever it is; on a lane a
+/// press that stays within [`SLOP`] is a click that seeks, and one that moves further selects.
+pub fn press(view: &View, start_x: f32, x: f32, scrub: bool) -> Press {
+    if scrub || (x - start_x).abs() <= SLOP { Press::Seek(view.t_at(x)) } else { Press::Select(view.t_at(start_x), view.t_at(x)) }
+}
+
+/// The time axis: a label every round step (1, 2 or 5 times a power of ten nanoseconds) at least
+/// [`RULER_STEP_MIN`] points apart, as `(x, label)`, and the step.
+pub fn ruler(view: &View) -> (Vec<(f32, String)>, u64) {
+    let want = (view.span() as f64 * f64::from(RULER_STEP_MIN) / f64::from(view.width)).max(1.0);
+    let mut step = 1u64;
+    'find: for p in 0..19 {
+        for m in [1u64, 2, 5] {
+            let s = m * 10u64.pow(p);
+            if s as f64 >= want {
+                step = s;
+                break 'find;
+            }
+        }
+        step = 10u64.pow(p + 1);
+    }
+    let mut t = view.t0.div_ceil(step) * step;
+    let mut out = Vec::new();
+    while t <= view.t1 {
+        out.push((view.x_of(t), clock(t, step)));
+        t += step;
+    }
+    (out, step)
+}
+
+#[cfg(test)]
+mod tests;

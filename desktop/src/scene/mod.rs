@@ -1508,7 +1508,7 @@ pub fn hinge_controls(s: &State) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::body::Face;
+    use sim_core::screen_spec::Face;
 
     /// #1515: the window draws a device's body by the rule `device_finish` checks its colors by.
     /// A `pixel_9` AVD at a custom resolution that the window holds (it is selected) but that
@@ -1697,7 +1697,7 @@ mod tests {
         let (w, h) = b.screen(Display::Inner).unwrap().px;
         let p = place(&b, (h, w), Rotation::Deg0).unwrap();
         assert_eq!((p.display, p.quarters), (Display::Inner, 3));
-        // sim_core::body::Screen: a face UV (u, v) samples the frame at (v, 1 - u); the frame's
+        // sim_core::screen_spec::Screen: a face UV (u, v) samples the frame at (v, 1 - u); the frame's
         // top-left corner is the face's top-right.
         assert_eq!(frame_uv([0.25, 0.5], p.quarters), [0.5, 0.75]);
         assert_eq!(frame_uv([1.0, 0.0], p.quarters), [0.0, 0.0]);

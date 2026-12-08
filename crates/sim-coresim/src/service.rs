@@ -19,18 +19,18 @@ use crate::error::{Error, Result};
 use crate::hid::Hid;
 use crate::rt::{self, CGSize, Library, Obj, SendObj};
 
-use sim_core::xcode_host::CORE_SIMULATOR;
+use sim_apple_tooling::xcode_host::CORE_SIMULATOR;
 
 /// The developer directory to use: `DEVELOPER_DIR`, else the first Xcode that has SimulatorKit
-/// (the selection link, `xcode-select -p`, an installed Xcode; `sim_core::xcode`), resolved once per
+/// (the selection link, `xcode-select -p`, an installed Xcode; `sim_apple_tooling::xcode`), resolved once per
 /// process. The error names what was tried.
 pub fn developer_dir() -> Result<String> {
-    sim_core::xcode_host::developer_dir().map_err(Error::Setup)
+    sim_apple_tooling::xcode_host::developer_dir().map_err(Error::Setup)
 }
 
 /// Where SimulatorKit may be for a developer directory, in the order to try.
 fn simulator_kit_candidates(developer_dir: &str) -> Vec<String> {
-    sim_core::xcode::simulator_kit_paths(developer_dir)
+    sim_apple_tooling::xcode::simulator_kit_paths(developer_dir)
 }
 
 /// Loads the first SimulatorKit of [`simulator_kit_candidates`] that opens, else
@@ -41,7 +41,7 @@ fn open_simulator_kit(developer_dir: &str) -> Result<Library> {
     candidates
         .iter()
         .find_map(|path| Library::open(path).ok())
-        .ok_or_else(|| Error::Setup(sim_core::xcode_host::no_simulator_kit(developer_dir, &candidates)))
+        .ok_or_else(|| Error::Setup(sim_apple_tooling::xcode_host::no_simulator_kit(developer_dir, &candidates)))
 }
 
 /// What a boot hands the service besides the device ([`Device::boot_with`]).
@@ -270,7 +270,7 @@ fn watched<T: Send + 'static>(
 /// service context and the SimulatorKit it loaded.
 fn connect(within: Duration) -> Result<(Obj, Library)> {
     let dir = developer_dir()?;
-    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_core::xcode::framework_missing(CORE_SIMULATOR, Some(&dir))))?;
+    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_apple_tooling::xcode::framework_missing(CORE_SIMULATOR, Some(&dir))))?;
     let kit = open_simulator_kit(&dir)?;
     let cls = rt::class(c"SimServiceContext")?;
     if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
@@ -286,7 +286,7 @@ fn connect(within: Duration) -> Result<(Obj, Library)> {
     // The service's own text says it failed; the fix is first launch and a service restart.
     .map_err(|e| match e {
         Error::Service { op: "connect", message } => {
-            Error::Service { op: "connect", message: sim_core::xcode::connect_failed(&message, Some(&at)) }
+            Error::Service { op: "connect", message: sim_apple_tooling::xcode::connect_failed(&message, Some(&at)) }
         }
         other => other,
     })?;

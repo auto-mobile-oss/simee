@@ -1,0 +1,13 @@
+//! Apple tooling and Xcode host logic above `sim-core` (#2640): which Xcode simee uses and the
+//! host probe behind it, the Apple tooling inventory and check, guided setup, runtime staging, the
+//! gates `tooling_stage`/`tooling_apply` apply, iOS cleanup, and the iOS golden registry. Pure
+//! decisions plus the few file reads and locks they own; no FFI. Builds on every host (the
+//! workspace builds for Windows too); the callers that run Apple's tools are macOS only.
+
+pub mod apple_cleanup;
+pub mod apple_setup;
+pub mod apple_tooling;
+pub mod ios_golden;
+pub mod tooling_apply;
+pub mod xcode;
+pub mod xcode_host;

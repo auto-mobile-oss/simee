@@ -14,16 +14,13 @@ pub mod app_links;
 pub mod apk_sign;
 #[cfg(not(target_family = "wasm"))]
 pub mod app_usage;
-// Not on wasm: its install time is formatted by `recording`'s HAR writer.
+// Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
-pub mod apple_cleanup;
-pub mod apple_setup;
-pub mod apple_tooling;
+pub mod apple_runtime;
 pub mod art_trace;
 pub mod audio_tee;
 pub mod autostart;
-pub mod avcc_stream;
 pub mod backend;
 pub mod backoff;
 pub mod body;
@@ -68,8 +65,6 @@ pub mod exe;
 pub mod fault;
 pub mod ffmpeg;
 pub mod finish;
-pub mod fmp4;
-pub mod fmp4_read;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;
@@ -100,7 +95,6 @@ pub mod indigo;
 pub mod inspector;
 pub mod intent;
 pub mod ios_display;
-pub mod ios_golden;
 pub mod ios_memory;
 pub mod ivf;
 #[cfg(not(target_family = "wasm"))]
@@ -139,17 +133,11 @@ pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
-pub mod profile;
-// Not on wasm: it reads a recording's files.
-#[cfg(not(target_family = "wasm"))]
-pub mod playback;
 pub mod plist;
 pub mod pointer;
 pub mod pointing;
+pub mod profile;
 pub mod r8;
-// Not on wasm: the store is files on the host.
-#[cfg(not(target_family = "wasm"))]
-pub mod recording;
 pub mod redact;
 pub mod relaunch;
 pub mod reuse;
@@ -161,11 +149,13 @@ pub mod safe_area;
 pub mod scene;
 pub mod screen_events;
 pub mod screen_hold;
+pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;
 pub mod segment;
 pub mod settings_provider;
 pub mod settle;
+pub mod shell;
 pub mod shot;
 pub mod signpost;
 pub mod startup;
@@ -179,8 +169,6 @@ pub mod support;
 pub mod swift_symbols;
 pub mod textedit;
 pub mod thumbnail;
-pub mod timeline;
-pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vendor_fix;
@@ -189,13 +177,10 @@ pub mod vision;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
-pub mod webm;
 pub mod whep;
 pub mod window;
 pub mod window_place;
 pub mod worker;
-pub mod xcode;
-pub mod xcode_host;
 pub mod xctrace;
 pub mod xr;
 pub mod xvfb;

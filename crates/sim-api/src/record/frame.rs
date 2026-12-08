@@ -4,9 +4,9 @@
 //! - **Segments** (`video/`, until the transcode commits the WebM): the segment whose first sample
 //!   is the last at or before `t_ns` (the first segment for an earlier time, the last for a later
 //!   one), then the samples from the keyframe before the wanted one decoded in order. A sample's
-//!   time is `tfdt - video.tfdt_base_ns` ([`sim_core::fmp4_read`]).
+//!   time is `tfdt - video.tfdt_base_ns` ([`sim_recording::fmp4_read`]).
 //! - **WebM** (`video.webm`): the Cues pick the Cluster at or before the time
-//!   ([`sim_core::webm`], which owns the `t - video.offset_ns` arithmetic), and the host's ffmpeg
+//!   ([`sim_recording::webm`], which owns the `t - video.offset_ns` arithmetic), and the host's ffmpeg
 //!   decodes from it up to the time and gives the last frame.
 //!
 //! H.264 decodes in process with OpenH264 in a Linux build with `--features openh264`; anywhere
@@ -26,10 +26,10 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sim_core::ffmpeg;
-use sim_core::fmp4_read::{self, Init};
 use sim_core::frame::{Frame, encode_png};
-use sim_core::recording::Video;
-use sim_core::webm;
+use sim_recording::fmp4_read::{self, Init};
+use sim_recording::recording::Video;
+use sim_recording::webm;
 
 use super::read::inside;
 use super::{Recorders, need_id};
@@ -272,7 +272,7 @@ fn read_index(dir: &Path) -> Result<Vec<IndexEntry>, String> {
         .lines()
         .filter_map(|l| serde_json::from_str::<IndexEntry>(l).ok())
         .map(|mut e| {
-            e.init = Some(sim_core::playback::carry_init(&mut current, e.init.as_deref()).to_owned());
+            e.init = Some(sim_recording::playback::carry_init(&mut current, e.init.as_deref()).to_owned());
             e
         })
         .collect())
