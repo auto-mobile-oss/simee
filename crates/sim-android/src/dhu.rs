@@ -784,10 +784,15 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
         Xserver::Auto if !sim_core::xvfb::needs_private(env("DISPLAY").as_deref(), env("WAYLAND_DISPLAY").as_deref()) => return Ok(None),
         Xserver::Auto => sim_core::exe::find("Xvfb").ok_or_else(sim_core::xvfb::missing)?,
     };
+    spawn_xvfb(dir, &program).map(Some)
+}
+
+/// Starts `program` as the private `Xvfb` of `dir` and waits for the display number it reports.
+fn spawn_xvfb(dir: &Path, program: &Path) -> Result<Xvfb, String> {
     let log = OpenOptions::new().create(true).append(true).open(log_path(dir)).map_err(|e| format!("{}: {e}", log_path(dir).display()))?;
     // The server picks its own number and reports it on its stdout (`-displayfd 1`): our guess
     // at a free one could be another start's, which would then share this Xvfb.
-    let mut child = Process::new(&program)
+    let mut child = Process::new(program)
         .args(sim_core::xvfb::args())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -811,7 +816,15 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
     let display = match rx.recv_timeout(Duration::from_secs(10)).map(|l| sim_core::xvfb::parse_display(&l)) {
         Ok(Some(n)) => n,
         Ok(None) => {
-            let status = children(|c| c.get_mut(&pid).and_then(|ch| ch.wait().ok()));
+            // Killed before the wait: a server that printed something else is still running, and
+            // waiting on it (with the children lock held) would hang the start. Killing one that
+            // already exited is harmless.
+            let status = children(|c| {
+                c.get_mut(&pid).and_then(|ch| {
+                    let _ = ch.kill();
+                    ch.wait().ok()
+                })
+            });
             children(|c| c.remove(&pid));
             let _ = std::fs::remove_file(xvfb_path(dir));
             let how = status.map_or_else(|| "didn't report a display".to_owned(), |s| format!("exited ({s})"));
@@ -824,7 +837,7 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
     };
     let x = Xvfb { pid, display, started: start_time(pid) };
     let _ = std::fs::write(xvfb_path(dir), x.render());
-    Ok(Some(x))
+    Ok(x)
 }
 
 /// A free TCP port on the loopback (bound and released: another process could take it before
@@ -1521,6 +1534,25 @@ while :; do sleep 1; done
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
             assert!(!pid_alive(p.pid) && !pid_alive(x.pid), "both are gone");
             assert!(!xvfb_path(&dir).exists());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn an_xvfb_that_prints_no_number_and_keeps_running_fails_the_start_without_hanging() {
+            let root = std::env::temp_dir().join(format!("simee-xvfb-nan-{}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("dir");
+            let xvfb = root.join("Xvfb");
+            write_script(&xvfb, "echo not-a-number\nexec sleep 300\n");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (dir, program) = (root.clone(), xvfb.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(spawn_xvfb(&dir, &program));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(8)).expect("the start must not hang on a live server");
+            let err = result.expect_err("refused");
+            assert!(err.starts_with("Xvfb "), "{err}");
+            assert!(!xvfb_path(&root).exists());
             std::fs::remove_dir_all(root).ok();
         }
 
