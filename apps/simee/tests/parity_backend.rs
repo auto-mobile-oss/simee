@@ -138,3 +138,49 @@ fn connectivity_native_and_stock_agree_on_android() {
     let read = parity("connectivity", &json!({"device": avd}));
     assert!(read.diffs.is_empty(), "native and stock read differently: {:?}", read.diffs);
 }
+
+/// `intent` both ways (#2617): the same broadcast (typed extras, one with a quote and a
+/// semicolon) and the same start answer alike but for what each ran (`command`); a service that
+/// doesn't exist is the same error by either path.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn intent_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let broadcast = parity(
+        "intent",
+        &json!({"device": avd, "kind": "broadcast", "action": "com.example.simee.PING",
+            "extras": {"s": "it's; x", "n": 3, "l": 5000000000i64, "a": [1, 2], "u": {"type": "uri", "value": "content://x/1"}}}),
+    );
+    assert!(broadcast.diffs.is_empty(), "native and stock disagree: {:?}", broadcast.diffs);
+    // Settings in front first, so both starts find it there and answer alike.
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "launch", &json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    let start = parity("intent", &json!({"device": avd, "component": "com.android.settings/.Settings"}));
+    assert!(start.diffs.is_empty(), "native and stock disagree: {:?}", start.diffs);
+    for backend in ["native", "stock"] {
+        let gone = json!({"device": avd, "kind": "service", "component": "com.example.nope/.Gone", "backend": backend});
+        let e = sim_api::call_method(&mut session, "intent", &gone).expect_err("no such service");
+        assert!(e.ends_with("Error: Not found; no service started."), "{backend}: {e}");
+    }
+}
+
+/// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
+/// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
+/// which Google images carry), with and without a user's selections.
+#[test]
+#[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
+fn app_links_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let app = std::env::var("SIMEE_E2E_LINKS_APP").ok().filter(|s| !s.is_empty()).unwrap_or("com.google.android.apps.messaging".into());
+    for p in
+        [json!({"device": avd, "bundle_id": app, "action": "get"}), json!({"device": avd, "bundle_id": app, "action": "get", "user": 0})]
+    {
+        let run = parity("app_links", &p);
+        assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}", run.diffs);
+        assert!(run.native["links"]["domains"].as_array().is_some_and(|d| !d.is_empty()), "{app} declares app links: {}", run.native);
+    }
+}

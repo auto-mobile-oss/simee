@@ -1091,9 +1091,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back \
          and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was \
          there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
-         stock is `adb shell settings`; native (the guest channel's provider call) isn't built yet, so auto runs stock. A value \
-         of null reads as no key; in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
-         exactly). Not on iOS",
+         native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call \
+         (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, \
+         when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
+         as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
+         exactly; native keeps each row whole). Not on iOS",
     ),
     (
         "connectivity",
@@ -1237,8 +1239,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
          wait (start only) is `am start -W` and answers the launch's status, activity, launch_state and total_time_ms. An `am` \
          error (no activity to resolve, a protected broadcast, no such service) is an error; a broadcast answers its result \
-         code. Stock path only (adb's `am`); the native path (a `Context` call from the app_process server) is missing: \
-         backend native is refused, auto runs stock",
+         code. Two paths: native (API 30+) is simee's guest agent, which builds the intent from typed fields and makes \
+         the binder calls `am` makes (startActivityAsUser, startActivityAndWait for wait, broadcastIntent, \
+         startService) and reports them as `command`; stock is adb's `am` and reports its command line. Both answer the \
+         same fields and `am`'s errors. A native broadcast's result is its receivers' result code before API 34; from \
+         API 34 the system drops a result for a caller with no app, so it is the broadcast's enqueue status (0) and the \
+         call doesn't wait for the receivers",
     ),
     (
         "app_links",
@@ -1248,8 +1254,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
          verify again (`verify-app-links --re-verify`, which finishes after it returns: get reads the result); reset clears \
-         the package's state. Every action but get answers the links as they read afterwards. Stock path only (adb's `pm`); \
-         the native path (`DomainVerificationManager` from the app_process server) is missing",
+         the package's state. Every action but get answers the links as they read afterwards. Two paths: native (API 31+) is simee's guest \
+         agent calling `DomainVerificationManager` (get, and set to verified), reporting its calls as `commands`; stock \
+         is adb's `pm`. A user's selection (shell lacks UPDATE_DOMAIN_VERIFICATION_USER_SELECTION), verify, reset and \
+         the other states are `pm`'s alone: auto runs stock for them and says why. Native reads the API's coarser \
+         states: none, verified, denied, legacy_failure and verifier codes exactly; an unmodifiable verified domain reads approved, or \
+         system_configured for a system app; migrated and restored read modifiable_verified; a verified domain the user also selected reads disabled",
     ),
     (
         "biometric",
@@ -6727,6 +6737,9 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // Its native path is the guest agent, which the shared fake adb can't run, and it
+            // requires nothing but one of a group, so only a call that works probes it.
+            "intent" => vec![("backend", json!("stock"))],
             _ => Vec::new(),
         }
     }

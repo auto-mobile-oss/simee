@@ -729,6 +729,12 @@ impl FakeAdb {
         }
     }
 
+    /// Makes every `forward tcp:0` pick host port `port`: where a test's own listener (a
+    /// [`FakeSettingsAgent`]) stands in for the guest socket forwarded to.
+    pub fn forward_to(&self, port: u16) {
+        std::fs::write(self.log.with_file_name("forward.fixed"), port.to_string()).expect("forward.fixed");
+    }
+
     /// Makes the next `n` forwards fail as adb does for a host port another program took.
     pub fn ports_taken(&self, n: u32) {
         std::fs::write(self.log.with_file_name("forward.busy"), n.to_string()).expect("busy flag");
@@ -1198,7 +1204,7 @@ exec-out)
 # keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
 # count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
 # tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
-# prints it, as adb does.
+# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
 forward)
   shift
   f="$d/forwards"
@@ -1209,8 +1215,9 @@ forward)
       grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
       grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
     tcp:0)
+      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
       n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
-      echo $(( n + 1 )) > "$d/forward.next"
+      echo $(( n + 1 )) > "$d/forward.next"; fi
       echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
     *)
       norebind=""
@@ -1899,6 +1906,131 @@ pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
         let body =
             if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
         std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}
+
+/// A fake settings agent's tables: (user, namespace, key) to value.
+pub type SettingsRows = std::collections::BTreeMap<(i64, String, String), String>;
+
+/// The settings agent's side of its socket (`settings_agent`, `native/SimeeSettings.java`) on a host
+/// port, over one in-memory settings table per (user, namespace): what the host reaches through
+/// [`FakeAdb::forward_to`]. It answers as the agent does, refusing a request of another
+/// version, and keeps every request line it got.
+pub struct FakeSettingsAgent {
+    pub port: u16,
+    pub requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub rows: Arc<Mutex<SettingsRows>>,
+}
+
+impl FakeSettingsAgent {
+    pub fn start() -> FakeSettingsAgent {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let requests: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let rows: Arc<Mutex<SettingsRows>> = Arc::default();
+        let (log, table) = (requests.clone(), rows.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let mut line = String::new();
+                if BufReader::new(&conn).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap_or_default();
+                log.lock().expect("requests").push(req.clone());
+                let reply = Self::answer(&req, &mut table.lock().expect("rows"));
+                let _ = conn.write_all(format!("{reply}\n").as_bytes());
+            }
+        });
+        FakeSettingsAgent { port, requests, rows }
+    }
+
+    fn answer(req: &serde_json::Value, rows: &mut SettingsRows) -> serde_json::Value {
+        use serde_json::json;
+        let op = req["op"].as_str().unwrap_or_default();
+        if op == "ping" || op == "quit" {
+            return json!({"ok": true, "version": crate::settings_agent::version(), "pid": 4242, "api": 36});
+        }
+        if req["v"].as_str() != Some(crate::settings_agent::version().as_str()) {
+            return json!({"ok": false, "code": "version", "error": "another version"});
+        }
+        let (user, ns) = (req["user"].as_i64().unwrap_or(0), req["ns"].as_str().unwrap_or_default().to_owned());
+        let user = if user == -2 { 0 } else { user };
+        let row = |key: &serde_json::Value| (user, ns.clone(), key.as_str().unwrap_or_default().to_owned());
+        match op {
+            "get" => json!({"ok": true, "value": rows.get(&row(&req["key"]))}),
+            "put" => {
+                rows.insert(row(&req["key"]), req["value"].as_str().unwrap_or_default().to_owned());
+                json!({"ok": true})
+            }
+            "delete" => json!({"ok": true, "deleted": u8::from(rows.remove(&row(&req["key"])).is_some())}),
+            "list" => {
+                let listed: Vec<String> =
+                    rows.iter().filter(|((u, n, _), _)| *u == user && *n == ns).map(|((_, _, k), v)| format!("{k}={v}")).collect();
+                json!({"ok": true, "rows": listed})
+            }
+            "intent" => Self::intent(req),
+            "links" => Self::links(req),
+            other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
+        }
+    }
+
+    /// An intent as the agent answers it (#2617): echoed as `Intent { act=.. cmp=.. }`; a
+    /// broadcast's result 0 (a `com.example.FAIL` action is refused as a protected broadcast); a
+    /// start's code 0 (a component whose class ends in `Gone` doesn't exist, -92); a service's
+    /// component (none for one ending in `Gone`).
+    fn intent(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let mut parts = Vec::new();
+        if let Some(a) = req["action"].as_str() {
+            parts.push(format!("act={a}"));
+        }
+        if let Some(d) = req["data"].as_str() {
+            parts.push(format!("dat={d}"));
+        }
+        let kind = req["kind"].as_str().unwrap_or_default();
+        if kind == "broadcast" {
+            parts.push("flg=0x400000".into());
+        }
+        let cmp = req["component"].as_str();
+        if let Some(c) = cmp {
+            parts.push(format!("cmp={c}"));
+        }
+        let intent = format!("Intent {{ {} }}", parts.join(" "));
+        let gone = cmp.is_some_and(|c| c.ends_with("Gone"));
+        match kind {
+            "broadcast" if req["action"] == "com.example.FAIL" => json!({"ok": false, "code": "failed",
+                "error": "broadcast: java.lang.SecurityException: Permission Denial: not allowed to send broadcast com.example.FAIL"}),
+            "broadcast" => json!({"ok": true, "intent": intent, "sent": intent, "result": 0, "resultFrom": "enqueue"}),
+            "start" => {
+                let mut r = json!({"ok": true, "intent": intent, "sent": intent, "code": if gone { -92 } else { 0 }, "cmp": cmp.map(|c| format!("{{{c}}}"))});
+                if req["wait"] == true {
+                    r["wait"] = json!({"timeout": false, "activity": cmp, "total_time": 812, "launch_state": 1});
+                }
+                r
+            }
+            _ => {
+                let component = cmp.filter(|_| !gone).and_then(|c| c.split_once('/')).map(|(p, c)| json!([p, c]));
+                json!({"ok": true, "intent": intent, "sent": intent, "component": component})
+            }
+        }
+    }
+
+    /// `com.example.app`'s app links as the agent reads them (#2617): `example.com` verified,
+    /// `none.example` declared but not autoVerify; any other package is unknown.
+    fn links(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        if req["package"] != "com.example.app" {
+            return json!({"ok": false, "code": "failed", "error": format!("unknown package {}", req["package"].as_str().unwrap_or_default())});
+        }
+        let mut r = json!({"ok": true, "id": "01234567-89ab-cdef-0123-456789abcdef", "signatures": ["1A:2B"], "system": false,
+            "info": [["example.com", 1]],
+            "user": {"user": req["user"].as_i64().unwrap_or(0), "asked": !req["user"].is_null(), "allowed": true,
+                "hosts": [["example.com", 2], ["none.example", 0]]}});
+        if req["call"] == "status" {
+            r["set"] = json!(0);
+        }
+        r
     }
 }
 

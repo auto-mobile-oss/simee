@@ -770,7 +770,7 @@ enum Cmd {
         /// Wait for the launch and report it (start only).
         #[arg(long)]
         wait: bool,
-        /// `native`, `stock` or `auto` (only stock exists today).
+        /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
@@ -788,7 +788,7 @@ enum Cmd {
         state: Option<String>,
         #[arg(long)]
         user: Option<u32>,
-        /// `native`, `stock` or `auto` (only stock exists today).
+        /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
