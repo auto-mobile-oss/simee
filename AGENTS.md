@@ -124,7 +124,7 @@ checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/deve
 "Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
 platform's target, the tests,
 the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` makes it the
-pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
+pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's `linux-coverage` job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
 code (no linking needed): `rustup target add aarch64-apple-darwin` once, then
 `cargo clippy --target aarch64-apple-darwin --no-default-features --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --all-targets -- -D warnings`

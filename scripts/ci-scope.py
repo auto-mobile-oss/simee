@@ -37,7 +37,8 @@ the x86_64 `linux` job (every workspace file some Linux build can compile, what 
 includes, the scripts ci.yml runs, the lockfile and `.config/`). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
 dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
-them; the `linux` job still tests the whole workspace on every change that reaches it.
+them; the `linux` and `linux-coverage` jobs still test the whole workspace on every change that
+reaches it.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
