@@ -226,10 +226,8 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("simee-env-api-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::at(dir)
+    fn temp(name: &str) -> crate::TestStore<Store> {
+        crate::TestStore::new(&format!("env-api-{name}"), Store::at)
     }
 
     #[test]
