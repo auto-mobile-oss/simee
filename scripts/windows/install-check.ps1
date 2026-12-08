@@ -11,7 +11,8 @@
 #        from the bucket's manifest with its url, hash and version pointed at the zip under test
 #        (-Url, or the zip served from this machine), then `scoop uninstall simee`. A bucket
 #        manifest without the Start menu entry docs/release-packages.md "Scoop shortcut" gives
-#        gets that entry here, with a warning.
+#        fails the check when the zip carries simee-desktop.exe; the entry is added to the copy
+#        installed here so the later steps still run.
 #
 # In between, for both: the Start menu entry opens the installed simee-desktop.exe; a new
 # terminal's PATH (the machine's and the user's, read from the registry) finds the installed
@@ -228,10 +229,23 @@ try {
       if ($target.PSObject.Properties['extract_dir']) { Set-Property $target 'extract_dir' $zipRoot }
       Set-Property $m 'version' $Version
       foreach ($p in 'checkver', 'autoupdate') { $m.PSObject.Properties.Remove($p) }
-      if (-not $m.PSObject.Properties['shortcuts']) {
-        Add-Result -Step '2 install' -Check 'bucket has the Start menu entry' -Status 'report' `
-          -Detail 'bucket/simee.json has no "shortcuts": added [["simee-desktop.exe","simee"]] as docs/release-packages.md "Scoop shortcut" says the bucket should'
-        $m | Add-Member -NotePropertyName 'shortcuts' -NotePropertyValue @(, @('simee-desktop.exe', 'simee'))
+      # The bucket's update workflow writes "shortcuts" when the release zip carries the desktop
+      # (kaeawc/scoop-simee#1), so a published manifest without it fails once the zip under test has one.
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $zip = [System.IO.Compression.ZipFile]::OpenRead((Get-FullPath $Package))
+      try { $zipHasDesktop = @($zip.Entries | Where-Object { $_.FullName -eq "$zipRoot/simee-desktop.exe" }).Count -gt 0 } finally { $zip.Dispose() }
+      $want = 'simee-desktop.exe'
+      $hasShortcut = $false
+      if ($m.PSObject.Properties['shortcuts']) {
+        $hasShortcut = @($m.shortcuts | Where-Object { $_ -and $_[0] -like "*$want" -and $_[1] -eq 'simee' }).Count -gt 0
+      }
+      if ($zipHasDesktop) {
+        [void](Assert-That -Step '2 install' -Check 'bucket has the Start menu entry' -Ok $hasShortcut `
+          -Detail 'bucket/simee.json must have "shortcuts": [["simee-desktop.exe","simee"]] (docs/release-packages.md "Scoop shortcut")')
+      }
+      if (-not $hasShortcut) {
+        # Keep going: the install and Start menu checks below run with the entry added to this copy.
+        $m | Add-Member -NotePropertyName 'shortcuts' -NotePropertyValue @(, @($want, 'simee')) -Force
       }
       $manifest = Join-Path $Out 'simee.json'
       $m | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifest -Encoding utf8
