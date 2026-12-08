@@ -353,6 +353,16 @@ impl Adb {
         })
     }
 
+    /// The words that put a command in front of root's `exec`: none when adbd is root, `su 0`
+    /// when that is there. No `adb root` is run (it restarts adbd); the error says why there is no
+    /// root, as the end of a sentence.
+    pub fn root_prefix(&self) -> Result<Vec<String>, String> {
+        match self.root(Allow::default())? {
+            Access::Su => Ok(vec!["su".to_owned(), "0".to_owned()]),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Root on this device: adbd already root, then `su 0`, then (with [`Allow::adb_root`]) `adb
     /// root`. Err says why not, as the end of a sentence, offering `root: true` only to a caller
     /// that takes it ([`Allow::offer_adb_root`]).

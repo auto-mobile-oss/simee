@@ -30,6 +30,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     "boot",
     "boot_many",
+    // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
+    "fault",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",

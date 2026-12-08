@@ -2325,13 +2325,16 @@ cd desktop && cargo test            # headless Rune view tests
 ## Fault injection
 
 `fault` and `fault_state` (#165, #2514) put a device in a condition over adb's shell (the stock backend; the native
-path, emu's guest channel and an on-device lmk-pressure helper, is not built yet, so the method's `native` backend is
-`Missing` in `backend::DECLARED`).
+path, emu's guest channel and an on-device lmk-pressure helper, is not built yet; `fault` has no `backend` parameter and
+isn't in `backend::DECLARED` until it is).
 
 - `package_disable`, `package_hide` and `hibernate` (API 31+) take `bundle_id`, read the state back after the command
   (`pm` and `cmd` exit 0 on a refusal) and are recorded in the AVD's `simee/fault.json`, so `reset` puts each back.
-- `selinux_permissive` (`setenforce`) and `readonly_data` (`mount -o remount,ro /data`) need a root adbd (a
-  `google_apis` or userdebug image). A device already permissive or read-only is left alone and a reset doesn't change it.
+- `selinux_permissive` (`setenforce`) and `readonly_data` (`mount -o remount,ro /data`) need root: adbd as root, else `su 0` (a
+  `google_apis` or userdebug image; `adb root` is not run), and the error says so when there is none. A device already
+  permissive or read-only is left alone, and so is an app already disabled, hidden or hibernated: neither is recorded, so a reset
+  doesn't put them back. A reset reads the mode first, so after a reboot (enforcing, writable again) it clears the record instead of failing,
+  and it makes `/data` writable before anything else writes to it.
 - `memory_pressure {mb}` keeps a shell process holding `mb` MiB of random bytes (at most 8192, for an hour at most).
   Stock backend has no helper binary to build, so the holder is a shell variable; peak use while it fills is about twice `mb`.
 - `kill_profile {profile, bundle_id}` applies a bundle of the kinds above, as data in `sim_core::fault::PROFILES`. The

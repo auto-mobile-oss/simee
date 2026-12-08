@@ -24,6 +24,12 @@ const RECORD_FILE: &str = "fault.json";
 /// Runs one command in the guest: its output (stdout then stderr) and exit status.
 pub(crate) trait Shell {
     fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String>;
+
+    /// The words to put before a command to run it as root (none when adbd is root, `su 0`), or
+    /// why there is no root, as the end of a sentence.
+    fn root_prefix(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
 }
 
 impl Shell for Adb {
@@ -32,6 +38,10 @@ impl Shell for Adb {
         let limits = ExecLimits { timeout: std::time::Duration::from_secs(30), max_bytes: 1 << 20 };
         let ran = self.exec(program, args, &[], limits)?;
         Ok((format!("{}{}", ran.stdout, ran.stderr), ran.exit_code))
+    }
+
+    fn root_prefix(&self) -> Result<Vec<String>, String> {
+        Adb::root_prefix(self)
     }
 }
 
@@ -375,29 +385,30 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
         }
         Plan::Fill { free_bytes: None } => run_all(sh, &Fault::Unfill, &mut ran)?,
         Plan::PackageDisable { package, on } => {
-            run_all(sh, &Fault::PackageDisable { package: package.clone(), on: *on }, &mut ran)?;
-            confirm_flag(sh, package, *on, "disabled", |s| s.disabled)?;
-            record.note_flag(package, Flag::Disabled, *on);
-            write_record(record_path, &record)?;
+            let fault = Fault::PackageDisable { package: package.clone(), on: *on };
+            package_flag(sh, record_path, &mut record, &mut ran, &mut out, (&fault, Flag::Disabled, "disabled", |s| s.disabled))?;
         }
         Plan::PackageHide { package, on } => {
-            run_all(sh, &Fault::PackageHide { package: package.clone(), on: *on }, &mut ran)?;
-            confirm_flag(sh, package, *on, "hidden", |s| s.hidden)?;
-            record.note_flag(package, Flag::Hidden, *on);
-            write_record(record_path, &record)?;
+            let fault = Fault::PackageHide { package: package.clone(), on: *on };
+            package_flag(sh, record_path, &mut record, &mut ran, &mut out, (&fault, Flag::Hidden, "hidden", |s| s.hidden))?;
         }
         Plan::Hibernate { package, on } => {
-            run_all(sh, &Fault::Hibernate { package: package.clone(), on: *on }, &mut ran)?;
-            confirm_flag(sh, package, *on, "hibernated", |s| s.hibernated)?;
-            record.note_flag(package, Flag::Hibernated, *on);
-            write_record(record_path, &record)?;
+            let fault = Fault::Hibernate { package: package.clone(), on: *on };
+            package_flag(sh, record_path, &mut record, &mut ran, &mut out, (&fault, Flag::Hibernated, "hibernated", |s| s.hibernated))?;
         }
         Plan::Selinux(on) => {
             let before = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
             // Permissive before simee touched it: nothing to set, and nothing to put back.
             let already = *on && before.as_deref() == Some("permissive") && !record.selinux_permissive;
             if !already {
-                run_all(sh, &Fault::SelinuxPermissive(*on), &mut ran)?;
+                // Recorded first: a call that fails half way is still one a reset can undo (a
+                // reset reads the mode and leaves an enforcing device alone).
+                let cmds = rooted(sh, &Fault::SelinuxPermissive(*on))?;
+                if *on {
+                    record.selinux_permissive = true;
+                    write_record(record_path, &record)?;
+                }
+                run_root(sh, &cmds, &mut ran)?;
                 let now = fault::parse_selinux(&run(sh, &fault::getenforce(), &mut ran)?);
                 let want = if *on { "permissive" } else { "enforcing" };
                 if now.as_deref() != Some(want) {
@@ -406,23 +417,24 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
                         now.as_deref().unwrap_or("nothing readable")
                     ));
                 }
-                record.selinux_permissive = *on;
-                write_record(record_path, &record)?;
+                if !*on {
+                    record.selinux_permissive = false;
+                    write_record(record_path, &record)?;
+                }
             }
             out["already"] = json!(already);
         }
         Plan::ReadonlyData(on) => {
-            let readonly = |sh: &dyn Shell, ran: &mut Vec<String>| -> Result<Option<bool>, String> {
-                let argv = fault::data_mount();
-                let (text, _) = sh.run(&argv)?;
-                ran.push(argv.join(" "));
-                Ok(fault::parse_data_readonly(&text))
-            };
-            let before = readonly(sh, &mut ran)?;
+            let before = data_readonly(sh, &mut ran)?;
             let already = *on && before == Some(true) && !record.readonly_data;
             if !already {
-                run_all(sh, &Fault::ReadonlyData(*on), &mut ran)?;
-                let now = readonly(sh, &mut ran)?;
+                let cmds = rooted(sh, &Fault::ReadonlyData(*on))?;
+                if *on {
+                    record.readonly_data = true;
+                    write_record(record_path, &record)?;
+                }
+                run_root(sh, &cmds, &mut ran)?;
+                let now = data_readonly(sh, &mut ran)?;
                 if now != Some(*on) {
                     return Err(format!(
                         "the remount ran, but /data reads as {}",
@@ -433,8 +445,10 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
                         }
                     ));
                 }
-                record.readonly_data = *on;
-                write_record(record_path, &record)?;
+                if !*on {
+                    record.readonly_data = false;
+                    write_record(record_path, &record)?;
+                }
             }
             out["already"] = json!(already);
         }
@@ -466,6 +480,83 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     Ok(out)
 }
 
+/// Runs a fault's commands as root: with `su 0` in front, or as they are when adbd is root. Without
+/// root the error says so, rather than leave it to a bare "Permission denied".
+fn run_root(sh: &impl Shell, cmds: &[Argv], ran: &mut Vec<String>) -> Result<(), String> {
+    for argv in cmds {
+        run(sh, argv, ran)?;
+    }
+    Ok(())
+}
+
+/// A fault's commands with root put in front, checked before anything is recorded or run.
+fn rooted(sh: &impl Shell, fault: &Fault) -> Result<Vec<Argv>, String> {
+    fault.commands()?.iter().map(|argv| as_root(sh, argv)).collect()
+}
+
+fn as_root(sh: &impl Shell, argv: &Argv) -> Result<Argv, String> {
+    let mut prefix =
+        sh.root_prefix().map_err(|why| format!("`{}` needs root: {why}; use a google_apis or userdebug image", argv.join(" ")))?;
+    prefix.extend(argv.iter().cloned());
+    Ok(prefix)
+}
+
+/// Whether `/data` is mounted read-only, as `/proc/mounts` says.
+fn data_readonly(sh: &impl Shell, ran: &mut Vec<String>) -> Result<Option<bool>, String> {
+    let argv = fault::data_mount();
+    let (text, _) = sh.run(&argv)?;
+    ran.push(argv.join(" "));
+    Ok(fault::parse_data_readonly(&text))
+}
+
+/// Whether a system change is already as a reset would leave it (after a reboot SELinux is
+/// enforcing and `/data` writable again, whatever the record says).
+fn restored(sh: &impl Shell, system: fault::System) -> Result<bool, String> {
+    Ok(match system {
+        fault::System::Selinux => fault::parse_selinux(&sh.run(&fault::getenforce())?.0).as_deref() == Some("enforcing"),
+        fault::System::ReadonlyData => fault::parse_data_readonly(&sh.run(&fault::data_mount())?.0) == Some(false),
+        fault::System::MemoryPressure => false,
+    })
+}
+
+/// A package fault with its record flag, its name in messages and how the state reads it.
+type FlagFault<'a> = (&'a Fault, Flag, &'a str, fn(&fault::PackageState) -> Option<bool>);
+
+/// One app flag (`pm disable-user`, `pm hide`, hibernation): read first, so an app that already
+/// was so is left alone and not put back; recorded before the command, so a call that fails half
+/// way is one a reset can undo (undoing a flag simee never set is harmless: it was not set before);
+/// read back after.
+fn package_flag(
+    sh: &impl Shell,
+    record_path: Option<&Path>,
+    record: &mut Record,
+    ran: &mut Vec<String>,
+    out: &mut Value,
+    (fault, flag, what, get): FlagFault<'_>,
+) -> Result<(), String> {
+    let (package, on) = match fault {
+        Fault::PackageDisable { package, on } | Fault::PackageHide { package, on } | Fault::Hibernate { package, on } => (package, *on),
+        _ => return Err("not a package fault".into()),
+    };
+    fault.commands()?;
+    let before = read_flag(sh, package, get)?;
+    let already = on && before == Some(true) && !record.has_flag(package, flag);
+    if !already {
+        if on {
+            record.note_flag(package, flag, true);
+            write_record(record_path, record)?;
+        }
+        run_all(sh, fault, ran)?;
+        confirm_flag(sh, package, on, what, get)?;
+        if !on {
+            record.note_flag(package, flag, false);
+            write_record(record_path, record)?;
+        }
+    }
+    out["already"] = json!(already);
+    Ok(())
+}
+
 /// How long the memory holder gets to read its memory: random bytes from `/dev/urandom` at a few
 /// hundred MB/s.
 const MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -489,9 +580,15 @@ fn memory_ready(sh: &impl Shell, ran: &mut Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Reads one app's flag from the device after a command that exited 0 (`pm hide` prints the state
-/// it ended in, `cmd` can exit 0 on a refusal): a flag the device reports against `want` is an
-/// error. One it can't report is trusted.
+/// One app's flag as the device reports it now; null when it can't say.
+fn read_flag(sh: &impl Shell, package: &str, flag: impl Fn(&fault::PackageState) -> Option<bool>) -> Result<Option<bool>, String> {
+    let probe = Record { packages: vec![PackageRecord { package: package.to_owned(), ..PackageRecord::default() }], ..Record::default() };
+    Ok(read_state(sh, &probe)?.packages.first().and_then(flag))
+}
+
+/// Reads one app's flag after a command that exited 0 (`pm hide` prints the state it ended in,
+/// `cmd` can exit 0 on a refusal): a flag the device reports against `want` is an error. One it
+/// can't report is trusted.
 fn confirm_flag(
     sh: &impl Shell,
     package: &str,
@@ -499,9 +596,7 @@ fn confirm_flag(
     what: &str,
     flag: impl Fn(&fault::PackageState) -> Option<bool>,
 ) -> Result<(), String> {
-    let probe = Record { packages: vec![PackageRecord { package: package.to_owned(), ..PackageRecord::default() }], ..Record::default() };
-    let st = read_state(sh, &probe)?;
-    match st.packages.first().and_then(flag) {
+    match read_flag(sh, package, flag)? {
         Some(got) if got != want => {
             Err(format!("the command ran, but the device says `{package}` is {}{what}", if got { "" } else { "not " }))
         }
@@ -581,9 +676,27 @@ fn reset(sh: &impl Shell, record_path: Option<&Path>, mut record: Record) -> Res
     let mut failures = Vec::new();
     let mut failed_apps: Vec<String> = Vec::new();
     for step in fault::reset_plan(&record) {
-        let line = step.argv.join(" ");
+        // A change the device no longer has (a reboot ends permissive SELinux and a read-only
+        // /data) is restored already: nothing to run, and the record forgets it.
+        if let Some(system) = step.system
+            && restored(sh, system).unwrap_or(false)
+        {
+            record.clear_system(system);
+            continue;
+        }
+        let argv = match step.system.filter(|s| s.needs_root()) {
+            Some(_) => match as_root(sh, &step.argv) {
+                Ok(argv) => argv,
+                Err(e) => {
+                    failures.push(e);
+                    continue;
+                }
+            },
+            None => step.argv.clone(),
+        };
+        let line = argv.join(" ");
         ran.push(line.clone());
-        let result = match sh.run(&step.argv) {
+        let result = match sh.run(&argv) {
             Ok((out, _)) if step.optional_service && fault::missing_service(&out) => Ok(()),
             Ok((out, code)) => check(&line, out, code).map(drop),
             Err(e) => Err(e),
@@ -1118,13 +1231,14 @@ esac"#;
         });
         let e = apply(&sh, Some(&path), &Plan::PackageHide { package: "com.example.app".into(), on: true }).expect_err("unchanged");
         assert!(e.contains("`com.example.app` is not hidden"), "{e}");
-        assert!(read_record(Some(&path)).expect("record").is_empty());
+        // Recorded before the command, so a reset can undo a call that failed half way.
+        assert!(read_record(Some(&path)).expect("record").packages[0].hidden);
         // An exception printed with exit 0 is a refusal.
         let sh = fake(|line| match line {
             l if l.starts_with("cmd app_hibernation") => ("cmd: Can't find service: app_hibernation\n".into(), 0),
             l => quiet(l),
         });
-        let e = apply(&sh, None, &Plan::Hibernate { package: "com.example.app".into(), on: true }).expect_err("API 30");
+        let e = apply(&sh, Some(&path), &Plan::Hibernate { package: "com.example.app".into(), on: true }).expect_err("API 30");
         assert!(e.contains("Can't find service: app_hibernation"), "{e}");
     }
 
@@ -1162,7 +1276,7 @@ esac"#;
             "setenforce 0" => ("setenforce: Couldn't set enforcing status to '0': Permission denied\n".into(), 1),
             l => quiet(l),
         });
-        let e = apply(&denied, None, &Plan::Selinux(true)).expect_err("denied");
+        let e = apply(&denied, Some(&path), &Plan::Selinux(true)).expect_err("denied");
         assert!(e.contains("Permission denied"), "{e}");
         let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
     }
@@ -1196,7 +1310,7 @@ esac"#;
             l if l.starts_with("sh -c grep") => ("/dev/block/dm-5 /data ext4 rw 0 0\n".into(), 0),
             l => quiet(l),
         });
-        let e = apply(&stuck, None, &Plan::ReadonlyData(true)).expect_err("stuck");
+        let e = apply(&stuck, Some(&path), &Plan::ReadonlyData(true)).expect_err("stuck");
         assert!(e.contains("/data reads as read-write"), "{e}");
         let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
     }
@@ -1265,5 +1379,117 @@ esac"#;
         let e = apply(&broken, None, &hib).expect_err("API 30");
         assert!(e.starts_with("kill profile `samsung-auto-disable`, step hibernate:"), "{e}");
         let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_package_already_in_the_state_is_left_alone_and_not_put_back() {
+        let path = temp("prior");
+        // Already disabled and hidden before simee: no command, no record, so a reset leaves it.
+        let sh = fake(|line| match line {
+            l if l.starts_with("sh -c") => ("@simee:pm:com.example.app\n    User 0: installed=true hidden=true enabled=3\n".into(), 0),
+            _ => (String::new(), 0),
+        });
+        for plan in [
+            Plan::PackageDisable { package: "com.example.app".into(), on: true },
+            Plan::PackageHide { package: "com.example.app".into(), on: true },
+        ] {
+            let out = apply(&sh, Some(&path), &plan).expect("already");
+            assert_eq!(out["already"], json!(true));
+            assert_eq!(out["commands"], json!([]));
+        }
+        assert!(read_record(Some(&path)).expect("record").is_empty());
+        let log = sh.log.borrow().clone();
+        assert!(log.iter().all(|l| l.starts_with("sh -c")), "{log:?}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_reset_after_a_reboot_finds_selinux_and_data_already_restored() {
+        let path = temp("reboot");
+        // The record says simee set both; the device rebooted: enforcing, writable, and the shell no longer root.
+        let write = |r: &Record| write_record(Some(&path), r).expect("write");
+        write(&Record { selinux_permissive: true, readonly_data: true, ..Record::default() });
+        let sh = fake(|line| match line {
+            "getenforce" => ("Enforcing\n".into(), 0),
+            l if l.starts_with("sh -c grep") => ("/dev/block/dm-5 /data ext4 rw,seclabel 0 0\n".into(), 0),
+            l if l.starts_with("setenforce") || l.starts_with("mount") => ("Permission denied\n".into(), 1),
+            l => quiet(l),
+        });
+        let out = reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        let ran = sh.log.borrow().clone();
+        assert!(!ran.iter().any(|l| l.starts_with("setenforce") || l.starts_with("mount")), "{ran:?}");
+        assert_eq!(out["kind"], json!("reset"));
+        assert!(!path.exists(), "the record is cleared");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_reset_makes_data_writable_before_it_removes_the_fill() {
+        let path = temp("order");
+        write_record(Some(&path), &Record { readonly_data: true, memory_pressure: true, ..Record::default() }).expect("write");
+        let ro = std::cell::Cell::new(true);
+        let sh = fake(|line| match line {
+            l if l.starts_with("sh -c grep") => (format!("/dev/x /data ext4 {} 0 0\n", if ro.get() { "ro" } else { "rw" }), 0),
+            "mount -o remount,rw /data" => {
+                ro.set(false);
+                (String::new(), 0)
+            }
+            l => quiet(l),
+        });
+        reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        let ran = sh.log.borrow().clone();
+        let at = |needle: &str| ran.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in {ran:?}"));
+        assert!(at("remount,rw") < at("rm -f /data/local/tmp/simee-ballast"));
+        assert!(at("remount,rw") < at("read p m <"));
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    type Guest = Fake<fn(&str) -> (String, i32)>;
+
+    /// A guest without root: `root_prefix` says why.
+    struct NoRoot(Guest);
+
+    impl Shell for NoRoot {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            self.0.run(argv)
+        }
+
+        fn root_prefix(&self) -> Result<Vec<String>, String> {
+            Err("adbd isn't root and `su 0` isn't there".into())
+        }
+    }
+
+    #[test]
+    fn the_root_kinds_say_when_there_is_no_root_and_use_su_when_there_is() {
+        fn enforcing(line: &str) -> (String, i32) {
+            match line {
+                "getenforce" => ("Enforcing\n".into(), 0),
+                l if l.starts_with("sh -c grep") => ("/dev/x /data ext4 rw 0 0\n".into(), 0),
+                l => quiet(l),
+            }
+        }
+        let no = NoRoot(fake(enforcing as fn(&str) -> (String, i32)));
+        let e = apply(&no, None, &Plan::Selinux(true)).expect_err("no root");
+        assert!(
+            e.contains("`setenforce 0` needs root: adbd isn't root and `su 0` isn't there; use a google_apis or userdebug image"),
+            "{e}"
+        );
+        let e = apply(&no, None, &Plan::ReadonlyData(true)).expect_err("no root");
+        assert!(e.contains("`mount -o remount,ro /data` needs root"), "{e}");
+        assert!(!no.0.log.borrow().iter().any(|l| l.starts_with("setenforce") || l.starts_with("mount")));
+        // Through `su 0`: the command is run behind it.
+        struct Su(Guest);
+        impl Shell for Su {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                self.0.run(argv)
+            }
+            fn root_prefix(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["su".into(), "0".into()])
+            }
+        }
+        let su = Su(fake(enforcing as fn(&str) -> (String, i32)));
+        // The fake stays enforcing, so the read-back fails: the command still ran behind `su 0`.
+        let _ = apply(&su, Some(&temp("su")), &Plan::Selinux(true));
+        assert!(su.0.log.borrow().contains(&"su 0 setenforce 0".to_owned()), "{:?}", su.0.log.borrow());
     }
 }

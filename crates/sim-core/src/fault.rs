@@ -364,7 +364,7 @@ pub fn memory_start(mb: u32) -> Result<Argv, String> {
     let script = format!(
         "rm -f {MEMORY_LOG}; \
          ( v=$(head -c {bytes} /dev/urandom | base64 | tr -d '\\n'); echo READY > {MEMORY_LOG}; sleep {MEMORY_HOLD_SECS} ) </dev/null >/dev/null 2>&1 & \
-         echo \"$! {mb}\" > {MEMORY_FILE}"
+         p=$!; if ! echo \"$p {mb}\" > {MEMORY_FILE}; then kill $p; echo \"simee: can't write {MEMORY_FILE} (is /data read-only?)\" >&2; exit 1; fi"
     );
     Ok(vec!["sh".to_owned(), "-c".to_owned(), script])
 }
@@ -706,7 +706,26 @@ pub enum System {
     MemoryPressure,
 }
 
+impl System {
+    /// Whether putting it back needs root.
+    pub fn needs_root(self) -> bool {
+        matches!(self, System::Selinux | System::ReadonlyData)
+    }
+}
+
 impl Record {
+    /// Whether simee set one of an app's flags (it wasn't set before).
+    pub fn has_flag(&self, package: &str, flag: Flag) -> bool {
+        self.packages.iter().any(|p| {
+            p.package == package
+                && match flag {
+                    Flag::Disabled => p.disabled,
+                    Flag::Hidden => p.hidden,
+                    Flag::Hibernated => p.hibernated,
+                }
+        })
+    }
+
     /// Forgets that simee made a system-wide change.
     pub fn clear_system(&mut self, system: System) {
         match system {
@@ -729,6 +748,10 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
         Step { optional_service: true, ..device(argv(&["cmd", "thermalservice", "reset"])) },
         device(argv(&["settings", "put", "global", "always_finish_activities", "0"])),
     ];
+    // First: every other step writes to /data (the apps' settings, the ballast's removal).
+    if record.readonly_data {
+        steps.insert(0, sys(argv(&["mount", "-o", "remount,rw", STORAGE]), System::ReadonlyData));
+    }
     for p in record.packages.iter().filter(|p| package_ok(&p.package)) {
         let app = |argv: Argv| Step { package: Some(p.package.clone()), ..device(argv) };
         if p.inactive {
@@ -752,9 +775,6 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
     steps.push(device(remove_ballast()));
     // Only what simee changed: setenforce and remount need root, so a device simee never touched
     // that way must not fail the reset.
-    if record.readonly_data {
-        steps.push(sys(argv(&["mount", "-o", "remount,rw", STORAGE]), System::ReadonlyData));
-    }
     if record.selinux_permissive {
         steps.push(sys(argv(&["setenforce", "1"]), System::Selinux));
     }
@@ -1216,7 +1236,9 @@ Idle=true
         // 512 MiB held as base64 is 384 MiB of random bytes.
         assert!(start[2].contains("head -c 402653184 /dev/urandom | base64"), "{}", start[2]);
         assert!(start[2].contains("echo READY > /data/local/tmp/simee-memory-pressure.log"));
-        assert!(start[2].contains("sleep 3600") && start[2].contains("echo \"$! 512\" > /data/local/tmp/simee-memory-pressure"));
+        assert!(start[2].contains("sleep 3600") && start[2].contains("echo \"$p 512\" > /data/local/tmp/simee-memory-pressure"));
+        // A holder whose pid can't be written (a read-only /data) is stopped, not left running.
+        assert!(start[2].contains("then kill $p;") && start[2].contains("exit 1"));
         assert!(memory_start(0).is_err() && memory_start(8193).is_err() && memory_start(8192).is_ok());
         assert!(memory_stop()[2].contains("kill $p"));
         assert!(memory_ready("READY\n") && !memory_ready("") && !memory_ready("cat: no such file"));
@@ -1279,6 +1301,8 @@ Idle=true
         }
         assert!(lines.iter().any(|l| l.starts_with("sh -c read p m < /data/local/tmp/simee-memory-pressure")));
         assert_eq!(lines.last().map(String::as_str), Some("dumpsys battery reset"));
+        // /data is writable again before anything writes to it.
+        assert_eq!(lines[0], "mount -o remount,rw /data");
         // Putting each flag back drops the record; one simee never set adds no step.
         r.note_flag("com.example.app", Flag::Disabled, false);
         r.note_flag("com.example.app", Flag::Hidden, false);
