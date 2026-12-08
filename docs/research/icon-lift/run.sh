@@ -42,8 +42,11 @@ TEST_RUNNER_ICONLIFT_HOLD="$hold" TEST_RUNNER_ICONLIFT_ICON="${ICONLIFT_ICON:-}"
 grep -h 'ICONLIFT' "$out/$which-$stamp.log" | sed 's/^.*ICONLIFT/ICONLIFT/' || true
 if [[ "$which" == probe ]]; then
   container=$(xcrun simctl get_app_container "$udid" dev.simee.research.iconlift data)
-  cp "$container/Documents/touches.log" "$out/probe-$stamp.touches.log"
-  echo "touches: $out/probe-$stamp.touches.log"
+  if cp "$container/Documents/touches.log" "$out/probe-$stamp.touches.log" 2>/dev/null; then
+    echo "touches: $out/probe-$stamp.touches.log"
+  else
+    echo "touches: none (the app wrote no touches.log)"
+  fi
 fi
 echo "$test $status: $out/$which-$stamp.log"
 [[ "$status" == passed ]]

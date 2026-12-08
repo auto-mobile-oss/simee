@@ -17,7 +17,7 @@ gesture look like at the HID level, and how does simee's differ.
 
 | Runtime | XCUITest `press(forDuration:thenDragTo:)` | simee `drag_and_drop` (defaults: 600, 500, 200 ms) | simee `drag_path` |
 | --- | --- | --- | --- |
-| iOS 26.5 | moves the icon with a 0.5 s or 2 s hold; not with 1 s | **moves the icon** | moves it with a 600 or 2000 ms hold; not with 1000 or 1500 |
+| iOS 26.5 | moves the icon with a 0.5 s or 2 s hold; not with 1 s | **moves the icon** | moves it with a 2000 ms hold; not with 1000 or 1500 (600 ms wasn't run as `drag_path`; `drag_and_drop`'s 600 ms hold moves it) |
 | iOS 27.2 | never: holds of 0.5, 1, 2 and 3 s, at XCTest's speed and at 100 pt/s, with a 0.5 s hold on the target, and in edit mode | never | never: holds of 600, 1000 and 3000 ms |
 
 - **simee's gesture matches XCUITest's outcome on both runtimes.** Where XCUITest moves an icon
