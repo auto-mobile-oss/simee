@@ -881,6 +881,44 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android's do not disturb, animation scales, brightness and screen timeout: `system <device>
+    /// --dnd alarms --animation-scale 0 --brightness 40 --screen-timeout-ms 1800000` sets each and
+    /// reads it back; with none of them it prints the state.
+    System {
+        device: String,
+        /// off, priority, alarms or none.
+        #[arg(long)]
+        dnd: Option<String>,
+        /// 0 (animations off) to 10, for the window, transition and animator scales together.
+        #[arg(long)]
+        animation_scale: Option<f64>,
+        /// 0 to 255.
+        #[arg(long)]
+        brightness: Option<u32>,
+        /// How long the screen stays on, in milliseconds.
+        #[arg(long)]
+        screen_timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Android's wall clock: `clock <device>` reads it and the time zone; `--time-s <unix seconds>`
+    /// sets it, `--offset-s <seconds>` (negative allowed) moves it from what it reads now.
+    #[command(allow_negative_numbers = true)]
+    Clock {
+        device: String,
+        #[arg(long)]
+        time_s: Option<f64>,
+        #[arg(long)]
+        offset_s: Option<f64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -2459,6 +2497,39 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
+            }
+        }
+        Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
+            let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
+            let r = call("system", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                let show = |v: &serde_json::Value| {
+                    v.as_str().map_or_else(|| if v.is_null() { "unset".to_owned() } else { v.to_string() }, str::to_owned)
+                };
+                for (label, key) in [
+                    ("dnd", "dnd"),
+                    ("animation scale", "animation_scale"),
+                    ("brightness", "brightness"),
+                    ("screen timeout ms", "screen_timeout_ms"),
+                ] {
+                    writeln!(out, "{label}: {}", show(&r[key]))?;
+                }
+            }
+        }
+        Cmd::Clock { device, time_s, offset_s, backend, json } => {
+            let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                writeln!(
+                    out,
+                    "{} {} ({})",
+                    r["epoch_s"],
+                    r["utc_offset"].as_str().unwrap_or("?"),
+                    r["time_zone"].as_str().unwrap_or("zone unknown")
+                )?;
             }
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
@@ -4178,6 +4249,8 @@ mod tests {
             "location",
             "privacy",
             "settings",
+            "system",
+            "clock",
             "memory_warning",
             "repair_input",
             "exec",

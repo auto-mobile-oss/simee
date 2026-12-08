@@ -23,6 +23,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Ios, Support::All, Support::All),
     // Native: the guest channel's settings provider call (not built yet). Stock: `adb shell settings`.
     ("settings", Platform::Android, Support::Missing, Support::All),
+    // `system` and `clock` (#2446). Native: the guest channel's settings call and emu's console
+    // clock (not built yet). Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm
+    // set-time` and `date`.
+    ("system", Platform::Android, Support::Missing, Support::All),
+    ("clock", Platform::Android, Support::Missing, Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.

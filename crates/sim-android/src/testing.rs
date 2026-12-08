@@ -1716,6 +1716,8 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_api's `system` reads keys no test set: no row.
+    "settings get "*) echo null;;
     # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
     # guest refuses it (exit 255).
     "settings list bogus") echo "Invalid namespace 'bogus'"; exit 255;;

@@ -136,6 +136,49 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
             run(&[flag.as_str(), if was { "true" } else { "false" }]);
         }
     }
+/// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
+/// native is refused), and the original values are put back.
+#[test]
+fn system_and_clock_set_and_read_back() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let before = json(&["system", &avd, "--json"]);
+    let set = json(&[
+        "system",
+        &avd,
+        "--dnd",
+        "alarms",
+        "--animation-scale",
+        "0.5",
+        "--brightness",
+        "77",
+        "--screen-timeout-ms",
+        "120000",
+        "--json",
+    ]);
+    assert_eq!(
+        (&set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"], &set["backend_used"]),
+        (
+            &serde_json::json!("alarms"),
+            &serde_json::json!(0.5),
+            &serde_json::json!(77),
+            &serde_json::json!(120_000),
+            &serde_json::json!("stock")
+        ),
+        "{set}"
+    );
+    let off = json(&["system", &avd, "--dnd", "off", "--json"]);
+    assert_eq!(off["dnd"], "off");
+    if let Some(scale) = before["animation_scale"].as_f64() {
+        ok(&["system", &avd, "--animation-scale", &scale.to_string()]);
+    }
+    let read = json(&["clock", &avd, "--json"]);
+    let was = read["epoch_s"].as_i64().expect("epoch_s");
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--json"]);
+    assert!((moved["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
+    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--json"]);
+    assert!((back["epoch_s"].as_i64().expect("epoch_s") - was).abs() <= 10, "{back}");
+    assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
 }
 
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
