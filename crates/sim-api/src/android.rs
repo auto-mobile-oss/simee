@@ -937,6 +937,22 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
+        "app_compat" => crate::backend::run(
+            "app_compat",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.api_level(&android),
+            (
+                |_: &mut ()| crate::android_compat::ready(&android, &d, sim_android::compat::Transport::Native, p),
+                |_: &mut (), (adb, plan)| crate::android_compat::native(&adb, &plan),
+            ),
+            (
+                |_: &mut ()| crate::android_compat::ready(&android, &d, sim_android::compat::Transport::Stock, p),
+                |_: &mut (), (adb, plan)| crate::android_compat::stock(&adb, &plan),
+            ),
+        ),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440): adb's `am` and `pm`; the native path is missing.
@@ -1187,11 +1203,35 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
+            "app_compat" => json!({"action": "list"}),
             "connectivity" => json!({}),
             "intent" => json!({"kind": "broadcast", "action": "com.example.PING"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
+    }
+
+    /// `app_compat` over the stock path on a fake guest (#2589): the target's changes are listed,
+    /// each is set, and the result says the app was stopped and which path ran.
+    #[test]
+    fn app_compat_expands_a_target_and_sets_each_change() {
+        let (mut s, root, _adb, _emulator) = session("compat");
+        let p = json!({"action": "enable", "bundle_id": "com.example.app", "change": "target_sdk:37", "backend": "stock"});
+        let out = run(&mut s, "app_compat", p).expect("enable");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["changes"][0]["name"], "LOCAL_NETWORK", "{out}");
+        assert_eq!(out["changes"][0]["already"], false, "{out}");
+        assert_eq!(out["changes"][0]["result"], "Enabled change 300 for com.example.app.", "{out}");
+        assert_eq!(out["app_killed"], true);
+        let listed =
+            run(&mut s, "app_compat", json!({"action": "list", "bundle_id": "com.example.app", "backend": "stock"})).expect("list");
+        assert_eq!(listed["changes"][1]["override"], true, "{listed}");
+        assert!(listed["changes"][0]["override"].is_null(), "{listed}");
+        let bad = run(&mut s, "app_compat", json!({"action": "enable", "bundle_id": "com.example.app"})).expect_err("no change");
+        assert!(bad.contains("needs `change`"), "{bad}");
+        let native = run(&mut s, "app_compat", json!({"action": "list", "backend": "native"})).expect_err("no adbd");
+        assert!(native.contains("simee's own adb client"), "{native}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Every method that declares two backends on Android answers through `backend::run`, with each
@@ -1205,10 +1245,16 @@ mod tests {
             if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
                 continue;
             }
-            let both = native.exists() && stock.exists();
-            for (backend, ran, declared) in
-                [("native", "native", native.exists()), ("stock", "stock", stock.exists()), ("auto", "native", both)]
-            {
+            // The fake emulators run no adbd, so a path that needs simee's own adb client can't run
+            // here: `auto` falls back to stock (its native path is `android_compat.rs`' tests').
+            let adbd = *method == "app_compat";
+            let both = native.exists() && stock.exists() && !adbd;
+            for (backend, ran, declared) in [
+                ("native", "native", native.exists() && !adbd),
+                ("stock", "stock", stock.exists()),
+                ("auto", "native", both),
+                ("auto", "stock", adbd),
+            ] {
                 if !declared {
                     continue;
                 }
