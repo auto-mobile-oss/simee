@@ -216,7 +216,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 30] = [
+pub const SHARED_LABELS: [&str; 31] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -226,6 +226,7 @@ pub const SHARED_LABELS: [&str; 30] = [
     "release-changelog test",
     "check-new-crates test",
     "crate maps test",
+    "sim-core modules test",
     "qemu-build test",
     "ios-safe-areas test",
     "farm-bench-ios test",
@@ -250,7 +251,7 @@ pub const SHARED_LABELS: [&str; 30] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 17;
+const STUB_TESTS: usize = 18;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -319,6 +320,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
+        // Needs python3 too: with none it says it skipped and passes.
+        steps.push(step("sim-core modules test", "bash", &["scripts/test-sim-core-modules.sh"]));
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
@@ -709,6 +712,7 @@ mod tests {
                 "release-changelog test",
                 "check-new-crates test",
                 "crate maps test",
+                "sim-core modules test",
                 "qemu-build test",
                 "ios-safe-areas test",
                 "farm-bench-ios test",
