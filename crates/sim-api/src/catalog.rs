@@ -222,6 +222,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
+        "app_links" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -259,6 +261,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "startup_time"
         | "push"
         | "notify"
+        | "intent"
         | "network_shape"
         | "network_mock"
         | "network_breakpoints"
@@ -461,7 +464,7 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
-        "app_info" => Apps,
+        "app_info" | "intent" | "app_links" => Apps,
         "appearance"
         | "location"
         | "status_bar"
