@@ -98,6 +98,9 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
       mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
@@ -118,6 +121,7 @@ jobs:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
           ELIGIBLE: "true" # this step runs only when the expression above holds
           SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
+          MAC_QUEUE_READ_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-pool-routing.sh
 
   fmt:

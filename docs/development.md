@@ -192,7 +192,8 @@ Arm stay unverified until someone walks them on Windows 11; record the date and 
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
 (`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
-`clippy -D warnings` and runs its tests. This is the first step of
+`clippy -D warnings` and runs its tests. Its `from-source` job, a `cargo install` with none of
+CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
 [#243](https://github.com/kaeawc/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
 compiled to a clear "not on Windows yet" answer instead of being left out of the build.
@@ -268,8 +269,9 @@ and each failing cell becomes its own issue with its log then.
 
 The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
 `Windows desktop smoke` workflow ([`windows-desktop-smoke.yml`](../.github/workflows/windows-desktop-smoke.yml),
-[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a pull request that can reach the
-desktop's build (`desktop/`, the crates it builds, `scripts/windows/`) or a manual run, it builds
+[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a push to main that can reach the
+desktop's build (`desktop/`, the crates it builds, `scripts/windows/`), a pull request that changes
+`scripts/windows/` or the workflow, or a manual run, it builds
 `simee-desktop.exe` in the `ci` profile (restoring `desktop-windows`' cache entry, saving none)
 and runs [`scripts/windows/desktop-smoke.ps1`](../scripts/windows/desktop-smoke.ps1). The app
 starts with a private `SIMEE_STATE_DIR`, `SIMEE_DESKTOP_SETTINGS` and `ANDROID_AVD_HOME` under the
@@ -800,8 +802,12 @@ all of these hold; otherwise it runs hosted:
   the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
   `rustup-*` cache entries every hosted job restores;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
-  `simee-mac` runner. None sends the job hosted, and so do no secret, a failed or slow API call or
-  an unreadable answer, so a Mac that is asleep or off never holds a run.
+  `simee-mac` runner, or every online one is busy and fewer jobs already wait for one than
+  `MAC_POOL_MAX_WAITING_PER_RUNNER` (1) per online runner. The job then waits for the Mac: about
+  7 minutes there against 20 to 30 on hosted `macos-26`, so waiting behind one job still finishes
+  first. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
+  running pull request runs. No runner online sends the job hosted, and so do no secret, a failed
+  or slow API call or an unreadable answer, so a Mac that is asleep or off never holds a run.
 
 The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it holds, the
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
@@ -813,8 +819,9 @@ output, which `lint-test`'s `runs-on` reads, applies the expression again and re
 `route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
 `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
 
-Runner status is read once, when the run starts: two runs routed at the same moment can both
-count the same idle runner, and the later job then waits for it. The advisory `mac-runner-queue`
+Runner status and the queue are read once, when the run starts: two runs routed at the same
+moment can both count the same idle runner or the same free place in the queue, and the later job
+then waits one job longer. The advisory `mac-runner-queue`
 job (`scripts/ci/mac-queue-watchdog.sh`) warns, in its log and summary, when a job has waited
 more than 15 minutes for a self-hosted runner. It never cancels anything and always passes. The
 job summary of `mac-route` shows each run's routing. "Re-run failed jobs" keeps the run's first
