@@ -4,6 +4,8 @@
 //! reading of what they print and the persona table are `sim_core::display_profile`. Stock only
 //! (#2428): the `adb` binary runs the commands; the native path (the guest channel) is missing.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +20,9 @@ use crate::params::{opt_bool, str_param};
 
 /// The methods this module serves.
 pub(crate) const METHODS: [&str; 1] = ["display_profile"];
+
+/// The device's baseline record, in its simee state directory.
+const RECORD_FILE: &str = "display_profile.json";
 
 /// How long an overlay change gets to read back: `cmd overlay` returns before the framework applies it.
 const SETTLE: Duration = Duration::from_secs(5);
@@ -38,8 +43,10 @@ pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     if let Some(id) = str_param(p, "oem") {
         let persona = dp::find_persona(id)?;
         req.oem = Some(persona.id);
-        req.cutout = persona.cutout.map(str::to_owned);
-        req.nav_mode = persona.nav_mode.map(str::to_owned);
+        // A persona is the whole display: a facet it doesn't set is put back (no cutout, the
+        // baseline navigation), so one persona doesn't leave the last one's overlays behind.
+        req.cutout = Some(persona.cutout.unwrap_or("none").to_owned());
+        req.nav_mode = Some(persona.nav_mode.unwrap_or("default").to_owned());
     }
     for (group, slot) in [(Group::Cutout, &mut req.cutout), (Group::Nav, &mut req.nav_mode)] {
         match p.get(group.name()) {
@@ -58,6 +65,7 @@ pub(crate) fn parse(p: &Value) -> Result<Request, String> {
 pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
+    let record = d.state_dir().map(|dir| dir.join(RECORD_FILE));
     crate::backend::run(
         "display_profile",
         Platform::Android,
@@ -68,7 +76,7 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
             |_: &mut ()| -> Result<(), String> { Err("no native display_profile path yet".into()) },
             |_: &mut (), ()| -> Result<Value, String> { Err("no native display_profile path yet".into()) },
         ),
-        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| apply(&adb, api, &req, SETTLE)),
+        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| apply(&adb, api, &req, SETTLE, record.as_deref())),
     )
 }
 
@@ -101,20 +109,51 @@ fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
 }
 
+/// The navigation overlays enabled before simee's first change to it, by group name (only
+/// `nav_mode` has a `default`): what `default` puts back. Kept in the device's simee state directory until `default` restores it.
+type Baseline = BTreeMap<String, Vec<String>>;
+
+fn load_baseline(path: Option<&Path>) -> Baseline {
+    path.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_baseline(path: Option<&Path>, baseline: &Baseline) -> Result<(), String> {
+    let Some(path) = path else { return Ok(()) };
+    if baseline.is_empty() {
+        return std::fs::remove_file(path)
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            .map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let text = serde_json::to_vec(baseline).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Applies `req`, then reads the cutout, navigation mode and force dark back, waiting up to
 /// `settle` for each asked-for value to read as asked. Below API 29 there are no overlay
 /// categories to read: `cutout` and `nav_mode` are `null` there, and asking for one is an error.
-pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, settle: Duration) -> Result<Value, String> {
+/// `previous` is what each read as before this call; the overlays in force before simee's first
+/// change to a group are recorded at `record`, for `nav_mode: default` to put back.
+pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, settle: Duration, record: Option<&Path>) -> Result<Value, String> {
     let api = api_level(sh, api)?;
     let asks = req.cutout.is_some() || req.nav_mode.is_some();
     if api < dp::API_OVERLAYS && (asks || req.force_dark.is_some()) {
         return Err(format!("display overlays and force dark need API {}+; this device is API {api}", dp::API_OVERLAYS));
     }
     let mut ran = Vec::new();
-    let mut before = if api >= dp::API_OVERLAYS { overlays(sh)? } else { Vec::new() };
-    for (group, want) in [(Group::Cutout, &req.cutout), (Group::Nav, &req.nav_mode)] {
+    let before = if api >= dp::API_OVERLAYS { overlays(sh)? } else { Vec::new() };
+    let mut baseline = load_baseline(record);
+    // `default` with nothing recorded: simee hasn't changed the group, so what is there is the image's own.
+    let groups = [(Group::Cutout, &req.cutout), (Group::Nav, &req.nav_mode)]
+        .map(|(g, want)| (g, want.as_ref().filter(|v| *v != "default" || baseline.contains_key(g.name()))));
+    for (group, want) in groups {
         if let Some(value) = want {
-            for argv in dp::overlay_commands(group, &before, value)? {
+            // The state before simee's first change is what `default` returns to; a later change
+            // keeps it. Recorded before anything runs, so a failure part-way still has it.
+            if group == Group::Nav && *value != "default" && !baseline.contains_key(group.name()) {
+                baseline.insert(group.name().to_owned(), dp::enabled(group, &before));
+                save_baseline(record, &baseline)?;
+            }
+            for argv in dp::overlay_commands(group, &before, value, baseline.get(group.name()).map(Vec::as_slice))? {
                 run(sh, &argv, &mut ran)?;
             }
         }
@@ -127,24 +166,26 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, settle: Du
     if api >= dp::API_OVERLAYS {
         loop {
             now = overlays(sh)?;
-            let settled = [(Group::Cutout, &req.cutout), (Group::Nav, &req.nav_mode)]
-                .iter()
-                .all(|(g, want)| want.as_ref().is_none_or(|v| dp::current(*g, &now) == *v));
+            let settled =
+                groups.iter().all(|(g, want)| want.is_none_or(|v| dp::in_force(*g, &now, v, baseline.get(g.name()).map(Vec::as_slice))));
             if settled || Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(POLL);
         }
     }
-    before.clear();
-    for (group, want) in [(Group::Cutout, &req.cutout), (Group::Nav, &req.nav_mode)] {
+    for (group, want) in groups {
         if let Some(value) = want {
-            let got = dp::current(group, &now);
-            if got != *value {
-                return Err(format!("{} reads `{got}` after setting it `{value}`", group.name()));
+            if !dp::in_force(group, &now, value, baseline.get(group.name()).map(Vec::as_slice)) {
+                return Err(format!("{} reads `{}` after setting it `{value}`", group.name(), dp::current(group, &now)));
+            }
+            // Back where it started: nothing left to restore.
+            if *value == "default" {
+                baseline.remove(group.name());
             }
         }
     }
+    save_baseline(record, &baseline)?;
     let force_dark = if api >= dp::API_OVERLAYS { Some(dp::parse_force_dark(&sh.run(&dp::force_dark_read())?.0)) } else { None };
     if let Some(on) = req.force_dark
         && force_dark != Some(on)
@@ -156,11 +197,13 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, settle: Du
         ));
     }
     let read = |g: Group| (api >= dp::API_OVERLAYS).then(|| dp::current(g, &now));
+    let prior = |g: Group| (api >= dp::API_OVERLAYS).then(|| dp::current(g, &before));
     let avail = |g: Group| (api >= dp::API_OVERLAYS).then(|| dp::available(g, &now));
     let mut out = json!({
         "cutout": read(Group::Cutout),
         "nav_mode": read(Group::Nav),
         "force_dark": force_dark,
+        "previous": {"cutout": prior(Group::Cutout), "nav_mode": prior(Group::Nav)},
         "available": {"cutout": avail(Group::Cutout), "nav_mode": avail(Group::Nav)},
         "commands": ran,
     });
@@ -292,7 +335,12 @@ mod tests {
     }
 
     fn go(g: &Guest, p: Value) -> Result<Value, String> {
-        apply(g, Some(34), &parse(&p)?, Duration::ZERO)
+        apply(g, Some(34), &parse(&p)?, Duration::ZERO, None)
+    }
+
+    /// Like [`go`], with the baseline record at `record`.
+    fn go_recorded(g: &Guest, p: Value, record: &Path) -> Result<Value, String> {
+        apply(g, Some(34), &parse(&p)?, Duration::ZERO, Some(record))
     }
 
     #[test]
@@ -332,7 +380,32 @@ mod tests {
         let r = go(&g, json!({"oem": "samsung-oneui", "cutout": "corner"})).expect("override");
         assert_eq!(r["cutout"], "corner");
         let r = go(&Guest::new(), json!({"oem": "pixel-baseline"})).expect("pixel");
-        assert_eq!(r["commands"], json!([]), "a persona with no display facets changes nothing");
+        assert_eq!(r["commands"], json!([]), "on a device simee hasn't changed, a persona with no display facets changes nothing");
+    }
+
+    fn record_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("simee-display-profile-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir.join("display_profile.json")
+    }
+
+    #[test]
+    fn a_persona_undoes_the_one_before_it_and_default_restores_what_the_image_had() {
+        let record = record_path("personas");
+        let g = Guest::new();
+        let r = go_recorded(&g, json!({"oem": "samsung-oneui"}), &record).expect("samsung");
+        assert_eq!((&r["cutout"], &r["nav_mode"]), (&json!("hole"), &json!("threebutton")));
+        assert_eq!(r["previous"], json!({"cutout": "none", "nav_mode": "gesture"}), "what it read before the change");
+        let r = go_recorded(&g, json!({"oem": "pixel-baseline"}), &record).expect("pixel");
+        assert_eq!((&r["cutout"], &r["nav_mode"]), (&json!("none"), &json!("gesture")), "the hole and the bar are undone: {r}");
+        assert_eq!(r["previous"], json!({"cutout": "hole", "nav_mode": "threebutton"}));
+        assert!(!record.exists(), "back at the baseline, nothing left recorded");
+        // The same, a change at a time: the first one's state is what `default` returns to.
+        go_recorded(&g, json!({"nav_mode": "twobutton"}), &record).expect("two");
+        go_recorded(&g, json!({"nav_mode": "threebutton"}), &record).expect("three");
+        let r = go_recorded(&g, json!({"nav_mode": "default"}), &record).expect("default");
+        assert_eq!(r["nav_mode"], "gesture", "the mode the image started with, not the framework's base: {r}");
+        let _ = std::fs::remove_dir_all(record.parent().expect("dir"));
     }
 
     #[test]
@@ -355,16 +428,16 @@ mod tests {
     #[test]
     fn an_older_guest_has_no_overlays_to_ask_for() {
         let g = Guest::new();
-        let e = apply(&g, Some(28), &parse(&json!({"cutout": "hole"})).expect("parses"), Duration::ZERO).expect_err("API 28");
+        let e = apply(&g, Some(28), &parse(&json!({"cutout": "hole"})).expect("parses"), Duration::ZERO, None).expect_err("API 28");
         assert_eq!(e, "display overlays and force dark need API 29+; this device is API 28");
-        let r = apply(&g, Some(28), &Request::default(), Duration::ZERO).expect("read");
+        let r = apply(&g, Some(28), &Request::default(), Duration::ZERO, None).expect("read");
         assert_eq!((&r["cutout"], &r["force_dark"]), (&Value::Null, &Value::Null));
     }
 
     #[test]
     fn the_api_level_comes_from_the_guest_when_the_avd_does_not_say() {
         let g = Guest::new();
-        apply(&g, None, &Request { force_dark: Some(true), ..Request::default() }, Duration::ZERO).expect("set");
+        apply(&g, None, &Request { force_dark: Some(true), ..Request::default() }, Duration::ZERO, None).expect("set");
         assert_eq!(g.log.borrow().first().map(String::as_str), Some("getprop ro.build.version.sdk"));
     }
 

@@ -1109,15 +1109,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "display_profile",
         "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
-        "Android's display profile (#2484): a display-cutout emulation overlay (`cmd overlay enable-exclusive --category`), the \
-         navigation-bar mode overlay, an OEM persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, \
-         oneplus-oxygenos, oppo-coloros, motorola, huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia or \
-         tecno-hios; today a punch-hole cutout, and One UI's three-button bar; an explicit cutout or nav_mode wins over it) and \
-         force dark (`setprop debug.hwui.force_dark`; apps pick it up on their next start). Each is read back: {cutout, nav_mode, \
-         force_dark, available: {cutout, nav_mode} (the values this image ships), oem?, commands, backend_used}; a value that \
-         doesn't read back, or an overlay the image lacks, is an error. From API 29; below it cutout, nav_mode and force_dark read \
-         null. It is a display profile, not the vendor's firmware: no Build props, SystemUI or keyboard. With none given it only \
-         reads. backend: stock is `adb shell`; native isn't built yet, so auto runs stock. Not on iOS",
+        "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
+         puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM \
+         persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, \
+         huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's \
+         three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and \
+         nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: \
+         {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the \
+         image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is \
+         `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
         "clipboard_get",
@@ -2020,9 +2020,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
         "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds). Android with lock or user_rotation (#2484) sets the rotation settings instead of turning: lock true \
-         turns auto-rotate off (`accelerometer_rotation 0`), false on, and user_rotation (0 upright, 1 90°, 2 180°, 3 270° \
-         clockwise) is the side a locked display holds; both are read back as {locked, user_rotation, commands} (adb)",
+         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
     ),
     (
         "fold",

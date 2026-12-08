@@ -128,26 +128,53 @@ fn words(w: &[&str]) -> Argv {
     w.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The commands that leave exactly `value` of `group` enabled; none when it already is. An error
-/// when the image has no such overlay (`available` lists what it has).
-pub fn overlay_commands(group: Group, overlays: &[Overlay], value: &str) -> Result<Vec<Argv>, String> {
+/// The overlay packages enabled in `group`, sorted: what simee records before its first change
+/// to the group, so `default` can put them back.
+pub fn enabled(group: Group, overlays: &[Overlay]) -> Vec<String> {
+    let mut on: Vec<String> = enabled_in(group, overlays).into_iter().map(str::to_owned).collect();
+    on.sort();
+    on
+}
+
+/// Whether `value` is in force. `default` with a `baseline` (the packages enabled before simee's
+/// first change) means exactly those; without one, no overlay of the group.
+pub fn in_force(group: Group, overlays: &[Overlay], value: &str, baseline: Option<&[String]>) -> bool {
+    match (value, baseline) {
+        ("default", Some(b)) => {
+            let mut b = b.to_vec();
+            b.sort();
+            enabled(group, overlays) == b
+        }
+        _ => current(group, overlays) == value,
+    }
+}
+
+/// The commands that leave exactly `value` of `group` enabled; none when it already is. `default`
+/// puts back `baseline`, the packages enabled before simee's first change to the group (without
+/// one, it disables every overlay of the group: the framework's own base, which is not always the
+/// mode the image booted with). An error when the image has no such overlay (`available` lists
+/// what it has).
+pub fn overlay_commands(group: Group, overlays: &[Overlay], value: &str, baseline: Option<&[String]>) -> Result<Vec<Argv>, String> {
     group.check(value)?;
     // Already in force (a gestural variant is gesture navigation): nothing to run.
-    if current(group, overlays) == value {
+    if in_force(group, overlays, value, baseline) {
         return Ok(Vec::new());
     }
-    let target = installed(group, overlays, value);
-    if target.is_none()
+    let targets: Vec<String> = match (value, baseline) {
+        ("default", Some(b)) => b.to_vec(),
+        _ => installed(group, overlays, value).into_iter().collect(),
+    };
+    if targets.is_empty()
         && let Some(pkg) = group.package(value)
     {
         return Err(format!("this system image has no `{pkg}` overlay (it has: {})", available(group, overlays).join(", ")));
     }
-    let on = enabled_in(group, overlays);
     let mut cmds = Vec::new();
-    if let Some(pkg) = &target {
-        cmds.push(words(&["cmd", "overlay", "enable-exclusive", "--category", pkg]));
+    if let Some((first, rest)) = targets.split_first() {
+        cmds.push(words(&["cmd", "overlay", "enable-exclusive", "--category", first]));
+        cmds.extend(rest.iter().map(|pkg| words(&["cmd", "overlay", "enable", pkg])));
     }
-    for pkg in on.into_iter().filter(|p| Some(*p) != target.as_deref()) {
+    for pkg in enabled_in(group, overlays).into_iter().filter(|p| !targets.iter().any(|t| t == p)) {
         cmds.push(words(&["cmd", "overlay", "disable", pkg]));
     }
     Ok(cmds)
@@ -284,7 +311,7 @@ mod tests {
     #[test]
     fn a_change_enables_exclusively_and_disables_the_rest() {
         let o = parse_overlays(LIST);
-        let c = overlay_commands(Group::Cutout, &o, "tall").expect("tall");
+        let c = overlay_commands(Group::Cutout, &o, "tall", None).expect("tall");
         assert_eq!(
             c.iter().map(argv).collect::<Vec<_>>(),
             [
@@ -292,30 +319,51 @@ mod tests {
                 "cmd overlay disable com.android.internal.display.cutout.emulation.hole"
             ]
         );
-        let c = overlay_commands(Group::Cutout, &o, "none").expect("none");
+        let c = overlay_commands(Group::Cutout, &o, "none", None).expect("none");
         assert_eq!(c.iter().map(argv).collect::<Vec<_>>(), ["cmd overlay disable com.android.internal.display.cutout.emulation.hole"]);
-        let c = overlay_commands(Group::Nav, &o, "threebutton").expect("threebutton");
+        let c = overlay_commands(Group::Nav, &o, "threebutton", None).expect("threebutton");
         assert_eq!(c.len(), 2, "enable, then disable the gestural variant: {c:?}");
+    }
+
+    #[test]
+    fn default_puts_back_the_recorded_baseline_or_clears_the_group() {
+        // The image booted with three-button navigation; simee then turned gestures on.
+        let o = parse_overlays("[ ] com.android.internal.systemui.navbar.threebutton\n[x] com.android.internal.systemui.navbar.gestural\n");
+        let baseline = vec!["com.android.internal.systemui.navbar.threebutton".to_owned()];
+        let c = overlay_commands(Group::Nav, &o, "default", Some(&baseline)).expect("restore");
+        assert_eq!(
+            c.iter().map(argv).collect::<Vec<_>>(),
+            [
+                "cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton",
+                "cmd overlay disable com.android.internal.systemui.navbar.gestural"
+            ]
+        );
+        let c = overlay_commands(Group::Nav, &o, "default", None).expect("no record");
+        assert_eq!(c.iter().map(argv).collect::<Vec<_>>(), ["cmd overlay disable com.android.internal.systemui.navbar.gestural"]);
+        let back =
+            parse_overlays("[x] com.android.internal.systemui.navbar.threebutton\n[ ] com.android.internal.systemui.navbar.gestural\n");
+        assert_eq!(overlay_commands(Group::Nav, &back, "default", Some(&baseline)), Ok(Vec::new()));
+        assert!(in_force(Group::Nav, &back, "default", Some(&baseline)) && !in_force(Group::Nav, &back, "default", None));
     }
 
     #[test]
     fn what_is_already_in_force_runs_nothing() {
         let o = parse_overlays(LIST);
-        assert_eq!(overlay_commands(Group::Cutout, &o, "hole"), Ok(Vec::new()));
-        assert_eq!(overlay_commands(Group::Cutout, &parse_overlays("[ ] x\n"), "none"), Ok(Vec::new()));
-        assert_eq!(overlay_commands(Group::Nav, &o, "gesture"), Ok(Vec::new()), "a gestural variant is gesture navigation");
+        assert_eq!(overlay_commands(Group::Cutout, &o, "hole", None), Ok(Vec::new()));
+        assert_eq!(overlay_commands(Group::Cutout, &parse_overlays("[ ] x\n"), "none", None), Ok(Vec::new()));
+        assert_eq!(overlay_commands(Group::Nav, &o, "gesture", None), Ok(Vec::new()), "a gestural variant is gesture navigation");
     }
 
     #[test]
     fn a_value_the_image_lacks_or_nobody_names_is_an_error() {
         let o = parse_overlays(LIST);
-        let e = overlay_commands(Group::Cutout, &o, "waterfall").expect_err("not installed");
+        let e = overlay_commands(Group::Cutout, &o, "waterfall", None).expect_err("not installed");
         assert!(
             e.contains("has no `com.android.internal.display.cutout.emulation.waterfall` overlay")
                 && e.contains("none, corner, hole, tall"),
             "{e}"
         );
-        let e = overlay_commands(Group::Cutout, &o, "notch; reboot").expect_err("unnamed");
+        let e = overlay_commands(Group::Cutout, &o, "notch; reboot", None).expect_err("unnamed");
         assert!(e.starts_with("`cutout` must be one of none, corner"), "{e}");
     }
 
