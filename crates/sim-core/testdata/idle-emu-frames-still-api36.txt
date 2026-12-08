@@ -1,0 +1,5 @@
+# wait_idle (#2448): emu's console `frames` read every ~4 ms for 1.5 s on a still Settings screen
+# (zc1642-api36, API 36 google_apis arm64, simee's emu, 2026-12-08). Columns: ms since the first
+# read, the count. Only the reads where the count changed are kept, and the last.
+0.0 598
+1494.8 598

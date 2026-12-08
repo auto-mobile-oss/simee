@@ -1442,6 +1442,14 @@ impl Device {
         console::send(self.running()?.console_port, commands)
     }
 
+    /// A reader of how many frames the guest has posted since emu started (`wait_idle`'s native
+    /// path, #2448): one console session kept open, each read its bare `frames`, nothing in the
+    /// guest. Only simee's emu counts them.
+    pub fn frame_counter(&self) -> Result<FrameCounter, String> {
+        let port = self.running_simee("the frame counter")?.console_port;
+        Ok(FrameCounter(console::Session::open(port)?))
+    }
+
     /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
     /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
     /// adb and nothing in the guest. The stock emulator keeps no such counters.
@@ -3051,6 +3059,18 @@ fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
         (color, depth) => return Err(format!("unexpected screenshot format {color:?} {depth:?}")),
     };
     Ok(Frame { width: info.width, height: info.height, rgba })
+}
+
+/// emu's frame count over one console session ([`Device::frame_counter`]).
+pub struct FrameCounter(console::Session);
+
+impl FrameCounter {
+    /// The frames the guest has posted so far.
+    pub fn read(&mut self) -> Result<u64, String> {
+        let lines = self.0.command("frames")?;
+        let line = lines.first().ok_or("emu's `frames` answered nothing")?;
+        line.trim().parse().map_err(|_| format!("emu's `frames` answered {line:?}, not a count"))
+    }
 }
 
 /// These run against `testing`'s fake emulator (a Unix socket per device, `/bin/sh` scripts for
