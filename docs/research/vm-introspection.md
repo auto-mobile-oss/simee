@@ -289,7 +289,7 @@ and the per-app perf series name the same fields, with `backend` saying which pa
 
 ## Phased plan
 
-1. **Image readers** (pure): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
+1. **Image readers** (pure; landed in `sim_core::kernel`, #2576, tested on synthetic images, and `sdk_kernels_read` (ignored) reads a local SDK's kernels; no real kernel has been read yet, so the kallsyms table layouts are from the kernel sources, not measured): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
    layout cache. Unit tests plus the ignored SDK test. Also gives #186 kernel symbols on Play images.
 2. **Kernel reads with no vCPU**: `swapper_pg_dir` and the derived TCR through `mmu.rs`, checked
    against `kimage_voffset` and, on HVF, against a vCPU's registers.
