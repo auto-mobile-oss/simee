@@ -105,7 +105,6 @@ pub fn on_drag(s: &mut State, d: &Drag, mods: Mods) -> bool {
             s.fingers.held = None;
             return false;
         };
-        crate::menubar::cancel_alt_tap(s);
         s.fingers.held = Some(FingerPair::start(mode, at, size));
     }
     let Some(pair) = s.fingers.held else { return false };

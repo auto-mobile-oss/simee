@@ -558,16 +558,6 @@ fn alt_letter(k: &KeyEvent) -> Option<char> {
     c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
 }
 
-/// Every key the window's root sees first. Rune now tracks the lone-Alt tap itself (a key between
-/// Alt's press and release, a pointer press or focus loss disarms it), so it takes nothing.
-pub fn preview(_: &mut State, _: &KeyEvent, _: &mut Tx) -> bool {
-    false
-}
-
-/// Alt went to something other than the bar (an Alt-drag's two fingers, #1176): Rune's lone-Alt
-/// tap is disarmed by the pointer press, so there is nothing left to cancel.
-pub(crate) fn cancel_alt_tap(_: &mut State) {}
-
 /// Whether a menu, sheet, form, the palette or Settings is up over the window: the bar's keys then
 /// do nothing, as its menu would open beneath them.
 fn covered(s: &State) -> bool {
