@@ -1751,20 +1751,90 @@ fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientati
 }
 
 /// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
-/// orientation through CoreSimulator, then the apps on screen through observe's helper.
+/// orientation through CoreSimulator, then the apps on screen through observe's helper. A read
+/// that fails nulls its own fields; the call fails only when neither the lock state nor the apps
+/// could be read (so `auto` can fall back to stock).
 fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
     use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
     let info = device.info();
     if device.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted; boot it first", info.name));
     }
-    let lockstate = device.notification_state(IOS_LOCKSTATE).map_err(|e| e.to_string())?;
+    let lockstate = device.notification_state(IOS_LOCKSTATE).map_err(|e| e.to_string());
     let blanked = device.notification_state(IOS_BLANKED).ok();
     let read = device.orientation().ok().flatten();
     let interface =
         sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
-    let o = crate::observe_ios::on_screen(s.set()?, &info.udid)?;
-    Ok(sim_core::foreground::ios(Some(lockstate), blanked, Some(interface.as_str()), Some(&o)).to_json())
+    let o = s.set().and_then(|set| crate::observe_ios::on_screen(set, &info.udid));
+    if let (Err(lock), Err(apps)) = (&lockstate, &o) {
+        return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
+    }
+    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface.as_str()), o.ok().as_ref()).to_json())
+}
+
+/// `simctl` in `d`'s own device set.
+fn simctl_for(d: &Device) -> std::process::Command {
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd
+}
+
+/// How long one read of `foreground`'s stock path may take.
+const FOREGROUND_STOCK_LIMIT: Duration = Duration::from_secs(10);
+
+/// Runs `command` within [`FOREGROUND_STOCK_LIMIT`]: its stdout, or why it failed.
+fn stock_read(command: std::process::Command, program: &str) -> Result<String, String> {
+    let out = crate::memtools::run_command(command, program, FOREGROUND_STOCK_LIMIT)?;
+    if out.code != Some(0) {
+        return Err(format!("{program}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// `foreground`'s stock path: the device is booted and `xcrun` has `simctl`.
+fn foreground_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> {
+    let d = s.device(p)?;
+    if d.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted; boot it first", d.info().name));
+    }
+    simctl_found()?;
+    Ok(d)
+}
+
+/// `foreground`'s stock path (#2447): `simctl spawn <udid> notifyutil -g` of SpringBoard's lock
+/// and blanking states, `simctl spawn <udid> launchctl list` for the running apps, and the host's
+/// `ps -o pid=,pri=` of those apps for the one RunningBoard made focal (its darwin role
+/// `UserInteractiveFocal` is the kernel's foreground band, [`sim_core::foreground::FOCAL_PRIORITY`]).
+/// A read that fails nulls its own fields; the call fails only when every read did.
+fn foreground_stock(d: &Device) -> Result<Value, String> {
+    use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
+    let udid = d.info().udid.clone();
+    let mut notify = simctl_for(d);
+    notify.args(["spawn", &udid, "notifyutil", "-g", IOS_LOCKSTATE, "-g", IOS_BLANKED]);
+    let states = stock_read(notify, "simctl spawn notifyutil").map(|out| sim_core::foreground::notify_states(&out));
+    let mut list = simctl_for(d);
+    list.args(["spawn", &udid, "launchctl", "list"]);
+    let apps = stock_read(list, "simctl spawn launchctl list").map(|out| sim_core::foreground::launchd_apps(&out));
+    let priorities = match &apps {
+        Ok(a) if a.apps.is_empty() => Ok(Vec::new()),
+        Ok(a) => {
+            let pids: Vec<String> = a.apps.iter().map(|(pid, _)| pid.to_string()).collect();
+            let mut ps = std::process::Command::new("/bin/ps");
+            ps.args(["-o", "pid=,pri=", "-p", &pids.join(",")]);
+            // ps exits 1 when one of the pids has exited since; the rest are still printed.
+            crate::memtools::run_command(ps, "ps", FOREGROUND_STOCK_LIMIT).map(|out| sim_core::foreground::ps_priorities(&out.stdout))
+        }
+        Err(e) => Err(e.clone()),
+    };
+    if let (Err(n), Err(a)) = (&states, &apps) {
+        return Err(format!("notifyutil: {n}; launchctl list: {a}"));
+    }
+    let states = states.ok();
+    Ok(sim_core::foreground::ios_stock(states.as_deref(), apps.as_ref().ok(), priorities.ok().as_deref()).to_json())
 }
 
 /// The interface orientation last known per device (UDID): its screen's own, or the one the
@@ -1838,6 +1908,12 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
     if d.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", d.info().name));
     }
+    simctl_found()?;
+    Ok(d)
+}
+
+/// Whether `xcrun` finds `simctl`, which the stock paths run.
+fn simctl_found() -> Result<(), String> {
     let mut find = sim_core::xcode_host::xcrun();
     find.args(["--find", "simctl"]);
     let found = crate::memtools::run_command(find, "xcrun", Duration::from_secs(10))?;
@@ -1846,7 +1922,7 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
                     `sudo xcode-select -s /Applications/Xcode.app` or set DEVELOPER_DIR"
             .into());
     }
-    Ok(d)
+    Ok(())
 }
 
 /// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
@@ -4787,7 +4863,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|s: &mut Session| screenshot_stock_check(s, p), |_: &mut Session, d: Device| screenshot_stock(&d, p)),
         ),
         // What is in front (#2447). Two backends (#2428): native is observe's helper and
-        // SpringBoard's notification states through CoreSimulator; stock (simctl) isn't built yet.
+        // SpringBoard's notification states through CoreSimulator; stock is `simctl spawn`'s
+        // notifyutil and launchctl list, and the host's ps for the focal app.
         "foreground" => crate::backend::run(
             "foreground",
             sim_core::platform::Platform::Ios,
@@ -4795,10 +4872,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             s,
             |_| None,
             (|s: &mut Session| s.device(p), |s: &mut Session, d: Device| foreground(s, &d)),
-            (
-                |_: &mut Session| -> Result<(), String> { Err("no stock foreground path yet".into()) },
-                |_: &mut Session, ()| -> Result<Value, String> { Err("no stock foreground path yet".into()) },
-            ),
+            (|s: &mut Session| foreground_stock_check(s, p), |_: &mut Session, d: Device| foreground_stock(&d)),
         ),
         "wait_idle" => wait_idle(s, p),
         "startup_time" => startup_time(s, p),
