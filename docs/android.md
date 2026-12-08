@@ -454,6 +454,8 @@ emu -provision 34 -tag android-automotive               # no plain 34 image: pic
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-package platform-tools                   # install one package: platform-tools, build-tools;36.0.0, platforms;android-36
 emu -provision 37 -channel canary                      # a preview image: -channel stable (default), beta, dev or canary
+# which renderer emu loads: SIMEE_RENDERER=<lib64 dir> wins; else the SDK emulator package unless it is
+# built for another architecture or simee's own copy is newer. The plan line says which and why.
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
 emu -provision-tracing 1.0.1 [-dry-run]                    # libtracing_perfetto.so for ui_updates trace: URL, size, SHA-256 pinned
@@ -528,7 +530,7 @@ unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out
 (`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
 Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and reads back
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
-reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_SDK_ROOT`/`$ANDROID_HOME`, else Android Studio's default
+reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
@@ -1081,6 +1083,26 @@ What this shows:
   video playback restarts SurfaceFlinger there. API 36's guest driver imports the same buffer and
   shows the bars on both captures, so the failing import belongs to the older images' guest
   graphics stack on ANGLE, not to the renderer alone.
+- **Fixed for API 35 (#1542, 2026-12-08): emu fixes the image's gralloc allocator in memory.** The
+  cause is in the vendor allocator, not the Vulkan driver: API 35's
+  `android.hardware.graphics.allocator@3.0-service.ranchu` writes a DRM fourcc into each buffer's
+  handle only for `YCBCR_420_888` (`YU12`) and 0 for YV12; `vulkan.ranchu` reports that fourcc as
+  the buffer's external format, and ANGLE can't make an image of external format 0. API 36's
+  allocator gives YV12 its `YV12` fourcc. The decoder can't be steered off YV12:
+  `c2.android.avc.decoder` asks for YV12 unconditionally (a constant in
+  `libcodec2_soft_avcdec.so`), the image has one allocator and no property that changes either,
+  and no SELinux-allowed boot property reaches them. So on an API 35 image whose allocator is the
+  exact build known (`sim_core::vendor_fix`, by SHA-256 and the bytes at each change), emu lays
+  seven instructions over the system disk's in-memory copy (`emu_avd::vendor_fix`; the `vendor`
+  logical partition has no dm-verity on these boots, `dmctl table vendor` is one linear target):
+  the allocator also stores `YV12` for a YV12 buffer. The SDK's files are untouched; another build
+  of the file is left alone, and `-dry-run` prints a `vendor    fixed in memory` line when it
+  applies. With it the decode check on `lane1542c-api35` (ANGLE, KosmicKrisp) shows host=picture
+  and guest=picture, 241 frames, no aborts, where `main` showed white and two SurfaceFlinger
+  aborts. Boot to `sys.boot_completed`, three alternating cold boots each against `main` on the
+  same AVD: 7.6, 7.5, 7.7 s with the fix and 7.7, 7.7 s for `main` (its first boot, the first run of
+  a freshly copied binary, took 22.3 s); medians 7.6 against 7.7 s (smoke timings on a shared
+  host, not a quiet-host benchmark).
 
 ## Automotive
 
@@ -1349,6 +1371,23 @@ guest's wall clock back to the host's.
 ## Performance notes
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
+
+- **The GLES encoder's slow API 35 boot is SurfaceFlinger priming its shader cache on host Metal
+  (#1542, 2026-12-08).** API 35 `google_apis` boots in about 15 s on `EMU_GUEST_EGL=emulation`
+  against about 8 s on ANGLE (smoke timings: 16.4, 15.4, 14.7, 14.3, 14.8 s on the encoder on a busy
+  host). `sample` over the slow stretch shows the host idle except one render thread, 87% of its
+  samples in `glLinkProgram` → ANGLE's `ProgramMtl::linkImplDirect` → Metal's
+  `newLibraryWithSource`; the virtio-gpu worker waits on that thread's replies, and the vCPUs are
+  mostly idle. In the guest, `debuggerd` shows SurfaceFlinger's RenderEngine thread in
+  `Cache::primeShaderCache` (each Skia program linked on the host), and SystemUI's main thread
+  blocked about 10 s in `SurfaceControl.getGPUContextPriority` behind it, so the keyguard isn't
+  drawn (`Keyguard drawn timeout`) and the boot animation runs 13 to 14 s. The goldfish pipe
+  transport instead of virtio-gpu doesn't change it (15.4 s). A framework restart in the same emu
+  process primes in about 2 s (programs cached in-process), so the cost is cold Metal compiles.
+  Removing it would mean `service.sf.prime_shader_cache=0`, which no bootconfig key or
+  `qemu-props` property can set on these images, or a persistent host program cache, which the
+  SDK's prebuilt renderer doesn't offer; API 35 stays on ANGLE, with the YV12 fix above
+  ("Video decode check").
 
 - **The whole-system profiler kicks the vCPUs; it can't wait for their exits (#186).** On an API
   35 `google_apis` guest (4 vCPUs, macOS 26, 2026-12-06) `-verbose` counted no WFI and no vtimer

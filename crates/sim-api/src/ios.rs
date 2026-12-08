@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
 use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
 use sim_core::duo;
@@ -901,8 +902,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    device.boot_with_env(&env).map_err(err)?;
-    boot(device, Duration::from_secs(600))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, Budget::new(Instant::now(), Duration::from_secs(600)))
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -1794,6 +1794,65 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     };
     png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
+}
+
+/// How long `simctl io screenshot` may take, as Android's `screencap` (#2428).
+const SIMCTL_SHOT_LIMIT: Duration = Duration::from_secs(30);
+
+/// `screenshot`'s stock check (#2428): the main display (all `simctl io screenshot` shows), a
+/// ready `path`, a booted device and an `xcrun` that has `simctl` (the Command Line Tools have
+/// none). Hands the device to [`screenshot_stock`].
+fn screenshot_stock_check(s: &mut Session, p: &Value) -> Result<Device, String> {
+    if display(p)? != duo::Display::Active {
+        return Err("`simctl io screenshot` shows only the main display".into());
+    }
+    shot_shape(p)?;
+    if let Some(path) = str_param(p, "path") {
+        crate::params::shot_path_ready(path)?;
+    }
+    let d = s.device(p)?;
+    if d.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted", d.info().name));
+    }
+    let mut find = sim_core::xcode_host::xcrun();
+    find.args(["--find", "simctl"]);
+    let found = crate::memtools::run_command(find, "xcrun", Duration::from_secs(10))?;
+    if found.code != Some(0) {
+        return Err("xcrun has no simctl (the Command Line Tools alone have none): select a full Xcode with \
+                    `sudo xcode-select -s /Applications/Xcode.app` or set DEVELOPER_DIR"
+            .into());
+    }
+    Ok(d)
+}
+
+/// `screenshot`'s stock path (#2428): `xcrun simctl io <udid> screenshot --type=png` (in the
+/// device's own set) to a scratch file, within [`SIMCTL_SHOT_LIMIT`], then shaped and written as
+/// the framebuffer's PNG is.
+fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
+    /// Removes the scratch file on every path out.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    static SHOTS: AtomicU64 = AtomicU64::new(0);
+    let n = SHOTS.fetch_add(1, Ordering::Relaxed);
+    let scratch = Scratch(std::env::temp_dir().join(format!("simee-simctl-shot-{}-{n}.png", std::process::id())));
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd.args(["io", &d.info().udid, "screenshot", "--type=png"]).arg(&scratch.0);
+    let out = crate::memtools::run_command(cmd, "xcrun simctl io screenshot", SIMCTL_SHOT_LIMIT)?;
+    if out.code != Some(0) {
+        return Err(format!("simctl io screenshot: {}", out.stderr.trim()));
+    }
+    let png = std::fs::read(&scratch.0).map_err(|e| format!("simctl io screenshot wrote no image: {e}"))?;
+    let (w, h) = sim_core::frame::png_size(&png).ok_or("simctl io screenshot wrote no PNG")?;
+    crate::params::shaped_png_result(w, h, png, p)
 }
 
 /// A display as the screenshot cache reads it.
@@ -3133,20 +3192,84 @@ fn key_delays(keys: usize, gap: Duration) -> Vec<Duration> {
     (0..=keys).map(|i| if i == 0 { Duration::ZERO } else { gap }).collect()
 }
 
-/// Boots (if needed) and waits until the device reports booted and its display has a frame.
-fn boot(device: &Device, timeout: Duration) -> Result<(), String> {
-    if device.state() != DeviceState::Booted {
-        device.boot().map_err(err)?;
+/// Tells the boot call's caller that the boot reached `stage` (#2380).
+fn boot_step(stage: Stage, udid: &str) {
+    crate::progress::call_step(stage.phase(), stage.done(), Stage::TOTAL, format!("{udid}: {}", stage.reached()));
+}
+
+/// Connects to the simulator service before a boot, with what is left of `budget` (#2380): a
+/// wedged service is an error naming the service stage instead of a call that never returns, and
+/// one still stuck from an earlier attempt is refused at once. The service context is shared, so
+/// the connections the boot makes next are immediate.
+fn boot_connect(budget: &Budget) -> Result<(), String> {
+    match sim_coresim::connect_within(budget.left()) {
+        Ok(()) => {
+            crate::progress::call_step(Stage::Service.phase(), Stage::Service.done(), Stage::TOTAL, Stage::Service.reached());
+            Ok(())
+        }
+        Err(sim_coresim::Error::TimedOut { after, .. }) => Err(boot_watch::hung(Stage::Service, None, None, after)),
+        Err(sim_coresim::Error::Stuck { pending, .. }) => Err(boot_watch::still_stuck(Stage::Service, &pending)),
+        Err(e) => Err(err(e)),
     }
-    let deadline = std::time::Instant::now() + timeout;
-    while std::time::Instant::now() < deadline {
-        let finished = device.state() == DeviceState::Booted && device.boot_finished().unwrap_or(true);
-        if finished && device.display().is_ok_and(|d| d.surface().is_some()) {
+}
+
+/// How long the shutdown after an abandoned boot call may take (#2380).
+const SHUTDOWN_AFTER_HUNG_BOOT: Duration = Duration::from_secs(30);
+
+/// After a boot call abandoned at its deadline (#2380): asks the service to shut the device down,
+/// bounded, so it doesn't go on booting with no caller; what became of it, for the error.
+fn stop_hung_boot(device: &Device, udid: &str) -> String {
+    match device.shutdown_within(SHUTDOWN_AFTER_HUNG_BOOT) {
+        Ok(()) => format!(" It was asked to shut down (state now {}).", device.state().as_str()),
+        Err(e) => format!(" Shutting it down failed ({e}), so it may still be booting: stop it with `simee shutdown {udid}`."),
+    }
+}
+
+/// One look at a booting device: its state and boot status, and, once it has finished, its
+/// display and the display's surface.
+fn boot_look(device: &Device) -> boot_watch::Sample {
+    let state = device.state();
+    let booted = state == DeviceState::Booted;
+    let boot_finished = device.boot_finished();
+    let display = if booted && boot_finished.unwrap_or(true) { device.display().ok() } else { None };
+    let surface = display.as_ref().is_some_and(|d| d.surface().is_some());
+    boot_watch::Sample { state: state.as_str().to_owned(), booted, boot_finished, display: display.is_some(), surface }
+}
+
+/// Boots (if needed, with `opts`) and waits until the device reports booted and its display has
+/// a frame, all by `budget`'s deadline (#2380): the service's boot call runs on a watchdog thread
+/// with the time left, the wait gets what remains after it, each stage reached is a `call_step`,
+/// and a boot that runs out of time says how far it got. A boot call abandoned at the deadline is
+/// followed by a bounded shutdown, so the device doesn't boot on with no caller.
+fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, budget: Budget) -> Result<(), String> {
+    let udid = device.udid();
+    if device.state() != DeviceState::Booted {
+        boot_step(Stage::BootRequested, &udid);
+        match device.boot_within(opts, budget.left()) {
+            Ok(()) => {}
+            Err(sim_coresim::Error::TimedOut { after, .. }) => {
+                let state = device.state();
+                let mut e = boot_watch::hung(Stage::BootRequested, Some(&udid), Some(state.as_str()), after);
+                e.push_str(&stop_hung_boot(device, &udid));
+                return Err(e);
+            }
+            Err(sim_coresim::Error::Stuck { pending, .. }) => return Err(boot_watch::still_stuck(Stage::BootRequested, &pending)),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let mut seen = Seen::at(Stage::BootRequested);
+    loop {
+        for stage in seen.observe(&boot_look(device)) {
+            boot_step(stage, &udid);
+        }
+        if seen.ready() {
             return Ok(());
+        }
+        if budget.over_at(Instant::now()) {
+            return Err(boot_watch::timed_out(&udid, budget.total, &seen));
         }
         sleep(Duration::from_millis(100));
     }
-    Err(format!("device did not finish booting within {}s", timeout.as_secs()))
 }
 
 /// What a boot waits for and changes beyond the service's own "booted" (`boot` and `boot_many`).
@@ -3154,6 +3277,9 @@ fn boot(device: &Device, timeout: Duration) -> Result<(), String> {
 struct BootPlan {
     /// For the boot itself (until the service reports it booted and the display has a frame).
     timeout: Duration,
+    /// Spent of `timeout` before the device's boot began (#2380): the call's connect to the
+    /// service, so a boot takes at most `timeout` counting it.
+    charged: Duration,
     env: Vec<(String, String)>,
     /// The network shapers to inject, one per simulator SDK among the devices (empty: unshaped),
     /// resolved once by the caller: `boot_many`'s workers must not each build one into the same
@@ -3300,6 +3426,11 @@ fn delete_refusal(name: &str, state: DeviceState) -> Option<String> {
     (state != DeviceState::Shutdown).then(|| format!("{name} is running; shut it down first"))
 }
 
+/// How long a boot may take (`timeout_s`, default 300 s): the service's calls and the wait.
+fn boot_timeout(p: &Value) -> Duration {
+    Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300))
+}
+
 /// The plan for `p`, booting `concurrent` devices at once (1 for `boot`); `settle_default` when
 /// `settle` isn't given. `shapers` resolves the network shapers the devices need (built on first
 /// use), called at most once, here on the caller's thread.
@@ -3316,7 +3447,8 @@ fn boot_plan(
     };
     let shaped = p.get("shaped").and_then(Value::as_bool).unwrap_or(false);
     Ok(BootPlan {
-        timeout: Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)),
+        timeout: boot_timeout(p),
+        charged: Duration::ZERO,
         env: pairs(p, "env"),
         shapers: if shaped { shapers()? } else { Vec::new() },
         settle: if settle { Some(settle_rule(p, "settle_")?) } else { None },
@@ -3377,10 +3509,10 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     if !matches!(device.state(), DeviceState::Booted | DeviceState::Booting) {
         launching()?;
     }
-    if !was_booted && (!env.is_empty() || !jobs.is_empty()) {
-        device.boot_with(&sim_coresim::BootOptions { env: &env, jobs: &jobs }).map_err(err)?;
-    }
-    boot(device, plan.timeout)?;
+    // A device booted (by another caller) since `was_booted` was read gets no options: it only
+    // waits.
+    let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
+    boot(device, &opts, Budget::charged(start, plan.timeout, plan.charged))?;
     let boot_s = start.elapsed().as_secs_f64();
     let mut result = json!({"device": udid, "boot_s": round(boot_s), "was_booted": was_booted});
     if let Some(profile) = plan.profile {
@@ -4020,6 +4152,9 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     }
     let concurrency = crate::params::concurrency(p)?;
     let spares = park_spare(p, udids.len())?;
+    let connected = Instant::now();
+    boot_connect(&Budget::new(connected, boot_timeout(p)))?;
+    let connect_s = connected.elapsed();
     // Settles by default: the slot is held through the settle wait, so K bounds the boot
     // storms in flight (what the K sweep measured), not just the service's boot calls.
     let mut exact = Vec::with_capacity(udids.len());
@@ -4033,7 +4168,9 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     }
     // A golden is never booted here: clones of it are (`clone_from`).
     golden::refuse_goldens(&named)?;
-    let plan = boot_plan(p, concurrency.min(udids.len()), true, || build_shapers(&runtimes))?;
+    let mut plan = boot_plan(p, concurrency.min(udids.len()), true, || build_shapers(&runtimes))?;
+    // Every device's boot counts the connect made for them all (#2380).
+    plan.charged = connect_s;
     if spares > 0 && plan.settle.is_none() {
         return Err("park_spare parks devices once they settle: leave settle on".into());
     }
@@ -4281,8 +4418,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "boot" => {
+            // One deadline for the connect, the boot call and the wait (#2380).
+            let called = Instant::now();
+            boot_connect(&Budget::new(called, boot_timeout(p)))?;
             let d = s.device(p)?;
-            let plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
+            let mut plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
+            plan.charged = called.elapsed();
             let timed = boot_device(&d, &plan, &crate::progress::launching)?;
             // The device's saved camera links (#323): its feed and the device-wide injection.
             crate::camera::ios_booted(s, &d.info().udid);
@@ -4399,7 +4540,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"width": w, "height": h}))
         }
         "safe_area" => safe_area(s, p),
-        "screenshot" => screenshot(s, p),
+        // Two backends (#2428): native is the framebuffer, stock `xcrun simctl io screenshot`.
+        "screenshot" => crate::backend::run(
+            "screenshot",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |s| s.device(p).ok().and_then(|d| sim_core::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
+            (|_: &mut Session| Ok(()), |s: &mut Session, ()| screenshot(s, p)),
+            (|s: &mut Session| screenshot_stock_check(s, p), |_: &mut Session, d: Device| screenshot_stock(&d, p)),
+        ),
         "wait_idle" => wait_idle(s, p),
         "startup_time" => startup_time(s, p),
         "frames" => {

@@ -63,6 +63,13 @@ pub fn sdk_emulator_lib64(sdk_root: &Path) -> Option<PathBuf> {
     p.join(BACKEND).is_file().then_some(p)
 }
 
+/// Why the SDK's `emulator/lib64` can't be this host's renderer: built for another architecture.
+pub fn sdk_arch_mismatch(sdk_root: &Path) -> Option<String> {
+    let p = sdk_emulator_lib64(sdk_root)?;
+    let (have, host) = (file_arch(&p.join(BACKEND))?, host_arch()?);
+    (have != host).then(|| format!("the SDK's emulator/lib64 is built for {have}, this host runs {host}"))
+}
+
 /// `/usr/bin/unzip` arguments that unpack just the renderer from `archive` into `dest`.
 pub fn unzip_args(archive: &Path, dest: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-q".into(), archive.into()];
@@ -139,17 +146,130 @@ pub fn installed(sdk_root: &Path) -> Vec<Installed> {
     out
 }
 
-/// The `lib64` to load the renderer from: the SDK's own emulator package when it has one (it is
-/// what the stock emulator uses, and what sdkmanager keeps up to date), else the renderer
-/// [`CURRENT`] names (the last one installed by `emu -provision-renderer`, which the build-time
-/// rpath follows too), else the newest complete one. Older revisions stay installed for rollback,
-/// so the newest isn't always the current one.
+/// The environment variable that names a `lib64` to use as the renderer, whatever else is installed.
+pub const OVERRIDE_ENV: &str = "SIMEE_RENDERER";
+
+/// The CPU a native library is built for, read from its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arch {
+    X86_64,
+    Aarch64,
+}
+
+impl fmt::Display for Arch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Arch::X86_64 => "x86_64",
+            Arch::Aarch64 => "arm64",
+        })
+    }
+}
+
+/// The architecture this host runs, when it is one a renderer exists for.
+pub fn host_arch() -> Option<Arch> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some(Arch::X86_64),
+        "aarch64" => Some(Arch::Aarch64),
+        _ => None,
+    }
+}
+
+/// The architecture an ELF or thin Mach-O file is built for, from its first bytes. `None` for
+/// anything else (a fat Mach-O, a PE, an empty or unreadable file): not known, so not refused.
+pub fn file_arch(path: &Path) -> Option<Arch> {
+    use std::io::Read;
+    let mut head = [0u8; 20];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if head.starts_with(b"\x7fELF") {
+        let machine = if head[5] == 2 { u16::from_be_bytes([head[18], head[19]]) } else { u16::from_le_bytes([head[18], head[19]]) };
+        return match machine {
+            0x3e => Some(Arch::X86_64),
+            0xb7 => Some(Arch::Aarch64),
+            _ => None,
+        };
+    }
+    if head[..4] == [0xcf, 0xfa, 0xed, 0xfe] {
+        return match u32::from_le_bytes([head[4], head[5], head[6], head[7]]) {
+            0x0100_0007 => Some(Arch::X86_64),
+            0x0100_000c => Some(Arch::Aarch64),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Where the chosen renderer came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// [`OVERRIDE_ENV`].
+    Override,
+    /// The SDK's own `emulator/lib64`.
+    SdkPackage,
+    /// `<sdk>/simee/renderer/<revision>`, installed by `emu -provision-renderer`.
+    Simee,
+}
+
+/// The renderer to load and why: [`Choice::reason`] is what emu's plan line and the API print.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub lib64: PathBuf,
+    pub source: Source,
+    pub reason: String,
+    /// Candidates passed over for a fault (wrong architecture, no renderer in the override).
+    pub skipped: Vec<String>,
+}
+
+fn rev_text(r: Option<Revision>) -> String {
+    r.map_or_else(|| "of unknown revision".into(), |r| format!("r{r}"))
+}
+
+/// Picks the renderer: `override_dir` when it holds one; else the SDK's `emulator/lib64`, unless
+/// it is built for another architecture than this host's or simee's own copy is newer; else
+/// simee's own ([`CURRENT`], or the newest complete install). An SDK package of unknown revision
+/// wins over simee's copy: nothing shows it older.
+pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Option<Choice> {
+    let mut skipped = Vec::new();
+    if let Some(dir) = override_dir {
+        if dir.join(BACKEND).is_file() {
+            let reason = format!("{OVERRIDE_ENV} names it");
+            return Some(Choice { lib64: dir.to_path_buf(), source: Source::Override, reason, skipped });
+        }
+        skipped.push(format!("{OVERRIDE_ENV}={} has no {BACKEND}", dir.display()));
+    }
+    let mut sdk = sdk_emulator_lib64(sdk_root).map(|p| {
+        let rev = crate::local::package(&sdk_root.join("emulator")).and_then(|l| l.revision);
+        (p, rev)
+    });
+    if let Some(why) = sdk_arch_mismatch(sdk_root) {
+        skipped.push(why);
+        sdk = None;
+    }
+    let all = installed(sdk_root);
+    let current = current_revision(sdk_root);
+    let own = all.iter().find(|i| Some(i.marker.revision) == current).or(all.first());
+    let (lib64, source, reason) = match (sdk, own) {
+        (Some((_, srev)), Some(o)) if srev.is_some_and(|s| o.marker.revision > s) => {
+            (o.lib64(), Source::Simee, format!("simee's r{} is newer than the SDK's {}", o.marker.revision, rev_text(srev)))
+        }
+        (Some((p, srev)), _) => (p, Source::SdkPackage, format!("the SDK's emulator package, {}", rev_text(srev))),
+        (None, Some(o)) => {
+            let why = if skipped.is_empty() { "the SDK has none" } else { "the SDK's can't be used" };
+            (o.lib64(), Source::Simee, format!("simee's r{}: {why}", o.marker.revision))
+        }
+        (None, None) => return None,
+    };
+    Some(Choice { lib64, source, reason, skipped })
+}
+
+/// [`choose`] with [`OVERRIDE_ENV`] as the override.
+pub fn choose_from_env(sdk_root: &Path) -> Option<Choice> {
+    let dir = std::env::var_os(OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    choose(sdk_root, dir.as_deref())
+}
+
+/// The `lib64` to load the renderer from ([`choose_from_env`]).
 pub fn find_lib64(sdk_root: &Path) -> Option<PathBuf> {
-    sdk_emulator_lib64(sdk_root).or_else(|| {
-        let all = installed(sdk_root);
-        let current = current_revision(sdk_root);
-        all.iter().find(|i| Some(i.marker.revision) == current).or(all.first()).map(Installed::lib64)
-    })
+    choose_from_env(sdk_root).map(|c| c.lib64)
 }
 
 /// Bytes on disk under `path`, symlinks counted as themselves.

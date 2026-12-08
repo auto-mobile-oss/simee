@@ -186,6 +186,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
+        // Two backends (#2428): auto|native|stock.
+        "backend" => Str,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,
@@ -643,6 +645,10 @@ fn property(method: &str, param: &Param) -> Value {
     }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
+    }
+    // Two backends (#2428): one note for every method that takes it.
+    if param.name == "backend" {
+        notes.push(sim_core::backend::Requested::NOTE.to_owned());
     }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));

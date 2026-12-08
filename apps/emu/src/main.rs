@@ -30,6 +30,8 @@ mod on_signal;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
+#[cfg(test)]
+mod sdk_root;
 #[cfg(soft)]
 mod software;
 #[cfg(hv_hvf)]
@@ -292,6 +294,12 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("emu: error: {e:#}");
+            // An unsigned emu: the full command, with a plist that exists outside a checkout (#2368).
+            if format!("{e:#}").contains("HV_DENIED")
+                && let Ok(exe) = std::env::current_exe()
+            {
+                eprintln!("emu: {}", sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), &exe));
+            }
             ExitCode::FAILURE
         }
     }

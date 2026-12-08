@@ -33,7 +33,19 @@ cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s token=%s\n' "$*" "${GH_TOKEN:-}" >>"$FAKE_GH_LOG"
 [ -z "${FAKE_GH_FAIL:-}" ] || exit 1
-cat "$FAKE_GH_RESPONSE"
+# The router's queue count: a workflow's runs from $FAKE_GH_RUNS, a run's latest jobs from
+# $FAKE_GH_JOBS_DIR/<run id>.json (FAKE_GH_QUEUE_FAIL fails both).
+case "$*" in
+  *"/actions/workflows/"*"/runs?"*)
+    [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
+    cat "$FAKE_GH_RUNS" ;;
+  *"/jobs?filter=latest"*)
+    [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
+    args="$*"
+    id=${args#*/actions/runs/}
+    cat "$FAKE_GH_JOBS_DIR/${id%%/*}.json" ;;
+  *) cat "$FAKE_GH_RESPONSE" ;;
+esac
 EOF
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
@@ -142,6 +154,71 @@ check "a bad timeout sends all hosted" "$(is all_hosted)"
 } >"$work/runners.json"
 route
 check "runners on every page are counted" "$(is routes self-hosted)"
+
+# Every online runner busy: wait for one while few jobs already do (MAC_QUEUE_READ_TOKEN).
+mkdir -p "$work/queue"
+qjob() { # status label...
+  local status=$1 labels
+  shift
+  labels=$(printf '"%s",' "$@")
+  printf '{"name":"j","status":"%s","labels":[%s]}' "$status" "${labels%,}"
+}
+qruns() { # run id...
+  local ids=() id
+  for id in "$@"; do ids+=("{\"id\":$id}"); done
+  local IFS=,
+  printf '{"workflow_runs":[%s]}\n' "${ids[*]}" >"$work/queue/runs.json"
+}
+qjobs() { # run id, job json...
+  local id=$1
+  shift
+  local IFS=,
+  printf '{"jobs":[%s]}\n' "$*" >"$work/queue/$id.json"
+}
+queue() { route MAC_QUEUE_READ_TOKEN=run-token GITHUB_RUN_ID=7 FAKE_GH_RUNS="$work/queue/runs.json" FAKE_GH_JOBS_DIR="$work/queue" "$@"; }
+
+runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 online true simee-mac)"
+qruns 1 2 7
+qjobs 1 "$(qjob in_progress self-hosted simee-mac)" "$(qjob queued ubuntu-latest)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
+qjobs 7 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "both busy, one job waiting of two allowed: lint-test waits for the Mac" "$(is routes self-hosted)"
+check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=in_progress&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
+check "this run's own jobs are not counted" "$(is test -z "$(grep 'actions/runs/7/jobs' "$FAKE_GH_LOG")")"
+check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 2 wait)' "$work/summary")"
+
+qjobs 1 "$(qjob queued self-hosted simee-mac)"
+queue
+check "both busy, two jobs waiting: hosted" "$(is routes hosted)"
+check "it stops counting at the limit" "$(is test "$(grep -c '/jobs?filter=latest' "$FAKE_GH_LOG")" = 2)"
+queue MAC_POOL_MAX_WAITING_PER_RUNNER=2
+check "a larger allowance per runner waits again" "$(is routes self-hosted)"
+queue MAC_POOL_MAX_WAITING_PER_RUNNER=0
+check "an allowance of 0 never waits" "$(is routes hosted)"
+check "an allowance of 0 counts nothing" "$(is test -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
+queue MAC_POOL_MAX_WAITING_PER_RUNNER=many
+check "a bad allowance sends all hosted" "$(is all_hosted)"
+
+qjobs 1 "$(qjob in_progress self-hosted simee-mac)"
+queue MAC_QUEUE_READ_TOKEN=
+check "no queue token: a busy pool is hosted" "$(is routes hosted)"
+queue FAKE_GH_QUEUE_FAIL=1
+check "a failed count sends hosted" "$(is routes hosted)"
+check "a failed count warns" "$(is grep -q '^::warning title=Mac pool routing::Counting the jobs waiting' <<<"$out")"
+echo 'garbage' >"$work/queue/2.json"
+queue
+check "an unreadable jobs answer sends hosted" "$(is routes hosted)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)"
+
+runners "$(runner simee-mac-1 offline false simee-mac)" "$(runner simee-mac-2 offline false simee-mac)"
+queue
+check "no runner online: hosted, never waits on a sleeping Mac" "$(is routes hosted)"
+check "no runner online: nothing counted" "$(is test -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
+
+runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
+queue
+check "an idle runner: self-hosted with nothing counted" "$(is test "$(routes self-hosted && echo y)" = y -a -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
 
 # --- mac-queue-watchdog.sh ---
 
@@ -380,6 +457,9 @@ check "ci.yml: the mac_lint_test output applies the same expression" "$(is test 
 check "ci.yml: only the owner's same-repository pull requests are eligible" "$(is grep -qF "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
 check "ci.yml: only runs the owner pushed and started are eligible" "$(is grep -qF "github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'" <<<"$eligible")"
 check "ci.yml: pushes (main included) are never eligible" "$(is test -z "$(grep -F "'push'" <<<"$eligible")")"
+# shellcheck disable=SC2016 # a workflow expression, matched literally
+check "ci.yml: mac-route passes the run's token for the queue count" "$(is grep -qF 'MAC_QUEUE_READ_TOKEN: ${{ github.token }}' <<<"$route_job")"
+check "ci.yml: mac-route may read Actions" "$(is grep -qE '^      actions: read' <<<"$route_job")"
 check "ci.yml: the runner-listing secret is named once" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci")" = 1)"
 check "ci.yml: the secret is in the mac-route job" "$(is grep -q 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' <<<"$route_job")"
 check "ci.yml: the pull request's scope script runs in another job" "$(is test -n "$(grep 'ci-scope.py' <<<"$changes_job")" -a -z "$(grep -e 'ci-scope' -e '^ *- id: scope$' <<<"$route_job")")"
@@ -388,7 +468,7 @@ check "ci.yml: the pull request's scope script runs in another job" "$(is test -
 steps=$(grep -E '^      - ' <<<"$route_job")
 check "ci.yml: mac-route has two steps, checkout then route" "$(is test "${steps// \# v7.0.1/}" = "$(printf '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: route')")"
 # shellcheck disable=SC2016 # a workflow expression, matched literally
-check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.sha }}' <<<"$route_job")"
+check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}' <<<"$route_job")"
 check "ci.yml: mac-route checks out only the routing script" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
 check "ci.yml: mac-route runs the routing script" "$(is grep -qx '        run: bash scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
 # The mac_* outputs: in mac-route only, reading its route step (and `changes`' lint), never the

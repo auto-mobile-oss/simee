@@ -616,6 +616,9 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     let dir = android.env.sdk_root.as_ref().expect("sdk root").join("platform-tools");
     std::fs::create_dir_all(&dir).expect("platform-tools");
     write_script(&dir.join("adb"), FAKE_ADB);
+    // `exec-out screencap -p`'s screen: the fake emulator's 2x1 screenshot.
+    let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
+    std::fs::write(dir.join("screencap.png"), sim_core::frame::encode_png(&frame).expect("png")).expect("screencap.png");
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -1181,8 +1184,10 @@ d="$(dirname "$0")"
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$1" in
 # `exec-out uiautomator dump ...` (sim_android::a11y): the file `uiautomator.xml` beside the script, else one TextView.
+# `exec-out screencap -p` (screenshot's stock path): `screencap.png` beside the script.
 exec-out)
   case "$2" in
+    screencap) cat "$d/screencap.png";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;

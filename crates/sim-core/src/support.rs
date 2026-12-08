@@ -245,10 +245,13 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
             Some("kern.hv_support is 0: this Mac can't run Hypervisor.framework guests".to_owned())
         }
         "android" if host.emu_entitled == Some(false) => Some(
-            "emu isn't signed with com.apple.security.hypervisor: `codesign -s - -f --entitlements scripts/hypervisor.entitlements <emu>`"
+            "emu isn't signed with com.apple.security.hypervisor: run the `codesign` command `simee doctor` prints under `hypervisor:`, or `brew reinstall kaeawc/tap/simee`"
                 .to_owned(),
         ),
-        "android" if host.emu_entitled.is_none() => Some("no emu binary found (`cargo build --release -p simee-emu`)".to_owned()),
+        "android" if host.emu_entitled.is_none() => Some(
+            "no emu binary found: `brew reinstall kaeawc/tap/simee` (or `scoop install simee`; from a checkout `cargo build --release -p simee-emu`); `simee boot` lists every place it looks"
+                .to_owned(),
+        ),
         _ => None,
     }
 }
@@ -416,7 +419,9 @@ mod tests {
         let unsigned = Host { emu_entitled: Some(false), ..host((26, 0, 0)) };
         let s = evaluate(&unsigned);
         assert!(!s[2].on && s[2].reason.contains("com.apple.security.hypervisor"), "{}", s[2].reason);
-        assert!(evaluate(&Host { emu_entitled: None, ..host((26, 0, 0)) })[2].reason.contains("no emu binary"));
+        let missing = &evaluate(&Host { emu_entitled: None, ..host((26, 0, 0)) })[2].reason;
+        assert!(missing.contains("no emu binary") && missing.contains("brew reinstall kaeawc/tap/simee"), "{missing}");
+        assert!(!evaluate(&unsigned)[2].reason.contains("scripts/hypervisor.entitlements"));
         assert!(evaluate(&Host { hv_support: Some(false), ..host((26, 0, 0)) })[2].reason.contains("kern.hv_support"));
         let old_xcode = Host { xcode: Some(Version::new(16, 4, 0)), ..host((15, 5, 0)) };
         let s = evaluate(&old_xcode);

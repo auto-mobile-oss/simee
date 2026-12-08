@@ -55,6 +55,8 @@ toml_edit.workspace = true
 sim-winpipe.workspace = true
 
 [dev-dependencies]
+# `tests/parity_backend.rs`: a screenshot's inline PNG.
+base64.workspace = true
 emu-avd.workspace = true
 png.workspace = true
 serde.workspace = true

@@ -179,7 +179,7 @@ fn build(env: &Env, opts: &Opts, avd: &Avd, say: &mut dyn FnMut(&str)) -> emu_av
     }
     cmd.env("ANDROID_AVD_HOME", &env.avd_home);
     if let Some(sdk) = &env.sdk_root {
-        cmd.env("ANDROID_SDK_ROOT", sdk);
+        cmd.env("ANDROID_HOME", sdk).env("ANDROID_SDK_ROOT", sdk);
     }
     let mut child = cmd
         .stdin(Stdio::null())

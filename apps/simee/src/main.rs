@@ -288,7 +288,7 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds to wait for the first frame.
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
         #[arg(long, default_value_t = 120)]
         timeout: u64,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
@@ -514,6 +514,9 @@ enum Cmd {
         /// How strongly `--simulate` applies, 0-1 (default 1).
         #[arg(long, requires = "simulate")]
         severity: Option<f64>,
+        /// Which path takes it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// The screen's safe area for its orientation now: insets and the cutout in pixels and
     /// points, and where they came from (os: Android's window manager; measured: what iOS
@@ -2138,7 +2141,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity } => {
+        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -2153,6 +2156,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ("quality", json!(quality)),
                 ("simulate", json!(simulate)),
                 ("severity", json!(severity)),
+                ("backend", json!(backend)),
             ] {
                 if !value.is_null() {
                     params[key] = value;
