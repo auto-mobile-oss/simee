@@ -22,11 +22,10 @@ pub(crate) const NATIVE_MISSING: &str =
 const SETTLE: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_millis(250);
 
-/// The device's adb for a stock path: the binary (the stock tool), never simee's own client.
+/// The device's adb for a stock path: always the binary (the stock tool), never simee's own client,
+/// whatever the device has.
 pub(crate) fn stock_adb(d: &sim_android::Device, android: &sim_android::Android) -> Result<sim_android::apps::Adb, String> {
-    let adb = d.adb(android)?;
-    adb.binary()?;
-    Ok(adb)
+    d.adb_stock(android)
 }
 
 /// `tasks`' stock path: the dump, parsed.
@@ -113,8 +112,13 @@ pub(crate) fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api
     let Some(task) = settled(adb, id, req)? else {
         let now = read(adb)?;
         let at = now.get(id).and_then(|t| t.bounds).map(|b| format!("{},{} to {},{}", b.left, b.top, b.right, b.bottom));
+        let left = if changed_settings.is_empty() {
+            String::new()
+        } else {
+            format!(" (it left {} set to 1: they were {})", FREEFORM_SETTINGS.join(" and "), Value::Object(changed_settings))
+        };
         return Err(format!(
-            "task {id} is {} but its bounds read {} (the system may clamp them to the display or the app's minimum size)",
+            "task {id} is {} but its bounds read {} (the system may clamp them to the display or the app's minimum size){left}",
             req.mode.as_str(),
             at.unwrap_or_else(|| "empty".to_owned())
         ));
