@@ -5,7 +5,7 @@
 //! and answers every host command in order. Stock registers the service only for car images
 //! (build.prop names a `car` product or flavor); `MachineConfig::car` follows that.
 //!
-//! The protocol is `sim_core::vhal`; this is the pipe and the host API the console drives
+//! The protocol is `emu_proto::vhal`; this is the pipe and the host API the console drives
 //! ([`Car::set`], [`Car::get`], [`Car::all`]). Guest frames are always drained, whether or not a
 //! host command is waiting.
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use sim_core::vhal::{self, Message, PropValue, Tracker};
+use emu_proto::vhal::{self, Message, PropValue, Tracker};
 
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService};
 
@@ -173,7 +173,7 @@ impl PipeHandler for CarPipe {
 mod tests {
     use super::*;
     use crate::pipe::WorkerEvent;
-    use sim_core::vhal::{GEAR_SELECTION, MsgType, parse_value};
+    use emu_proto::vhal::{GEAR_SELECTION, MsgType, parse_value};
 
     /// A guest → host frame, as the VHAL's `qemud_channel_send` writes it.
     fn guest_frame(msg: &Message) -> Vec<u8> {

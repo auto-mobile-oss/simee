@@ -1,5 +1,5 @@
 //! iOS's reader for `observe` and `watch` (#2180): the in-device accessibility helper
-//! (`sim_coresim::AxServer`, #2118) read as wire format v1 frames (`sim_core::a11y::ios_wire`), and
+//! (`sim_coresim::AxServer`, #2118) read as wire format v1 frames (`sim_a11y::ios_wire`), and
 //! its watch loop (`sim_coresim::Watch`, #2119) as the feed's stream of diffs.
 //!
 //! One helper per device ([`Helper`]) in a process that outlives each call
@@ -26,11 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use sim_core::a11y::ios_ax::{AppOrder, Observation};
-use sim_core::a11y::ios_wire::{self, Read};
-use sim_core::a11y::watch::pokes;
-use sim_core::a11y::watch::{Cause, Causes};
-use sim_core::a11y::wire::Frame;
+use sim_a11y::ios_ax::{AppOrder, Observation};
+use sim_a11y::ios_wire::{self, Read};
+use sim_a11y::watch::pokes;
+use sim_a11y::watch::{Cause, Causes};
+use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
 
@@ -114,7 +114,7 @@ fn new_epoch() -> u64 {
     static STARTS: AtomicU64 = AtomicU64::new(0);
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let seed = format!("{}-{}-{wall}-{}", std::process::id(), sim_hostclock::mono_ns(), STARTS.fetch_add(1, Ordering::Relaxed));
-    sim_core::a11y::wire::fnv1a64(seed.as_bytes())
+    sim_a11y::wire::fnv1a64(seed.as_bytes())
 }
 
 /// A helper failure as a coded error: a missing API is `unsupported`, an assert another simee

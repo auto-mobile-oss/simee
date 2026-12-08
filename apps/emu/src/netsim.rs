@@ -90,7 +90,7 @@ fn addr(port: u16) -> SocketAddr {
 fn log_root() -> PathBuf {
     #[cfg(unix)]
     {
-        sim_core::segment::default_root(|k| std::env::var(k).ok())
+        emu_proto::segment::default_root(|k| std::env::var(k).ok())
             .and_then(|r| r.parent().map(|p| p.join("netsim")))
             .unwrap_or_else(|| std::env::temp_dir().join(format!("simee-netsim-{}", rustix::process::geteuid().as_raw())))
     }

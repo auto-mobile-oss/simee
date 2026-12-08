@@ -139,7 +139,6 @@ crates/sim-camera/tcc.rs
 crates/sim-camera/video.rs
 crates/sim-camera/vp9.rs
 crates/sim-camera/yuv.rs
-crates/sim-core/a11y/
 crates/sim-core/accessibility.rs
 crates/sim-core/android_image.rs
 crates/sim-core/android_settings.rs
@@ -189,7 +188,6 @@ crates/sim-core/locale.rs
 crates/sim-core/logcat.rs
 crates/sim-core/media.rs
 crates/sim-core/mem_artifacts.rs
-crates/sim-core/memory.rs
 crates/sim-core/multitouch.rs
 crates/sim-core/netsim.rs
 crates/sim-core/pacing.rs
@@ -207,7 +205,6 @@ crates/sim-core/scene/
 crates/sim-core/screen_hold.rs
 crates/sim-core/screenshot.rs
 crates/sim-core/scroll.rs
-crates/sim-core/segment.rs
 crates/sim-core/shot.rs
 crates/sim-core/signpost.rs
 crates/sim-core/stopping.rs

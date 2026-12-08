@@ -39,6 +39,8 @@ on:
       - "crates/sim-bundle/**"
       - "crates/sim-camera/**"
       - "crates/sim-core/**"
+      - "crates/emu-proto/**"
+      - "crates/sim-a11y/**"
       - "crates/sim-coresim/**"
       - "crates/sim-debug/**"
       - "crates/sim-encode/**"

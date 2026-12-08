@@ -16,6 +16,7 @@ name = "simee-desktop"
 path = "src/main.rs"
 
 [dependencies]
+emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }

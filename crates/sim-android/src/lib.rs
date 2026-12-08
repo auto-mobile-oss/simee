@@ -63,6 +63,7 @@ pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{NewAvd, Running};
+use emu_proto::vhal;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -73,7 +74,6 @@ use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
-use sim_core::vhal;
 use sim_core::xr::XrCommand;
 
 /// The Android backend over one SDK and AVD home.
@@ -417,7 +417,7 @@ impl Android {
     pub fn guest_ram_resident(&self, name: &str) -> Option<u64> {
         let r = self.running_of(name).filter(|r| r.simee)?;
         let lines = console::send(r.console_port, &["memory resident".to_owned()]).ok()?;
-        sim_core::memory::parse_resident_line(lines.first()?)
+        emu_proto::memory::parse_resident_line(lines.first()?)
     }
 
     /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
@@ -1374,7 +1374,7 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
 }
 
 /// The boots ([`Device::boot_key`]) whose guest this process has run
-/// [`sim_core::memory::LOAD_DRIVER`] on, and so set the reporting order of.
+/// [`emu_proto::memory::LOAD_DRIVER`] on, and so set the reporting order of.
 fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
     static BOOTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     BOOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1479,14 +1479,14 @@ impl Device {
     ///
     /// A balloon still waiting for its driver gets one (#914): stock images never load
     /// `virtio_balloon` themselves, so this loads it over adb as root
-    /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
+    /// ([`emu_proto::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
     /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
     /// shell, no module) reports `no_driver` rather than waiting for good. A balloon that is
     /// active already gets the same command once per boot, for the reporting order (#997).
-    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
-        use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
+    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<emu_proto::memory::Report, String> {
+        use emu_proto::memory::{Balloon, DriverLoad, LOAD_DRIVER};
         let command = match target_mib {
-            Some(mib) => sim_core::memory::target_command(mib)?,
+            Some(mib) => emu_proto::memory::target_command(mib)?,
             None => "memory".to_owned(),
         };
         let mut report = self.memory_report(command)?;
@@ -1530,7 +1530,7 @@ impl Device {
     }
 
     /// One console `memory` (or `memory target`) and its report.
-    fn memory_report(&self, command: String) -> Result<sim_core::memory::Report, String> {
+    fn memory_report(&self, command: String) -> Result<emu_proto::memory::Report, String> {
         let port = self.running_simee("the memory report")?.console_port;
         let lines = console::send(port, &[command]).map_err(|e| {
             if e.contains("'memory' is not implemented") {
@@ -1540,7 +1540,7 @@ impl Device {
             }
         })?;
         let line = lines.first().ok_or("emu's `memory` answered nothing")?;
-        sim_core::memory::Report::parse_line(line)
+        emu_proto::memory::Report::parse_line(line)
     }
 
     /// Screen size in pixels (the AVD's LCD).
@@ -4309,7 +4309,7 @@ esac
         balloon_adb(&f, "loaded");
         let d = f.android.device("phone").expect("running");
         let r = d.memory(&f.android, None).expect("memory");
-        assert_eq!(r.balloon, sim_core::memory::Balloon::Active, "{r:?}");
+        assert_eq!(r.balloon, emu_proto::memory::Balloon::Active, "{r:?}");
         assert_eq!(r.guest_total_bytes, Some(crate::testing::FAKE_GUEST_TOTAL), "the driver's statistics");
         let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran");
         assert_eq!(log.lines().count(), 1, "{log}");
@@ -4324,7 +4324,7 @@ esac
 
     #[test]
     fn memory_says_no_driver_when_the_guest_cant_load_one() {
-        use sim_core::memory::Balloon;
+        use emu_proto::memory::Balloon;
         let f = fixture("balloonnone");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let fake = fake_emulator(&f.android, "phone");
@@ -4351,7 +4351,7 @@ esac
         balloon_adb(&f, "bound");
         let d = f.android.device("phone").expect("running");
         for _ in 0..3 {
-            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, emu_proto::memory::Balloon::Active);
         }
         let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran for the order");
         assert_eq!(log.lines().count(), 1, "{log}");

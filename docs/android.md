@@ -1334,7 +1334,7 @@ Play Store images it can't be read, a recording says `error: guest clock` and
 `clock_unmapped:logcat`, and its logcat lines are placed on arrival (docs/api.md, "Guest
 clock"). A root-free guest reader is a follow-up.
 
-How it works (`crates/sim-core/src/guest_time.rs` is the model, `crates/emu-vmm/src/clock.rs`
+How it works (`crates/emu-proto/src/guest_time.rs` is the model, `crates/emu-vmm/src/clock.rs`
 the runtime):
 
 - The guest reads its counter as the host's less an offset (`CNTVOFF_EL2`). An offset can't stop

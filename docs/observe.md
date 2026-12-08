@@ -7,7 +7,7 @@ UiAutomation (#2104), on iOS an in-device accessibility helper (#2118). Nothing 
 device or the app.
 
 The first cut is Android's reader (#2104, PR #2124), which speaks this format itself since #2113:
-`crates/sim-android/native/SimeeUi.java` sends v1 frames, and `crates/sim-core/src/a11y/wire.rs`
+`crates/sim-android/native/SimeeUi.java` sends v1 frames, and `crates/sim-a11y/src/wire.rs`
 holds the typed frames, the hash and the receiver that applies diffs. [The Android reader
 protocol](#the-android-reader-protocol-first-cut) describes the transport between them; [Gaps in the
 first cut](#gaps-in-the-first-cut) lists what still differs from this page.
@@ -821,7 +821,7 @@ pixels on Android and points on iOS, so only iOS divides by the scale.
 ## The Android reader protocol (first cut)
 
 How simee reaches the Android reader: `crates/sim-android/native/SimeeUi.java` (the server),
-`crates/sim-android/src/ui.rs` (the client) and `crates/sim-core/src/a11y/wire.rs` (the frames, the
+`crates/sim-android/src/ui.rs` (the client) and `crates/sim-a11y/src/wire.rs` (the frames, the
 hash and the receiver). The frames on this socket are the v1 frames above; only the transport and the
 reader's own replies are internal.
 

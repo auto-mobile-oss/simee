@@ -2427,6 +2427,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "simee-a11y",
  "simee-android",
  "simee-api",
  "simee-core",
@@ -2438,6 +2439,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-a11y"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.4.0"
 dependencies = [
@@ -2446,11 +2456,13 @@ dependencies = [
  "rsa",
  "serde_json",
  "sha2",
+ "simee-a11y",
  "simee-bundle",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
  "simee-emu-hvf",
+ "simee-emu-proto",
  "simee-host",
  "simee-hostclock",
  "simee-winpipe",
@@ -2466,6 +2478,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "simee-a11y",
  "simee-android",
  "simee-audio",
  "simee-bundle",
@@ -2474,6 +2487,7 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
  "simee-encode",
@@ -2547,6 +2561,8 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "simee-a11y",
+ "simee-emu-proto",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -2589,6 +2605,7 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-vmm",
  "simee-hostclock",
@@ -2606,6 +2623,7 @@ dependencies = [
  "simee-core",
  "simee-emu-ext4",
  "simee-emu-hvf",
+ "simee-emu-proto",
  "simee-winpipe",
  "thiserror 2.0.21",
 ]
@@ -2663,6 +2681,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-proto"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simee-emu-sdk"
 version = "0.4.0"
 dependencies = [
@@ -2704,6 +2731,7 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-whpx",
  "simee-hostclock",

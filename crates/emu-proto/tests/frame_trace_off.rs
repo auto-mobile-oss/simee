@@ -1,7 +1,7 @@
 //! The trace's off path: `mark` with no trace enabled is one load and a branch. This file never
 //! enables the process's trace (`tests/frame_trace_on.rs` does, in its own process).
 
-use simee_core::frame_trace::{self, Stage};
+use simee_emu_proto::frame_trace::{self, Stage};
 use std::hint::black_box;
 use std::time::Instant;
 

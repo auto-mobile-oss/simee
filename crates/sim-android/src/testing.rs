@@ -305,7 +305,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
-                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
+                        ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
@@ -460,7 +460,7 @@ impl Hardware {
     /// free page reporting: what the balloon holds comes out of the guest's free memory and the
     /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
     fn memory(&mut self, line: &str, waiting: bool) -> String {
-        use sim_core::memory::{Balloon, Report, target_refusal};
+        use emu_proto::memory::{Balloon, Report, target_refusal};
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
             ["memory", "target", mib] => match mib.parse::<u64>() {

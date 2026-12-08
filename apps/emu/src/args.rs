@@ -221,7 +221,7 @@ pub struct Opts {
     /// `-netspeed`, `-netdelay` (`-netfast`: both unlimited, the default).
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// `-bt-netsim GROUP`: the netsim group the `bluetooth` port joins (#435).
     pub bt_netsim: Option<String>,
     /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.

@@ -1,8 +1,8 @@
 use super::*;
 
-const FORM_API36: &str = include_str!("../../testdata/a11y-uiautomator-api36-form.xml");
-const SETTINGS_API34: &str = include_str!("../../testdata/a11y-uiautomator-api34-settings.xml");
-const FORM_IOS: &str = include_str!("../../testdata/a11y-ax-form-ios27.2.json");
+const FORM_API36: &str = include_str!("../testdata/a11y-uiautomator-api36-form.xml");
+const SETTINGS_API34: &str = include_str!("../testdata/a11y-uiautomator-api34-settings.xml");
+const FORM_IOS: &str = include_str!("../testdata/a11y-ax-form-ios27.2.json");
 
 fn android_form() -> A11yNode {
     uiautomator::parse(FORM_API36).expect("form dump")

@@ -3,9 +3,9 @@ use super::*;
 // Captured by the helper (crates/sim-coresim/native/axserver.m) on iPhone 17 simulators, 402 x 874
 // points at 3x: Settings with its search field being edited and the keyboard up (iOS 27.2), Maps
 // behind SpringBoard's location prompt (iOS 26.5), and Safari on example.com (iOS 27.2).
-const KEYBOARD: &str = include_str!("../../testdata/a11y-axserver-keyboard-ios27.2.json");
-const ALERT: &str = include_str!("../../testdata/a11y-axserver-alert-ios26.5.json");
-const WEB: &str = include_str!("../../testdata/a11y-axserver-web-ios27.2.json");
+const KEYBOARD: &str = include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json");
+const ALERT: &str = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
+const WEB: &str = include_str!("../testdata/a11y-axserver-web-ios27.2.json");
 
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 
