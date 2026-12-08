@@ -250,7 +250,7 @@ pub trait SeriesSink: Send + Sync {
     /// The samples of device `device` (its UDID or AVD name) at `unix_ms`.
     fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]);
 
-    /// Samples whose names are built per series (an app's, [`crate::app_usage::metric`], #666).
+    /// Samples whose names are built per series (an app's, `sim_core::app_usage::metric`, #666).
     /// A sink that doesn't record them leaves this as it is.
     fn append_named(&self, _device: &str, _unix_ms: u64, _samples: &[(String, f64)]) {}
 }
