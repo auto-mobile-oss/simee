@@ -734,7 +734,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 Err(why) => {
                     let (panel, turn) = (d.screen_size()?, d.rotation()?);
                     let density = d.profile().ok().map(|p| p.density);
-                    let model = sim_core::safe_area::model(&d.info, panel, turn, density)
+                    let model = sim_core::body::safe_area_model(&d.info, panel, turn, density)
                         .ok_or_else(|| format!("{}: no safe area: {why}, and simee has no screen model for it", d.info.name))?;
                     (model, Some(why))
                 }
