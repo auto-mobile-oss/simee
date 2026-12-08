@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # scripts/windows-matrix-summary.sh on fixture cell files: every result kind renders, an empty
 # directory says no cell reported, a missing directory fails.
-# The grep patterns hold markdown backticks on purpose: single quotes keep them literal.
-# shellcheck disable=SC2016
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
@@ -18,17 +16,27 @@ tab android-tv 34 failed - 9 android-tv-34 >"$tmp/c.tsv"
 tab default 29 no-kernel - 20 default-29 >"$tmp/d.tsv"
 tab android-xr 36 timed-out "boot (image provisioned)" - android-xr-36 >"$tmp/e.tsv"
 out="$(bash "$here/windows-matrix-summary.sh" "$tmp")"
+# The patterns below hold markdown backticks on purpose: single quotes keep them literal.
+# shellcheck disable=SC2016
 grep -q '| `google_apis` | 36 | provisioned | 6/11 probe' <<<"$out" || fail "ok cell missing: $out"
+# shellcheck disable=SC2016
 grep -q '| `android-wear` | 33 | no x86_64 image published |' <<<"$out" || fail "no-image cell missing"
+# shellcheck disable=SC2016
 grep -q '| `android-tv` | 34 | provisioning failed |' <<<"$out" || fail "failed cell missing"
+# shellcheck disable=SC2016
 grep -q '| `default` | 29 | provisioned, no kernel-ranchu |' <<<"$out" || fail "no-kernel cell missing"
+# shellcheck disable=SC2016
 grep -q '| `android-xr` | 36 | timed out (boot (image provisioned)) | - | - |' <<<"$out" || fail "timed-out cell missing: $out"
 mkdir "$tmp/empty"
-bash "$here/windows-matrix-summary.sh" "$tmp/empty" | grep -q 'no cell reported' || fail "empty dir"
-BUILD_RESULT=failure bash "$here/windows-matrix-summary.sh" "$tmp/empty" | grep -q 'build job failure' || fail "build failure not named"
+# Greps read a captured string, not a pipe: under pipefail `grep -q` closing early would
+# SIGPIPE the writer and fail the line.
+empty="$(bash "$here/windows-matrix-summary.sh" "$tmp/empty")"
+failed="$(BUILD_RESULT=failure bash "$here/windows-matrix-summary.sh" "$tmp/empty")"
+grep -q 'no cell reported' <<<"$empty" || fail "empty dir"
+grep -q 'build job failure' <<<"$failed" || fail "build failure not named"
 # The timed-out form: no row yet, an interim "booting" row, and a finished row left alone.
 bash "$here/windows-matrix-cell.sh" --timed-out t1 30 "$tmp/to"
-cut -f3,4 "$tmp/to/t1-30.tsv" | grep -q $'timed-out\tprovisioning' || fail "no-row timeout"
+grep -q $'timed-out\tprovisioning' <<<"$(cut -f3,4 "$tmp/to/t1-30.tsv")" || fail "no-row timeout"
 tab t2 30 ok booting 5 t2-30 >"$tmp/to/t2-30.tsv"
 bash "$here/windows-matrix-cell.sh" --timed-out t2 30 "$tmp/to"
 grep -q $'timed-out\tboot' "$tmp/to/t2-30.tsv" || fail "booting timeout"

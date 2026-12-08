@@ -208,7 +208,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 27] = [
+pub const SHARED_LABELS: [&str; 28] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -220,6 +220,7 @@ pub const SHARED_LABELS: [&str; 27] = [
     "qemu-build test",
     "ios-safe-areas test",
     "farm-bench-ios test",
+    "windows-matrix test",
     "golden-cache test",
     "apt-install test",
     "cache-usage test",
@@ -285,6 +286,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("qemu-build test", "bash not installed"));
         steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("farm-bench-ios test", "bash not installed"));
+        steps.push(skip("windows-matrix test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
         steps.push(skip("apt-install test", "bash not installed"));
         steps.push(skip("cache-usage test", "bash not installed"));
@@ -310,6 +312,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
+        steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
@@ -696,6 +699,7 @@ mod tests {
                 "qemu-build test",
                 "ios-safe-areas test",
                 "farm-bench-ios test",
+                "windows-matrix test",
                 "golden-cache test",
                 "apt-install test",
                 "cache-usage test",
