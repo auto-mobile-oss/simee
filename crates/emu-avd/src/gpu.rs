@@ -92,9 +92,55 @@ fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> Gpu
     choice
 }
 
+/// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
+/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when it
+/// can. `kvm`: the KVM backend, which boots without the renderer so far (#2239). `sdk_root` is
+/// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
+/// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
+pub fn renderer_gap(has_renderer: bool, kvm: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    if kvm {
+        return Some(format!(
+            "the KVM backend has no host GPU renderer yet (#2239), and Android stops short of sys.boot_completed \
+             without one (#2270); {BOOT_ANYWAY}"
+        ));
+    }
+    if has_renderer {
+        return None;
+    }
+    let sdk = sdk_root.map_or_else(|| "no SDK (set ANDROID_HOME)".to_owned(), |p| p.display().to_string());
+    Some(format!(
+        "no gfxstream renderer for {sdk} (looked in its emulator/lib64, its simee/renderer and SIMEE_RENDERER), and \
+         Android stops short of sys.boot_completed without one (#2270): install it with emu -provision-renderer; \
+         {BOOT_ANYWAY}"
+    ))
+}
+
+/// How [`renderer_gap`]'s refusal is waived on purpose.
+const BOOT_ANYWAY: &str = "-no-renderer boots without it anyway";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boot_without_the_renderer_is_refused_with_the_fix_and_the_sdk() {
+        let sdk = std::path::Path::new("/sdk/here");
+        let why = renderer_gap(false, false, Some(sdk)).expect("refused");
+        for want in ["emu -provision-renderer", "/sdk/here", "SIMEE_RENDERER", "-no-renderer", "boot_completed"] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
+        assert!(!why.contains('\n'), "one line, the last a launcher shows: {why}");
+        assert!(renderer_gap(false, false, None).expect("refused").contains("ANDROID_HOME"));
+    }
+
+    #[test]
+    fn a_boot_with_the_renderer_goes_ahead_and_kvm_is_refused_either_way() {
+        assert_eq!(renderer_gap(true, false, None), None);
+        for has in [true, false] {
+            let why = renderer_gap(has, true, None).expect("kvm refused");
+            assert!(why.contains("#2239") && why.contains("-no-renderer"), "{why}");
+        }
+    }
 
     #[test]
     fn every_stock_mode_parses_and_unknown_lists_them() {

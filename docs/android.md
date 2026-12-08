@@ -90,8 +90,9 @@ Host requirements:
   gfxstream renderer ([#2239](https://github.com/kaeawc/simee/issues/2239)). Without one, the
   guest gets through init, apexd and zygote, but its hwcomposer exits for want of the host
   connection, and SurfaceFlinger and zygote restart in a loop
-  ([#2270](https://github.com/kaeawc/simee/issues/2270)). `emu` says so when it boots. Until a
-  renderer lands, a KVM boot checks the kernel, the board and early userspace.
+  ([#2270](https://github.com/kaeawc/simee/issues/2270)). `emu` refuses the boot with that reason;
+  `emu -avd NAME -no-renderer` boots anyway, which checks the kernel, the board and early
+  userspace.
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -233,7 +234,7 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 | `lavapipe`, `swangle`, `angle_indirect` | lavapipe, software Vulkan on the CPU | no GPU, CI, headless hosts |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader, software Vulkan on the CPU (Linux hosts only; see below) | comparing against lavapipe |
 | `software`, `guest` | lavapipe, with stock's notice that guest rendering isn't supported | an AVD configured that way keeps booting |
-| `off`, `none` | lavapipe, with stock's notice, as stock 37.2 does: no SDK image renders in the guest, and a guest with no renderer never finishes booting (its hwcomposer needs the host connection, #2270) | scripts written for stock (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
+| `off`, `none` | lavapipe, with stock's notice, as stock 37.2 does: no SDK image renders in the guest, and a guest with no renderer never finishes booting (its hwcomposer needs the host connection, #2270), so every mode is refused at boot when the renderer is missing (`emu -provision-renderer` installs it; `-no-renderer` boots anyway) | scripts written for stock (flag only; `hw.gpu.mode=off` in `config.ini` is ignored) |
 | `metal` (flag only, experimental) | `host`, and posted frames also go to simee's encoder as IOSurfaces copied on the GPU instead of read back | measuring the Metal present path (#356, docs/research/metal-present.md) |
 
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
@@ -449,7 +450,8 @@ emu -list-images -tag google_apis                       # stable arm64 images fo
 emu -provision 36 -create-avd small36                   # platform-tools + google_apis image + renderer + AVD
 emu -provision 35 -tag google_apis_playstore -create-avd play35 -lcd 480x800@240 -cores 2 -memory 1536
 emu -provision 36 -dry-run                              # resolve only: URL, size, sha1, install dir
-emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed)
+emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed; booting that AVD is refused
+                                                        # until `emu -provision-renderer` runs, or unless you pass -no-renderer)
 emu -provision 34 -tag android-automotive               # no plain 34 image: picks the newest, 34-ext9
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-package platform-tools                   # install one package: platform-tools, build-tools;36.0.0, platforms;android-36

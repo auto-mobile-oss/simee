@@ -588,11 +588,13 @@ fn boot(
         eprintln!("emu: {off}");
     }
     profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
+    let avd = env.load(name)?;
     if !instance::allow_old_images()
-        && let Some(why) = instance::unsupported(&env.load(name)?)
+        && let Some(why) = instance::unsupported(&avd)
     {
         anyhow::bail!(why);
     }
+    instance::refuse_without_renderer(&avd, opts)?;
     if opts.verbose && !opts.ignored.is_empty() {
         eprintln!("emu: accepted but not implemented yet: {}", opts.ignored.join(" "));
     }
