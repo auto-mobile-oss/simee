@@ -80,6 +80,8 @@ pub struct Android {
     pub env: Env,
     /// Where running emulators advertise themselves (default: [`emu_avd::running_dir`]).
     pub running_dir: Option<PathBuf>,
+    /// The X server a headless head unit uses, in place of the default (`Xvfb` from the `PATH`).
+    pub xserver: Option<dhu::Xserver>,
     /// Stock emulators found by earlier lookups, so a listing asks the host only about new ones.
     stock: std::sync::Arc<listing::StockCache>,
 }
@@ -286,12 +288,12 @@ impl Android {
     /// [`Android::new`] sharing `stock`, the stock-emulator lookups' memory, with whoever else
     /// holds it (every `Android` of [`Android::new`] shares the process's one).
     pub fn with_stock(env: Env, stock: std::sync::Arc<listing::StockCache>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), stock }
+        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock }
     }
 
     /// [`Android::new`] asking `host` about processes instead of the kernel.
     pub fn with_host(env: Env, host: std::sync::Arc<dyn listing::Host>) -> Self {
-        Android { env, running_dir: emu_avd::running_dir(), stock: std::sync::Arc::new(listing::StockCache::new(host)) }
+        Android { env, running_dir: emu_avd::running_dir(), xserver: None, stock: std::sync::Arc::new(listing::StockCache::new(host)) }
     }
 
     /// Every running emulator: simee's (their advertisements), then the stock emulator's
