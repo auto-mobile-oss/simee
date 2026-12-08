@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(v.studio.at(0.0).key, 1.0);
         assert!((v.studio.at(0.5).key - 2.0).abs() < 1e-5);
         assert_eq!(v.studio.at(1.0).key, 3.0);
-        let s = script(r#"[{"environment": {"place": "forest"}}]"#);
+        let s = script(r#"[{"environment": {"name": "forest"}}]"#);
         let e = prepare(&s, Some("dev")).expect_err("the API's");
         assert!(e.contains("step 1") && e.contains("scene_play"), "{e}");
     }

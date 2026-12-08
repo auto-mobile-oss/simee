@@ -149,7 +149,7 @@ fn bad_light_and_look_steps_say_why() {
     assert!(err(json!({"environment": {"name": "x"}})).contains("for a device"));
     assert!(err(json!({"device": "d", "environment": 3})).contains("object"));
     assert!(err(json!({"device": "d", "environment": {"place": "forest"}})).contains("no `place`"));
-    assert!(err(json!({"device": "d", "finish": {"finish": "red", "colour": 1}})).contains("no `colour`"));
+    assert!(err(json!({"device": "d", "finish": {"finish": "red", "shade": 1}})).contains("no `shade`"));
     assert!(err(json!({"device": "d", "finish": {}})).contains("names a finish"));
     assert!(err(json!({"wait_ms": 5, "studio": {"key": 1}})).contains("pause"));
 }
