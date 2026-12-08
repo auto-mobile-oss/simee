@@ -6,10 +6,12 @@
 //! - **`observe {device, automation?}`** is one read, answered as an observe frame. It always
 //!   reads: a watcher recovering from a refused diff calls `watch` without a cursor, not `observe`
 //!   (whose `seq` isn't the feed's).
-//! - **`automation: "assert"`** (iOS, on `observe` and `watch`) has the device's reader turn the
-//!   device's automation mode on and hold it on until `observe_stop` (or the reader's end) puts the
-//!   switches back (`docs/observe.md` "Automation mode"); `report`, the default, never sets them,
-//!   and doesn't undo an assert already running.
+//! - **`automation`** (iOS, on `observe` and `watch`, [`Automation`], #2228): by default the
+//!   device's reader turns the device's automation mode on (without it iOS answers no windows) and
+//!   holds it on until `observe_stop` (or the reader's end: a one-shot call's) puts the switches
+//!   back (`docs/observe.md` "Automation mode"); where another simee process already asserts it, or
+//!   the runtime can't set it, the call reads as `off` does. `assert` is the same but answers that
+//!   as an error; `off` (or `report`) never sets them, and doesn't undo an assert already running.
 //! - **`watch {device, cursor?, wait_ms?, stop?, automation?}`** is a cursor long poll, as `prefs_watch` is: the
 //!   first call starts (or joins) the device's feed in this (long-running) process and answers
 //!   `{cursor, frames: [observe frame]}`; a call with the cursor answers the diff frames after it,
@@ -152,14 +154,14 @@ pub trait Reader: Send {
     }
     /// The device set the call in hand names (iOS's `set`); a reader that has none ignores it.
     fn use_set(&mut self, _set: Option<String>) {}
-    /// One observe frame of every window; `assert`: with the device's automation mode asserted
-    /// (`automation: "assert"`, iOS).
-    fn observe(&mut self, device: &str, assert: bool) -> Result<Value, String>;
-    /// A watch: the frame now, then each change; `assert` as `observe`'s.
-    fn watch(&mut self, device: &str, assert: bool) -> Result<Box<dyn Stream>, String>;
-    /// Asserts automation mode on the device's running reader: a `watch {automation: "assert"}`
-    /// that joins a feed already running.
-    fn assert_automation(&mut self, _device: &str) -> Result<(), String> {
+    /// One observe frame of every window, with the device's automation mode as `automation` asks
+    /// (iOS).
+    fn observe(&mut self, device: &str, automation: Automation) -> Result<Value, String>;
+    /// A watch: the frame now, then each change; `automation` as `observe`'s.
+    fn watch(&mut self, device: &str, automation: Automation) -> Result<Box<dyn Stream>, String>;
+    /// Asserts automation mode on the device's running reader, as `automation` (which asserts)
+    /// asks: a `watch` that joins a feed already running.
+    fn assert_automation(&mut self, _device: &str, _automation: Automation) -> Result<(), String> {
         Err(automation_is_ios())
     }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
@@ -199,11 +201,11 @@ impl Reader for Unavailable {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
-    fn observe(&mut self, _: &str, _: bool) -> Result<Value, String> {
+    fn observe(&mut self, _: &str, _: Automation) -> Result<Value, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
-    fn watch(&mut self, _: &str, _: bool) -> Result<Box<dyn Stream>, String> {
+    fn watch(&mut self, _: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
@@ -444,7 +446,7 @@ impl AndroidReader {
 }
 
 impl Reader for AndroidReader {
-    fn observe(&mut self, device: &str, _: bool) -> Result<Value, String> {
+    fn observe(&mut self, device: &str, _: Automation) -> Result<Value, String> {
         // A warm read is one round trip on the kept connection. Connecting anew checks the device
         // first, so a device that stopped answers `not_booted`, not the old connection's failure.
         ANDROID_CONNS.with(device, || self.connect(device), |c| c.observe_value().map_err(reader_error))
@@ -458,7 +460,7 @@ impl Reader for AndroidReader {
         self.action(device, |c| c.global(global))
     }
 
-    fn watch(&mut self, device: &str, _: bool) -> Result<Box<dyn Stream>, String> {
+    fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let watch = after_start(
             || adb.ui_start(sdk.as_deref()).map(drop),
@@ -557,16 +559,41 @@ fn automation_is_ios() -> String {
     "`automation: \"assert\"` is iOS's: Android has no automation mode to assert".into()
 }
 
-/// Reads `automation?`: `report` (the default) or `assert`, which only iOS takes. Whether to assert.
-pub fn automation_arg(p: &Value, platform: Platform) -> Result<bool, String> {
+/// What an `observe` or `watch` call asks of an iOS device's automation mode (`automation?`,
+/// #2228). Every iOS frame says whether it was on (`automation`), whichever is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Automation {
+    /// `off` (or `report`, its older name): never set it. Android's only one.
+    Off,
+    /// `assert`: turn it on and hold it until the reader stops; refused (`busy`) while another
+    /// simee process asserts it, and an error on a runtime that can't set it.
+    Assert,
+    /// iOS's default: as `Assert`, except that where another simee process already asserts it, or
+    /// the runtime can't set it, the call reads as `Off` does instead of failing.
+    Default,
+}
+
+impl Automation {
+    /// Whether the call asks the reader to assert.
+    pub fn asserts(self) -> bool {
+        self != Automation::Off
+    }
+}
+
+/// Reads `automation?`: `off` (or `report`) or `assert`, which only iOS takes; left out, iOS
+/// asserts ([`Automation::Default`]) and Android has nothing to set.
+pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, String> {
     match p.get("automation") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::String(s)) if s == "report" => Ok(false),
+        None | Some(Value::Null) => Ok(match platform {
+            Platform::Ios => Automation::Default,
+            Platform::Android => Automation::Off,
+        }),
+        Some(Value::String(s)) if s == "off" || s == "report" => Ok(Automation::Off),
         Some(Value::String(s)) if s == "assert" => match platform {
-            Platform::Ios => Ok(true),
+            Platform::Ios => Ok(Automation::Assert),
             Platform::Android => Err(automation_is_ios()),
         },
-        Some(other) => Err(format!("`automation` is `report` or `assert`, not {other}")),
+        Some(other) => Err(format!("`automation` is `assert` or `off`, not {other}")),
     }
 }
 
@@ -589,13 +616,13 @@ fn call_with(
 ) -> Result<Value, String> {
     match method {
         "observe" => {
-            let assert = automation_arg(p, platform)?;
-            reader.observe(device, assert)
+            let automation = automation_arg(p, platform)?;
+            reader.observe(device, automation)
         }
         "watch" => {
             reader.available()?;
             let args = watch_args(p)?;
-            let assert = automation_arg(p, platform)?;
+            let automation = automation_arg(p, platform)?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
             let key = FeedKey { platform, device: device.to_owned() };
             let ended = |error: Option<String>| {
@@ -631,11 +658,13 @@ fn call_with(
             let mut started = false;
             let found = feed_for(feeds, key, feed_id, || {
                 started = true;
-                reader.watch(device, assert)
+                reader.watch(device, automation)
             })?;
-            if assert && !started && matches!(found, Found::Feed(_)) {
-                // A feed that was already running: its reader asserts from now on.
-                reader.assert_automation(device)?;
+            // A feed that was already running: its reader asserts from now on. The default asks
+            // only at a join (no cursor), not at every poll of the feed.
+            let joins = automation == Automation::Assert || (automation == Automation::Default && args.cursor.is_none());
+            if joins && !started && matches!(found, Found::Feed(_)) {
+                reader.assert_automation(device, automation)?;
             }
             match found {
                 Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait)),
@@ -689,7 +718,7 @@ fn call_with(
                 None | Some(Value::Null) => 0,
                 Some(v) => v.as_i64().ok_or_else(|| format!("`display` must be a display's `id` from observe, not {v}"))?,
             };
-            let observed = reader.observe(device, false)?;
+            let observed = reader.observe(device, Automation::Off)?;
             let frame = ObserveFrame::from_value(&observed).map_err(|e| coded(code::EXTRACT, e))?;
             Ok(match sim_core::a11y::act::hit_test(&frame, display, x, y) {
                 Some((window, node)) => {

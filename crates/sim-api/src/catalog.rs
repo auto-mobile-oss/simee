@@ -319,7 +319,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         return Some(Effect::Set);
     }
     // `observe` and `watch` read; `automation: "assert"` turns the device's automation mode on and
-    // holds it until `observe_stop` (iOS, #2180).
+    // holds it until `observe_stop` (iOS, #2180). iOS's default asserts too (#2228), but gives way
+    // to another assert and is put back when the reader stops: a read, which Android's is.
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
@@ -594,6 +595,7 @@ mod tests {
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "stop": true})), Some(Effect::Set));
         assert_eq!(call_effect("observe_stop", &json!({"device": "d"})), Some(Effect::Set));
         assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "report"})), Some(Effect::Read));
+        assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "off"})), Some(Effect::Read));
         assert_eq!(call_effect("observe", &json!({"device": "d", "automation": "assert"})), Some(Effect::Set));
         assert_eq!(call_effect("watch", &json!({"device": "d", "cursor": "1:0", "automation": "assert"})), Some(Effect::Set));
     }
