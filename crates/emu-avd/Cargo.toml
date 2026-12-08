@@ -18,6 +18,10 @@ doctest = false
 [dependencies]
 emu-ext4.workspace = true
 lz4_flex.workspace = true
+# `adbkey`: the host's adb key (load, create, sign adbd's token).
+rsa.workspace = true
+# `adbkey`: the host's entropy for a new adb key (`SysRng`, the RNG rsa takes).
+getrandom = { workspace = true, features = ["sys_rng"] }
 sim-bundle.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true

@@ -720,7 +720,7 @@ impl Android {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some((d, port)) = jobs.get(i) else { break };
                         if let Err(why) = hook.start(i) {
-                            let outcome = BootOutcome { avd: d.info.udid.clone(), console_port: *port, result: Err(why) };
+                            let outcome = BootOutcome { avd: d.info.udid.clone(), console_port: *port, result: Err(why), note: None };
                             results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(outcome);
                             continue;
                         }
@@ -732,7 +732,9 @@ impl Android {
                         let (mut port, mut tries) = (*port, 0);
                         let started = Instant::now();
                         let result = loop {
-                            let r = d.boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i)).map(|()| started.elapsed());
+                            let r = d
+                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i))
+                                .map(|note| (started.elapsed(), note));
                             match r {
                                 Err(e) if e.contains(emu_avd::PORT_TAKEN) && tries < PORT_RETRIES => {
                                     tries += 1;
@@ -745,7 +747,11 @@ impl Android {
                                 r => break r,
                             }
                         };
-                        let outcome = BootOutcome { avd: d.info.udid.clone(), console_port: port, result };
+                        let (result, note) = match result {
+                            Ok((took, note)) => (Ok(took), note),
+                            Err(e) => (Err(e), None),
+                        };
+                        let outcome = BootOutcome { avd: d.info.udid.clone(), console_port: port, result, note };
                         hook.finished(i, &outcome);
                         results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(outcome);
                     }
@@ -822,6 +828,9 @@ pub struct BootOutcome {
     pub console_port: u16,
     /// Launch to booted, or why it didn't boot.
     pub result: Result<Duration, String>,
+    /// What a boot that succeeded waited out on the way, such as an "isn't responding" dialog
+    /// ([`Device::boot_asking`]).
+    pub note: Option<String>,
 }
 
 pub use emu_avd::{parse_ports, set_ports_override};
@@ -1443,20 +1452,22 @@ impl Device {
     /// what AutoMobile's audio tools use) stays off unless the caller asks with
     /// `SIMEE_EMU_GRPC=1` ([`emu_avd::GRPC_VAR`]) in its environment, which the launch passes on.
     pub fn boot(&self, android: &Android, timeout: Duration, audio: bool) -> Result<(), String> {
-        self.boot_asking(android, timeout, audio, &|| Ok(()))
+        self.boot_asking(android, timeout, audio, &|| Ok(())).map(drop)
     }
 
     /// [`boot`](Self::boot), with `launching` asked just before it launches an emulator for this
     /// AVD, which none runs at that instant (read then, not when this `Device` was read): `Err`
     /// launches none and is the boot's error. An AVD running or starting already (another
-    /// caller's) is waited on without asking, so a yes means this boot started it.
+    /// caller's) is waited on without asking, so a yes means this boot started it. `Some(note)`
+    /// when the booted device showed an "isn't responding" dialog that the boot waited out
+    /// ([`settle::wait_out_anr`]); one still up after [`settle::BOOT_ANR_WAIT`] is the boot's error.
     pub fn boot_asking(
         &self,
         android: &Android,
         timeout: Duration,
         audio: bool,
         launching: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
@@ -1474,7 +1485,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        self.boot_launching(android, timeout, command, &launching)
+        self.boot_launching(android, timeout, command, &launching).map(drop)
     }
 
     /// Whether emu would start this AVD as [`Device::boot_with_flags`] would with `port` and
@@ -1540,7 +1551,7 @@ impl Device {
 
     /// [`boot_launching`](Self::boot_launching) asking nothing.
     #[cfg(all(test, unix))]
-    fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<(), String> {
+    fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<Option<String>, String> {
         self.boot_launching(android, timeout, || cmd, &|| Ok(()))
     }
 
@@ -1556,7 +1567,7 @@ impl Device {
         timeout: Duration,
         cmd: impl FnOnce() -> Command,
         launching: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
         let deadline = Instant::now() + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
@@ -1602,7 +1613,15 @@ impl Device {
                     if let Some(c) = child.take() {
                         reap_when_done(c);
                     }
-                    return Ok(());
+                    // Booted: one look for an "isn't responding" dialog (#2403), which a starved
+                    // first boot can leave over the screen, taking every input.
+                    return match adb.as_deref() {
+                        Some(adb) => {
+                            let wait = settle::BOOT_ANR_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+                            settle::wait_out_anr(|| anr_dialog(&r, adb), wait, settle::BOOT_ANR_POLL)
+                        }
+                        None => Ok(None),
+                    };
                 }
             }
             if Instant::now() >= deadline {
@@ -2336,6 +2355,13 @@ impl Device {
         self.require(InputMethod::HeadUnit, "the vehicle HAL")?;
         Ok(self.console(&["car list".into()])?.iter().filter_map(|l| vhal::Reading::parse(l)).collect())
     }
+}
+
+/// The process of the "isn't responding" dialog listed on the booted instance `r`, shown or about
+/// to be ([`settle::ANR_DIALOG`]): `Some(None)` when none is, `None` when adb couldn't ask.
+fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
+    let out = Command::new(adb).args(["-s", &r.serial(), "shell", settle::ANR_DIALOG]).output().ok()?;
+    out.status.success().then(|| sim_core::window::anr_dialog(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// Whether a running instance has finished booting.
@@ -3934,7 +3960,51 @@ esac
         // Seen from the log, well before the "emulator" exits 10 s after the line; the bound leaves
         // room for a loaded host, where the fake adb's spawn alone can take a second.
         assert!(took < Duration::from_secs(5), "from the log, not the process exit: {took:?}");
-        assert_eq!(adb_runs(&runs), 1, "no adb until the line, then one confirmation");
+        assert_eq!(adb_runs(&runs), 2, "no adb until the line, then one confirmation and one look for an ANR dialog");
+    }
+
+    /// A fake `adb` whose window list has System UI's ANR dialog for the first `anr_looks` looks
+    /// (`<root>/anr-looks` counts them), none after; anything else answers 1 (`sys.boot_completed`).
+    fn anr_adb(f: &Fixture, anr_looks: usize) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&dir).expect("platform-tools");
+        let (root, anr) = (f.root.display(), "  Window #3 Window{3f59ea2 u0 Application Not Responding: com.android.systemui}:");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *dumpsys*) echo look >> {root}/anr-looks; \
+             if [ $(wc -l < {root}/anr-looks) -le {anr_looks} ]; then echo '{anr}'; fi;; \
+             *) echo 1;; esac\n"
+        );
+        std::fs::write(dir.join("adb"), script).expect("adb");
+        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        f.root.join("anr-looks")
+    }
+
+    #[test]
+    fn a_boot_waits_out_a_system_ui_anr_dialog_and_says_so() {
+        let f = fixture("bootanr");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let looks = anr_adb(&f, 1);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let note = d
+            .boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 10"))
+            .expect("boots once the dialog clears")
+            .expect("a note");
+        assert!(note.starts_with("System UI ANR after boot: waited it out;"), "{note}");
+        assert_eq!(adb_runs(&looks), 2, "one look found it, the next found it gone");
+    }
+
+    #[test]
+    fn a_boot_whose_anr_dialog_stays_up_fails_saying_the_host_was_starved() {
+        let f = fixture("bootanrup");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        anr_adb(&f, 1000);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        // The ANR wait is cut to what is left of the boot's own timeout.
+        let e = d.boot_with(&f.android, Duration::from_secs(3), sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
+        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
     }
 
     #[test]
