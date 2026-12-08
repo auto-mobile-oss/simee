@@ -46,6 +46,8 @@ cmake -S "$src" -B "$work/build" -G Ninja \
 	-DCMAKE_C_FLAGS="-ffile-prefix-map=$work=." \
 	-DCMAKE_CXX_FLAGS="-ffile-prefix-map=$work=." \
 	-DANDROID_TOOLS_USE_BUNDLED_LIBUSB=ON \
+	-DANDROID_TOOLS_USE_BUNDLED_FMT=ON \
+	-DANDROID_TOOLS_USE_BUNDLED_CORROSION=ON \
 	-DANDROID_TOOLS_LIBUSB_ENABLE_UDEV=OFF \
 	-DBUILD_SHARED_LIBS=OFF
 cmake --build "$work/build" --target adb fastboot
