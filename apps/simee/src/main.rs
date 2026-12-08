@@ -1922,14 +1922,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Runtimes { json } => {
-            let runtimes = call("runtimes", json!({}))?;
+            // A person reading the rows gets each unavailable runtime's fix (#2379); `--json`, which
+            // scripts and farms repeat, stays one in-process listing unless nothing is usable.
+            let runtimes = call("runtimes", json!({"explain": !json}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&runtimes)?)?;
             } else {
                 for r in items(&runtimes) {
-                    let note = if r["available"] == true { "" } else { " (unavailable)" };
-                    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
-                    writeln!(out, "{name} ({version} - {build}) - {id}{note}")?;
+                    write!(out, "{}", runtime_text(r))?;
                 }
             }
         }
@@ -3679,6 +3679,19 @@ fn drag_path_params(
     Ok(params)
 }
 
+/// One `simee runtimes` row as simctl prints it (`iOS 27.2 (27.2 - 24C1) - <id>`), an unavailable
+/// one with CoreSimulator's reason (`(unavailable, <reason>)`, as simctl) and the fix on the next
+/// line (#2379).
+fn runtime_text(r: &Value) -> String {
+    let (name, version, build, id) = (text(&r["name"]), text(&r["version"]), text(&r["build"]), text(&r["identifier"]));
+    if r["available"] == true {
+        return format!("{name} ({version} - {build}) - {id}\n");
+    }
+    let note = r["availability_error"].as_str().map_or_else(|| " (unavailable)".to_owned(), |e| format!(" (unavailable, {e})"));
+    let fix = r["availability_fix"].as_str().map(|f| format!("    fix: {f}\n")).unwrap_or_default();
+    format!("{name} ({version} - {build}) - {id}{note}\n{fix}")
+}
+
 #[cfg(test)]
 mod tests {
     /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources
@@ -3719,6 +3732,21 @@ mod tests {
             }
         }
         found
+    }
+
+    /// #2379: an unavailable runtime gives CoreSimulator's reason as simctl does, and the fix.
+    #[test]
+    fn runtime_rows_say_why_one_is_unavailable() {
+        let ok = json!({"name": "iOS 26.5", "version": "26.5", "build": "23F77", "identifier": "rt.iOS-26-5", "available": true});
+        assert_eq!(runtime_text(&ok), "iOS 26.5 (26.5 - 23F77) - rt.iOS-26-5\n");
+        let off = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false,
+                         "availability_error": "runtime profile not found", "availability_fix": "`simee tooling xcode /Applications/Xcode-27.2.0.app`"});
+        assert_eq!(
+            runtime_text(&off),
+            "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable, runtime profile not found)\n    fix: `simee tooling xcode /Applications/Xcode-27.2.0.app`\n"
+        );
+        let bare = json!({"name": "iOS 27.2", "version": "27.2", "build": "24C1", "identifier": "rt.iOS-27-2", "available": false});
+        assert_eq!(runtime_text(&bare), "iOS 27.2 (27.2 - 24C1) - rt.iOS-27-2 (unavailable)\n");
     }
 
     #[test]

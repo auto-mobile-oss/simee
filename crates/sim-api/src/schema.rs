@@ -361,6 +361,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_setup_plan and tooling_setup (#1357)
         "xcode" => Str,
         "runtimes" => Strings,
+        // runtimes (#2379): the fix for each unavailable one.
+        "explain" if method == "runtimes" => Bool,
         "select" if method.starts_with("tooling_setup") => Bool,
         // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,

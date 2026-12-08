@@ -1441,12 +1441,23 @@ shell)
     "pm set-app-links "*) set -- $2; echo "$5" > "$d/applinks.state";;
     "pm verify-app-links "*) echo verified > "$d/applinks.state";;
     "pm reset-app-links "*) rm -f "$d/applinks.state" "$d/applinks.selected";;
-    "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+    # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
+    # from the nth question on, and nothing else changes with time.
+    "dumpsys activity activities | grep "*)
+      n=$(( $(cat "$d/fg.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/fg.n"
+      pkg=com.example.app
+      if [ -e "$d/foreground.switch" ]; then read at to < "$d/foreground.switch"; [ $n -ge $at ] && pkg=$to; fi
+      echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
+    "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
+    # An app that hasn't drawn: no report until its third question.
+    "dumpsys gfxinfo com.example.late | grep -F 'Total frames rendered:'; true")
+      n=$(( $(cat "$d/late.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/late.n"
+      if [ $n -ge 3 ]; then printf 'Total frames rendered: 3\n'; fi;;
     # An app that isn't running: gfxinfo says "No process found", which the grep drops.
     "dumpsys gfxinfo com.example.gone | grep -F 'Total frames rendered:'; true") ;;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
