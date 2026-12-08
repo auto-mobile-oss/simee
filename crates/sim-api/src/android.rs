@@ -902,6 +902,31 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
         m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
+        // A still screen (#2448): two backends (#2428), native emu's frame count over its console,
+        // stock the app's `dumpsys gfxinfo` count. The pick proves the counter reads; the wait
+        // runs after it, so a timeout never falls back and waits again. `screenshot` as on iOS.
+        "wait_idle" => {
+            let (_, _, with_shot) = crate::idle::options(p)?;
+            let mut picked = crate::idle::Picked::default();
+            let stamp = crate::backend::run(
+                "wait_idle",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut picked,
+                |_| None,
+                (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
+                (|_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p), crate::idle::stock_pick),
+            )?;
+            let mut result = crate::idle::android_wait(picked, stamp, p)?;
+            // The still screen, as `screenshot` answers it (its own path's stamp left out: the
+            // result's is the wait's).
+            if with_shot && let Value::Object(mut shot) = dispatch(s, "screenshot", p, udid)? {
+                shot.remove("backend_used");
+                shot.remove("fallback_reason");
+                result.as_object_mut().expect("an object").extend(shot);
+            }
+            Ok(result)
+        }
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "method_trace" => crate::android_method_trace::call(&android, &d, p),
         "profile_vm" => crate::android_vm_profile::call(&android, &d, p),
@@ -1079,6 +1104,7 @@ mod tests {
             "screenshot" => json!({}),
             "settings" => json!({"action": "list", "namespace": "system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
+            "wait_idle" => json!({"quiet_ms": 50}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1726,6 +1752,46 @@ mod tests {
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
         assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `wait_idle` (#2448): native counts emu's frames, stock the app's (every process summed);
+    /// under the stock emulator `auto` falls back to stock and says why; `native` there is refused.
+    #[test]
+    fn wait_idle_waits_on_either_count_and_falls_back_under_the_stock_emulator() {
+        let (mut s, root, adb, _emulator) = session("idle");
+        let native = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("native");
+        assert_eq!((&native["backend_used"], &native["frames"]), (&json!("native"), &json!(0)), "{native}");
+        assert!(native["waited_ms"].as_u64().is_some_and(|w| w >= 40), "{native}");
+        assert!(native.get("bundle_id").is_none() && native.get("fallback_reason").is_none(), "{native}");
+        let stock = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("stock");
+        assert_eq!((&stock["backend_used"], &stock["bundle_id"]), (&json!("stock"), &json!("com.example.app")), "{stock}");
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c.contains("dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'")), "{calls:?}");
+        let e =
+            run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.gone"})).expect_err("no report");
+        assert!(e.contains("com.example.gone has no frame report"), "{e}");
+        assert!(
+            run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
+        );
+        std::fs::remove_dir_all(&root).ok();
+
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-idlestock-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let _adb = fake_adb(&android);
+        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let auto = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("auto");
+        assert_eq!(auto["backend_used"], "stock", "{auto}");
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
+        assert!(e.contains("needs simee's emu"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 

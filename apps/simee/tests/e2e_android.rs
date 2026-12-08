@@ -58,6 +58,36 @@ fn input_commands_succeed() {
     assert!(ok(&["console", &avd, "ping"]).contains("I am alive"));
 }
 
+/// `wait_idle` (#2448) on both paths: a still screen is idle one quiet period after the call,
+/// and a fling of Settings' list keeps it waiting until the list stops (the frames seen say so).
+#[test]
+fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
+    use std::time::Instant;
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, params: serde_json::Value| {
+        let mut p = params;
+        p["device"] = serde_json::json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    // Settings draws twice after a launch, about a second apart (its home page's cards load late):
+    // a 2 s quiet period outlasts the gap.
+    call("launch", serde_json::json!({"bundle_id": "com.android.settings"}));
+    call("wait_idle", serde_json::json!({"quiet_ms": 2000, "timeout_ms": 20000}));
+    for backend in ["native", "stock"] {
+        let start = Instant::now();
+        let still = call("wait_idle", serde_json::json!({"backend": backend}));
+        let wall = start.elapsed().as_millis();
+        assert_eq!((still["backend_used"].as_str(), still["frames"].as_u64()), (Some(backend), Some(0)), "{still}");
+        assert!(wall < 1000, "a still screen is idle after its 300 ms quiet period, not later: {wall} ms ({still})");
+        call("swipe", serde_json::json!({"x1": 540, "y1": 1800, "x2": 540, "y2": 500, "duration_ms": 80}));
+        let fling = call("wait_idle", serde_json::json!({"backend": backend}));
+        assert!(fling["frames"].as_u64().is_some_and(|f| f > 0), "the fling's frames were seen: {fling}");
+        assert!(fling["waited_ms"].as_u64().is_some_and(|w| w > 400), "waited for the list to stop: {fling}");
+        call("wait_idle", serde_json::json!({"quiet_ms": 2000, "timeout_ms": 20000}));
+    }
+}
+
 /// The settings provider (#2444): put, get, list and delete round-trip in each table, as the
 /// default user and as `--user 0` and `current`, through adb's `settings` (auto runs stock).
 #[test]

@@ -31,6 +31,7 @@
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_stuck.rs` (iOS devices stuck in Creating, Shutting Down or Unknown, #2381: `boot`'s first step by state, its wait for a Shutting Down device, `delete`'s refusal naming the state, `shutdown`'s advice and `--force`'s last-resort message, each naming a way out (with `--set` for a custom set), and which of a device's `launchd_sim` tree `--force` records and later kills, by pid and start time)
+- `diff/` (differential testing's pure engines; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)

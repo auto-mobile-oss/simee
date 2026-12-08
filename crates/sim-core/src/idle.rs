@@ -8,6 +8,12 @@
 //! not anything changed, so a moved seed alone proves nothing: the contents are hashed (at most
 //! every [`HASH_EVERY`]) and only a new hash counts as a change, dated at the seed change before
 //! it. A still screen there is still within one tick (100 ms) of going still.
+//!
+//! Android (#2448) has no frame callback to wake on: [`Counted`] reads a frame counter on a short
+//! poll (emu's console `frames`, the count of frames the guest posted; or, on the stock path, the
+//! foreground app's `Total frames rendered` from `dumpsys gfxinfo`). A counter moves only with a
+//! new frame, as iOS 27.2's seed does, so nothing is hashed: [`COUNTED`] is the hash interval
+//! that goes with it.
 
 use std::time::{Duration, Instant};
 
@@ -85,6 +91,86 @@ pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, has
         if at != seed {
             (seed, moved_at, dirty, frames) = (at, probe.now(), true, frames + 1);
         }
+    }
+}
+
+/// The hash interval for a [`Counted`] probe: a counter is honest, so its "hash" is the count
+/// itself and costs no read.
+pub const COUNTED: Duration = Duration::ZERO;
+
+/// Where a [`Counted`] probe gets the time and sleeps between reads: the host's clock, or a test's.
+pub trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&mut self, d: Duration);
+}
+
+/// The host's monotonic clock and `thread::sleep`.
+pub struct HostClock;
+
+impl Clock for HostClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// A display read as a frame counter on a poll of `every` (Android, #2448): `read` gives the
+/// count of frames presented so far, `stop` why the wait should end (canceled, device gone).
+/// Pass [`COUNTED`] as [`wait_idle`]'s `hash_every`.
+pub struct Counted<R, S, C> {
+    read: R,
+    stop: S,
+    clock: C,
+    every: Duration,
+    last: Option<u64>,
+    /// Counter reads made.
+    pub reads: u64,
+}
+
+impl<R, S, C> Counted<R, S, C>
+where
+    R: FnMut() -> Result<u64, String>,
+    S: FnMut() -> Option<String>,
+    C: Clock,
+{
+    pub fn new(read: R, stop: S, clock: C, every: Duration) -> Self {
+        Self { read, stop, clock, every, last: None, reads: 0 }
+    }
+
+    fn read(&mut self) -> Result<u64, String> {
+        let n = (self.read)()?;
+        (self.last, self.reads) = (Some(n), self.reads + 1);
+        Ok(n)
+    }
+}
+
+impl<R, S, C> Probe for Counted<R, S, C>
+where
+    R: FnMut() -> Result<u64, String>,
+    S: FnMut() -> Option<String>,
+    C: Clock,
+{
+    fn seed(&mut self) -> Result<u32, String> {
+        // Compared only for equality, and a wait never sees 2^32 frames: the low bits do.
+        self.read().map(|n| n as u32)
+    }
+    fn hash(&mut self) -> Result<(u32, u64), String> {
+        let n = match self.last {
+            Some(n) => n,
+            None => self.read()?,
+        };
+        Ok((n as u32, n))
+    }
+    fn wait(&mut self, at_most: Duration) {
+        self.clock.sleep(at_most.min(self.every));
+    }
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+    fn stop(&mut self) -> Option<String> {
+        (self.stop)()
     }
 }
 
@@ -207,5 +293,100 @@ mod tests {
         let e = wait(&mut fake).expect_err("stopped");
         assert_eq!(e, "canceled");
         assert!(fake.now() - fake.start < ms(200), "stops at the first look after the signal, not at the timeout");
+    }
+
+    /// A counter's timeline recorded off a device: `<ms since the first read> <count>` per line,
+    /// `#` comments.
+    fn timeline(text: &str) -> Vec<(Duration, u64)> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let (t, n) = l.split_once(' ').expect("two fields");
+                (Duration::from_secs_f64(t.parse::<f64>().expect("ms") / 1000.0), n.trim().parse().expect("count"))
+            })
+            .collect()
+    }
+
+    /// A clock that moves only when slept on.
+    struct Virtual(std::rc::Rc<std::cell::Cell<Duration>>, Instant);
+
+    impl Clock for Virtual {
+        fn now(&self) -> Instant {
+            self.1 + self.0.get()
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
+    /// Waits on a recorded timeline, polled every `every` (a read sees the last sample at or
+    /// before it; the poll's own cost is left out): the result and the reads made.
+    fn replay(samples: &[(Duration, u64)], quiet: Duration, every: Duration) -> (Result<Still, String>, u64) {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let clock = Virtual(at.clone(), Instant::now());
+        let read = || Ok(samples.iter().take_while(|(t, _)| *t <= at.get()).last().map_or(samples[0].1, |s| s.1));
+        let mut probe = Counted::new(read, || None, clock, every);
+        let r = wait_idle(&mut probe, quiet, Duration::from_secs(10), COUNTED);
+        (r, probe.reads)
+    }
+
+    /// The last time the count changed in `samples`.
+    fn last_change(samples: &[(Duration, u64)]) -> Duration {
+        samples.windows(2).rev().find(|w| w[0].1 != w[1].1).map(|w| w[1].0).unwrap_or_default()
+    }
+
+    const POLL: Duration = Duration::from_millis(16);
+
+    #[test]
+    fn a_recorded_still_android_screen_is_idle_after_the_quiet_period() {
+        let still = timeline(include_str!("../testdata/idle-emu-frames-still-api36.txt"));
+        let (r, reads) = replay(&still, QUIET, POLL);
+        let r = r.expect("idle");
+        assert_eq!(r.frames, 0, "{r:?}");
+        assert!(r.waited >= QUIET && r.waited < QUIET + POLL, "{r:?}");
+        assert!(reads <= 2 + QUIET.as_millis() as u64 / 16, "one read a poll: {reads}");
+    }
+
+    #[test]
+    fn a_recorded_android_fling_is_idle_a_quiet_period_after_its_last_frame() {
+        for (name, text, every) in [
+            ("emu frames", include_str!("../testdata/idle-emu-frames-fling-api36.txt"), POLL),
+            ("gfxinfo", include_str!("../testdata/idle-gfxinfo-fling-api36.txt"), Duration::from_millis(60)),
+        ] {
+            let samples = timeline(text);
+            let last = last_change(&samples);
+            assert!(last > Duration::from_millis(300), "{name}: the recording animates for a while");
+            let (r, _) = replay(&samples, QUIET, every);
+            let r = r.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(r.frames > 5, "{name}: saw the fling: {r:?}");
+            // The change is seen at the first read after it: within a poll (plus the sample gap).
+            let gap = samples.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap_or_default();
+            assert!(r.waited >= last + QUIET && r.waited <= last + QUIET + every + gap, "{name}: {r:?} after a last frame at {last:?}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_fling_with_a_quiet_period_longer_than_it_still_waits_it_out() {
+        let samples = timeline(include_str!("../testdata/idle-emu-frames-fling-api36.txt"));
+        let quiet = Duration::from_millis(1000);
+        let (r, _) = replay(&samples, quiet, POLL);
+        assert!(r.expect("idle").waited >= last_change(&samples) + quiet);
+    }
+
+    #[test]
+    fn a_counted_probe_reads_no_more_than_once_a_poll_and_stops_when_told() {
+        let at = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let clock = Virtual(at.clone(), Instant::now());
+        // Always moving: only `stop` (or the timeout) ends it.
+        let mut n = 0;
+        let read = || {
+            n += 1;
+            Ok(n)
+        };
+        let stop = || (at.get() >= ms(200)).then(|| "device went away".to_owned());
+        let mut probe = Counted::new(read, stop, clock, POLL);
+        assert_eq!(wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED), Err("device went away".to_owned()));
+        assert!(probe.reads <= 2 + 200 / 16, "{}", probe.reads);
     }
 }
