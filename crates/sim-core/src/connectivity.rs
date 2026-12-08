@@ -38,7 +38,7 @@ impl Radio {
 
     /// The commands that turn it `on` or off on a guest at `api`. Airplane mode is
     /// `cmd connectivity airplane-mode` from Android 11, else the setting and the broadcast that
-    /// applies it; location is `cmd location` from Android 9, else the location mode setting.
+    /// applies it; location is `cmd location set-location-enabled` from Android 11, else the location mode setting.
     pub fn set(self, on: bool, api: u32) -> Vec<Argv> {
         let verb = if on { "enable" } else { "disable" };
         match self {
@@ -59,7 +59,7 @@ impl Radio {
                     if on { "true" } else { "false" },
                 ]),
             ],
-            Radio::Location if api >= 28 => vec![words(&["cmd", "location", "set-location-enabled", if on { "true" } else { "false" }])],
+            Radio::Location if api >= 30 => vec![words(&["cmd", "location", "set-location-enabled", if on { "true" } else { "false" }])],
             Radio::Location => vec![words(&["settings", "put", "secure", "location_mode", if on { "3" } else { "0" }])],
         }
     }
@@ -99,8 +99,14 @@ impl Radio {
             },
             // A location mode of 0 is off; any other is on.
             (Radio::Location, _) => text.parse::<u32>().ok().map(|m| m != 0),
-            // Wi-Fi's 2 is "on while airplane mode is".
+            // Airplane mode moves Wi-Fi's setting to 3 (off because of it), or 2 (on over it).
             (Radio::Wifi, _) => match text {
+                "1" | "2" => Some(true),
+                "0" | "3" => Some(false),
+                _ => None,
+            },
+            // Bluetooth's 2 is on over airplane mode; airplane mode otherwise leaves it 0.
+            (Radio::Bluetooth, _) => match text {
                 "1" | "2" => Some(true),
                 "0" => Some(false),
                 _ => None,
@@ -138,8 +144,10 @@ mod tests {
             line(Radio::Airplane, false, 29),
             ["settings put global airplane_mode_on 0", "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false"]
         );
-        assert_eq!(line(Radio::Location, true, 28), ["cmd location set-location-enabled true"]);
-        assert_eq!(line(Radio::Location, false, 27), ["settings put secure location_mode 0"]);
+        // `cmd location set-location-enabled` is Android 11's (API 30).
+        assert_eq!(line(Radio::Location, true, 30), ["cmd location set-location-enabled true"]);
+        assert_eq!(line(Radio::Location, true, 29), ["settings put secure location_mode 3"]);
+        assert_eq!(line(Radio::Location, false, 28), ["settings put secure location_mode 0"]);
     }
 
     #[test]
@@ -147,6 +155,10 @@ mod tests {
         assert_eq!(Radio::Wifi.parse(0, "1\n"), Some(true));
         assert_eq!(Radio::Wifi.parse(0, "2\n"), Some(true));
         assert_eq!(Radio::Wifi.parse(0, "0\n"), Some(false));
+        // Under airplane mode: Wi-Fi 3 is off because of it, 2 on over it; Bluetooth 2 is on over it.
+        assert_eq!(Radio::Wifi.parse(0, "3\n"), Some(false));
+        assert_eq!(Radio::Bluetooth.parse(0, "2\n"), Some(true));
+        assert_eq!(Radio::Bluetooth.parse(0, "0\n"), Some(false));
         assert_eq!(Radio::Data.parse(0, "null\n"), None);
         assert_eq!(Radio::Bluetooth.parse(0, "1"), Some(true));
         assert_eq!(Radio::Airplane.parse(0, "0"), Some(false));

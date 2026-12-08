@@ -672,7 +672,7 @@ in force, the override where there is one.
 
 `connectivity` (#2445) is Android's own too. Each toggle is `true` or `false`: `svc wifi|data|
 bluetooth|nfc enable|disable`, `cmd connectivity airplane-mode enable|disable` (before API 30 the
-`airplane_mode_on` setting and its broadcast) and `cmd location set-location-enabled` (before API 28
+`airplane_mode_on` setting and its broadcast) and `cmd location set-location-enabled` (before API 30
 the `location_mode` setting). Airplane mode goes first, so a radio asked for beside it is set
 after it and wins. All six are then read back (`settings get global wifi_on|mobile_data|
 bluetooth_on|airplane_mode_on`, `dumpsys nfc`, `cmd location is-location-enabled`), waiting up to 5 s

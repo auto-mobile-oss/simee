@@ -246,6 +246,25 @@ mod tests {
     }
 
     #[test]
+    fn airplane_mode_leaves_wifi_and_bluetooth_reading_off_not_missing() {
+        struct Plane;
+        impl Shell for Plane {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let w: Vec<&str> = argv.iter().map(String::as_str).collect();
+                let out = match w.as_slice() {
+                    ["settings", "get", "global", "wifi_on"] => "3\n",
+                    ["settings", "get", "global", "bluetooth_on"] => "0\n",
+                    ["settings", "get", "global", "airplane_mode_on"] => "1\n",
+                    _ => "null\n",
+                };
+                Ok((out.into(), Some(0)))
+            }
+        }
+        let r = apply(&Plane, Some(34), &[], Duration::ZERO).expect("read");
+        assert_eq!((&r["wifi"], &r["bluetooth"], &r["airplane"]), (&json!(false), &json!(false), &json!(true)));
+    }
+
+    #[test]
     fn an_older_guest_gets_the_older_commands() {
         let g = Guest::default();
         let e = apply(&g, Some(29), &[(Radio::Airplane, true)], Duration::ZERO).expect_err("the fake guest has no setting put");
