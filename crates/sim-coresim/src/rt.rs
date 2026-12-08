@@ -15,6 +15,17 @@ use crate::error::{Error, Result};
 /// A retained Objective-C object of unknown class.
 pub(crate) type Obj = Retained<AnyObject>;
 
+/// An Objective-C object handed between threads. Retaining, releasing and messaging an object
+/// from any thread is allowed for the classes used here (a `SimDevice`, a service context, a
+/// boot's options dictionary, an accessibility response object).
+pub(crate) struct SendObj(pub(crate) Obj);
+
+// SAFETY: see the type's note; the objects are only retained, released and passed to the
+// service, which is thread-safe.
+unsafe impl Send for SendObj {}
+// SAFETY: as above; shared references only retain and message it.
+unsafe impl Sync for SendObj {}
+
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
