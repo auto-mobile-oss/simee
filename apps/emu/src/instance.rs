@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
-use emu_vmm::{DiskMode, DiskSpec};
+use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
@@ -438,6 +438,9 @@ impl Instance {
         }
         if let Some(Err(why)) = &plan.system_ca {
             eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
+        }
+        if let Some(Err(why)) = &plan.vendor_fix {
+            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -919,6 +922,10 @@ pub struct BootPlan {
     /// The CAs simee declared for the image (#713, [`system_ca`]): the patch laid over the system
     /// disk, or why this boot goes without it. None when nothing is declared.
     pub system_ca: Option<std::result::Result<emu_avd::system_ca::Patch, String>>,
+    /// The fixes to the image's prebuilt vendor files (`sim_core::vendor_fix`, #1542), laid over
+    /// the system disk with [`Self::system_ca`]'s writes, or why this boot goes without them. None
+    /// when no fix is for the image's API level.
+    pub vendor_fix: Option<std::result::Result<emu_avd::vendor_fix::Patch, String>>,
 }
 
 impl BootPlan {
@@ -971,6 +978,7 @@ impl BootPlan {
             wifi: wifi(avd),
             debug_boot: opts.debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             system_ca: system_ca(avd),
+            vendor_fix: emu_avd::vendor_fix::for_avd(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
         if simulated_mic(avd.api_level(), plan.hda) {
@@ -990,12 +998,12 @@ impl BootPlan {
             bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
         }
+        if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
+            system.patch = system_patch(plan.system_ca.as_ref(), plan.vendor_fix.as_ref());
+        }
         if let Some(Ok(patch)) = &plan.system_ca
             && !patch.is_empty()
         {
-            if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
-                system.patch = Some(std::sync::Arc::new(patch.writes.clone()));
-            }
             // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
             // changed signature accepts) only on an unlocked device.
             for (k, v) in emu_avd::system_ca::BOOTCONFIG {
@@ -1140,6 +1148,11 @@ impl std::fmt::Display for BootPlan {
             Some(Ok(p)) if p.is_empty() => writeln!(f, "system CA the image has every declared CA already")?,
             Some(Ok(p)) => writeln!(f, "system CA + {} (in memory; dm-verity off, verifiedbootstate orange)", p.added.join(", "))?,
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
+        }
+        match &self.vendor_fix {
+            Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
+            Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
+            _ => {}
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -1307,6 +1320,17 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
     Some(emu_avd::system_ca::for_avd(avd, &certs))
+}
+
+/// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
+/// the image's vendor fixes. None when neither has any.
+fn system_patch(
+    ca: Option<&std::result::Result<emu_avd::system_ca::Patch, String>>,
+    vendor: Option<&std::result::Result<emu_avd::vendor_fix::Patch, String>>,
+) -> Option<std::sync::Arc<DiskPatch>> {
+    let mut writes: DiskPatch = ca.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default();
+    writes.extend(vendor.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default());
+    (!writes.is_empty()).then(|| std::sync::Arc::new(writes))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -2118,6 +2142,25 @@ mod tests {
         emu_avd::system_ca::withdraw(&avd.dir, &sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root").sha256).expect("withdraw");
         let after = BootPlan::new(&avd, &Opts::default(), None);
         assert!(after.system_ca.is_none() && system(&after).is_none() && orange(&after).is_none());
+    }
+
+    /// The system disk carries the declared CAs' writes, then the image's vendor fixes (#1542); a
+    /// part that failed adds nothing, and an image whose API level no fix is for isn't read.
+    #[test]
+    fn the_system_disk_carries_the_ca_patch_then_the_vendor_fixes() {
+        let ca = Ok(emu_avd::system_ca::Patch { writes: vec![(1, vec![1])], added: vec![] });
+        let vendor = Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9, 9])], fixed: vec!["fix"] });
+        let failed_ca: std::result::Result<emu_avd::system_ca::Patch, String> = Err("no room".into());
+        let both = system_patch(Some(&ca), Some(&vendor)).expect("both");
+        assert_eq!(*both, vec![(1, vec![1]), (9, vec![9, 9])]);
+        assert_eq!(system_patch(Some(&failed_ca), Some(&vendor)).as_deref(), Some(&vec![(9, vec![9, 9])]));
+        assert_eq!(system_patch(Some(&failed_ca), None), None);
+        assert_eq!(system_patch(None, Some(&Ok(emu_avd::vendor_fix::Patch::default()))), None);
+        assert_eq!(system_patch(None, None), None);
+        let s = sdk("vendor-fix");
+        let phone = plan(&s, "phone");
+        assert!(phone.vendor_fix.is_none(), "API 36: no fix, the image isn't read");
+        assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
     }
 
     /// sim-core's test root CA (`0297e8ef.0`).

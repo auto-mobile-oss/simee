@@ -97,6 +97,7 @@
 - `tooling_apply.rs` (what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target; #862)
 - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864)
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)
+- `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
 - `vhal.rs` (the vehicle HAL's `EmulatorMessage` codec, property names and values)
 - `wav.rs` (a captured WAV read back: its level and strongest tone)
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
