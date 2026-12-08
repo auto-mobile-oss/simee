@@ -383,6 +383,55 @@ pub(crate) fn output_within(command: &mut Command, limit: Duration, what: &str) 
     Ok((ran.code == Some(0), stdout, stderr))
 }
 
+/// The most bytes `screencap -p` may print: a 4K RGBA screen's PNG is well under it.
+const SCREENCAP_CAP: usize = 128 << 20;
+/// How long one `screencap -p` may take on a loaded guest.
+const SCREENCAP_LIMIT: Duration = Duration::from_secs(30);
+
+impl Adb {
+    /// The screen as `adb exec-out screencap -p` prints it (the stock path of `screenshot`,
+    /// #2428): width, height and the PNG's bytes, through the `adb` binary only (never simee's own
+    /// adb client: this is the stock tool's answer). No adb is [`ScreencapError::NotRun`].
+    pub fn screencap_png(&self) -> Result<(u32, u32, Vec<u8>), ScreencapError> {
+        let adb = self.binary().map_err(ScreencapError::NotRun)?;
+        let what = format!("adb -s {} exec-out screencap -p", self.serial);
+        let ran = capture(
+            Command::new(adb).args(["-s", &self.serial, "exec-out", "screencap", "-p"]),
+            None,
+            SCREENCAP_LIMIT,
+            [SCREENCAP_CAP, 1 << 16],
+            &what,
+        )
+        .map_err(ScreencapError::Failed)?;
+        if ran.timed_out {
+            return Err(ScreencapError::Failed(format!("`{what}` timed out after {SCREENCAP_LIMIT:?}; stopped it")));
+        }
+        if ran.truncated {
+            return Err(ScreencapError::Failed(format!("`{what}` printed more than {SCREENCAP_CAP} bytes; stopped it")));
+        }
+        let failed = || {
+            let text = format!("{}{}", String::from_utf8_lossy(&ran.stderr), String::from_utf8_lossy(&ran.stdout));
+            ScreencapError::Failed(format!("`{what}` failed: {}", text.trim().lines().last().unwrap_or("no output")))
+        };
+        if ran.code != Some(0) {
+            return Err(failed());
+        }
+        match sim_core::frame::png_size(&ran.stdout) {
+            Some((w, h)) => Ok((w, h, ran.stdout)),
+            None => Err(failed()),
+        }
+    }
+}
+
+/// Why [`Adb::screencap_png`] has no image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScreencapError {
+    /// adb isn't on this host: nothing ran.
+    NotRun(String),
+    /// adb ran and gave no PNG.
+    Failed(String),
+}
+
 /// What [`capture`] collected.
 #[derive(Debug, Default)]
 pub(crate) struct Captured {
@@ -591,6 +640,37 @@ fn on_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::testing::{fake_adb, fake_emulator};
+
+    /// An adb that prints `out` for every call and records its arguments in `calls`.
+    fn printing_adb(tag: &str, out: &[u8]) -> (PathBuf, Adb) {
+        let dir = std::env::temp_dir().join(format!("sa-screencap-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("out"), out).expect("out");
+        crate::testing::write_script(&dir.join("adb"), "d=\"$(dirname \"$0\")\"\necho \"$*\" >> \"$d/calls\"\ncat \"$d/out\"\n");
+        let adb = Adb::bound(dir.join("adb"), "emulator-5554".into());
+        (dir, adb)
+    }
+
+    #[test]
+    fn screencap_reads_the_png_through_the_adb_binary() {
+        let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
+        let (dir, adb) = printing_adb("ok", &png);
+        assert_eq!(adb.screencap_png(), Ok((2, 3, png)));
+        let calls = std::fs::read_to_string(dir.join("calls")).expect("calls");
+        assert_eq!(calls.trim(), "-s emulator-5554 exec-out screencap -p");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn screencap_without_a_png_or_without_adb_says_why() {
+        let (dir, adb) = printing_adb("bad", b"error: device offline\n");
+        let e = adb.screencap_png().expect_err("no png");
+        assert!(matches!(&e, ScreencapError::Failed(m) if m.contains("device offline")), "{e:?}");
+        let _ = std::fs::remove_dir_all(dir);
+        let none = Adb::bound(PathBuf::new(), "emulator-5554".into());
+        assert_eq!(none.screencap_png(), Err(ScreencapError::NotRun(NO_ADB.into())));
+    }
 
     #[test]
     fn package_names_are_checked_before_they_reach_a_shell() {

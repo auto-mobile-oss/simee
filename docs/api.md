@@ -214,6 +214,36 @@ An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phon
 
 **Platforms** says whose devices a method works on. Calling a method on a device of another platform fails with the platforms it does work on, e.g. `` `status_bar` isn't available on Android devices (it works on iOS) ``. Every device in a result carries `platform`, `form_factor` and `sub_platform`, and `runner`: which emulator runs a booted Android device, `"simee"` (simee's `emu`, from `emulator=simee` in its running-instance file) or `"stock"` (the SDK's emulator); `null` for a device that isn't running and for iOS.
 
+### Backends
+
+A device capability can have two paths (#2428): the **stock** one runs the platform's own tool
+(`adb` on Android, `xcrun simctl` on iOS simulators, `devicectl` on physical iOS), and the
+**native** one is simee's own route (emu's console and guest channels, CoreSimulator directly,
+HID and the framebuffer, simee's on-device helpers). A method that has both takes
+`backend?(auto|native|stock)`:
+
+- `auto` (the default) runs native, and runs stock instead where native isn't implemented for the
+  platform, isn't supported on the device's OS version, or failed. A method that changes the device
+  falls back only when the native path ran nothing (the tool or channel couldn't be reached), never
+  after it may have run, so it can't run twice.
+- `native` and `stock` run only that path; one that can't run is an error saying why.
+- Any other value, or `backend` on a method with one path, is refused before anything runs.
+
+The result says which path ran: `backend_used` (`native` or `stock`), plus `fallback_reason` when
+`auto` didn't run native (`"native failed: ..."`, or why native was passed over). A result that
+would be `null` becomes `{"backend_used": ...}`. `help` lists each such method's paths per platform
+under `backends` (`{"android": {"native": "all", "stock": "all"}}`; `since <n>` is an OS major
+version minimum, `missing` a path that has an issue and no code yet).
+
+| Method | Android native | Android stock | iOS native | iOS stock |
+| --- | --- | --- | --- | --- |
+| `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
+
+The stock screenshot shows the main display only. A method's two paths are checked against each
+other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
+the results, leaving out the fields that legitimately differ (`sim_api::backend::parity_ignored`).
+The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::backend`.
+
 <!-- generated:methods -->
 | Method | Platforms | Parameters | Description |
 | --- | --- | --- | --- |
@@ -287,7 +317,7 @@ An iPhone in `devices` also lists its `displays`: `main` and `carplay` (the phon
 | `perf_baselines` | Android, iOS | device?, name? | List saved baselines (one device's), or one baseline's statistics with `name` |
 | `screen` | Android, iOS | device, display?(main\|outer\|inner\|carplay\|car); iOS: set?, panel? | Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned) |
 | `safe_area` | Android, iOS | device; iOS: set? | The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() \| displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in measured_on, with a note on another runtime; iOS computes them inside an app, out of a host's reach) or model (simee's screen model, with a note saying why) |
-| `screenshot` | Android, iOS | device, path?, display?(main\|outer\|inner\|carplay\|car), scale?, max_size?, format?(png\|jpeg\|raw), quality?, simulate?(protanopia\|deuteranopia\|tritanopia\|achromatopsia\|blur), severity?; iOS: set? | PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), for a local client that wants pixels, and over a binary reply the bytes follow the line; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched |
+| `screenshot` | Android, iOS | device, path?, display?(main\|outer\|inner\|carplay\|car), scale?, max_size?, format?(png\|jpeg\|raw), quality?, simulate?(protanopia\|deuteranopia\|tritanopia\|achromatopsia\|blur), severity?, backend?(auto\|native\|stock); iOS: set? | PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), for a local client that wants pixels, and over a binary reply the bytes follow the line; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision (Machado et al. 2009, severity 1) or low acuity (blur) sees it, computed on the host, the same on both platforms; severity 0-1 (default 1) scales it (a straight blend from the unchanged screen). The device is untouched. backend: native (console, framebuffer) or stock (adb screencap, simctl io; main display only) |
 | `thumbnail` | Android, iOS | device, refresh?(false), max_size?(240), path?; iOS: set? | The device's last frame at low resolution, kept on disk so a device that is shut down still shows what it last looked like (the desktop's grid): a PNG at most max_size (16-1024) pixels on its long side, base64 in `png` or written to path, with captured_ms (unix ms), age_ms and label ("12 s ago", or "no frame yet" with no png when none was kept), and running. A running device with no kept frame is captured first; refresh captures it first anyway when the device is running (Android under simee: one frame off its display socket at that size; iOS: its display's surface, leaving a parked device parked) and never boots one: on a device that is off it answers with the kept frame and refresh_error. shutdown keeps the last frame first. Kept in simee/thumbnail.png in the AVD's directory (Android) or thumbnails/UDID.png in simee's state directory (iOS) |
 | `wait_idle` | iOS | device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?, display?(main\|outer\|inner\|carplay), set? | Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). Follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Returns waited_ms and frames (seed changes seen), and with screenshot the still screen as screenshot returns it (path, else base64 in `png`) |
 | `frames` | Android, iOS | device, window_s?(5); iOS: set? | The always-on frame monitor (host-side, nothing runs in the device): frames presented per second over the last second (fps), and over the last window_s (at most 10) the frame count, interval percentiles within animations (interval_p50/p95/p99_ms), long frames (over 1.5 vsyncs while the screen kept changing), idle_s and jank (none, some: 1 or more long frames, bad: 5 or more); idle is true when nothing was presented in the last second. Android: every frame the guest posts, stamped by emu (simee's emu only); iOS: the framebuffer's frame callback, monitored from the first call for the device (which waits 1 s) while it stays booted. On iOS 26.5 the callback ticks 10 times a second on a still screen |

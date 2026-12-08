@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::backend::Attempt;
 use sim_core::device::DeviceInfo;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
@@ -551,6 +552,31 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
     Ok(r)
 }
 
+/// `screenshot`'s native path: the emulator's own PNG, passed through: with `path` it writes the
+/// file itself. A scaled or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
+fn screenshot_native(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    match str_param(p, "path") {
+        Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path)
+            .and_then(|()| d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))),
+        _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
+    }
+}
+
+/// `screenshot`'s stock path (#2428): `adb exec-out screencap -p`, shaped and written as the
+/// native path's PNG is. No adb on the host, or a device adb can't reach, ran nothing.
+fn screenshot_stock(d: &sim_android::Device, android: &Android, p: &Value) -> Result<Value, Attempt> {
+    use sim_android::apps::ScreencapError;
+    if let Some(path) = str_param(p, "path") {
+        shot_path_ready(path).map_err(Attempt::NotRun)?;
+    }
+    let adb = d.adb(android).map_err(Attempt::NotRun)?;
+    let (w, h, png) = adb.screencap_png().map_err(|e| match e {
+        ScreencapError::NotRun(m) => Attempt::NotRun(m),
+        ScreencapError::Failed(m) => Attempt::Failed(m),
+    })?;
+    shaped_png_result(w, h, png, p).map_err(Attempt::Failed)
+}
+
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;
@@ -640,12 +666,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
         // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
-        "screenshot" => match str_param(p, "path") {
-            Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
-                d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
-            }),
-            _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
-        },
+        // Two backends (#2428): native is the emulator's console, stock `adb exec-out screencap -p`.
+        "screenshot" => crate::backend::run(
+            "screenshot",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| d.adb(&android).ok()?.api_level().ok(),
+            |_| screenshot_native(&d, p).map_err(Attempt::from),
+            |_| screenshot_stock(&d, &android, p),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),

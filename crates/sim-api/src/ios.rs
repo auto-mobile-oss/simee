@@ -1796,6 +1796,47 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
 }
 
+/// `screenshot`'s stock path (#2428): `xcrun simctl io <udid> screenshot --type=png` (in the
+/// device's own set) to a scratch file, then shaped and written as the framebuffer's PNG is. simctl
+/// shows the main display only; another display, or a device that isn't booted, runs nothing.
+fn screenshot_stock(s: &mut Session, p: &Value) -> Result<Value, sim_core::backend::Attempt> {
+    use sim_core::backend::Attempt;
+    /// Removes the scratch file on every path out.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    static SHOTS: AtomicU64 = AtomicU64::new(0);
+    if display(p).map_err(Attempt::NotRun)? != duo::Display::Active {
+        return Err(Attempt::NotRun("`simctl io screenshot` shows only the main display".into()));
+    }
+    if let Some(path) = str_param(p, "path") {
+        crate::params::shot_path_ready(path).map_err(Attempt::NotRun)?;
+    }
+    let d = s.device(p).map_err(Attempt::NotRun)?;
+    if d.state() != DeviceState::Booted {
+        return Err(Attempt::NotRun(format!("{} isn't booted", d.info().name)));
+    }
+    let n = SHOTS.fetch_add(1, Ordering::Relaxed);
+    let scratch = Scratch(std::env::temp_dir().join(format!("simee-simctl-shot-{}-{n}.png", std::process::id())));
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    cmd.args(["io", &d.info().udid, "screenshot", "--type=png"]).arg(&scratch.0);
+    let out = cmd.output().map_err(|e| Attempt::NotRun(format!("xcrun simctl: {e}")))?;
+    if !out.status.success() {
+        return Err(Attempt::Failed(format!("simctl io screenshot: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let png = std::fs::read(&scratch.0).map_err(|e| Attempt::Failed(format!("simctl io screenshot wrote no image: {e}")))?;
+    let (w, h) = sim_core::frame::png_size(&png).ok_or_else(|| Attempt::Failed("simctl io screenshot wrote no PNG".into()))?;
+    crate::params::shaped_png_result(w, h, png, p).map_err(Attempt::Failed)
+}
+
 /// A display as the screenshot cache reads it.
 struct Surfaced<'a>(&'a Display);
 
@@ -4354,7 +4395,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"width": w, "height": h}))
         }
         "safe_area" => safe_area(s, p),
-        "screenshot" => screenshot(s, p),
+        // Two backends (#2428): native is the framebuffer, stock `xcrun simctl io screenshot`.
+        "screenshot" => crate::backend::run(
+            "screenshot",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |s| s.device(p).ok().and_then(|d| sim_core::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
+            |s| screenshot(s, p).map_err(sim_core::backend::Attempt::from),
+            |s| screenshot_stock(s, p),
+        ),
         "wait_idle" => wait_idle(s, p),
         "startup_time" => startup_time(s, p),
         "frames" => {
