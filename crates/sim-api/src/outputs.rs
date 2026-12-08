@@ -224,7 +224,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
             boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
-    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
+    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
@@ -634,6 +634,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "settings",
         r#"{namespace: "system"|"secure"|"global", user?: number|"current", key?: string, value?: string|null, deleted?: boolean|null,
             count?: number, settings?: {*: string|null}}"#,
+    ),
+    (
+        "connectivity",
+        r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
+            location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),

@@ -920,6 +920,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         | "traffic" => crate::android_net::call(&android, &d, method, p),
         "fault" => crate::android_fault::call(&android, &d, method, p),
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
+        m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         m if crate::android_clipboard::METHODS.contains(&m) => crate::android_clipboard::call(&d, m, p),
         m if crate::android_locale::METHODS.contains(&m) => crate::android_locale::call(&android, &d, m, p),
@@ -940,7 +941,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 &mut picked,
                 |_| None,
                 (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
-                (|_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p), crate::idle::stock_pick),
+                (
+                    |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
+                    |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
+                ),
             )?;
             let mut result = crate::idle::android_wait(picked, stamp, p)?;
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
@@ -1140,6 +1144,7 @@ mod tests {
             "key" => json!({"android_keycode": "CTRL+C"}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "wait_idle" => json!({"quiet_ms": 50}),
+            "connectivity" => json!({}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1150,7 +1155,9 @@ mod tests {
     fn every_declared_android_method_says_which_backend_ran() {
         let (mut s, root, _adb, _emulator) = session("backends");
         for (method, platform, native, stock) in crate::backend::DECLARED {
-            if *platform != sim_core::platform::Platform::Android {
+            // Its native path is simee's adb client, which the fake emulator doesn't run an adbd for:
+            // `connectivity_answers_by_either_backend` covers it.
+            if *platform != sim_core::platform::Platform::Android || *method == "connectivity" {
                 continue;
             }
             let both = native.exists() && stock.exists();
@@ -1185,6 +1192,24 @@ mod tests {
         assert!(e.contains("backend native"), "{e}");
         let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
         assert!(e.contains("system|secure|global"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `connectivity` (#2445) answers through `backend::run` on the stock path (the fake adb's shell
+    /// has no `svc`, so every reading is null), names the path that ran, and refuses a bad toggle
+    /// before the device; the native path is simee's adb client, which the fake emulator runs no
+    /// adbd for, so it fails reaching the guest rather than answering from another path.
+    #[test]
+    fn connectivity_answers_by_either_backend() {
+        let (mut s, root, _adb, _emulator) = session("connectivity");
+        let out = run(&mut s, "connectivity", json!({"backend": "stock"})).expect("stock");
+        assert_eq!(out["backend_used"], "stock", "{out}");
+        assert_eq!(out["airplane"], Value::Null, "the fake guest has no settings: {out}");
+        assert_eq!(out["commands"], json!([]));
+        let e = run(&mut s, "connectivity", json!({"wifi": "on"})).expect_err("not a boolean");
+        assert_eq!(e, "`wifi` must be true or false, not \"on\"");
+        let e = run(&mut s, "connectivity", json!({"backend": "fast"})).expect_err("not a backend");
+        assert!(e.contains("auto|native|stock") || e.contains("backend"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1834,9 +1859,10 @@ mod tests {
         assert_eq!((&stock["backend_used"], &stock["bundle_id"]), (&json!("stock"), &json!("com.example.app")), "{stock}");
         let calls = adb.calls();
         assert!(calls.iter().any(|c| c.contains("dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'")), "{calls:?}");
-        let e =
-            run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.gone"})).expect_err("no report");
-        assert!(e.contains("com.example.gone has no frame report"), "{e}");
+        // A report that never comes is waited for to the timeout, then named.
+        let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "timeout_ms": 200, "backend": "stock", "bundle_id": "com.example.gone"}))
+            .expect_err("no report");
+        assert!(e.contains("com.example.gone has no frame report after 200 ms"), "{e}");
         assert!(
             run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
         );
@@ -1858,6 +1884,47 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
+    /// `launch`) instead of failing, and follows another app coming to the front when no
+    /// `bundle_id` is given. The fake changes with the number of questions asked, not the clock.
+    #[test]
+    fn wait_idle_stock_waits_for_a_first_frame_and_follows_the_front_app() {
+        let (mut s, root, adb, _emulator) = session("idlelate");
+        // `late` has no report for two reads: the wait sees it appear, then reads it again.
+        let late = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.late"}))
+            .expect("waits for the first frame");
+        assert_eq!(late["bundle_id"], "com.example.late", "{late}");
+        assert!(late["frames"].as_u64().is_some_and(|f| f >= 1), "{late}");
+        let asked = adb.calls().iter().filter(|c| c.contains("dumpsys gfxinfo com.example.late")).count();
+        assert!(asked >= 4, "two reads with a report: {asked}");
+
+        // The front app changes after the third question: followed, and counted as activity.
+        adb.put("foreground.switch", b"3 com.example.other");
+        let front = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock"})).expect("follows the front app");
+        assert_eq!(front["bundle_id"], "com.example.other", "{front}");
+        assert!(front["frames"].as_u64().is_some_and(|f| f >= 1), "{front}");
+        // Pinned to a `bundle_id`, a change in front is not followed.
+        let pinned = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "stock", "bundle_id": "com.example.app"})).expect("pinned");
+        assert_eq!(pinned["bundle_id"], "com.example.app", "{pinned}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `screenshot: true` answers with the still screen, as `screenshot` does, on both paths, and
+    /// the result keeps the wait's own backend stamp.
+    #[test]
+    fn wait_idle_with_a_screenshot_answers_the_still_screen_on_android() {
+        let (mut s, root, _adb, _emulator) = session("idleshot");
+        for backend in ["native", "stock"] {
+            let r = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "screenshot": true, "backend": backend})).expect(backend);
+            assert_eq!(r["backend_used"], backend, "{r}");
+            assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(2), Some(1)), "{backend}: {r}");
+            assert!(r["waited_ms"].as_u64().is_some(), "{backend}: {r}");
+        }
+        let plain = run(&mut s, "wait_idle", json!({"quiet_ms": 40})).expect("plain");
+        assert!(plain.get("width").is_none(), "{plain}");
         std::fs::remove_dir_all(root).ok();
     }
 

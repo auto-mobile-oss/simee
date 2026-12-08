@@ -28,12 +28,13 @@
 - `codesign.rs` (a Mach-O's code signature read in process, #2443: a thin or universal file's `LC_CODE_SIGNATURE` superblob, the signing identifier, team, ad hoc flag and SHA-256 cdhash of its CodeDirectory, and the entitlements, a simulator build's `__TEXT,__entitlements` section first; `testing` builds small Mach-Os)
 - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app)
 - `compose_trace.rs` (Compose's own trace sections as recomposition passes, per-frame work and per-composable counts, and the capture's config; docs/research/compose-trace.md)
+- `connectivity.rs` (Android's connectivity toggles: the `svc` / `cmd` commands that set Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location, the commands that read them back, and parsing what they print)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
-- `diff/` (differential testing's pure engines; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
+- `diff/` (differential testing, #2585 and #2587: `spec.rs`, the matrix spec parsed from YAML with line-precise errors (cells as broker requirements, held settings, repeats, engines, masks, per-platform baselines); `report.rs`, the report model with severities, the A/A noise floor, flaky cells with their unstable places, per-cell baselines and the `inconclusive`/`incomplete` outcomes; tests in `spec_tests.rs` and `report_tests.rs`; design in docs/research/differential-testing.md; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
@@ -94,6 +95,7 @@
   - with `perf/`, the modules that do file I/O),
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
+- `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
 - `scene/ease.rs` (the curves a scene change eases by, #2154: `linear`, `in_out_cubic`, `out_cubic`, `in_cubic`, by name; the desktop's motion and `Scene::at` share them)
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
 - `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time)
