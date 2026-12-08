@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue (docs/development.md "What a pull request runs"): a group runs what its pull
+  # requests would, scoped by the group's base and head, and reports `ci-ok`, the required check.
+  merge_group:
   workflow_dispatch:
   # Nightly, on main: the macOS jobs a pull request doesn't run (`lint-intel`, `emu-release`) and
   # the full-scope `lint-test`, which saves the macOS cache entries pull requests read (a push to
@@ -14,7 +17,8 @@ on:
 # A pull request's newer push cancels its older run. A run on main finishes, so every merge
 # that gets a run is checked: a group holds one running and one pending run, and a newer push
 # replaces the pending one, so main never queues more than one run behind the one running. The
-# nightly run has its own group, so it never replaces a pending push's run.
+# nightly run has its own group, so it never replaces a pending push's run. A merge group's run
+# finishes like main's: its ref is the group's own, and the queue itself cancels a group it drops.
 concurrency:
   group: ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -44,6 +48,7 @@ jobs:
   # build depends on the architecture (the x86_64 `linux` job covers the rest on every change).
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
+  # A merge queue group is scoped like a pull request, by the group's base and head.
   # Pushes to main, the nightly run and manual runs run everything, but a push to main runs no
   # macOS job: macOS runners are the scarce ones, and the nightly run covers main there.
   changes:
@@ -56,9 +61,13 @@ jobs:
       streaming: ${{ steps.scope.outputs.streaming }}
       kvm: ${{ steps.scope.outputs.kvm }}
       arm64: ${{ steps.scope.outputs.arm64 }}
+      ondevice: ${{ steps.scope.outputs.ondevice }}
+      linux: ${{ steps.scope.outputs.linux }}
       tests: ${{ steps.scope.outputs.tests }}
     steps:
-      # A pull request's checkout is its merge commit; its first parent is the base branch. A
+      # `ci-scope.py range` names the change: a pull request's checkout is its merge commit, whose
+      # first parent is the base branch; a merge group's checkout is its head, and its base
+      # (main, or the group ahead of it) can be several commits back, so that one is fetched. A
       # rename lists both paths (--no-renames), and each path is judged in both trees (--base):
       # moving a file CI uses away, or gating one off macOS, counts by what it was. Scoping fails
       # safe: whatever ci-scope.py can't read, and the script failing outright, run everything.
@@ -69,14 +78,19 @@ jobs:
       - id: scope
         run: |
           set -o pipefail
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            scope() { git diff --no-renames --name-only HEAD^1 HEAD | python3 scripts/ci-scope.py changes --base HEAD^1; }
+          range=$(python3 scripts/ci-scope.py range) || range=
+          if [ -n "$range" ]; then
+            read -r base head <<<"$range"
+            scope() {
+              { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
+                git diff --no-renames --name-only "$base" "$head" | python3 scripts/ci-scope.py changes --base "$base"
+            }
           else
             scope() { python3 scripts/ci-scope.py changes --all; }
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true macos=true tests=all > scope.txt
+            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -85,8 +99,8 @@ jobs:
   # may use the Mac at all is this workflow's expression, evaluated by GitHub, written twice below
   # (the `route` step's `if` and the `mac_lint_test` output; scripts/ci/test-mac-pool.sh checks they
   # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is a pull request from a branch of this
-  # repository, opened, pushed and started by the owner. Pushes to main, forks and anyone else's
-  # runs always run hosted (the nightly run also keeps the hosted caches fresh that way). Only then the
+  # repository, opened, pushed and started by the owner. Pushes to main, merge queue groups (their
+  # payload names no pull request author to check), forks and anyone else's runs always run hosted (the nightly run also keeps the hosted caches fresh that way). Only then the
   # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
   # runner-listing secret. This job runs none of the pull request's code: it checks out only
   # that script, from the base commit, and so the token never reaches a job that does (the PR's
@@ -96,6 +110,9 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
       mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
@@ -106,7 +123,7 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
@@ -116,6 +133,7 @@ jobs:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
           ELIGIBLE: "true" # this step runs only when the expression above holds
           SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
+          MAC_QUEUE_READ_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-pool-routing.sh
 
   fmt:
@@ -129,6 +147,8 @@ jobs:
       # The macOS test list names every crate with macOS-specific code, and Software mode's
       # pull_request paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
+      # Its path scoping on this tree: docs skip every scoped job, macOS-only files skip `linux`.
+      - run: bash scripts/test-ci-scope.sh
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
       - run: python3 scripts/check-map.py
@@ -172,6 +192,15 @@ jobs:
       - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
+      - run: bash scripts/bench/test-checkpoint.sh
+      # The cargo-free script tests run here, on every change, not in `linux`, which ci-scope.py
+      # scopes: test-release-changelog.sh also lints the tree's changelog.d fragments, and a
+      # fragment-only PR must not go unchecked.
+      - run: bash scripts/test-release-changelog.sh
+      - run: bash scripts/test-ios-safe-areas.sh
+      - run: bash scripts/test-farm-bench-ios.sh
+      - run: bash scripts/test-android-bench-summary.sh
+      - run: bash scripts/test-qemu-build.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -182,8 +211,12 @@ jobs:
 
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
-  # everything that isn't FFI without a macOS runner, and measures its coverage.
+  # everything that isn't FFI without a macOS runner, and measures its coverage. A change that
+  # can't reach a Linux build (docs, other workflows, the desktop, macOS-only files, scripts it
+  # doesn't run: ci-scope.py's `linux`) skips it; main, the nightly and manual runs always run it.
   linux:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     # About 10 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
@@ -262,10 +295,8 @@ jobs:
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
-      - run: scripts/test-release-changelog.sh
+      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
-      - run: scripts/test-ios-safe-areas.sh
-      - run: scripts/test-farm-bench-ios.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
@@ -361,6 +392,39 @@ jobs:
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # The on-device Android build (ondevice/android, #2453): the debug APKs, on the runner image's
+  # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
+  # on pull requests and saved only on main (docs/development.md "CI cache").
+  ondevice-android:
+    needs: changes
+    if: needs.changes.outputs.ondevice == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ondevice-gradle-
+      - name: Build the debug APKs
+        run: scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+      - name: Save the Gradle cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
@@ -403,7 +467,7 @@ jobs:
   # service's cold start) are skipped.
   lint-test:
     needs: [changes, mac-route]
-    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true')
+    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -503,6 +567,14 @@ jobs:
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' }}
         run: cd desktop && cargo test --locked --profile ci
+      # The on-device iOS project (ondevice/ios, #2453): xcodegen, then build-for-testing for the
+      # simulator. A step of this job, not a job of its own, so a pull request still runs one
+      # macOS job; the Android half is the Linux `ondevice-android` job.
+      - name: On-device iOS build
+        if: ${{ !cancelled() && needs.changes.outputs.ondevice == 'true' }}
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" ios
       - if: always() && runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
         with:
@@ -525,11 +597,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No rust-cache, and the rust-toolchain action keeps no Intel entry: a nightly-only job's
+      # entries sat in the 10 GB cache all day and evicted the pull requests' (9.6-11.3 GB,
+      # 2026-12-08). It runs cold.
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: macos-x86_64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cargo build --locked --profile ci -p simee -p simee-emu
       # The same tests `lint-test` runs (the macos-lint action's list): none needs Apple silicon,
@@ -539,9 +610,8 @@ jobs:
           tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
       # The desktop (its own workspace) builds for Intel too; `lint-test` builds it on Apple silicon.
-      # No rust-cache: its entry was 769 MB, enough to push the repository's cache past 8 GB
-      # (#1977), for a build that runs only when a change reaches the desktop (13 min cold,
-      # 2 min warm).
+      # Cold too: its entry was 769 MB, enough to push the repository's cache past 8 GB (#1977),
+      # for a build that runs only when a change reaches the desktop (13 min cold, 2 min warm).
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo build --locked --profile ci
       - name: The binaries run, and emu says it can't boot here
@@ -624,10 +694,15 @@ jobs:
 
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
+  # Also on the arm64 runner (#2243), where the release builds the arm64 desktop.
   desktop-linux:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -639,12 +714,14 @@ jobs:
       - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
         timeout-minutes: 10
       - uses: ./.github/actions/rust-toolchain
-      # mold links Rune's test binaries (docs/build.md "CI linker").
-      - uses: ./.github/actions/mold
+      # mold links Rune's test binaries (docs/build.md "CI linker"). The action is x86_64 only, so
+      # the arm64 leg links with the default linker.
+      - if: runner.arch == 'X64'
+        uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          shared-key: desktop-linux
+          shared-key: desktop-linux-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
@@ -742,7 +819,7 @@ jobs:
   # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

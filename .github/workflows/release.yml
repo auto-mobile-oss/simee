@@ -209,6 +209,7 @@ jobs:
           - {target: aarch64-apple-darwin, os: macos-26}
           - {target: x86_64-apple-darwin, os: macos-15-intel}
           - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest}
+          - {target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm}
           - {target: x86_64-pc-windows-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
     # macOS notarizes twice (the app, then the dmg), each submission up to 20 minutes.
@@ -422,6 +423,7 @@ jobs:
             done
           done
           for f in "simee-desktop-v$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            "simee-desktop-v$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
             "simee-desktop-v$VERSION-x86_64-pc-windows-msvc.zip" "simee-v$VERSION-x86_64-pc-windows-msvc.msi"; do
             [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
           done

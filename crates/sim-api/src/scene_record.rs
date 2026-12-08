@@ -2,8 +2,7 @@
 //! (docs/research/3d-capture.md, gap 4, the software path). The plan is `scene_play`'s
 //! (`sim_core::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
 //! each edit is applied at its planned time over its own duration and ease
-//! (`sim_core::scene::record::Track`; the desktop window eases overlapping steps differently,
-//! #2309), and each frame is `scene_render`'s picture of that moment
+//! (`sim_core::scene::record::Track`, which moves as the desktop window does, #2309), and each frame is `scene_render`'s picture of that moment
 //! (`sim_core::scene::raster`). So a take is a function of its script, the scene it starts from and
 //! the device, and renders the same however slowly the host draws it.
 //!
@@ -62,6 +61,20 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn run_lock() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Clears the take slot when dropped, so a panic mid-take doesn't leave every later take refused.
+/// It only clears its own take (`id`), and declared before the take's sink it runs after the
+/// sink has removed its `.part` file.
+struct Slot(u64);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut g = run_lock();
+        if g.as_ref().is_some_and(|r| r.id == self.0) {
+            *g = None;
+        }
+    }
 }
 
 /// Where the screen's picture comes from.
@@ -236,11 +249,9 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
         *g = Some(Run { id, name: plan.name.clone(), frames, done: 0, stop: false });
         id
     };
+    let slot = Slot(id);
     let result = render(s, take, &out, &source, id, frames, &mut warnings);
-    let mut g = run_lock();
-    if g.as_ref().is_some_and(|r| r.id == id) {
-        *g = None;
-    }
+    drop(slot);
     let done = result?;
     answer["state"] = json!(if done.rendered == frames { "finished" } else { "stopped" });
     answer["rendered"] = json!(done.rendered);

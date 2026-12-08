@@ -5,16 +5,11 @@
 //! process's scene, and only in a window that serves the API.
 
 use sim_api::scene::Refused;
+use sim_core::scene::record::{go, secs_of, steer};
 use sim_core::scene::{CameraPose, Edit, Scene, Turn as Posed};
 
 use super::View;
 use super::camera::{Camera, Turn};
-use super::motion::{DURATION, Ease, Motion};
-
-/// A camera pose as the view's camera.
-pub fn camera_of(p: CameraPose) -> Camera {
-    Camera { yaw: p.yaw.to_radians(), pitch: p.pitch.to_radians(), zoom: p.zoom, pan: p.pan, one_to_one: p.one_to_one }
-}
 
 /// The view's camera as a pose.
 pub fn pose_of(c: Camera) -> CameraPose {
@@ -27,26 +22,13 @@ fn target(view: &View) -> (CameraPose, Posed) {
     (pose_of(view.camera.target()), Posed::from_angles(t.flip, t.spin))
 }
 
-/// `m` to `to`: over `secs` along `ease` (else the motion's own choice), or at once for none.
-fn go<T: super::motion::Lerp>(m: &mut Motion<T>, to: T, now: f64, secs: f64, ease: Option<Ease>) {
-    match ease {
-        _ if secs <= 0.0 => m.set(to),
-        Some(e) => m.go_with(to, now, secs, e),
-        None => m.go(to, now, secs),
-    }
-}
-
-/// Moves `view` to `scene`, with `device`'s turn, from wherever it is at clock `now`: over the
-/// change's own `duration_ms`, else [`DURATION`]; none at all for 0. Along the change's own
-/// `ease` ([`Motion::go_with`]), else [`Motion::go`]'s choice.
+/// Moves `view` to `scene`, with `device`'s turn, from wherever it is at clock `now`:
+/// [`sim_core::scene::record::steer`], the rule a take follows too (#2309): each motion restarts
+/// only when its target changed, over the change's own `duration_ms` (else the scene's default; none at
+/// all for 0) along its own `ease`.
 pub fn apply(view: &mut View, scene: &Scene, device: Option<&str>, now: f64) {
-    let secs = scene.duration_ms.map_or(DURATION, |ms| f64::from(ms) / 1000.0);
-    go(&mut view.camera, camera_of(scene.camera), now, secs, scene.ease);
-    go(&mut view.studio, scene.studio, now, secs, scene.ease);
-    let turn = device.map_or_else(Posed::default, |d| scene.turn(d));
-    let (flip, spin) = (turn.flip_angle_near(view.flip.target()), turn.spin_angle_near(view.spin.target()));
-    go(&mut view.flip, flip, now, secs, scene.ease);
-    go(&mut view.spin, spin, now, secs, scene.ease);
+    steer(&mut view.camera, &mut view.flip, &mut view.spin, scene, device, now);
+    go(&mut view.studio, scene.studio, now, secs_of(scene), scene.ease);
 }
 
 /// What the view has done that `scene` doesn't say: the camera it is going to (a yaw a whole turn
@@ -141,9 +123,12 @@ impl Follow {
 
 #[cfg(test)]
 mod tests {
+    use super::super::motion::DURATION;
     use super::*;
     use crate::scene::{Command, Preset};
+    use sim_core::scene::Ease;
     use sim_core::scene::View as Named;
+    use sim_core::scene::record::Track;
 
     fn edit(e: Edit) -> Scene {
         let mut s = Scene::default();
@@ -171,7 +156,7 @@ mod tests {
             (Named::Back, Preset::Back),
             (Named::Face, Preset::Face),
         ] {
-            let (a, b) = (camera_of(CameraPose::preset(v)), Camera::preset(p));
+            let (a, b) = (sim_core::scene::describe::camera_of(CameraPose::preset(v)), Camera::preset(p));
             assert!((a.yaw - b.yaw).abs() < 1e-5 && (a.pitch - b.pitch).abs() < 1e-5, "{v:?}");
             assert_eq!((a.zoom, a.pan, a.one_to_one), (b.zoom, b.pan, b.one_to_one), "{v:?}");
         }
@@ -343,5 +328,28 @@ mod tests {
         let mut s = Scene::default();
         s.apply(&diff(&v, &s, None).expect("moved")).expect("apply");
         assert_eq!(diff(&v, &s, None), None, "the scene holds what the camera allows: no write-back forever");
+    }
+
+    #[test]
+    fn the_window_and_a_take_land_overlapping_steps_the_same() {
+        let steps = [
+            (0.0, Edit { device: Some("D".into()), flip: Some(true), duration_ms: Some(1000), ..Edit::default() }),
+            (0.4, Edit { pitch: Some(30.0), duration_ms: Some(500), ..Edit::default() }),
+        ];
+        let mut v = View::new(Preset::ThreeQuarter);
+        let mut take = Track::new(Scene::default(), "D", None);
+        let mut scene = Scene::default();
+        for (at, e) in &steps {
+            scene.apply(e).expect("apply");
+            apply(&mut v, &scene, Some("D"), *at);
+            take.apply(e, *at).expect("take");
+        }
+        for i in 0..=24 {
+            let t = f64::from(i) * 0.05;
+            let p = take.pose(t);
+            assert_eq!(p.camera, v.camera.at(t), "camera at {t}");
+            assert_eq!(p.turn, Turn { flip: v.flip.at(t), spin: v.spin.at(t) }, "turn at {t}");
+        }
+        assert!(v.flip.moving(0.9), "the flip keeps its own 1 s, not restarted to land at 0.9 s");
     }
 }

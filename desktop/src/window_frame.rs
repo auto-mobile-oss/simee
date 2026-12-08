@@ -7,7 +7,7 @@
 //!   confirm). Rune draws minimize, maximize and close over the band's trailing
 //!   [`CAPTION_W`] each and answers maximize as `HTMAXBUTTON`, so Snap Layouts show on hover;
 //!   the band's `.window_drag()` areas answer `HTCAPTION` (a press drags, a double click
-//!   maximizes, a right click opens the window menu). No traffic-light inset.
+//!   maximizes, a right click opens the window menu). No traffic-light inset: simee's icon at the left.
 //! - **Linux:** the native frame stays, and the top area is a plain row.
 //!
 //! The choices are data on [`Host`] so a test on any build pins each host's (`as_host` in
@@ -41,6 +41,13 @@ static CLOSE: Icon = Icon {
     view: 10.0,
     body: r#"<path d="M0 0l10 10M10 0 0 10" fill="none" stroke="currentColor" stroke-width="1"/>"#,
 };
+
+/// The app icon at the left of a title band on Windows ([`app_icon`]): simee's own, in color.
+static APP_ICON_SVG: Icon = Icon::svg("simee-app-icon", include_str!("../../assets/brand/simee-icon.svg"));
+
+/// The app icon's size and its inset from the window's left edge on Windows: Windows' 16-px small
+/// icon, 16 in, as Windows 11's title bars place it.
+pub const APP_ICON: (f32, f32) = (16.0, 16.0);
 
 /// One frame's facts about the window's frame, ambient while a view builds ([`begin_frame`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -76,10 +83,51 @@ fn emulated_windows() -> bool {
 }
 
 /// What the band's leading edge keeps clear on [`host`]: the traffic lights' room as the window
-/// reports it (`Cx::titlebar_inset`, `reported`) on macOS and Linux, as ever; none on Windows,
-/// which has no traffic lights (a scene emulating Windows on a Mac ignores the Mac's).
+/// reports it (`Cx::titlebar_inset`, `reported`) on macOS and Linux, as ever; on Windows, which
+/// has no traffic lights (a scene emulating Windows on a Mac ignores the Mac's), the app icon's
+/// room ([`app_icon_room_on`]).
 pub fn leading(reported: f32) -> f32 {
-    if host() == Host::Windows { 0.0 } else { reported }
+    if host() == Host::Windows { app_icon_room_on(Host::Windows) } else { reported }
+}
+
+/// What the app icon takes of the band's leading edge on `h` (#2017): on Windows its inset, its
+/// size and 8 pt more, so the band's first control or title, [`crate::panes::TOGGLE_INSET`] further
+/// in, starts 16 pt past the icon (Windows' gap between the icon and the title); none on macOS and
+/// Linux, whose frames show no icon in the band.
+pub const fn app_icon_room_on(h: Host) -> f32 {
+    match h {
+        Host::Windows => APP_ICON.0 + APP_ICON.1 + 8.0,
+        Host::Macos | Host::Linux => 0.0,
+    }
+}
+
+/// What the band's leading edge keeps clear on `h`, as [`leading`] gives it for a window that
+/// reports `h`'s frame ([`leading_on`]): the traffic lights' room on macOS, the app icon's on
+/// Windows, none on Linux.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn band_leading_on(h: Host) -> f32 {
+    leading_on(h) + app_icon_room_on(h)
+}
+
+/// The app icon at the top-left of the title band on Windows (#2017), real or emulated: simee's
+/// icon, [`APP_ICON`] in and centered in the band's height, in color whether or not the window is
+/// active (Windows doesn't dim it). A press on it moves the window, as on the band's blank part.
+/// Nothing on macOS and Linux.
+pub fn app_icon() -> Option<El> {
+    if host() != Host::Windows {
+        return None;
+    }
+    let (size, inset) = APP_ICON;
+    let h = title_h_on(Host::Windows);
+    let icon = el()
+        .key("app-icon")
+        .w(inset + size)
+        .h(h)
+        .pl(inset)
+        .center_y()
+        .child(rune::icon(&APP_ICON_SVG, size).key("app-icon-glyph").label("simee"))
+        .pin(Some(0.0), Some(0.0), None, None);
+    Some(crate::panes::drag_band(icon))
 }
 
 /// What the band's trailing edge keeps clear on `h`, given what the window reports
@@ -116,6 +164,17 @@ pub fn stand_in_caption(glyph: Color) -> Option<El> {
         cell("caption-stand-in-close", &CLOSE),
     );
     Some(row().key("caption-stand-in").h(h).child(minimize).child(maximize).child(close).pin(None, Some(0.0), Some(0.0), None))
+}
+
+/// The ink an inactive window's title band takes on `h` (#2017): Windows 11 dims an inactive
+/// window's title text and caption glyphs, to `TextFillColorTertiary` in the Windows neutrals and
+/// to the system's disabled text (`GrayText`) under a contrast theme. `None` keeps the band's own
+/// ink: an active window, and macOS and Linux, whose frames show the window's state themselves.
+pub fn inactive_ink(h: Host, focused: bool, dark: bool, contrast: Option<rune::SystemContrast>) -> Option<Color> {
+    if h != Host::Windows || focused {
+        return None;
+    }
+    Some(contrast.map_or_else(|| crate::host_look::neutrals::TEXT_TERTIARY.get(dark), |c| c.disabled))
 }
 
 /// The title band's height on `h`: 48 pt on Windows (its tall title bar, for a band with
@@ -358,7 +417,7 @@ mod tests {
     fn an_emulated_windows_frame_ignores_the_macs_traffic_lights() {
         begin_frame(Some(Host::Windows), ChromeInsets::default());
         assert_eq!(host(), Host::Windows);
-        assert_eq!(leading(CHROME.titlebar_inset()), 0.0);
+        assert_eq!(leading(CHROME.titlebar_inset()), app_icon_room_on(Host::Windows), "the app icon's room");
         assert_eq!(trailing(), 138.0);
         assert_eq!(crate::panes::title_h(), 48.0, "Windows' band, whatever the build");
         assert_eq!(stand_in_caption(Color::WHITE).is_some(), crate::host_terms::HOST != Host::Windows);
@@ -368,6 +427,120 @@ mod tests {
         assert_eq!(leading(CHROME.titlebar_inset()), CHROME.titlebar_inset());
         assert_eq!(trailing(), 0.0);
         assert!(stand_in_caption(Color::WHITE).is_none());
+    }
+
+    /// #2017: an inactive window on Windows dims its band's text and caption glyphs to
+    /// `TextFillColorTertiary` (a contrast theme to its disabled text); an active one, and every
+    /// window on macOS and Linux, keeps its ink.
+    #[test]
+    fn an_inactive_windows_band_dims() {
+        use crate::host_look::neutrals::TEXT_TERTIARY;
+        for dark in [false, true] {
+            assert_eq!(inactive_ink(Host::Windows, false, dark, None), Some(TEXT_TERTIARY.get(dark)), "dark {dark}");
+            assert_eq!(inactive_ink(Host::Windows, true, dark, None), None, "an active window keeps its ink");
+            for h in [Host::Macos, Host::Linux] {
+                assert_eq!(inactive_ink(h, false, dark, None), None, "{h:?}'s own frame dims");
+            }
+        }
+        let contrast = rune::SystemContrast {
+            window: Color::BLACK,
+            text: Color::WHITE,
+            highlight: Color::WHITE,
+            highlight_text: Color::BLACK,
+            disabled: rune::color::hex("#3FF23F").unwrap_or(Color::BLACK),
+            button: Color::BLACK,
+            button_text: Color::WHITE,
+            link: Color::WHITE,
+        };
+        assert_eq!(inactive_ink(Host::Windows, false, true, Some(contrast)), Some(contrast.disabled));
+    }
+
+    /// #2017: `windows-main` with its window inactive dims the stand-in caption glyphs as Windows
+    /// dims Rune's (`Cx::caption_color`), and an active one draws them in the theme's text.
+    #[test]
+    fn the_windows_main_scene_dims_when_inactive() {
+        if crate::host_terms::HOST == Host::Windows {
+            return; // Rune draws the real buttons there; nothing stands in.
+        }
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let glyph = |rt: &rune::Runtime<crate::State>| {
+            let close = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("caption-stand-in-close")).expect("close").path;
+            rt.elements().into_iter().find(|e| e.path.starts_with(&close) && e.path != close).map(|e| (e.fill, e.text_color))
+        };
+        let settle = |rt: &mut rune::Runtime<crate::State>, focused: bool| {
+            rt.update(|s, _| s.focused = focused);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let mut rt = mac_reported(scene, (1340.0, 870.0));
+        let ink = |g: Option<(Color, Option<Color>)>| g.and_then(|(_, c)| c);
+        let active = glyph(&rt);
+        assert_eq!(ink(active), Some(crate::host_look::neutrals::TEXT.get(rt.state.dark)), "the theme's text");
+        settle(&mut rt, false);
+        let dim = crate::host_look::neutrals::TEXT_TERTIARY.get(rt.state.dark);
+        assert_eq!(ink(glyph(&rt)), Some(dim), "the glyphs dim");
+        settle(&mut rt, true);
+        assert_eq!(glyph(&rt), active, "and come back");
+    }
+
+    /// #2017: a maximized window on Windows keeps its 48-pt band, its buttons clear of the caption
+    /// buttons and its blank part moving the window (Rune starts the client area below the 8-px
+    /// border Windows hangs off the display, so nothing in the band is clipped).
+    #[test]
+    fn a_maximized_windows_band_keeps_its_height() {
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let size = (1340.0, 870.0);
+        let mut rt = mac_reported(scene, size);
+        rt.set_maximized(true);
+        rt.frame(1.0 / 60.0);
+        for bar in ["sidebar-bar", "stage-bar", "inspector-bar"] {
+            let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(bar)).map(|e| e.rect).expect(bar);
+            assert_eq!((r[1], r[3]), (0.0, 48.0), "{bar}: maximized: {r:?}");
+        }
+        let _w = crate::shortcut_label::as_host(Host::Windows);
+        assert_band_on(&mut rt, Host::Windows, size.0, "stage-bar");
+    }
+
+    /// #2017: macOS's and Linux's bands look as they did: no app icon, the traffic lights' room
+    /// (macOS) or none (Linux) at the leading edge as the window reports it, and nothing dimmed
+    /// when the window is inactive.
+    #[test]
+    fn macos_and_linux_bands_keep_their_look() {
+        begin_frame(None, ChromeInsets::default());
+        for h in [Host::Macos, Host::Linux] {
+            let _h = crate::shortcut_label::as_host(h);
+            assert!(app_icon().is_none(), "{h:?}: no icon in the band");
+            assert_eq!(app_icon_room_on(h), 0.0, "{h:?}");
+            assert_eq!(band_leading_on(h), leading_on(h), "{h:?}: the traffic lights' room alone");
+            assert_eq!(leading(CHROME.titlebar_inset()), CHROME.titlebar_inset(), "{h:?}: what the window reports");
+            assert_eq!(inactive_ink(h, false, true, None), None, "{h:?}");
+        }
+    }
+
+    /// #2017: a Windows band shows simee's icon at its left, 16 pt square, 16 in and centered in
+    /// the 48-pt band, in color whatever the window's focus; the list's toggle starts 16 pt past
+    /// it, and a press on the icon moves the window as the band's blank part does.
+    #[test]
+    fn a_windows_band_shows_the_app_icon() {
+        let scene = crate::host_look::SCENES.iter().find(|(n, _)| *n == "windows-main").expect("windows-main").1;
+        let mut rt = mac_reported(scene, (1340.0, 870.0));
+        let find = |rt: &rune::Runtime<crate::State>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k));
+        let glyph = find(&rt, "app-icon-glyph").expect("the app icon");
+        assert_eq!(glyph.rect, [16.0, 16.0, 16.0, 16.0], "16 in, centered in the band");
+        let toggle = find(&rt, "sidebar-toggle").expect("the list's toggle").rect;
+        assert!((toggle[0] - (32.0 + 16.0)).abs() < 0.5, "16 pt past the icon: {toggle:?}");
+        assert_eq!(band_leading_on(Host::Windows), 40.0);
+        {
+            let _w = crate::shortcut_label::as_host(Host::Windows);
+            crate::panes::assert_point_moves_window(&mut rt, "app-icon", (24.0, 24.0));
+        }
+        rt.update(|s, _| s.focused = false);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let dimmed = find(&rt, "app-icon-glyph").expect("the app icon");
+        assert_eq!((dimmed.rect, dimmed.text_color, dimmed.fill), (glyph.rect, glyph.text_color, glyph.fill), "the icon doesn't dim");
     }
 
     /// The main window under `scene` (`windows-main` and its variants), as a Mac's headless run
@@ -403,7 +576,8 @@ mod tests {
             assert_eq!((r[1], r[3]), (0.0, band), "{bar}: Windows' 48-pt band: {r:?}");
         }
         let list = rect(&rt, "sidebar-toggle");
-        assert!((list[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {list:?}");
+        let lead = band_leading_on(Host::Windows) + crate::panes::TOGGLE_INSET;
+        assert!((list[0] - lead).abs() < 0.5, "no traffic-light inset, past the app icon: {list:?}");
         assert!((list[1] + list[3] / 2.0 - band / 2.0).abs() < 0.5, "centered in the band: {list:?}");
         // #2018: the menu bar's titles in the band, clear of the caption buttons.
         let file = rect(&rt, "menubar-title-file");

@@ -1,41 +1,11 @@
 //! The scene's camera and the device's transform in it (#155): `sim_core::scene::camera`, which
 //! the API solves too (`scene_describe`, `scene_render`, #156), so a client's projection is the
-//! window's. What stays here is how two of them blend ([`Lerp`]): every change of view is a
-//! [`super::motion::Motion`] of a [`Camera`], and the device's [`Turn`] moves the same way.
-
-use super::motion::{Lerp, mix};
+//! window's. Every change of view is a [`super::motion::Motion`] of a [`Camera`], and the device's
+//! [`Turn`] moves the same way.
 
 pub use sim_core::scene::Studio;
 pub use sim_core::scene::View as Preset;
 pub use sim_core::scene::camera::*;
-
-impl Lerp for Camera {
-    fn lerp(a: Camera, b: Camera, t: f32) -> Camera {
-        Camera {
-            yaw: mix(a.yaw, b.yaw, t),
-            pitch: mix(a.pitch, b.pitch, t),
-            zoom: mix(a.zoom, b.zoom, t),
-            pan: [mix(a.pan[0], b.pan[0], t), mix(a.pan[1], b.pan[1], t)],
-            one_to_one: mix(a.one_to_one, b.one_to_one, t),
-        }
-    }
-
-    fn near(self, from: Camera) -> Camera {
-        Camera { yaw: nearest_turn(self.yaw, from.yaw), ..self }
-    }
-}
-
-impl Lerp for Studio {
-    fn lerp(a: Studio, b: Studio, t: f32) -> Studio {
-        Studio::lerp(a, b, t)
-    }
-}
-
-impl Lerp for Turn {
-    fn lerp(a: Turn, b: Turn, t: f32) -> Turn {
-        Turn { flip: mix(a.flip, b.flip, t), spin: mix(a.spin, b.spin, t) }
-    }
-}
 
 /// `SIMEE_SCENE_CAMERA`: a saved view's name (`front`, `side`, `back`, `face`); anything else the
 /// 3/4 view.
@@ -46,6 +16,7 @@ pub fn preset_from_env(s: Option<&str>) -> Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::scene::motion::Lerp;
     use std::f32::consts::{PI, TAU};
 
     #[test]

@@ -2,7 +2,9 @@ name: Rust toolchain
 description: >-
   Installs rust-toolchain.toml's pinned toolchain, plus any extra components. On macOS runners,
   where rustup's download takes 8-11 s a job and runner time is scarce, it comes from one Actions
-  cache entry instead (saved by main). Linux jobs keep rustup's ~7 s install: Linux runners are
+  cache entry instead (saved by main). Apple silicon only: the Intel jobs (ci.yml's nightly
+  `lint-intel`, release builds) install with rustup, so no entry of theirs evicts the pull
+  requests' from the full cache. Linux jobs keep rustup's ~7 s install: Linux runners are
   plentiful and the repository's 10 GB cache is full, so a Linux entry would only evict
   rust-cache targets. On the owner's self-hosted Macs nothing is installed or restored: the
   toolchain and components must already be in the owner's rustup, which the job only reads
@@ -16,21 +18,17 @@ runs:
   using: composite
   steps:
     - id: pin
-      if: runner.os == 'macOS' && runner.environment != 'self-hosted'
+      if: runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment != 'self-hosted'
       shell: bash
       run: |
         channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
-        case "$RUNNER_ARCH" in
-          ARM64) host=aarch64-apple-darwin ;;
-          X64) host=x86_64-apple-darwin ;;
-          *) echo "no host triple for macOS $RUNNER_ARCH" >&2; exit 1 ;;
-        esac
+        host=aarch64-apple-darwin
         {
           echo "dir=${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$channel-$host"
           echo "key=rustup-$channel-$host"
         } >> "$GITHUB_OUTPUT"
     - id: restore
-      if: runner.os == 'macOS' && runner.environment != 'self-hosted'
+      if: runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment != 'self-hosted'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pin.outputs.dir }}
@@ -43,7 +41,7 @@ runs:
       env:
         COMPONENTS: ${{ inputs.components }}
       run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS
-    - if: runner.os == 'macOS' && runner.environment != 'self-hosted' && steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+    - if: runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment != 'self-hosted' && steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pin.outputs.dir }}

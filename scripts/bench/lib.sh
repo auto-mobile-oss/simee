@@ -27,6 +27,8 @@ BENCH_ROUNDS=3
 BENCH_QUICK=0
 BENCH_OUT=${BENCH_OUT:-$BENCH_REPO/bench/results}
 BENCH_ROUND=0
+# The result file once bench_checkpoint has named it; bench_finish writes there.
+BENCH_RESULT=""
 BENCH_ARGS="$*"
 BENCH_PIDS=()
 # Devices the run measures but did not boot (UDIDs, AVD names, emulator-PORT serials): the gate
@@ -175,11 +177,33 @@ bench_sample() {
 bench_finish() {
   python3 -I "$BENCH_DIR/summarize.py" host >"$BENCH_WORK/host-end.json"
   local out
-  out="$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json"
+  out=${BENCH_RESULT:-$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json}
   python3 -I "$BENCH_DIR/summarize.py" finish --name "$BENCH_NAME" --samples "$BENCH_SAMPLES" \
     --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
     --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}"
 }
+
+# bench_checkpoint [ARMS [NOTE]]: writes the result of the rounds finished so far, to the file
+# bench_finish later overwrites (BENCH_RESULT). A run cut off by a job timeout or a cancel keeps
+# its finished rounds, and summarize.py check judges them like any result: 3 rounds or more, or it
+# says why not. Call it between rounds, never inside one, so a half-measured round is never in it.
+# Prints the table, as bench_finish does.
+bench_checkpoint() {
+  [ -n "${BENCH_RESULT:-}" ] || BENCH_RESULT="$BENCH_OUT/$BENCH_NAME-$(date +%Y%m%d-%H%M%S).json"
+  bench_finish "${1:-}" "${2:-}"
+}
+
+# bench_budget_allows BUDGET_MIN ELAPSED_S LONGEST_S DONE: whether another round may start. No budget
+# (0) allows it; so does a run with no finished round (the first always runs); otherwise the time
+# used plus the longest round so far must fit in the budget.
+bench_budget_allows() {
+  [ "$1" -gt 0 ] && [ "$4" -gt 0 ] || return 0
+  [ $(($2 + $3)) -le $(($1 * 60)) ]
+}
+
+# with_timeout CMD...: CMD, killed after BENCH_CALL_TIMEOUT s (60). A hung call otherwise holds a
+# run until the job's own timeout (a matrix cell lost 3.5 hours to one simee screenshot, 2026-12-06).
+with_timeout() { timeout -k 5 "${BENCH_CALL_TIMEOUT:-60}" "$@"; }
 
 # Cleanup runs in reverse order of registration, after every tracked PID has stopped.
 bench_on_exit() { BENCH_CLEANUP+=("$*"); }

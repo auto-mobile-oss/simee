@@ -19,8 +19,10 @@ pub mod art_trace;
 pub mod audio_tee;
 pub mod autostart;
 pub mod avcc_stream;
+pub mod backend;
 pub mod backoff;
 pub mod body;
+pub mod boot_watch;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
@@ -47,6 +49,7 @@ pub mod dropbox;
 pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
+pub mod emu_help;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
@@ -161,6 +164,7 @@ pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
+pub mod vendor_fix;
 pub mod vhal;
 pub mod vision;
 pub mod wav;
@@ -175,4 +179,5 @@ pub mod xcode;
 pub mod xcode_host;
 pub mod xctrace;
 pub mod xr;
+pub mod xvfb;
 pub mod yuv;

@@ -163,11 +163,18 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let o = setup::options(p)?;
             let state = state_dir()?;
             let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
-            if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) }
+            // Setup installs and selects Xcodes: look at the host again before and after.
+            sim_core::xcode_host::invalidate();
+            let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
+            sim_core::xcode_host::invalidate();
+            out
         }
         "tooling_xcode" => {
             let (developer_dir, unpin) = xcode::options(p)?;
-            xcode::xcode(&state_dir()?, developer_dir, unpin)
+            sim_core::xcode_host::invalidate();
+            let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
+            sim_core::xcode_host::invalidate();
+            out
         }
         _ => Err(format!("unknown tooling method {method}")),
     }
@@ -783,7 +790,7 @@ fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: 
 /// none, needs an SDK root that wasn't found, or puts one on a volume that isn't there (an
 /// unmounted disk) can't say: `storage` then never calls the AVD orphaned.
 fn image_missing(sdk: Option<&Path>, dir: &Path, e: &emu_avd::Error) -> bool {
-    if !matches!(e, emu_avd::Error::Config(_)) {
+    if !matches!(e, emu_avd::Error::MissingImage(_)) {
         return false;
     }
     let Ok(text) = std::fs::read_to_string(dir.join("config.ini")) else { return false };
@@ -948,11 +955,13 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item
             };
             item.extra.insert("loaded".into(), json!(is_loaded));
             if !is_loaded {
-                item.note = Some(if emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some() {
-                    "not loaded: emu loads the SDK's own emulator/lib64 while that package is installed".into()
-                } else {
-                    "not loaded: a newer revision is installed".into()
-                });
+                item.note = Some(
+                    if let Some(c) = emu_sdk::renderer::choose_from_env(sdk).filter(|c| c.source != emu_sdk::renderer::Source::Simee) {
+                        format!("not loaded: emu loads {} ({})", c.lib64.display(), c.reason)
+                    } else {
+                        "not loaded: a newer revision is installed".into()
+                    },
+                );
             }
             item
         })
@@ -1002,7 +1011,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
-    let loaded = emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some();
+    let loaded = emu_sdk::renderer::choose_from_env(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
     let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
     let mut item = Item {
         kind: "sdk_emulator",

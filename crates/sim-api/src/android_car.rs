@@ -54,7 +54,10 @@ fn projection_json(p: &dhu::Projection) -> Value {
 /// Answers one of [`METHODS`] for the running device `d`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     if method == "car_start" {
-        let options = start_options(p)?;
+        let mut options = start_options(p)?;
+        if let Some(x) = &android.xserver {
+            options.xserver = x.clone();
+        }
         return d.car_start(android, &options).map(|started| projection_json(&started));
     }
     d.car_stop(android).map(|s| json!({"pid": s.pid, "was_running": s.was_running, "forward_removed": s.forward_removed}))
@@ -180,6 +183,10 @@ done
                 .expect("png");
             std::fs::write(auto.join("shot.png"), png).expect("png");
             write_script(&auto.join("desktop-head-unit"), FAKE_DHU);
+            // A headless start on Linux runs the DHU on a private X server: a fake that reports a display.
+            let xvfb = auto.join("Xvfb");
+            write_script(&xvfb, "echo 321\nexec 1>/dev/null\nwhile :; do sleep 1; done\n");
+            android.xserver = Some(sim_android::dhu::Xserver::Program(xvfb));
         }
         Fixture { s: Session::with_android(android), root, adb, _emulator: emulator }
     }

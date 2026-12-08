@@ -1,0 +1,300 @@
+name: Bench Linux matrix
+
+# emu against the stock emulator across a matrix of configurations on GitHub's x86_64 Ubuntu
+# runner with nested KVM: API level, image tag, vCPUs and RAM, and the stock emulator's renderer.
+# One job per cell, and both arms in that job on the same runner, their rounds alternating (emu,
+# stock; stock, emu; ...), a new AVD per arm per round (scripts/bench/linux-kvm.sh --arms "emu
+# stock"). The cells and why some are left out: scripts/bench/linux-matrix.py plan (its header and
+# docs/research/linux-kvm-bench.md "The matrix").
+#
+# On demand, and on a push to bench/linux-matrix (so it can run before a merge). Never nightly,
+# never on a pull request: the default 15 cells take about 3.5 hours of wall time and 25 runner
+# hours. A hosted runner is a shared VM, so every number is labeled "GitHub runner, nested KVM,
+# x86_64, not publishable" and none enters docs/benchmarks.md (docs/research/bench-protocol.md).
+# This workflow writes no history and opens no issues; bench-linux.yml keeps the nightly history.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds per arm in each cell
+        default: "15"
+        type: string
+      filter:
+        description: "Narrow the cells, e.g. 'api=35,36 tag=default shape=4x4096 gpu=auto' (blank: the default 15; api=30 or 33 adds those probes)"
+        default: ""
+        type: string
+  push:
+    branches: [bench/linux-matrix]
+
+# A newer push replaces a running push run; a manual run is never canceled.
+concurrency:
+  group: bench-linux-matrix-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  # The same QEMU, key and stock emulator as bench-linux.yml and software-mode.yml.
+  QEMU_VERSION: 11.1.3
+  # sha256 of download.qemu.org's qemu-11.1.3.tar.xz.
+  QEMU_SHA256: 5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
+  # The stock emulator, 37.3.10, the same pinned release as software-mode.yml.
+  STOCK_ZIP: emulator-linux_x64-16970787.zip
+  STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
+  PACKAGES: >-
+    ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev flex bison python3-venv libx11-6 libxcb1
+    libpulse0 libasound2t64 libgl1 libnss3 libxkbfile1 libx11-xcb1
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/bench/linux-matrix.py test
+      - id: plan
+        env:
+          FILTER: ${{ inputs.filter }}
+          ROUNDS: ${{ inputs.rounds || '15' }}
+        run: |
+          case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
+          python3 -I scripts/bench/linux-matrix.py plan --filter "$FILTER" --github-output "$GITHUB_OUTPUT" \
+            --markdown "$GITHUB_STEP_SUMMARY"
+          echo "$ROUNDS rounds per arm in each cell." >> "$GITHUB_STEP_SUMMARY"
+
+  # emu, simee and QEMU once, for every cell: the same binaries in each, and no cell pays for a build.
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Paths
+        run: echo "QEMU_PREFIX=$RUNNER_TEMP/qemu" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      # The QEMU cache key of bench-linux.yml and software-mode.yml: main's entry is a hit here.
+      # Restore only: a miss builds QEMU for this run and saves nothing (a save would be an entry
+      # for this branch, which cache-prune.yml doesn't cover); main's own runs save the entry.
+      - id: qemu-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/qemu
+          key: qemu-${{ env.QEMU_VERSION }}-x86_64-${{ runner.os }}-v1
+      - name: Packages
+        run: |
+          read -r -a pkgs <<<"$PACKAGES"
+          scripts/ci/apt-install.sh "${pkgs[@]}"
+      - name: Build QEMU
+        if: steps.qemu-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfLo qemu.tar.xz "https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz"
+          echo "$QEMU_SHA256  qemu.tar.xz" | sha256sum -c
+          tar xf qemu.tar.xz
+          cd "qemu-$QEMU_VERSION"
+          ./configure --prefix="$QEMU_PREFIX" --target-list=x86_64-softmmu --disable-docs --disable-werror \
+            --enable-slirp --enable-fdt=system --disable-gtk --disable-sdl --disable-opengl --disable-spice --disable-vnc \
+            --disable-xen --disable-debug-info
+          make -j"$(nproc)"
+          make install
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-matrix-qemu
+          path: ${{ runner.temp }}/qemu
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-matrix-bin
+          path: |
+            target/release/emu
+            target/release/simee
+          retention-days: 3
+          if-no-files-found: error
+
+  bench:
+    name: ${{ matrix.id }}
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    # A cell that boots takes about 6 minutes a round (95 minutes for 15 rounds); the benchmark step
+    # stops starting rounds at BUDGET_MIN, so a slower cell ends with the rounds it finished well
+    # inside this limit (api34 never booted emu: 21 minutes a round, 10 rounds in 4 hours).
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      # The account's concurrency is shared with the rest of CI.
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      API: ${{ matrix.api }}
+      TAG: ${{ matrix.tag }}
+      CORES: ${{ matrix.cores }}
+      RAM: ${{ matrix.ram }}
+      GPU: ${{ matrix.gpu }}
+      CELL_ID: ${{ matrix.id }}
+      CELL: ${{ toJSON(matrix) }}
+      ROUNDS: ${{ inputs.rounds || '15' }}
+      # Minutes the benchmark step may spend on rounds: the job's 240, less setup (about 2) and the
+      # step's own overrun of one round (linux-kvm.sh --budget starts a round only when the longest
+      # so far fits), summaries and the artifact upload.
+      BUDGET_MIN: "200"
+    steps:
+      # Everything outside the checkout lives under the runner's temp dir. The runner exports
+      # ANDROID_SDK_ROOT for its preinstalled SDK, and emu prefers it, so both point at ours. The
+      # stock emulator has an SDK of its own that links this one's image, platform-tools and
+      # renderer; the benchmark runs with it as ANDROID_HOME, so both arms read one image.
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+            echo "STOCK_SDK=$RUNNER_TEMP/stock-sdk"
+            echo "QEMU_PREFIX=$RUNNER_TEMP/qemu"
+            echo "EMU_QEMU=$RUNNER_TEMP/qemu/bin/qemu-system-x86_64"
+            echo "BENCH_EMU=$RUNNER_TEMP/bin/emu"
+            echo "BENCH_SIMEE=$RUNNER_TEMP/bin/simee"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - name: Packages
+        run: |
+          read -r -a pkgs <<<"$PACKAGES"
+          scripts/ci/apt-install.sh "${pkgs[@]}"
+      # The QEMU of the build job, which restored main's cache entry or built it: an artifact, so a
+      # miss costs one build and no cell fails or saves a cache entry.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-linux-matrix-qemu
+          path: ${{ runner.temp }}/qemu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-linux-matrix-bin
+          path: ${{ runner.temp }}/bin
+      - run: chmod -R u+x "$BENCH_EMU" "$BENCH_SIMEE" "$QEMU_PREFIX/bin" && "$EMU_QEMU" -version
+      # Once per job: this cell's image, platform-tools and the renderer (fetched now, so the first
+      # cold boot doesn't pay for it).
+      - name: Provision
+        run: |
+          "$BENCH_EMU" -provision "$API" -tag "$TAG" -abi x86_64
+          "$BENCH_EMU" -provision-renderer
+          "$BENCH_EMU" -accel-check
+      - name: Stock emulator
+        run: |
+          mkdir -p "$STOCK_SDK"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$STOCK_ZIP" "https://dl.google.com/android/repository/$STOCK_ZIP"
+          echo "$STOCK_SHA256  $RUNNER_TEMP/$STOCK_ZIP" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$STOCK_ZIP" -d "$STOCK_SDK"
+          rm "$RUNNER_TEMP/$STOCK_ZIP"
+          for d in platform-tools system-images simee; do ln -s "$ANDROID_HOME/$d" "$STOCK_SDK/$d"; done
+          "$STOCK_SDK/emulator/emulator" -version | head -1
+          df -h / "$RUNNER_TEMP"
+      # The downloads and the apt installs have just loaded the runner: let the 1-minute load fall.
+      - name: Let the runner settle
+        run: |
+          for _ in $(seq 1 24); do
+            read -r l _ < /proc/loadavg
+            echo "load1 $l"
+            awk -v l="$l" -v n="$(nproc)" 'BEGIN { exit !(l < n * 0.5) }' && break
+            sleep 5
+          done
+          ps -eo pcpu,comm --sort=-pcpu | head -6
+      # 30 s settle and idle window, 20 screenshots, frame pacing in the first 3 rounds only: the
+      # nightly's 60 s, 60 s and every round would put a 15-round cell past 2.5 hours. --budget sizes
+      # the rounds from the measured round time: fewer than $ROUNDS when they don't fit, and every
+      # finished round is in the result file as it ends, so a cancel keeps them (the cell summary
+      # below runs either way). Three rounds is still the least summarize.py check accepts.
+      - name: Benchmark
+        run: |
+          case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
+          gpu=()
+          [ "$GPU" = auto ] || gpu=(--gpu "$GPU")
+          # Niced: a 4-vCPU guest on a 4-vCPU runner otherwise starves the runner agent, which then
+          # loses its connection and fails the cell. Both arms run niced, so the comparison holds.
+          ANDROID_HOME="$STOCK_SDK" ANDROID_SDK_ROOT="$STOCK_SDK" \
+            nice -n 10 scripts/bench/linux-kvm.sh --api "$API" --tag "$TAG" --cores "$CORES" --ram "$RAM" "${gpu[@]}" \
+            --arms "emu stock" --rounds "$ROUNDS" --settle 30 --window 30 --shots 20 --jank 3 \
+            --budget "$BUDGET_MIN" --port 5700 --no-quiet-gate --out bench/results
+      - name: Cell summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          result=""
+          for f in bench/results/linux-kvm-*.json; do
+            case "$f" in *.host.json) ;; *) result=$f ;; esac
+          done
+          if [ -z "$result" ]; then
+            echo "### $CELL_ID: no result (GitHub runner, nested KVM, x86_64, not publishable)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          mkdir -p bench/cell
+          python3 -I scripts/bench/linux-matrix.py cell --cell "$CELL" --result "$result" \
+            --out "bench/cell/$CELL_ID.json" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo '```'
+            python3 -I scripts/bench/summarize.py check "$result" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-matrix-cell-${{ matrix.id }}
+          path: |
+            bench/results/
+            bench/cell/
+            ${{ runner.temp }}/avd/*/simee/console.log
+          if-no-files-found: ignore
+
+  # One table, cells by measures, simee against stock with ratios: the job summary and the
+  # bench-linux-matrix artifact. It runs when some cells failed, over the ones that finished.
+  aggregate:
+    name: aggregate
+    needs: [plan, bench]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-linux-matrix-cell-*
+          path: cells
+      - name: Table
+        run: |
+          shopt -s globstar nullglob
+          mkdir -p out
+          files=(cells/**/cell/*.json)
+          if [ "${#files[@]}" = 0 ]; then
+            echo "No cell produced a result (GitHub runner, nested KVM, x86_64, not publishable)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 -I scripts/bench/linux-matrix.py aggregate --out-json out/bench-linux-matrix.json "${files[@]}" > out/bench-linux-matrix.md
+          cat out/bench-linux-matrix.md >> "$GITHUB_STEP_SUMMARY"
+          cp -R cells out/cells
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-matrix
+          path: out/
+          if-no-files-found: ignore

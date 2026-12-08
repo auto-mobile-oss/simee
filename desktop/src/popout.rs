@@ -124,11 +124,17 @@ pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
 }
 
 /// The narrowest title band on `h` that keeps its window controls and two toolbar buttons (pop
-/// back in and the … menu, [`Bar`]): the traffic lights' room (macOS), the bar's leading gap,
+/// back in and the … menu, [`Bar`]): the traffic lights' room (macOS) or the app icon's
+/// (Windows), the bar's leading gap,
 /// the buttons, and the caption buttons' room (Windows). The last button takes the bar's
 /// trailing gap, as at a phone's fitted width.
 pub fn band_min_w(h: crate::host_terms::Host) -> f32 {
-    crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET + TITLE_MIN + 2.0 * TOOL_W + crate::window_frame::trailing_on(h)
+    crate::window_frame::leading_on(h)
+        + crate::window_frame::app_icon_room_on(h)
+        + crate::panes::TOGGLE_INSET
+        + TITLE_MIN
+        + 2.0 * TOOL_W
+        + crate::window_frame::trailing_on(h)
 }
 
 /// The largest a watch's pop-out gets (#849): its fit, the screen [`android::SCREEN_POINTS`]
@@ -684,6 +690,8 @@ pub struct Window {
     app: Option<rune::AppHandle<Window>>,
     /// The host whose window frame a scene draws (`windows-popout`, #2017); `None` is this build's.
     pub frame: Option<crate::host_terms::Host>,
+    /// The window lost focus, so on Windows its band's title and caption glyphs dim (#2017).
+    pub inactive: bool,
 }
 
 impl crate::logs::LogHost for Window {
@@ -2236,8 +2244,10 @@ fn setup(w: &mut Window, waker: Waker) {
     }
 }
 
-/// The pop-out lost focus: a key held for its device's head is let go, its key-up won't arrive.
+/// The pop-out gained or lost focus: its band dims while it is inactive (#2017), and on losing it a
+/// key held for its device's head is let go, its key-up won't arrive.
 fn on_focus(w: &mut Window, focused: bool, _: &mut Tx) {
+    w.inactive = !focused;
     if !focused {
         crate::vision_nav::focus_lost(w);
     }
@@ -2536,6 +2546,11 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     // The frame's facts (#2017): the host a scene emulates, and what the caption buttons take.
     crate::window_frame::begin_frame(w.frame, cx.chrome_insets());
     let t = tok::theme(true);
+    // An inactive window dims its title and caption glyphs on Windows, as Windows does (#2017).
+    let inactive = crate::window_frame::inactive_ink(crate::window_frame::host(), !w.inactive, true, None);
+    if let Some(ink) = inactive {
+        cx.caption_color(ink);
+    }
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let split = w.split_mode();
     // Waiting for its focused device's connection (a window reopened at launch): its panes say so.
@@ -2570,7 +2585,7 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
             .center_y()
             .on_layout(move |w: &mut Window, r: [f32; 4]| w.bar_room = Some(r[2].floor() - pad - caption)),
     );
-    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
+    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(inactive.unwrap_or(t.text)).grow(1.0).min_w(0.0).truncate());
     bar = bar.children(tools.buttons(w, t));
     let stopped = d.is_some_and(Popped::stopped);
     let body = match d {
@@ -2618,7 +2633,9 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         .children(crate::split_view::menu(w, t))
         .children(crate::split_view::ghost(w, t))
         // A scene emulating Windows' frame on another host draws the caption buttons Rune draws there.
-        .children(crate::window_frame::stand_in_caption(t.text))
+        .children(crate::window_frame::stand_in_caption(inactive.unwrap_or(t.text)))
+        // Windows' app icon at the band's left (#2017).
+        .children(crate::window_frame::app_icon())
 }
 
 /// One of a pop-out's panes (#1459): its title over its device's screen (flat, or in 3D under its
@@ -3710,7 +3727,7 @@ mod tests {
     }
 
     /// #2017: a pop-out's frame per host. macOS: the title just past the traffic lights and the
-    /// toolbar to the window's right edge. Windows: no traffic-light inset, the toolbar ending
+    /// toolbar to the window's right edge. Windows: the title past the app icon, the toolbar ending
     /// before the caption buttons' 138 pt, and the band's blank part moving the window.
     #[test]
     fn a_pop_out_band_keeps_clear_of_each_hosts_window_controls() {
@@ -3727,7 +3744,7 @@ mod tests {
             settle_window(&mut win);
             let all = win.elements();
             let title = all.iter().find(|e| e.key.as_deref() == Some("popout-title")).expect("the title").rect;
-            let lead = crate::window_frame::leading_on(h) + crate::panes::TOGGLE_INSET;
+            let lead = crate::window_frame::band_leading_on(h) + crate::panes::TOGGLE_INSET;
             assert!((title[0] - lead).abs() < 0.5, "{h:?}: the title starts at {lead}: {title:?}");
             let end = size.0 - crate::window_frame::trailing_on(h) - crate::panes::TOGGLE_INSET;
             let buttons: Vec<_> = all.iter().filter(|e| e.role == "button" && e.rect[1] < crate::panes::title_h()).collect();
@@ -3760,7 +3777,9 @@ mod tests {
         let bar = rect(&win, "popout-controls");
         assert_eq!((bar[1], bar[3]), (0.0, band), "Windows' 48-pt band: {bar:?}");
         let title = rect(&win, "popout-title");
-        assert!((title[0] - crate::panes::TOGGLE_INSET).abs() < 0.5, "no traffic-light inset: {title:?}");
+        // The app icon at the left, 16 in and centered, and the title 16 pt past it (#2017).
+        assert_eq!(rect(&win, "app-icon-glyph"), [16.0, 16.0, 16.0, 16.0], "the app icon");
+        assert!((title[0] - (32.0 + 16.0)).abs() < 0.5, "no traffic-light inset, the title past the icon: {title:?}");
         if crate::host_terms::HOST != Host::Windows {
             assert_eq!(rect(&win, "caption-stand-in"), [size.0 - 138.0, 0.0, 138.0, band]);
         }
@@ -3768,6 +3787,42 @@ mod tests {
         crate::window_frame::assert_band_on(&mut win, Host::Windows, size.0, "popout-controls");
         let pressed = crate::window_frame::assert_band_controls_take_presses(&mut win, "popout-controls");
         assert!(pressed > 0, "the toolbar's buttons are in the band");
+    }
+
+    /// #2017: a pop-out losing focus on Windows dims its band's title (and its caption glyphs,
+    /// the stand-ins off Windows) to `TextFillColorTertiary`, and gaining it back restores them;
+    /// macOS's title keeps its ink, its frame showing the state.
+    #[test]
+    fn an_inactive_windows_popout_dims_its_band() {
+        use crate::host_terms::Host;
+        let mut w = Window::default();
+        windows_scene(&mut w);
+        let mut win = Runtime::new(w, view, (900.0, 800.0), Env::new(true, 2.0));
+        settle_window(&mut win);
+        let ink = |win: &Runtime<Window>, k: &str| {
+            let all = win.elements();
+            let path = all.iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.path.clone()).unwrap_or_else(|| panic!("{k}"));
+            all.iter().find(|e| e.path.starts_with(&path) && e.text_color.is_some()).and_then(|e| e.text_color)
+        };
+        let t = tok::theme(true);
+        assert_eq!(ink(&win, "popout-title"), Some(t.text));
+        win.update(|w, tx| on_focus(w, false, tx));
+        settle_window(&mut win);
+        let dim = crate::host_look::neutrals::TEXT_TERTIARY.get(true);
+        assert_eq!(ink(&win, "popout-title"), Some(dim), "the title dims");
+        if crate::host_terms::HOST != Host::Windows {
+            assert_eq!(ink(&win, "caption-stand-in-close"), Some(dim), "the caption glyphs dim");
+        }
+        win.update(|w, tx| on_focus(w, true, tx));
+        settle_window(&mut win);
+        assert_eq!(ink(&win, "popout-title"), Some(t.text), "and come back");
+        // macOS's frame shows the state itself: the title keeps its ink.
+        win.update(|w, tx| {
+            w.frame = Some(Host::Macos);
+            on_focus(w, false, tx);
+        });
+        settle_window(&mut win);
+        assert_eq!(ink(&win, "popout-title"), Some(t.text));
     }
 
     /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
@@ -5030,7 +5085,7 @@ mod tests {
         .collect();
         let dir = std::env::temp_dir();
         let avd = sim_android::Avd { name: "flip".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
-        let device = sim_android::Device { info: info.clone(), avd: Some(avd), running: None };
+        let device = sim_android::Device { info: info.clone(), avd: Some(avd), load_error: None, running: None };
         let mut c = popped("pixel_9");
         c.info = info.clone();
         let fallback = device_body(&[], &c).expect("the reference body, its AVD not read");

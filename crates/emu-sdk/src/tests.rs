@@ -350,6 +350,73 @@ fn renderer_lookup_preference() {
     let _ = std::fs::remove_dir_all(sdk);
 }
 
+fn elf(machine: u16) -> Vec<u8> {
+    let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
+    b.resize(18, 0);
+    b.extend(machine.to_le_bytes());
+    b
+}
+
+fn sdk_lib64(sdk: &Path, header: &[u8], rev: &str) {
+    let d = sdk.join("emulator");
+    std::fs::create_dir_all(d.join("lib64")).expect("mkdir");
+    std::fs::write(d.join("lib64").join(renderer::BACKEND), header).expect("write");
+    std::fs::write(d.join("source.properties"), format!("Pkg.Revision={rev}\n")).expect("props");
+}
+
+#[test]
+fn file_arch_reads_elf_and_macho_headers() {
+    let d = scratch("arch");
+    let w = |n: &str, b: &[u8]| {
+        std::fs::write(d.join(n), b).expect("write");
+        renderer::file_arch(&d.join(n))
+    };
+    assert_eq!(w("x", &elf(0x3e)), Some(renderer::Arch::X86_64));
+    assert_eq!(w("a", &elf(0xb7)), Some(renderer::Arch::Aarch64));
+    let mut m = vec![0xcf, 0xfa, 0xed, 0xfe];
+    m.extend(0x0100_000cu32.to_le_bytes());
+    m.resize(20, 0);
+    assert_eq!(w("m", &m), Some(renderer::Arch::Aarch64));
+    assert_eq!(w("empty", b""), None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() {
+    let host = renderer::host_arch().expect("a supported test host");
+    let (same, other) = match host {
+        renderer::Arch::X86_64 => (0x3e, 0xb7),
+        renderer::Arch::Aarch64 => (0xb7, 0x3e),
+    };
+    let sdk = scratch("choice");
+    let own = fake_renderer(&sdk, "37.3.9", Some("37.3.9"), true).join("lib64");
+    symlink_dir(Path::new("37.3.9"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
+    // A lib64 built for another architecture is skipped, with the reason.
+    sdk_lib64(&sdk, &elf(other), "99.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64.clone(), c.source), (own.clone(), renderer::Source::Simee));
+    assert!(c.skipped[0].contains("emulator/lib64 is built for"), "{:?}", c.skipped);
+    assert!(c.reason.contains("r37.3.9"), "{}", c.reason);
+    // An older SDK package loses to simee's copy; a newer one wins.
+    sdk_lib64(&sdk, &elf(same), "36.1.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (own, renderer::Source::Simee));
+    assert!(c.reason.contains("newer than the SDK's r36.1.0"), "{}", c.reason);
+    sdk_lib64(&sdk, &elf(same), "38.0.0");
+    let c = renderer::choose(&sdk, None).expect("choice");
+    assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
+    // The override wins over both; one without the backend is reported and passed over.
+    let custom = scratch("choice-custom");
+    std::fs::write(custom.join(renderer::BACKEND), b"").expect("write");
+    let c = renderer::choose(&sdk, Some(&custom)).expect("choice");
+    assert_eq!((c.lib64, c.source), (custom.clone(), renderer::Source::Override));
+    let c = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect("choice");
+    assert_eq!(c.source, renderer::Source::SdkPackage);
+    assert!(c.skipped[0].contains(renderer::OVERRIDE_ENV));
+    let _ = std::fs::remove_dir_all(sdk);
+    let _ = std::fs::remove_dir_all(custom);
+}
+
 /// Zips `<work>/<src>/emulator` with `/usr/bin/zip -y` (symlinks stored as links) and returns its
 /// `Download` for revision `rev`.
 #[cfg(unix)]
@@ -1613,4 +1680,95 @@ fn renderer_rollback_swaps_current_and_its_rollback_copy() {
     let last = sdk.history_entries().pop().expect("history");
     assert_eq!((last.action, last.who.as_str()), (stage::Action::Rollback, "test"));
     let _ = std::fs::remove_dir_all(work);
+}
+
+#[cfg(unix)]
+fn adb_pin_for(d: &Download, archive: &[u8]) -> adb::Pin {
+    adb::Pin {
+        version: d.revision,
+        android_tools: d.revision.to_string(),
+        release: "adb-1".into(),
+        asset: d.file_name().into(),
+        size: archive.len() as u64,
+        sha256: <sha2::Sha256 as sha2::Digest>::digest(archive).iter().map(|b| format!("{b:02x}")).collect(),
+        sha1: sha1_hex(archive),
+    }
+}
+
+#[test]
+fn arm64_linux_gets_the_pinned_adb_only_where_google_has_none() {
+    let arm = Host { os: "linux", arch: "aarch64" };
+    let pin = adb::Pin {
+        version: "37.0.3".parse().expect("rev"),
+        android_tools: "37.0.3".into(),
+        release: "adb-37.0.3".into(),
+        asset: "pt.zip".into(),
+        size: 9,
+        sha256: "a".repeat(64),
+        sha1: "b".repeat(40),
+    };
+    let d = adb::resolve(&repo(), arm, Some(&pin), "https://r/").expect("pinned build");
+    assert_eq!((d.url.as_str(), d.size, d.sha1.as_str()), ("https://r/adb-37.0.3/pt.zip", 9, "b".repeat(40).as_str()));
+    // Where Google ships one, it wins, even with a pin.
+    let g = adb::resolve(&repo(), Host { os: "linux", arch: "x64" }, Some(&pin), "https://r/").expect("google");
+    assert!(g.url.ends_with("-linux.zip"), "{}", g.url);
+    // No published build yet: the manifest's own answer.
+    assert!(matches!(adb::resolve(&repo(), arm, None, "https://r/"), Err(Error::NoArchive(..))));
+    // Other hosts never get it.
+    assert!(adb::resolve(&repo(), Host { os: "freebsd", arch: "x64" }, Some(&pin), "https://r/").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_adb_checks_the_sha256_pin_and_installs_as_platform_tools() {
+    if !have_tools("install_adb_checks_the_sha256_pin", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-pin");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+
+    // A same-size archive that isn't the pinned one is deleted and nothing is installed.
+    let wrong = adb::Pin { sha256: "0".repeat(64), ..pin.clone() };
+    let e = sdk.install_adb(&d, &wrong).expect_err("sha256 mismatch").to_string();
+    assert!(e.contains("sha256"), "{e}");
+    assert!(!sdk.is_installed(Path::new("platform-tools")));
+    assert!(!sdk.downloads().join("platform-tools_r37.0.3.zip.part").exists(), "bad archive deleted");
+
+    let wrong_size = adb::Pin { size: pin.size + 1, ..pin.clone() };
+    assert!(sdk.install_adb(&d, &wrong_size).expect_err("size").to_string().contains("size"));
+
+    sdk.install_adb(&d, &pin).expect("install");
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    assert!(adb::executable(sdk.root()).is_some());
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// `install_adb` waits for the package lock before it fetches: a run holding the lock owns the
+/// shared `.part`, so a second one must not touch it until the first is done.
+#[cfg(unix)]
+#[test]
+fn install_adb_takes_the_package_lock_before_fetching() {
+    if !have_tools("install_adb_takes_the_package_lock_before_fetching", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("adb-lock-order");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let part = sdk.downloads().join("platform-tools_r37.0.3.zip.part");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let run = s.spawn(|| sdk.install_adb(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!part.exists(), "fetched while another run held the lock");
+        assert!(!run.is_finished(), "ran past a held lock");
+        drop(lock);
+        run.join().expect("thread").expect("install");
+    });
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
 }

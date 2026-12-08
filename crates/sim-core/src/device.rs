@@ -176,7 +176,7 @@ pub fn device_type_unavailable(offered: &[DeviceTypeInfo], device_type: &str, ru
     names.dedup();
     let list = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
     format!(
-        "the device type `{device_type}` isn't available for {runtime}; available device types: {list}. `simee device_types` lists them"
+        "the device type `{device_type}` isn't available for {runtime}; available device types: {list}. `simee device-types` lists them"
     )
 }
 
@@ -588,7 +588,7 @@ mod tests {
         let e = device_type_unavailable(&[t("iPhone 17"), t("iPad Pro"), t("iPhone 17")], "iPhone 99", "iOS 26.0");
         assert_eq!(
             e,
-            "the device type `iPhone 99` isn't available for iOS 26.0; available device types: iPad Pro, iPhone 17. `simee device_types` lists them"
+            "the device type `iPhone 99` isn't available for iOS 26.0; available device types: iPad Pro, iPhone 17. `simee device-types` lists them"
         );
         assert!(device_type_unavailable(&[], "x", "iOS 1").contains("types: none."));
     }

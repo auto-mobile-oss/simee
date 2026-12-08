@@ -2,7 +2,7 @@
 //! (#297). A front end (the MCP server) puts [`CallHooks`] on the thread that makes a call; the
 //! call reports its steps through them ([`call_step`]: devices booted of a `boot_many`, the phases
 //! of an `install`) and its waits ([`call_progress`]), and asks [`call_canceled`] at its safe
-//! points. [`interruptible`] runs a backend call on a thread of its own, so a call that can't look
+//! points. [`interruptible_watching`] runs a backend call on a thread of its own, so a call that can't look
 //! at the flag itself (a boot in flight) is let go of at once, and undoes what it finishes after.
 //! Without hooks (the CLI, the socket API) a call runs as it always has, until the process shuts
 //! down: then [`call_canceled`] is true for every call.
@@ -59,11 +59,45 @@ pub fn call_canceled() -> bool {
 }
 
 fn report(p: &Progress) {
-    HOOKS.with(|h| {
-        if let Some(h) = h.borrow().as_ref() {
+    let heard = HOOKS.with(|h| {
+        let hooks = h.borrow();
+        if let Some(h) = hooks.as_ref() {
             (h.progress)(p);
         }
+        hooks.is_some()
     });
+    if !heard {
+        RELAY.with(|r| {
+            if let Some(tx) = r.borrow().as_ref() {
+                let _ = tx.send(p.clone());
+            }
+        });
+    }
+}
+
+thread_local! {
+    static RELAY: RefCell<Option<Sender<Progress>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` (a watched call's work on a thread of its own, [`interruptible_watching`]) with every
+/// step it reports sent to `tx`, for the watching thread to [`relay`] to its caller (#2380: a
+/// watched `boot`'s stages). Unlike [`with_call_hooks`] it makes the thread no watched one: the
+/// call runs as an unwatched call would, and can't be canceled from here.
+pub(crate) fn with_relay<R>(tx: Sender<Progress>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Sender<Progress>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RELAY.with(|r| *r.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(RELAY.with(|r| r.borrow_mut().replace(tx)));
+    f()
+}
+
+/// Tells the caller of the call on this thread a step that the call's work reported on another
+/// thread ([`with_relay`]).
+pub(crate) fn relay(p: &Progress) {
+    report(p);
 }
 
 /// Tells the caller of the call on this thread what it is waiting on (counting nothing).
@@ -141,7 +175,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How an [`interruptible`] job hands its result back: to the caller, or, once the caller has let
+/// How an [`interruptible_watching`] job hands its result back: to the caller, or, once the caller has let
 /// go of it, back to the job, which undoes it.
 pub(crate) struct Handoff<T> {
     gone: Mutex<bool>,
@@ -172,17 +206,18 @@ impl<T> Handoff<T> {
     }
 }
 
-/// Runs `job` on a thread of its own while this thread watches the caller's cancel flag: the result
-/// the job gives, or `None` as soon as the caller cancels (checked every 20 ms). A job given back
-/// its result by [`Handoff::give`] undoes it: its caller is gone. Without hooks on this thread
-/// (nothing can cancel), runs `job` here.
+/// [`interruptible_watching`] with nothing to report while it waits.
+#[cfg(test)]
 pub(crate) fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Handoff<T>) + Send + 'static) -> Result<Option<T>, String> {
     interruptible_watching(name, job, || ())
 }
 
-/// [`interruptible`], calling `watch` on this thread each time it looks at the cancel flag (every
-/// 20 ms while the job runs elsewhere), so the call can report what its job has done so far: the
-/// progress hooks belong to this thread. Without hooks it is never called.
+/// Runs `job` on a thread of its own while this thread watches the caller's cancel flag: the result
+/// the job gives, or `None` as soon as the caller cancels (checked every 20 ms). A job given back
+/// its result by [`Handoff::give`] undoes it: its caller is gone. Without hooks on this thread
+/// (nothing can cancel), runs `job` here. Calls `watch` on this thread each time it looks at the
+/// cancel flag (every 20 ms while the job runs elsewhere), so the call can report what its job has
+/// done so far: the progress hooks belong to this thread. Without hooks it is never called.
 pub(crate) fn interruptible_watching<T: Send + 'static>(
     name: &str,
     job: impl FnOnce(&Handoff<T>) + Send + 'static,
@@ -223,6 +258,25 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn steps_on_a_relayed_thread_reach_the_watching_caller_and_the_thread_stays_unwatched() {
+        let (flag, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+        let (tx, rx) = channel();
+        let unwatched = std::thread::spawn(move || {
+            with_relay(tx, || {
+                call_step("boot_requested", 2, 5, "boot requested");
+                has_call_hooks()
+            })
+        })
+        .join()
+        .expect("thread");
+        assert!(!unwatched, "a relayed thread is no watched one");
+        with_call_hooks(hooks(&flag, &heard), || rx.try_iter().for_each(|p| relay(&p)));
+        let heard = lock(&heard);
+        assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].phase.as_str(), heard[0].done, heard[0].total), ("boot_requested", 2, Some(5)));
+    }
 
     /// Hooks whose cancel flag is `flag`, recording every step in `heard`.
     fn hooks(flag: &Arc<AtomicBool>, heard: &Arc<Mutex<Vec<Progress>>>) -> CallHooks {

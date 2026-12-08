@@ -22,7 +22,7 @@ to use fewer resources.
 | Board | Stock memory map and virtio-mmio slots, so the unmodified fstab and first-stage init find `vda`–`vde` and their by-name paths |
 | Storage | virtio-blk with indirect descriptors, event-idx, and discard/write-zeroes (hole punching). System and vendor are copy-on-write in memory; userdata, cache and metadata persist per AVD. Userdata is created by a native ext4 formatter (no `mkfs.ext4`) |
 | Boot | Full Android boot to `sys.boot_completed`: 9.5 s cold, 3.5 s warm (stock: 22.9 s and 17.1 s; [benchmarks](benchmarks.md)); first boot formats and encrypts `/data`. System images from API 29 on; emu refuses older ones up front with the reason (`EMU_ALLOW_OLD_IMAGES=1` boots them anyway, to work on them). API 29 and 30 draw with the GLES encoder over the goldfish `opengles` pipe: each pipe gets a render channel of its own in the renderer, as stock gives it ([performance notes](#performance-notes)); API 30 `google_apis` first-boots in 18.0 s (stock 17.0 s), and both idle at 2.1–2.9% of a host core (stock 3.7–5.4%; [benchmarks](benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu)); the board has no virtio-gpu for them (their kernels oops on it, and stock gives them none). They also get adb over `qemud:adb` (a client that connects first waits for adbd's `accept`), the reference RIL's `qemud:gsm` modem, and `logcat -Q`'s `logcat` stream from stock's `qemu.cmdline` and `qemu.logcat` properties. API 29 `default` warm-boots in 4.8 s (stock 6.4 s) and first-boots in 3.7 s (stock 4.8 s); its first boot runs the host GLES on SwiftShader, since ANGLE on Metal faults there ([performance notes](#performance-notes)); API 29 `default` and API 30 `google_apis` pass the AutoMobile harness (40 of 41 on API 30, 35 of 41 on API 29; device snapshots and video recording fail, and rotation and dark theme on API 29 fail on stock too; since the touch screen became stock's `virtio_input_multi_touch_1` (#69), AutoMobile's injected taps, multi-touch and pinch are canceled on API 30, 2026-11-26). API 31 and 32 draw over the same pipe with no virtio-gpu (bootconfig `gltransport=pipe`, as stock gives every image): the gralloc mapper inside their `media.swcodec` opens the GLES transport to read color buffers, and their SELinux policy denies `mediaswcodec` the render node (`avc: denied { read write } ... name="renderD128" scontext=u:r:mediaswcodec:s0 tcontext=u:object_r:gpu_device:s0`) but not the goldfish pipe, so over virtio-gpu `screenrecord`'s encoder crashed ([#64](https://github.com/kaeawc/simee/issues/64)). API 33 guests set up address-space graphics with the protocol before the renderer's; the GPU translates it (`virtio/legacy_asg.rs`, [#39](https://github.com/kaeawc/simee/issues/39)). API 31 to 33's GLES is the encoder on a renderer with GL, as stock runs them, since their ANGLE finds SurfaceFlinger no EGL config. Images without `AndroidbootProps2` (API 30 and older, kernels without bootconfig) get stock's legacy kernel command line (`qemu.*` names) instead of bootconfig |
-| adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot. The host's key (`~/.android/adbkey.pub`) is pre-authorized through bootconfig (`androidboot.qemu.adb.pubkey`) on API 31 and newer. API 29 and 30 user-build images (`google_apis_playstore`) can't take it: their adbd reads no key property (only `/adb_keys` on the verity-checked system partition and `/data/misc/adb/adb_keys`), and their `/data` is metadata-encrypted with `/data/misc` under an FBE policy init sets itself, so the host can't seed the file either. Such a device stays `unauthorized` in `adb devices`, and under emu no "Allow USB debugging?" prompt appeared on screen (API 30, 2026-12-07); `-create-avd` builds no golden for them (its golden step needs adb). Authorize once by hand: boot with `-debug-boot`, `adb root`, push the key to `/data/misc/adb/adb_keys` (`chown system:shell`, `chmod 640`, `restorecon`), then boot normally ([#2278](https://github.com/kaeawc/simee/issues/2278)). `google_apis` (userdebug) images of those levels don't check keys |
+| adb | virtio-vsock with a host bridge on `console port + 1`, announced to the adb server. `adb shell`/`root`/`push` work, and the device shows up about 8 s after launch on a warm boot. The host's key (`~/.android/adbkey.pub`) is pre-authorized through bootconfig (`androidboot.qemu.adb.pubkey`) on API 31 and newer. API 29 and 30 user-build images (`google_apis_playstore`) can't take it: their adbd reads no key property (only `/adb_keys` on the verity-checked system partition and `/data/misc/adb/adb_keys`), and their `/data` is metadata-encrypted with `/data/misc` under an FBE policy init sets itself, so the host can't seed the file either ([#2278](https://github.com/kaeawc/simee/issues/2278)). So emu authorizes the key on their first boot (no user data yet: a new AVD, or `-wipe-data`): that boot is a debug boot (`-debug-boot`'s ramdisk), and once it completes emu runs `adb root`, pushes the key to `/data/misc/adb/adb_keys` (`chown system:shell`, `chmod 640`, `restorecon`) with the SDK's adb and reboots the guest, which boots normally in the same process; `emu: boot completed` is printed for that second boot, so `-create-avd` builds its golden on these images too ([#2295](https://github.com/kaeawc/simee/issues/2295)). Until the key is read back from the device, `<avd>/simee/authorize-pending` marks the AVD, so a start after an interrupted first boot (emu killed in the debug boot or the push) debug-boots and authorizes again. adb's directory is `ANDROID_USER_HOME` when set, else `~/.android`. With no `~/.android/adbkey.pub`, emu takes the key from `adbkey`, or makes the pair in adb's format first, as adb does on first use. It needs the `google_apis` image of the same level (for the debug boot's SELinux policy) and the SDK's adb: without either, emu warns (with the `emu -provision <api> -tag google_apis -abi <abi>` line), boots unauthorized as before, and tries again on the next first boot. `-read-only` and `-debug-boot` boots skip it. `google_apis` (userdebug) images of those levels don't check keys |
 | Apps | The API's `install`, `uninstall`, `launch`, `terminate`, `apps` and `open_url` run on Android devices through the host's `adb` (the SDK's platform-tools, else the PATH), so they work on a stock emulator's AVD too, with iOS's parameters and result shapes. `install` is `adb install -r` for an `.apk` (an `.aab` through `bundletool` when it is on the PATH, else an error that says so); `uninstall` is `pm uninstall`; `launch` starts the package's own first launcher activity (`cmd package query-activities --brief --components`, so an app with two, as a debug build with LeakCanary's "Leaks" alias has, never gets the system's chooser), runs `am start -W` (`-S` when `restart` is true, the default, as iOS terminates first) and returns the app's `pid` from `pidof`, polled for up to 3 s (null when no process is named for the package), with the `activity` it started; `terminate` is `am force-stop`; `apps` lists third-party packages (`all` adds the system's) as bare package names, without labels, which need `aapt` or a `dumpsys` per package; `open_url` is `am start -a android.intent.action.VIEW -d`. Package names and URLs are validated and quoted before they reach the guest's shell. Every adb call has a deadline (an install or `pm uninstall` 300 s, `am start` 30 s, the rest 10 s); one past it is killed and reported by its command line, and each `.aab` install builds in a scratch directory of its own. `launch`'s `args`, `env` and `shaped` are refused on Android. Tested against a fake adb; not yet timed on a booted device |
 | Console | `adb emu` / telnet console with token auth: `avd name`, `ping`, `kill`, `sensor set\|get\|status`, `event send\|text`, `geo fix`, `finger touch\|remove`, `power`, `rotate`, `sms send`, `gsm call\|accept\|busy\|cancel\|hold\|list\|voice\|data\|status\|signal`, `screenshot` turned upright as the guest rotated its display (as `adb screencap` is), `network speed|delay|status` (stock's presets, numbers and report, seeded by `-netspeed`/`-netdelay`; applied live in the NAT, `crates/emu-vmm/src/net/shape.rs`: a token bucket per direction, 0 = unlimited, each direction holds about a second of its rate and drops past that, as a bottleneck does (except small control frames, ARP replies and payload-free TCP segments, which take a bounded reserve of 16 frames past it), with TCP held back by the download queue's room; unshaped devices take the plain path with no shaper; inbound frames are delayed by a latency between min and max, in order. Verified in unit tests over loopback only: not yet measured in a guest under `network speed edge`, and `network speed` doesn't change the radio's reported data type), simee's `network loss <percent>|<up>:<down>|none` (stock has no loss command: each direction drops that percent of the guest's TCP, UDP and ICMP packets at the NAT, never ARP and never adb, which doesn't cross the NAT; drawn from a random stream per direction seeded once per boot; `network status` adds a download and an upload loss line while either is set; unit-tested with fixed seeds, not yet measured in a guest), simee's `network flows` (`tcp <guest end> <remote> <unix ms>` a line: when each TCP connection the guest opened reached the NAT as a SYN, on the host's clock, kept after the flow closes until the same ends open again, the 4096 most recent; `connections {bytes:true}`' Android `opened`, since the guest kernel keeps no open time), simee's `network dns` (`dns <id> <asked ms|-> <answered ms|-> <type> <rcode|-> <name> [<TYPE>=<value>/<ttl>]...` a line: the last 512 DNS messages to or from port 53 that crossed the NAT, kept raw in reused buffers behind their own lock, apart from the TCP path's (the NAT never waits on it: a message that arrives while the console copies the log goes unlogged) and joined into lookups when asked; `connections`' Android `host` and its `dns` rows, #651), `avd snapshot` (answers as stock does without snapshot support: `save`/`load` are a `KO`, `list` is empty, `del` succeeds), plus simee's `touch`, `clipboard` (`get`/`set` join words with single spaces; `get-hex`/`set-hex <hex>` carry the exact UTF-8 bytes, and a bare `set-hex` clears; `status` answers `pending`, `delivered` or `no-guest`; a command line is at most `clipboard set-hex ` plus the hex of the 16 MiB clipboard the pipe takes from the guest, so a saved clipboard always fits back: a longer line gets `KO: line over <n> bytes` and the session ends, #1420; before authentication a line is at most 4096 bytes, stock's line buffer, and at most 16 sessions wait to authenticate (64 sessions in all): a newcomer past that takes the place of the oldest one still unauthenticated after 500 ms, or is told `KO: too many console connections` and closed, #1586), `frames` (and `frames stats [window_s]`: the always-on frame monitor's rate, intervals and long frames, every guest post stamped on the host, #665), `sms list`, `xr` (Android XR), `car` (Automotive), `clock` (guest time: freeze, resume, step, rate; [Guest clock](#guest-clock)) |
 | Discovery | `-list-avds`, `pid_<pid>.ini` running-instance file, `emulator-<port>` serial on stdout |
@@ -452,6 +452,10 @@ emu -provision 36 -dry-run                              # resolve only: URL, siz
 emu -provision 36 -no-renderer                          # skip the renderer (Android then stops short of boot_completed)
 emu -provision 34 -tag android-automotive               # no plain 34 image: picks the newest, 34-ext9
 emu -provision-renderer                                 # install or update just the renderer
+emu -provision-package platform-tools                   # install one package: platform-tools, build-tools;36.0.0, platforms;android-36
+emu -provision 37 -channel canary                      # a preview image: -channel stable (default), beta, dev or canary
+# which renderer emu loads: SIMEE_RENDERER=<lib64 dir> wins; else the SDK emulator package unless it is
+# built for another architecture or simee's own copy is newer. The plan line says which and why.
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
 emu -provision-tracing 1.0.1 [-dry-run]                    # libtracing_perfetto.so for ui_updates trace: URL, size, SHA-256 pinned
@@ -487,6 +491,22 @@ archive that differs is deleted and never unpacked, and a version that isn't pin
 naming those that are. `jni/<abi>/` is unpacked into `<sdk>/simee/tracing-perfetto/<version>/` and
 moved in whole. `$SIMEE_MAVEN_BASE_URL` points at a mirror (the pin still applies).
 
+**adb on arm64 Linux** ([#2238](https://github.com/kaeawc/simee/issues/2238)). Google ships no
+platform-tools for arm64 Linux. `.github/workflows/adb-arm64.yml` (on `ubuntu-24.04-arm`) runs
+`scripts/adb-build.sh`, which builds `adb` and `fastboot` from AOSP's platform-tools sources
+(the nmeum/android-tools CMake build, Apache-2.0 with the third-party licenses shipped in the
+archive), statically linked, and uploads `platform-tools_r<version>-linux-arm64.zip` to a simee
+release. `emu -provision` installs it as the `platform-tools` package on that host, through the
+usual stage, rollback copy and history, after checking its size and SHA-256 against
+`crates/emu-sdk/adb-pin.txt`; an archive that differs is deleted. Google's archive always wins
+where the repository has one. The pin file is the one place a version bump edits (`version`,
+`android_tools`, `release`, then the size and hashes the workflow prints); a weekly job compares it
+with Google's newest stable platform-tools and opens an issue when they differ.
+`$SIMEE_ADB_BASE_URL` points at a mirror (the pin still applies). The android-tools project lags Google (its newest tag was 37.0.1 against Google's 37.0.3 when this was pinned), so the build's `adb version` can trail the stock release until it tags a newer one. Not yet: the first build is
+unpublished until the workflow has run, so until the pin carries a SHA-256 `emu -provision` says
+it has no build for the host. Not yet measured on an arm64 Linux host: `adb devices` and
+`adb install` against an emu device.
+
 `crates/emu-sdk` reads Google's repository manifests (`repository2-3.xml`, and
 `sys-img/<tag>/sys-img2-3.xml` per tag), picks the newest stable archive for the host
 (platform-tools for the machine it runs on; system images are host-independent; the renderer is
@@ -510,7 +530,7 @@ unpacked. Disk images (`*.img`) don't go through a plain unzip: each streams out
 (`unzip -p`) into a file where only non-zero 4 KiB blocks are written, so zero runs stay holes.
 Most of a system image is zeros: TV 34's 8.6 GB `system.img` takes 1.4 GB and reads back
 byte-identical. Unpacking TV 34 took 64 s instead of 4 min 48 s (unzip writing 8.6 GB, then a pass
-reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_SDK_ROOT`/`$ANDROID_HOME`, else Android Studio's default
+reading it back to punch holes) on a Linux VM, against a 40 s floor for inflating it at all. The SDK is `$ANDROID_HOME` (stock's preference), then `$ANDROID_SDK_ROOT`, else Android Studio's default
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
@@ -1063,6 +1083,26 @@ What this shows:
   video playback restarts SurfaceFlinger there. API 36's guest driver imports the same buffer and
   shows the bars on both captures, so the failing import belongs to the older images' guest
   graphics stack on ANGLE, not to the renderer alone.
+- **Fixed for API 35 (#1542, 2026-12-08): emu fixes the image's gralloc allocator in memory.** The
+  cause is in the vendor allocator, not the Vulkan driver: API 35's
+  `android.hardware.graphics.allocator@3.0-service.ranchu` writes a DRM fourcc into each buffer's
+  handle only for `YCBCR_420_888` (`YU12`) and 0 for YV12; `vulkan.ranchu` reports that fourcc as
+  the buffer's external format, and ANGLE can't make an image of external format 0. API 36's
+  allocator gives YV12 its `YV12` fourcc. The decoder can't be steered off YV12:
+  `c2.android.avc.decoder` asks for YV12 unconditionally (a constant in
+  `libcodec2_soft_avcdec.so`), the image has one allocator and no property that changes either,
+  and no SELinux-allowed boot property reaches them. So on an API 35 image whose allocator is the
+  exact build known (`sim_core::vendor_fix`, by SHA-256 and the bytes at each change), emu lays
+  seven instructions over the system disk's in-memory copy (`emu_avd::vendor_fix`; the `vendor`
+  logical partition has no dm-verity on these boots, `dmctl table vendor` is one linear target):
+  the allocator also stores `YV12` for a YV12 buffer. The SDK's files are untouched; another build
+  of the file is left alone, and `-dry-run` prints a `vendor    fixed in memory` line when it
+  applies. With it the decode check on `lane1542c-api35` (ANGLE, KosmicKrisp) shows host=picture
+  and guest=picture, 241 frames, no aborts, where `main` showed white and two SurfaceFlinger
+  aborts. Boot to `sys.boot_completed`, three alternating cold boots each against `main` on the
+  same AVD: 7.6, 7.5, 7.7 s with the fix and 7.7, 7.7 s for `main` (its first boot, the first run of
+  a freshly copied binary, took 22.3 s); medians 7.6 against 7.7 s (smoke timings on a shared
+  host, not a quiet-host benchmark).
 
 ## Automotive
 
@@ -1331,6 +1371,23 @@ guest's wall clock back to the host's.
 ## Performance notes
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
+
+- **The GLES encoder's slow API 35 boot is SurfaceFlinger priming its shader cache on host Metal
+  (#1542, 2026-12-08).** API 35 `google_apis` boots in about 15 s on `EMU_GUEST_EGL=emulation`
+  against about 8 s on ANGLE (smoke timings: 16.4, 15.4, 14.7, 14.3, 14.8 s on the encoder on a busy
+  host). `sample` over the slow stretch shows the host idle except one render thread, 87% of its
+  samples in `glLinkProgram` → ANGLE's `ProgramMtl::linkImplDirect` → Metal's
+  `newLibraryWithSource`; the virtio-gpu worker waits on that thread's replies, and the vCPUs are
+  mostly idle. In the guest, `debuggerd` shows SurfaceFlinger's RenderEngine thread in
+  `Cache::primeShaderCache` (each Skia program linked on the host), and SystemUI's main thread
+  blocked about 10 s in `SurfaceControl.getGPUContextPriority` behind it, so the keyguard isn't
+  drawn (`Keyguard drawn timeout`) and the boot animation runs 13 to 14 s. The goldfish pipe
+  transport instead of virtio-gpu doesn't change it (15.4 s). A framework restart in the same emu
+  process primes in about 2 s (programs cached in-process), so the cost is cold Metal compiles.
+  Removing it would mean `service.sf.prime_shader_cache=0`, which no bootconfig key or
+  `qemu-props` property can set on these images, or a persistent host program cache, which the
+  SDK's prebuilt renderer doesn't offer; API 35 stays on ANGLE, with the YV12 fix above
+  ("Video decode check").
 
 - **The whole-system profiler kicks the vCPUs; it can't wait for their exits (#186).** On an API
   35 `google_apis` guest (4 vCPUs, macOS 26, 2026-12-06) `-verbose` counted no WFI and no vtimer
@@ -1754,7 +1811,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   not `VulkanVirtualQueue`, stock gives `hwui.renderer=skiagl` and the `exposeN*` overrides and
   leaves RenderEngine alone. emu now passes the same per image, so on API 36 and newer apps
   draw with Skia on Vulkan and only apps' own GLES goes through ANGLE (SurfaceFlinger's
-  RenderEngine stays Skia GL, the image's default, where stock's is `skiavkthreaded`: see
+  RenderEngine is `skiavkthreaded` as stock's, except on the android-37.0 r6 build: see
   "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" below); API 35
   phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains. API
   34 images without `GuestAngle` now take the GLES encoder, as stock does, since their own ANGLE
@@ -1767,7 +1824,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   1080×2400 phone, 3 runs per boot, janky frames median 0% before and after, p90 5 ms, emu 21% →
   22% of a core. A second pair ran while other work loaded the host to 21–37; both arms were
   janky (1–20%) at different loads, so it isn't compared.
-- **Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan, so RenderEngine stays Skia GL (#1476).** With
+- **Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan on one build, so RenderEngine stays Skia GL there (#1476, #2232).** With
   stock's `skiavkthreaded`, an API 37 phone's SurfaceFlinger aborted ("Failed to create a valid
   texture. [24,24] ... format:5", in `GaneshBackendTexture` from
   `mapExternalTextureBuffer`) as soon as Glasses Core streamed to paired glasses, and again
@@ -1787,7 +1844,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   (a NativeActivity posting 24×24 format-5 `AHardwareBuffer`s, CPU- or GPU-usage, through
   `ASurfaceTransaction`) composited on the same API 37 phone under `skiavkthreaded`, client
   composition forced, with no abort (2026-12-01), so what sets Glasses Core's buffer apart is
-  not yet known. SurfaceFlinger's frame cost on GL versus Vulkan is not yet measured.
+  not yet known.
 
   Confirmed in the image, not emu (2026-12-06, release emu and stock 37.2.13, this Mac). The
   phone above was android-37.0 `google_apis` **r6**, the last 37.0 revision tagged
@@ -1811,6 +1868,31 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   gives r6 `skiavkthreaded` by itself, but in that run (headless, its host Vulkan llvmpipe) the
   Glasses app bonded and then failed "WORKER_GLASSES_CORE_CONNECTION_FAILED" (ERR_PAIRING P1001),
   so Glasses Core never streamed there; the probe, which needs no glasses, fails the same way on it.
+
+  So emu gives `skiaglthreaded` only to that build, keyed on `build.prop`'s `ro.build.id`
+  (`CE2A.260420.019`, android-37.0 `google_apis` r6), and every other image that advertises
+  `VulkanVirtualQueue` stock's `skiavkthreaded` (#2232), because Skia GL was the slower
+  SurfaceFlinger. Measured 2026-12-07 on this Mac (Mac15,9, macOS 26.6.2, release emu) on one
+  720×1280 AVD of android-37.0 `google_apis` (`CE2A.260420.051.A3`, `Pkg.Revision` 7), the arms
+  differing only in RenderEngine (the GL arm a clone of the image whose `build.prop` names r6's
+  build), alternated cold boots after one discarded first boot, 4 runs each, 60 s settle, then
+  10 s of up and down swipes in Settings. The host was not quiet (1-minute load 18–43 at each
+  start on 16 cores, one GL run rising to 99), so this decides the design and is not a
+  published row:
+
+  | median of 4 | `skiaglthreaded` | `skiavkthreaded` |
+  |---|---|---|
+  | boot to `sys.boot_completed` | 12.4 s | 8.2 s |
+  | frames posted to the host in the 10 s (`frames stats 10`) | 315 | 557 |
+  | frame interval p95 (same) | 50.0 ms | 19.3 ms |
+  | Settings frames (`dumpsys gfxinfo`) | 307 | 569 |
+  | Settings janky frames | 15.7% | 0.7% |
+  | emu CPU during the scroll | 58% | 40% |
+
+  Vulkan won each of the 4 alternated pairs on frames posted and janky frames; the GL run at the
+  lowest load (18) still posted 328 frames with 15% janky. SurfaceFlinger kept one PID through every
+  Vulkan run with nothing in the crash buffer. The glasses streaming repro can't run on r7 or
+  r8: neither carries the `ai_glasses_compatible` tag nor the Glasses apps.
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is
