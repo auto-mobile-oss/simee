@@ -40,6 +40,9 @@ pub enum Error {
     Io(PathBuf, std::io::Error),
     #[error("{0}")]
     Config(String),
+    /// The AVD's `config.ini` names no system image the SDK has; the text says what was tried.
+    #[error("{0}")]
+    MissingImage(String),
     #[error(transparent)]
     Bundle(#[from] sim_bundle::Error),
 }
@@ -85,6 +88,8 @@ pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -
 pub enum SdkSource {
     AndroidHome,
     AndroidSdkRoot,
+    /// An [`Env`] built with an explicit root, not read from the variables.
+    Given,
     /// The platform's standard location ([`default_sdk`]), installed.
     Default,
     /// Nothing set and no SDK at the standard location.
@@ -151,6 +156,7 @@ impl SdkChoice {
         match (&self.root, self.source) {
             (Some(r), SdkSource::AndroidHome) => format!("SDK root {} (from ANDROID_HOME)", r.display()),
             (Some(r), SdkSource::AndroidSdkRoot) => format!("SDK root {} (from ANDROID_SDK_ROOT)", r.display()),
+            (Some(r), SdkSource::Given) => format!("SDK root {} (given)", r.display()),
             (Some(r), _) => format!("SDK root {} (the default location)", r.display()),
             (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset and the default location isn't installed)".to_owned(),
         }
@@ -303,7 +309,7 @@ impl Env {
         let path = content_dir.join("config.ini");
         let config = cache::ini(&path)?.ok_or_else(|| Error::Io(path, std::io::ErrorKind::NotFound.into()))?;
         Avd::new(name, content_dir, config.clone(), self.sdk_root.as_deref()).map_err(|e| match e {
-            Error::Config(_) => Error::Config(self.explain_missing_image(name, &config)),
+            Error::MissingImage(_) => Error::MissingImage(self.explain_missing_image(name, &config)),
             e => e,
         })
     }
@@ -313,14 +319,14 @@ impl Env {
         let wanted: Vec<&str> = (1..=3).filter_map(|i| config.get(&format!("image.sysdir.{i}")).map(String::as_str)).collect();
         let mut choice = SdkChoice::from_env();
         if choice.root != self.sdk_root {
-            choice = SdkChoice { root: self.sdk_root.clone(), source: SdkSource::Default, warnings: Vec::new() };
+            choice = SdkChoice { root: self.sdk_root.clone(), source: SdkSource::Given, warnings: Vec::new() };
         }
         let home =
             home_dir(&|k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from), Os::HOST).or_else(std::env::home_dir);
         let standard = home.map(|h| default_sdk(&|k: &str| std::env::var_os(k).map(PathBuf::from), &h, Os::HOST));
         let elsewhere = standard
             .filter(|s| Some(s) != self.sdk_root.as_ref())
-            .filter(|s| wanted.iter().any(|w| Path::new(w).is_relative() && s.join(w).join("system.img").is_file()));
+            .filter(|s| wanted.iter().any(|w| Path::new(w).is_relative() && has_image(&s.join(w))));
         missing_image_message(name, &wanted, &choice, elsewhere.as_deref())
     }
 
@@ -533,6 +539,11 @@ pub struct Avd {
     pub sdk_root: Option<PathBuf>,
 }
 
+/// Whether `sysdir` holds a system image `Avd::new` accepts.
+fn has_image(sysdir: &Path) -> bool {
+    sysdir.join("kernel-ranchu").is_file() || sysdir.join("system.img").is_file()
+}
+
 impl Avd {
     fn new(name: &str, dir: PathBuf, config: Arc<BTreeMap<String, String>>, sdk_root: Option<&Path>) -> Result<Avd> {
         let sysdir = (1..=3)
@@ -541,8 +552,10 @@ impl Avd {
                 Some(root) if Path::new(rel).is_relative() => root.join(rel),
                 _ => PathBuf::from(rel),
             })
-            .find(|p| p.join("kernel-ranchu").is_file() || p.join("system.img").is_file())
-            .ok_or_else(|| Error::Config(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})")))?;
+            .find(|p| has_image(p))
+            .ok_or_else(|| {
+                Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
+            })?;
         Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf) })
     }
 
@@ -1747,6 +1760,7 @@ mod tests {
         let err = env.load("p").expect_err("no image").to_string();
         assert!(err.contains("system-images/android-34/google_apis/arm64-v8a/"), "{err}");
         assert!(err.contains(&sdk.display().to_string()), "{err}");
+        assert!(err.contains("(given)") && !err.contains("default location"), "an explicit root isn't the default: {err}");
         assert!(err.contains("emu -provision 34 -tag google_apis -abi arm64-v8a"), "{err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }

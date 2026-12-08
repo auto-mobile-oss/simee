@@ -510,7 +510,7 @@ mod tests {
         // The AVD home and SDK are environment prefixes, which emu reads itself.
         let args = |step: &str| {
             let (env, rest) = step.split_once(" emu ").expect("an emu command");
-            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_SDK_ROOT=/sdk");
+            assert_eq!(env, "ANDROID_AVD_HOME=/avd ANDROID_HOME=/sdk ANDROID_SDK_ROOT=/sdk");
             rest.split_whitespace().map(String::from).collect::<Vec<_>>()
         };
         let c = parse(args(create)).expect("create parses");
