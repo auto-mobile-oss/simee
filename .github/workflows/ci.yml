@@ -699,12 +699,15 @@ jobs:
         if: needs.changes.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
+          EVENT: ${{ github.event_name }}
         run: |
           packages=()
+          names=()
           while read -r name; do
             # The browser tests have their own step, for streaming changes only.
             if [[ $name != simee-whep-tests && ($TESTS == ' all ' || $TESTS == *" $name "*) ]]; then
               packages+=(-p "$name")
+              names+=("$name")
             fi
           done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .config/macos-tests.txt)
           echo "${packages[@]}"
@@ -717,7 +720,20 @@ jobs:
           # one per CPU). The owner's Mac keeps nextest's default, one per CPU.
           threads=()
           if [[ $RUNNER_ENVIRONMENT != self-hosted ]]; then threads=(--test-threads 8); fi
-          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${packages[@]}"
+          # A pull request runs, of those crates, the tests that can behave differently on macOS
+          # (ci-scope.py `mac-filter`: scripts/ci-scope.py's docstring says which); main's
+          # per-merge runs, the merge queue and the nightly run every test. A filter that can't be
+          # built runs every test.
+          filter=()
+          if [[ $EVENT == pull_request ]]; then
+            if expr=$(python3 scripts/ci-scope.py mac-filter "${names[@]}"); then
+              echo "filter: $expr"
+              filter=(-E "$expr" --no-tests=pass)
+            else
+              echo "::warning::ci-scope.py mac-filter failed: running every test"
+            fi
+          fi
+          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${filter[@]}" "${packages[@]}"
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list

@@ -6,6 +6,9 @@
                                          # software-mode.yml's PR paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py mac-filter [--explain] [crate...]
+                                         # the nextest filterset a pull request's macOS run adds
+                                         # (-E): the tests that can behave differently there
     scripts/ci-scope.py range            # `<base> <head>` the running Actions event's change
                                          # spans, or nothing: scope everything
 
@@ -673,6 +676,153 @@ def macos_crates(crates):
                 derived[n] = ["depends on %s" % ", ".join(via)]
                 grew = True
     return derived
+
+
+# --- The macOS test filter -----------------------------------------------------------------------
+
+# The crates that are the macOS service or hypervisor boundary: Linux builds a stub or less of them
+# and their tests run against the real thing only on the Mac, so every test of them runs there.
+MAC_ONLY_CRATES = ("simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream")
+
+
+def module_paths(root, env):
+    """{file: module path (a tuple of names)} for every file the module walk reaches from root on
+    env, whether or not its gates hold (a `#[path]` file takes its declaration's name)."""
+    out = {}
+
+    def visit(path, mod, is_dir_owner):
+        if path in out:
+            return
+        out[path] = mod
+        here = os.path.dirname(path)
+        own = here if is_dir_owner else os.path.join(here, os.path.splitext(os.path.basename(path))[0])
+        for name, cfgs, p in scan(path)[0]:
+            if not all(present(e, env) for e in cfgs):
+                continue
+            cands = ([os.path.normpath(os.path.join(here, p))] if p
+                     else [os.path.join(own, name + ".rs"), os.path.join(own, name, "mod.rs")])
+            for c in cands:
+                if os.path.isfile(os.path.join(ROOT, c)):
+                    visit(c, mod + (name,), os.path.basename(c) == "mod.rs")
+                    break
+
+    visit(root, (), True)
+    return out
+
+
+def file_differs(f, on_linux):
+    """Why a file compiled on macOS can behave differently there (or None): it isn't compiled on
+    Linux, or one of its cfgs differs between the two (macos_reasons's test, per file)."""
+    if not on_linux:
+        return "compiles only on macOS"
+    for ln, kind, e in scan(f)[1]:
+        if (kind == "expr" and differs(e)) or (kind in ("item", "file") and mac_only(e)):
+            return "cfg at line %d" % ln
+    return None
+
+
+def dispatch_point(crate):
+    """Why every test of the crate runs on macOS (or None): a module declared once per platform
+    (`#[cfg(macos)] mod ios;` and `#[cfg(not(macos))] #[path = "ios_unavailable.rs"] mod ios;`) is a
+    dispatch point, so a cfg-neutral test anywhere in the crate may reach either side."""
+    for root, kind in roots(crate):
+        if kind not in ("lib", "bin"):
+            continue
+        for f, on in sorted(module_tree(root, MAC).items()):
+            names = {}
+            for name, cfgs, _ in scan(f)[0] if on else ():
+                names.setdefault(name, []).append(cfgs)
+            for name, decls in names.items():
+                if len(decls) > 1 and any(differs(e) for cfgs in decls for e in cfgs):
+                    return "%s declares mod %s once per platform" % (f, name)
+    return None
+
+
+def mac_selection(crate):
+    """(whole-crate reason or None, [(binary kind, module path or None, file, reason, root)]) for one
+    crate: what of its tests the macOS run keeps. A module path None keeps the whole binary."""
+    lib = os.path.join(crate.dir, "src/lib.rs")
+    on_mac = compiled(crate, MAC, kinds=("lib", "bin"))
+    on_lin = compiled(crate, LINUX, kinds=("lib", "bin"))
+    if on_mac.get(lib) and not on_lin.get(lib):
+        return "macOS-only crate", []
+    why = dispatch_point(crate)
+    if why:
+        return why, []
+    if crate.name in MAC_ONLY_CRATES:
+        return "a macOS-only crate (MAC_ONLY_CRATES)", []
+    for f in walk_files(crate.dir):
+        if os.path.splitext(f)[1] in (".m", ".mm", ".swift"):
+            return "carries Apple source %s" % f, []
+    out = []
+    for root, kind in roots(crate):
+        if kind not in ("lib", "bin", "test"):
+            continue
+        paths = module_paths(root, MAC)
+        mac_tree, lin_tree = module_tree(root, MAC), module_tree(root, LINUX)
+        for f, mod in sorted(paths.items()):
+            if not mac_tree.get(f):
+                continue
+            why = file_differs(f, lin_tree.get(f))
+            if why:
+                # A test target or a bin is kept whole; a lib by the module's own path.
+                out.append((kind, mod if kind == "lib" and mod else None, f, why, root))
+    return None, out
+
+
+def test_binary_id(crate, root, kind):
+    stem = os.path.splitext(os.path.basename(root))[0]
+    if kind == "test":
+        d = os.path.basename(os.path.dirname(root))
+        return "%s::%s" % (crate.name, d if stem == "main" else stem)
+    return crate.name
+
+
+def mac_filter(crates, names):
+    """(nextest filterset, {crate: why}) keeping, within the named crates, the tests that can
+    behave differently on macOS: the whole of a crate that is macOS-only (or has a dispatch point
+    or a build/Apple/dependency reason), the tests under a differing module of the others, every
+    test of an integration binary or a bin with a differing file."""
+    terms, why = [], {}
+    for n in sorted(names):
+        c = crates[n]
+        whole, picks = mac_selection(c)
+        if whole:
+            terms.append("package(=%s)" % n)
+            why[n] = "all: " + whole
+            continue
+        mods, binaries = set(), set()
+        for kind, mod, f, r, root in picks:
+            if kind == "lib" and mod:
+                mods.add("::".join(mod))
+            elif kind == "lib":
+                binaries.add("binary_id(=%s)" % n)
+            elif kind == "bin":
+                binaries.add("binary_id(/^%s::bin\\//)" % re.escape(n))
+            else:
+                binaries.add("binary_id(=%s)" % test_binary_id(c, root, "test"))
+        if mods and "binary_id(=%s)" % n not in binaries:
+            terms.append("(binary_id(=%s) & test(/^(?:%s)(?:::|$)/))" % (n, "|".join(sorted(mods))))
+        terms.extend(sorted(binaries))
+        why[n] = "%d file(s)" % len(picks) if picks else "none"
+    return " | ".join(terms) or "none()", why
+
+
+def cmd_mac_filter(args):
+    crates = workspace()
+    explain = "--explain" in args
+    names = [a for a in args if not a.startswith("--")] or sorted(
+        n for n in read_list() if n in crates and n != "simee-whep-tests")
+    try:
+        filt, why = mac_filter(crates, names)
+    except (OSError, ValueError, KeyError, StopIteration) as err:
+        print("ci-scope: mac-filter: %s: no filter" % err, file=sys.stderr)
+        return 1
+    if explain:
+        for n, w in sorted(why.items()):
+            print("%-22s %s" % (n, w), file=sys.stderr)
+    print(filt)
+    return 0
 
 
 def cmd_macos_crates():
@@ -1412,6 +1562,8 @@ def main(argv):
         return cmd_macos_crates()
     if cmd == "check":
         return cmd_check()
+    if cmd == "mac-filter":
+        return cmd_mac_filter(args)
     if cmd == "changes":
         return cmd_changes(args)
     if cmd == "range":
