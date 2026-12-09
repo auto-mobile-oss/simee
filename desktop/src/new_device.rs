@@ -1120,6 +1120,15 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     };
     let status = form.error.clone().map(|e| (e, tok::accent(2, true))).or(form.busy.map(|b| (b.to_owned(), t.text_secondary)));
     let status = status.map(|(line, color)| text(line).key("new-device-status").font(type_::LABEL).color(color).wrap());
+    // Nothing to build a device from: the way to get it is the Tooling page (#2385).
+    let install = (form.loaded && (form.types.is_empty() || form.runtimes.is_empty())).then(|| {
+        let label =
+            if form.platform == Platform::Android { "Open Tooling to install a system image" } else { "Open Tooling to install a runtime" };
+        button("new-device-open-tooling", label, false, ready, t).on_press(|s: &mut State| {
+            cancel(s);
+            crate::empty_state::Fix::OpenTooling.perform(s);
+        })
+    });
     let last = form.step == Step::Options;
     let forward = if creating {
         CREATING
@@ -1156,6 +1165,7 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
         .child(steps(form, t))
         .child(body.key(format!("new-device-{}", form.step.key())))
         .children(status)
+        .children(install)
         .child(buttons);
     // Like the admission sheet: dropped from the top over a dimmed window, with a top area of its
     // own that still moves the window (a modal blocks the columns' own beneath it).
@@ -1401,6 +1411,25 @@ mod tests {
     }
     fn no_27_1(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         without(method, p, "iOS-27-2")
+    }
+
+    fn no_runtimes(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "runtimes" { Ok(json!([])) } else { fake_call(s, method, p) }
+    }
+
+    /// #2385: a catalog with no runtimes or images says so and offers the Tooling page, which
+    /// closes the sheet.
+    #[test]
+    fn no_images_offers_tooling() {
+        let mut rt = runtime(fake_call);
+        open_on(&mut rt, Platform::Ios);
+        assert!(rt.find("new-device-open-tooling").is_none(), "a catalog that has runtimes offers nothing");
+        let mut rt = runtime(no_runtimes);
+        open_on(&mut rt, Platform::Ios);
+        assert!(form(&rt).error.is_some(), "the sheet says why");
+        press(&mut rt, "new-device-open-tooling");
+        assert!(rt.state.new_device.form.is_none(), "the sheet closed");
+        assert_eq!(rt.state.layouts.page, Some(crate::sidebar::PaneId::Tooling));
     }
 
     /// #2016: as a Windows host would draw it, the window is Android's alone: no platform

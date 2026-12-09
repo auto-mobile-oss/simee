@@ -43,7 +43,10 @@ jobs:
   # that can't reach the desktop skips its desktop steps.
   # `streaming` is the WebRTC publisher, its encoder and MediaMTX's config and fetch scripts: the
   # `mediamtx` job and the Chromium playback tests (a browser to download and a minute of video)
-  # run only for a change that can reach them. `kvm` and `arm64` are the two KVM jobs' crates:
+  # run only for a change that can reach them. `desktop_mac` and `streaming_mac` are the narrow
+  # reads for the Mac: the desktop steps and the WHEP tests of `lint-test` run on a pull request
+  # only for what the Linux jobs (`desktop-linux`, `mediamtx`) can't cover, and the Mac run after
+  # a merge and the nightly run cover the rest. `kvm` and `arm64` are the two KVM jobs' crates:
   # `kvm-x86` builds simee-emu-kvm's tests, and `kvm-arm64-smoke` covers the crates whose Linux
   # build depends on the architecture (the x86_64 `linux` job covers the rest on every change).
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
@@ -57,8 +60,10 @@ jobs:
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      desktop_mac: ${{ steps.scope.outputs.desktop_mac }}
       emu: ${{ steps.scope.outputs.emu }}
       streaming: ${{ steps.scope.outputs.streaming }}
+      streaming_mac: ${{ steps.scope.outputs.streaming_mac }}
       kvm: ${{ steps.scope.outputs.kvm }}
       arm64: ${{ steps.scope.outputs.arm64 }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
@@ -90,7 +95,7 @@ jobs:
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
+            printf '%s\n' lint=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -646,7 +651,7 @@ jobs:
 
   lint-test:
     needs: [changes, mac-route]
-    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.ondevice == 'true')
+    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -666,14 +671,14 @@ jobs:
       - if: needs.changes.outputs.lint == 'true' && runner.environment != 'self-hosted'
         run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - if: needs.changes.outputs.lint == 'true' && runner.environment != 'self-hosted'
+      - if: (needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-      - if: needs.changes.outputs.lint == 'true'
+      - if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
@@ -685,7 +690,7 @@ jobs:
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
-        if: needs.changes.outputs.lint == 'true'
+        if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true'
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
@@ -715,17 +720,17 @@ jobs:
           cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${packages[@]}"
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
-      # that can reach streaming (ci-scope.py's `streaming`) and nightly. Not part of the list
+      # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list
       # above so another crate's flaky test can't stop them, nor they it.
-      - if: needs.changes.outputs.streaming == 'true'
+      - if: needs.changes.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
-      - if: needs.changes.outputs.streaming == 'true'
+      - if: needs.changes.outputs.streaming_mac == 'true'
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
           SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
-      - if: ${{ !cancelled() && needs.changes.outputs.streaming == 'true' }}
+      - if: ${{ !cancelled() && needs.changes.outputs.streaming_mac == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whep-macos
@@ -738,18 +743,19 @@ jobs:
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The Linux and Windows desktop jobs build the rest of its platforms.
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' && runner.environment != 'self-hosted' }}
+      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' }}
+      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' }}
+      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' }}
-        run: cd desktop && cargo test --locked --profile ci
+      # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
+      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
+        run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       # The on-device iOS project (ondevice/ios, #2453): xcodegen, then build-for-testing for the
       # simulator. A step of this job, not a job of its own, so a pull request still runs one
       # macOS job; the Android half is the Linux `ondevice-android` job.

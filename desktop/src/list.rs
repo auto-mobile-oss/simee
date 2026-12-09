@@ -913,7 +913,7 @@ pub fn view(s: &State, t: Theme, clock: Option<f32>) -> El {
     // The pointer over the list holds a resource sort's order still (`Resources::reorder`).
     let list = col().key("device-list").w_full().on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| s.resources.hover = inside);
     let list = if s.devices.is_empty() {
-        list.child(text("No devices").key("devices-empty").font(type_::BODY).color(t.text_secondary).padding(8.0))
+        list.child(crate::empty_state::view(s, t))
     } else {
         let rows: Rc<[Row]> = rows(s).into();
         let highlighted = highlighted_in(s, &rows);
