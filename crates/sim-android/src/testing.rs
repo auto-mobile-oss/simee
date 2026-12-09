@@ -1440,14 +1440,15 @@ shell)
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding
     # its package mode, and `uidops.<OP>` per op set for its uid, printed first as AppOpsService's
-    # shell does (`Uid mode: OP: mode`); `NOPE` is an op the device doesn't know (an error on a
+    # shell does on API 36 (`Uid mode: ` before the first only); `NOPE` is an op the device doesn't know (an error on a
     # zero exit, as `appops` does it). `notification_policy`: `notif.listeners` and `notif.dnd`
     # hold one entry a line, joined by the secure settings that read them; `notif.log` lists the
     # commands run; `perm.post` is POST_NOTIFICATIONS' grant once `pm` set it (a revoke also sets
-    # the uid's op to ignore, as the permission controller does); `notif.broken` fails the dump.
+    # the uid's op to ignore and the app's importance to NONE, as an API 36 device does);
+    # `notif.importance` overrides that importance; `notif.broken` fails the dump.
     "appops get 'com.example.app'")
       ls "$d" | grep -Eq '^(appops\.[A-Z]|uidops\.)' || { echo "No operations."; exit 0; }
-      for f in "$d"/uidops.*; do [ -e "$f" ] && echo "Uid mode: ${f##*uidops.}: $(cat "$f")"; done
+      pre="Uid mode: "; for f in "$d"/uidops.*; do [ -e "$f" ] && { echo "$pre${f##*uidops.}: $(cat "$f")"; pre=; }; done
       for f in "$d"/appops.[A-Z]*; do [ -e "$f" ] && echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done; true;;
     "appops get 'com.example.app' "*)
       op=$(echo "${2##* }" | tr -d "'" | sed 's/^android://' | tr a-z A-Z)
@@ -1484,13 +1485,13 @@ shell)
     "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
+      imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
+      [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
       printf '%s\n' \
-        '  Notification Preferences:' \
-        '    com.example.app (10164) importance=DEFAULT' \
-        '      Channels:' \
+        'Current Notification Manager state:' \
+        "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
-        '    com.other.app (10170) importance=DEFAULT' \
-        '      Channels:' \
+        '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
         "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
     # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
     # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the

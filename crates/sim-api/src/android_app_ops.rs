@@ -126,17 +126,18 @@ pub(crate) fn app_ops_stock(adb: &Adb, req: &OpsRequest) -> Result<Value, String
     out["op"] = json!(op);
     let Some(want) = req.mode.as_deref() else {
         out["mode"] = json!(before);
-        out["scope"] = json!(ops::effective(&read, op).map(|o| o.scope.as_str()));
+        out["scope"] = json!(ops::effective(&read, op).and_then(|o| o.scope.map(ops::Scope::as_str)));
         return Ok(out);
     };
     run(adb, &ops::set_command(&req.package, op, want), ops::refusal)?;
     let now = read_ops(adb, &req.package, Some(op))?;
     let after = ops::mode_of(&now, op);
     if after != want {
-        return Err(format!("`{op}` of {} reads {after} after setting it to {want}", req.package));
+        let why = ops::uid_override(&now, op, want).map_or_else(String::new, |w| format!(": {w}"));
+        return Err(format!("`{op}` of {} reads {after} after setting it to {want}{why}", req.package));
     }
     out["mode"] = json!(after);
-    out["scope"] = json!(ops::effective(&now, op).map(|o| o.scope.as_str()));
+    out["scope"] = json!(ops::effective(&now, op).and_then(|o| o.scope.map(ops::Scope::as_str)));
     out["previous_mode"] = json!(before);
     out["changed"] = json!(before != want);
     Ok(out)
@@ -224,20 +225,27 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
     if let Some(pkg) = &req.package {
         out["bundle_id"] = json!(pkg);
         // A read that fails (below API 33 there is no such op) leaves the posting state unknown,
-        // with the reason beside it, rather than guessed.
-        let granted = if permission { post_granted(adb, pkg) } else { Ok(None) };
-        match read_ops(adb, pkg, Some(POST_OP)).and_then(|v| Ok((v, granted?))) {
-            Ok((v, granted)) => out["notifications_enabled"] = json!(np::posting_enabled(&ops::mode_of(&v, POST_OP), granted)),
-            Err(e) => {
-                out["notifications_enabled"] = Value::Null;
-                out["notifications_error"] = json!(e);
-            }
-        }
-        match run(adb, "dumpsys notification --noredact", |_| None) {
-            Ok(dump) => out["channels"] = json!(np::parse_channels(&dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>()),
+        // with the reason beside it, rather than guessed. The app's importance on its record in
+        // `dumpsys notification` counts too: NONE is blocked whatever the op and permission say.
+        let dump = run(adb, "dumpsys notification --noredact", |_| None);
+        match &dump {
+            Ok(dump) => out["channels"] = json!(np::parse_channels(dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>()),
             Err(e) => {
                 out["channels"] = Value::Null;
                 out["channels_error"] = json!(e);
+            }
+        }
+        let granted = if permission { post_granted(adb, pkg) } else { Ok(None) };
+        let read = read_ops(adb, pkg, Some(POST_OP)).and_then(|v| Ok((v, granted?, dump?)));
+        match read {
+            Ok((v, granted, dump)) => {
+                let importance = np::app_importance(&dump, pkg);
+                out["notifications_enabled"] = json!(np::posting_enabled(&ops::mode_of(&v, POST_OP), granted, importance.as_deref()));
+                out["importance"] = json!(importance);
+            }
+            Err(e) => {
+                out["notifications_enabled"] = Value::Null;
+                out["notifications_error"] = json!(e);
             }
         }
     }

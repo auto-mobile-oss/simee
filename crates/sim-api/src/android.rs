@@ -1442,17 +1442,52 @@ mod tests {
         std::fs::write(tools.join("appops.POST_NOTIFICATION"), "allow\n").expect("package op");
         let out = run(&mut s, "app_ops", with(json!({"op": "POST_NOTIFICATION"}))).expect("uid op");
         assert_eq!((&out["mode"], &out["scope"]), (&json!("ignore"), &json!("uid")), "{out}");
+        // The full listing prints `Uid mode: ` once: the second uid op's line is unprefixed, and
+        // only an op listed twice (or with access times) has a scope the text proves.
+        std::fs::write(tools.join("uidops.RUN_IN_BACKGROUND"), "ignore\n").expect("second uid op");
         let out = run(&mut s, "app_ops", with(json!({}))).expect("both scopes");
-        assert_eq!((&out["ops"][0]["scope"], &out["ops"][0]["mode"]), (&json!("uid"), &json!("ignore")), "{out}");
+        let listed: Vec<(&str, &str, Option<&str>)> = out["ops"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .map(|o| (o["op"].as_str().unwrap_or(""), o["mode"].as_str().unwrap_or(""), o["scope"].as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("POST_NOTIFICATION", "ignore", Some("uid")),
+                ("RUN_IN_BACKGROUND", "ignore", None),
+                ("POST_NOTIFICATION", "allow", Some("package")),
+                ("SCHEDULE_EXACT_ALARM", "allow", Some("package")),
+            ],
+            "{out}"
+        );
+        let _ = std::fs::remove_file(tools.join("uidops.RUN_IN_BACKGROUND"));
+        // Setting the package's op can't change it while the uid's mode overrides it: the error says why.
+        for mode in ["deny", "allow"] {
+            let e = run(&mut s, "app_ops", with(json!({"op": "POST_NOTIFICATION", "mode": mode}))).expect_err("uid overrides");
+            assert!(e.contains(&format!("reads ignore after setting it to {mode}")), "{e}");
+            assert!(e.contains("uid-level mode (ignore) overrides the package mode"), "{e}");
+            assert!(e.contains("notification_policy {enabled}"), "{e}");
+        }
         let out = run(&mut s, "notification_policy", with(json!({}))).expect("denied for the uid");
-        assert_eq!(out["notifications_enabled"], false, "{out}");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(false), &json!("NONE")), "{out}");
         let out = run(&mut s, "notification_policy", with(json!({"enabled": true}))).expect("grant");
-        assert_eq!(out["notifications_enabled"], true, "{out}");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(true), &json!("DEFAULT")), "{out}");
+        // Blocked in the notification settings (importance NONE): not enabled, although the
+        // permission is granted and the op allows.
+        std::fs::write(tools.join("notif.importance"), "NONE\n").expect("blocked");
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("blocked");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(false), &json!("NONE")), "{out}");
+        let _ = std::fs::remove_file(tools.join("notif.importance"));
         // A dump that fails says so instead of reading as no channels.
         std::fs::write(tools.join("notif.broken"), "").expect("broken");
         let out = run(&mut s, "notification_policy", with(json!({}))).expect("read");
         assert_eq!(out["channels"], Value::Null, "{out}");
         assert!(out["channels_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        // Without the dump the app's importance is unknown, so whether it may post is too.
+        assert_eq!(out["notifications_enabled"], Value::Null, "{out}");
+        assert!(out["notifications_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
         let _ = std::fs::remove_file(tools.join("notif.broken"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");

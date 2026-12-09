@@ -31,10 +31,11 @@ pub fn package_command(package: &str) -> String {
     format!("dumpsys package {}", quote(package))
 }
 
-/// Whether an app may post: the `POST_NOTIFICATION` op's effective mode allows it and, where
-/// `dumpsys package` lists [`POST_PERMISSION`], it is granted.
-pub fn posting_enabled(op_mode: &str, granted: Option<bool>) -> bool {
-    !matches!(op_mode, "ignore" | "deny" | "errored") && granted != Some(false)
+/// Whether an app may post: the `POST_NOTIFICATION` op's effective mode allows it, where
+/// `dumpsys package` lists [`POST_PERMISSION`] it is granted, and the app's importance in
+/// `dumpsys notification` (see [`app_importance`]) isn't `NONE` (blocked).
+pub fn posting_enabled(op_mode: &str, granted: Option<bool>, importance: Option<&str>) -> bool {
+    !matches!(op_mode, "ignore" | "deny" | "errored") && granted != Some(false) && importance != Some("NONE")
 }
 
 /// The shell command that reads secure setting `key`.
@@ -107,19 +108,33 @@ impl Channel {
     }
 }
 
+/// Whether `text` (a line, its indent trimmed) starts `package`'s record in `dumpsys
+/// notification`: `AppSettings: com.example.app (10153) importance=NONE userSet=false` as
+/// PreferencesHelper prints it (API 36), or the bare `com.example.app (10153) …` of older dumps.
+fn is_record(text: &str, package: &str) -> bool {
+    text.strip_prefix("AppSettings: ").unwrap_or(text).strip_prefix(package).is_some_and(|rest| rest.starts_with(" ("))
+}
+
+/// `package`'s importance on its record line in `dumpsys notification` (`NONE` when its
+/// notifications are blocked, `DEFAULT`, …), if the line has one: PreferencesHelper prints it only
+/// when it isn't unspecified.
+pub fn app_importance(dump: &str, package: &str) -> Option<String> {
+    let line = dump.lines().map(str::trim_start).find(|t| is_record(t, package))?;
+    line.split_whitespace().find_map(|w| w.strip_prefix("importance=")).map(str::to_owned)
+}
+
 /// `package`'s channels in `dumpsys notification`: the `NotificationChannel{mId='…', mName=…,
-/// mImportance=N …}` lines under the app's own record (a line starting `<package> (`), up to the
-/// next line indented no deeper than that record.
+/// mImportance=N …}` lines under the app's own record (see [`is_record`]), up to the next line
+/// indented no deeper than that record.
 pub fn parse_channels(dump: &str, package: &str) -> Vec<Channel> {
-    let header = format!("{package} (");
     let mut out = Vec::new();
     let mut depth = None;
     for line in dump.lines() {
         let indent = line.len() - line.trim_start().len();
         let text = line.trim_start();
         match depth {
-            None if text.starts_with(&header) => depth = Some(indent),
-            Some(d) if !text.is_empty() && indent <= d => depth = text.starts_with(&header).then_some(indent),
+            None if is_record(text, package) => depth = Some(indent),
+            Some(d) if !text.is_empty() && indent <= d => depth = is_record(text, package).then_some(indent),
             Some(_) => {
                 if let Some(start) = text.find("NotificationChannel{") {
                     let body = &text[start..];
@@ -153,10 +168,12 @@ mod tests {
         assert_eq!(permission_command("com.example.app", false), "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'");
         assert_eq!(permission_command("com.example.app", true), "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'");
         assert_eq!(package_command("com.example.app"), "dumpsys package 'com.example.app'");
-        assert!(posting_enabled("default", None));
-        assert!(posting_enabled("allow", Some(true)));
-        assert!(!posting_enabled("ignore", Some(true)));
-        assert!(!posting_enabled("allow", Some(false)));
+        assert!(posting_enabled("default", None, None));
+        assert!(posting_enabled("allow", Some(true), Some("DEFAULT")));
+        assert!(!posting_enabled("ignore", Some(true), None));
+        assert!(!posting_enabled("allow", Some(false), None));
+        // Blocked in the notification settings: not enabled whatever the op and permission say.
+        assert!(!posting_enabled("allow", Some(true), Some("NONE")));
     }
 
     #[test]
@@ -198,30 +215,57 @@ mod tests {
         assert_eq!(refusal(""), None);
     }
 
-    // The shape of PreferencesHelper's section in `dumpsys notification`, written by hand: no
-    // device output is committed for it yet.
-    const DUMP: &str = "\
-  Notification Preferences:
-    com.example.app (10164) importance=DEFAULT
-      Channels:
-        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}
-        NotificationChannel{mId='misc', mName=Misc stuff, mImportance=2, mBypassDnd=false}
-    com.other.app (10170) importance=DEFAULT
-      Channels:
-        NotificationChannel{mId='other', mName=Other, mImportance=3}
-";
+    // `dumpsys notification --noredact` from an API 36 AVD, trimmed (README.md beside them):
+    // com.android.chrome's record in each state.
+    const DUMPS: [&str; 4] = [
+        include_str!("../testdata/app-ops-api36/dumpsys-notification-1-initial.txt"),
+        include_str!("../testdata/app-ops-api36/dumpsys-notification-2-after-revoke.txt"),
+        include_str!("../testdata/app-ops-api36/dumpsys-notification-3-after-deny.txt"),
+        include_str!("../testdata/app-ops-api36/dumpsys-notification-4-after-grant.txt"),
+    ];
+
+    #[test]
+    fn the_apps_record_is_its_appsettings_line() {
+        for (i, (dump, importance)) in DUMPS.iter().zip(["NONE", "NONE", "NONE", "DEFAULT"]).enumerate() {
+            assert_eq!(app_importance(dump, "com.android.chrome").as_deref(), Some(importance), "dump {}", i + 1);
+            assert_eq!(app_importance(dump, "com.android.bips").as_deref(), Some("DEFAULT"), "dump {}", i + 1);
+            // A record with no importance printed, and an app with no record.
+            assert_eq!(app_importance(dump, "com.android.providers.contactkeys"), None, "dump {}", i + 1);
+            assert_eq!(app_importance(dump, "com.android.chr"), None, "dump {}", i + 1);
+            // The trimmed captures keep no channel lines.
+            assert!(parse_channels(dump, "com.android.chrome").is_empty(), "dump {}", i + 1);
+        }
+    }
 
     #[test]
     fn channels_are_the_apps_own() {
-        let c = parse_channels(DUMP, "com.example.app");
+        // The API 36 capture with channel lines put under two records, indented as
+        // PreferencesHelper indents them and in NotificationChannel's toString form.
+        let alerts = "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}\n        NotificationChannel{mId='misc', mName=Misc stuff, mImportance=2, mBypassDnd=false}\n";
+        let other = "        NotificationChannel{mId='other', mName=Other, mImportance=3}\n";
+        let dump = DUMPS[3]
+            .replace(
+                "com.android.chrome (10153) importance=DEFAULT userSet=false\n",
+                &format!("com.android.chrome (10153) importance=DEFAULT userSet=false\n{alerts}"),
+            )
+            .replace(
+                "com.android.bips (10107) importance=DEFAULT userSet=false fixedImportance=true\n",
+                &format!("com.android.bips (10107) importance=DEFAULT userSet=false fixedImportance=true\n{other}"),
+            );
+        assert_eq!(dump.matches("NotificationChannel{").count(), 3, "{dump}");
         assert_eq!(
-            c,
+            parse_channels(&dump, "com.android.chrome"),
             [
                 Channel { id: "alerts".into(), name: Some("Alerts".into()), importance: Some(4) },
                 Channel { id: "misc".into(), name: Some("Misc stuff".into()), importance: Some(2) },
             ]
         );
-        assert_eq!(parse_channels(DUMP, "com.other.app").len(), 1);
-        assert!(parse_channels(DUMP, "com.missing.app").is_empty());
+        assert_eq!(parse_channels(&dump, "com.android.bips").len(), 1);
+        assert!(parse_channels(&dump, "com.android.providers.contactkeys").is_empty());
+        assert!(parse_channels(&dump, "com.missing.app").is_empty());
+        // An older dump's record without the `AppSettings: ` prefix reads the same.
+        let bare = dump.replace("AppSettings: ", "");
+        assert_eq!(parse_channels(&bare, "com.android.chrome").len(), 2);
+        assert_eq!(app_importance(&bare, "com.android.chrome").as_deref(), Some("DEFAULT"));
     }
 }
