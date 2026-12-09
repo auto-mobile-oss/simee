@@ -67,7 +67,7 @@ enforce_cap() { # when (for the notice)
 setup() {
   # Only the owner's same-repository pull requests, pushed and started by the owner (the
   # workflow's expression).
-  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != kaeawc/simee ||
+  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != auto-mobile-oss/simee ||
     ${HEAD_REPO:-} != "${GITHUB_REPOSITORY:-}" || ${PR_AUTHOR:-} != kaeawc ||
     ${GITHUB_ACTOR:-} != kaeawc || ${GITHUB_TRIGGERING_ACTOR:-} != kaeawc ]]; then
     die "${GITHUB_EVENT_NAME:-?} from ${HEAD_REPO:-${GITHUB_REPOSITORY:-?}} opened by ${PR_AUTHOR:-?}, run by ${GITHUB_ACTOR:-?} (started by ${GITHUB_TRIGGERING_ACTOR:-?}) may not run on a self-hosted runner"

@@ -89,7 +89,7 @@ runners() { # runner json...
 route() {
   rm -f "$work/output" "$work/summary" "$FAKE_GH_LOG"
   out=$(env SIMEE_MAC_POOL_ENABLED=true ELIGIBLE=true \
-    SIMEE_MAC_RUNNER_READ_TOKEN=secret GITHUB_REPOSITORY=kaeawc/simee \
+    SIMEE_MAC_RUNNER_READ_TOKEN=secret GITHUB_REPOSITORY=auto-mobile-oss/simee \
     GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" \
     FAKE_GH_RESPONSE="$work/runners.json" "$@" bash "$here/mac-pool-routing.sh" 2>&1)
   status=$?
@@ -102,7 +102,7 @@ all_hosted() { routes hosted; }
 runners "$(runner simee-mac-1 online false simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
 route
 check "two idle runners: lint-test self-hosted" "$(is routes self-hosted)"
-check "the runners are listed with the token" "$(is grep -q 'api --paginate /repos/kaeawc/simee/actions/runners?per_page=100 token=secret' "$FAKE_GH_LOG")"
+check "the runners are listed with the token" "$(is grep -q 'api --paginate /repos/auto-mobile-oss/simee/actions/runners?per_page=100 token=secret' "$FAKE_GH_LOG")"
 # shellcheck disable=SC2016 # the backticks are Markdown, matched literally
 check "the summary has lint-test's row" "$(is grep -qF '| `lint-test` | self-hosted |' "$work/summary")"
 
@@ -238,7 +238,7 @@ jobs_page() {
 watch() {
   echo "$t0" >"$FAKE_NOW"
   rm -f "$work/summary" "$FAKE_SLEEPS" "$FAKE_GH_LOG"
-  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=kaeawc/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
+  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=auto-mobile-oss/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" \
     MAC_QUEUE_NOW_CMD=fake-date MAC_QUEUE_SLEEP_CMD=fake-sleep "$@" bash "$here/mac-queue-watchdog.sh" 2>&1)
   status=$?
@@ -284,7 +284,7 @@ ok_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"cancell
 failed_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"failure"}]'
 lost() {
   rm -f "$work/summary" "$FAKE_GH_LOG"
-  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=kaeawc/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
+  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=auto-mobile-oss/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" "$@" bash "$here/mac-runner-lost.sh" 2>&1)
   status=$?
 }
@@ -339,7 +339,7 @@ mac() {
     shift
   done
   rm -f "$work/env"
-  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=kaeawc/simee HEAD_REPO=kaeawc/simee \
+  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
     PR_AUTHOR=kaeawc GITHUB_ACTOR=kaeawc GITHUB_TRIGGERING_ACTOR=kaeawc GITHUB_JOB=lint-test \
     GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 \
     RUNNER_WORKSPACE="$work/runner-work" \

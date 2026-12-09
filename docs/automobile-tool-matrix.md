@@ -202,7 +202,7 @@ run one). Rows are call families, not every call site. Status: `covered` means t
 parameters exist (checked against `crates/sim-api/src/methods.rs` and [api.md](api.md)); `partial` says what is
 missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot` and `key` (`android_keycode`)
 declare two backends today, so for every other method `covered` means the native path; the stock-tool path is
-[#2451](https://github.com/kaeawc/simee/issues/2451) (iOS) and [#2452](https://github.com/kaeawc/simee/issues/2452) (Android).
+[#2451](https://github.com/auto-mobile-oss/simee/issues/2451) (iOS) and [#2452](https://github.com/auto-mobile-oss/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
 
 ### adb (Android)
