@@ -16,8 +16,13 @@
 //! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
 //!   each kind in the helper's order; `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
-//! - One display, id 0: the screen's pixels and scale, `rotation` 0 (the helper doesn't read the
-//!   interface orientation yet).
+//! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
+//! - One display, id 0: the screen's pixels as the interface is turned (a landscape interface swaps
+//!   the portrait screen's width and height, [`display_size`]), its scale, and `rotation`, the
+//!   interface's clockwise quarter turns from portrait ([`Read::rotation`]). The helper's bounds are
+//!   already in the interface's space (an app's window is 2622x1206 in landscape on a 1206x2622
+//!   screen, checked on iOS 26.5 and 27.2), so they are sent as read.
+//! - `errors`: one `{pid, app, error}` per process whose read failed ([`errors`]), `[]` when none.
 
 use std::collections::HashSet;
 
@@ -25,6 +30,7 @@ use serde_json::{Map, Value, json};
 
 use super::A11yNode;
 use super::ios_ax::{Observation, Screen, WindowKind};
+use super::keyboard;
 use super::wire::{self, WIRE};
 
 /// The reader's name in `source`.
@@ -41,6 +47,19 @@ pub struct Read<'a> {
     pub captured_ns: u64,
     /// The device's uptime when the read ended.
     pub device_uptime_ms: u64,
+    /// The interface's clockwise quarter turns from portrait, 0 to 3 (`Orientation::wire_rotation`).
+    pub rotation: u8,
+}
+
+/// The display's size in pixels as the interface is turned by `rotation` quarter turns: a sideways
+/// interface swaps the portrait screen's width and height.
+pub fn display_size(screen: Screen, rotation: u8) -> (u32, u32) {
+    if rotation % 2 == 1 { (screen.height_px, screen.width_px) } else { (screen.width_px, screen.height_px) }
+}
+
+/// `o`'s failed processes as the frame's `errors`, in the helper's order.
+pub fn errors(o: &Observation) -> Vec<Value> {
+    o.errors.iter().map(|e| json!({"pid": e.pid, "app": e.bundle_id, "error": e.error})).collect()
 }
 
 /// `kind` on the wire.
@@ -73,6 +92,8 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
     order.sort_by_key(|&i| stacking(o.windows[i].kind));
     let count = order.len();
+    let rotation = read.rotation % 4;
+    let (display_w, display_h) = display_size(screen, rotation);
     let mut ids: HashSet<i64> = HashSet::new();
     let mut focus = Value::Null;
     let mut windows = Vec::with_capacity(count);
@@ -91,7 +112,7 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
             // The key as sent: the first node holding it keeps it unsuffixed.
             focus = json!({"window": id, "node": key});
         }
-        let bounds = w.bounds.unwrap_or(super::Bounds { x: 0, y: 0, width: to_i32(screen.width_px), height: to_i32(screen.height_px) });
+        let bounds = w.bounds.unwrap_or(super::Bounds { x: 0, y: 0, width: to_i32(display_w), height: to_i32(display_h) });
         let mut v = json!({
             "id": id,
             "kind": kind(w.kind),
@@ -120,13 +141,15 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
         "device_uptime_ms": read.device_uptime_ms,
         "source": SOURCE,
         "read_ms": read_ms(o.helper_ms),
-        "displays": [{"id": 0, "width": screen.width_px, "height": screen.height_px, "scale": screen.scale, "rotation": 0}],
+        "displays": [{"id": 0, "width": display_w, "height": display_h, "scale": screen.scale, "rotation": rotation}],
         "focus": focus,
+        "errors": errors(o),
         "windows": windows,
     });
     if let Some(on) = o.automation {
         frame["automation"] = json!(on);
     }
+    frame["keyboard"] = json!(keyboard::of_frame(&frame));
     frame
 }
 

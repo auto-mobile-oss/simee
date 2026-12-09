@@ -62,6 +62,10 @@ impl Host for Fake {
         self.calls.push(format!("stub {}", item.id));
         Ok(item.bytes.unwrap_or(0))
     }
+    fn remove_leftover(&mut self, item: &Item) -> Result<u64, String> {
+        self.calls.push(format!("leftover {}", item.id));
+        Ok(item.bytes.unwrap_or(0))
+    }
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
         self.calls.push(format!("recording {}", item.id));
         Ok(())

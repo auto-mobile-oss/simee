@@ -7,11 +7,8 @@ const RUNTIME: &str = "com.apple.CoreSimulator.SimRuntime.iOS-26-1";
 const TYPE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
 const ID: &str = "com.example.demo";
 
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sim-bundle-app-ios-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).expect("scratch");
-    d
+fn scratch(tag: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("sim-bundle-app-ios-{tag}"))
 }
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) {
@@ -160,7 +157,7 @@ fn populate(data: &Path) {
 }
 
 struct World {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     svc: Fake,
     src: Simulator,
     host: Hosted,

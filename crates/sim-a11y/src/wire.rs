@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::keyboard::{self, Keyboard, KeyboardWindow, View};
 use super::{Bounds, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
@@ -221,6 +222,18 @@ pub struct Display {
     pub rotation: u8,
 }
 
+/// A process whose read failed (iOS: an app or SpringBoard whose accessibility server didn't
+/// answer); the other processes' windows are still in the frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadError {
+    pub pid: i64,
+    /// The process's bundle id, when the helper knows it.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// The reader's reason.
+    pub error: String,
+}
+
 /// The node with input focus.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
@@ -327,6 +340,12 @@ pub struct ObserveFrame {
     pub displays: Vec<Display>,
     #[serde(default)]
     pub focus: Option<Focus>,
+    /// iOS: the processes whose read failed, empty when none did. Absent on Android.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ReadError>,
+    /// The software keyboard's state (`keyboard`, #2431); absent from a reader that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<Keyboard>,
     pub windows: Vec<Window>,
 }
 
@@ -410,6 +429,12 @@ pub struct DiffFrame {
     /// Absent: unchanged. `Some(None)` (JSON null): no node has input focus now.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub focus: Option<Option<Focus>>,
+    /// iOS: the processes whose read failed now (empty: none), present when the list changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<ReadError>>,
+    /// The keyboard's state (#2431); present when it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<Keyboard>,
 }
 
 /// A member that is there, null included, is `Some`; an absent one is the `default` `None`.
@@ -427,6 +452,8 @@ impl DiffFrame {
             && self.order.is_none()
             && self.displays.is_none()
             && self.focus.is_none()
+            && self.errors.is_none()
+            && self.keyboard.is_none()
     }
 }
 
@@ -897,6 +924,12 @@ impl Frame {
         if let Some(focus) = &diff.focus {
             next.head.insert("focus".into(), serde_json::to_value(focus).map_err(|e| e.to_string())?);
         }
+        if let Some(errors) = &diff.errors {
+            next.head.insert("errors".into(), serde_json::to_value(errors).map_err(|e| e.to_string())?);
+        }
+        if let Some(keyboard) = &diff.keyboard {
+            next.head.insert("keyboard".into(), serde_json::to_value(keyboard).map_err(|e| e.to_string())?);
+        }
         next.check_names()?;
         // 9. The read it leads to.
         next.head.insert("seq".into(), json!(diff.seq));
@@ -997,7 +1030,37 @@ impl Frame {
             order: (self.order != next.order).then(|| next.order.clone()),
             displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),
             focus: changed("focus").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            errors: changed("errors").map(|e| serde_json::from_value(e).unwrap_or_default()),
+            keyboard: changed("keyboard").and_then(|k| serde_json::from_value(k).ok()),
         }
+    }
+
+    /// The keyboard's state as the windows and focus held now show it (`keyboard::state`).
+    pub fn keyboard(&self) -> Keyboard {
+        let platform = self.head.get("platform").and_then(Value::as_str).unwrap_or_default();
+        let keyboard =
+            self.order.iter().find(|id| self.windows[id].fields.get("kind").and_then(Value::as_str) == Some("keyboard")).map(|id| {
+                let w = &self.windows[id];
+                let nodes = w.walk(*id).unwrap_or_default().iter().filter_map(|k| w.nodes.get(k)).map(|n| &n.fields).collect();
+                KeyboardWindow { id: *id, bounds: w.fields.get("bounds"), nodes }
+            });
+        let focused = self.head.get("focus").and_then(|f| {
+            let focus = Focus::deserialize(f).ok()?;
+            Some(&self.windows.get(&focus.window)?.nodes.get(&focus.node)?.fields)
+        });
+        keyboard::state(&View { platform, keyboard, focused })
+    }
+
+    /// Puts [`Frame::keyboard`] in the envelope (a reader that doesn't send it: Android's, whose
+    /// client derives it); `Some` with the new state when it changed, for the diff that led here.
+    pub fn refresh_keyboard(&mut self) -> Option<Keyboard> {
+        let now = self.keyboard();
+        let value = serde_json::to_value(&now).ok()?;
+        if self.head.get("keyboard") == Some(&value) {
+            return None;
+        }
+        self.head.insert("keyboard".into(), value);
+        Some(now)
     }
 }
 

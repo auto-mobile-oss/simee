@@ -22,9 +22,11 @@
 - `compose_inspector.rs` (the Compose inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app)
 - `connectivity.rs` (Android's connectivity toggles: the `svc` / `cmd` commands that set Wi-Fi, mobile data, Bluetooth, NFC, airplane mode and location, the commands that read them back, and parsing what they print)
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
+- `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `content_provider.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call checked into `content` command words, `Row:` lines read as rows, `Result: Bundle[...]` as entries, and the failures `content` prints under exit 0)
+- `ctrlproxy.rs` (CtrlProxy's WebSocket protocol, #2457: the request envelope checked against the Kotlin protocol's message types in `ctrlproxy/spec.rs`, replies, errors and push events; the transport is `sim-android`'s `ctrlproxy`)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`)
@@ -66,6 +68,7 @@
 - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042)
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)
 - `network.rs` (the stock console's `network speed|delay` presets, parsing and `network status` report)
+- `node_text.rs` (`act`'s `set_text`, `append_text` and `clear_text` on iOS, #2434: a frame node read as a text field (placeholder as empty, secure by type), the edit's steps (focus, empty, to the end, type), the Cmd+A/Delete, Cmd+Down and per-character Delete chords, the field found again by key or focus, and the read-back check (a secure field by bullet count); tests in `node_text_tests.rs`)
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
@@ -79,6 +82,7 @@
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
+- `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
 - `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)

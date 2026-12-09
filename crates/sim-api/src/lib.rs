@@ -93,6 +93,9 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod node_text;
 mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;
@@ -122,6 +125,7 @@ pub mod shutdown;
 mod sizer;
 mod startup;
 mod storage;
+mod storage_leftovers;
 mod storage_runtimes;
 mod stream;
 mod tasks;
@@ -291,6 +295,13 @@ impl<S> TestStore<S> {
     pub(crate) fn new(tag: &str, at: impl FnOnce(PathBuf) -> S) -> TestStore<S> {
         let dir = private_state_dir(tag).expect("a private dir for the test");
         TestStore { store: at(dir.path().join("store")), _dir: dir }
+    }
+}
+
+#[cfg(test)]
+impl<S: AsRef<Path>> AsRef<Path> for TestStore<S> {
+    fn as_ref(&self) -> &Path {
+        self.store.as_ref()
     }
 }
 

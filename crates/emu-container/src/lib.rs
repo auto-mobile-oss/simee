@@ -130,7 +130,7 @@ mod tests {
         launch::IdMap::Root { uid: launch::DEDICATED_RANGE, gid: launch::DEDICATED_RANGE }
     }
 
-    fn cache(tag: &str) -> std::path::PathBuf {
+    fn cache(tag: &str) -> image::fixture::Tmp {
         image::fixture::tmp(tag)
     }
 

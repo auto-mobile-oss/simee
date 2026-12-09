@@ -43,12 +43,14 @@ mod golden;
 mod park;
 mod paste;
 mod ready;
+mod text;
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
 pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
+pub(crate) use text::act_text;
 
 // Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
 // inspection proxies.
@@ -1808,6 +1810,24 @@ fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientati
     sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
 }
 
+/// The interface orientation of `device`'s main screen now, for `observe`'s display (#2430): the
+/// screen's own `uiOrientation` (SpringBoard's, which an iPhone held upside down keeps where it
+/// was), else backboardd's device orientation through
+/// [`sim_core::rotation::ios_fallback_interface`]. Records it as [`upright_turn`] does. The device
+/// must be booted; a screen that can't be opened reads as the fallback.
+pub(crate) fn interface_orientation(device: &Device) -> Orientation {
+    let info = device.info();
+    if let Some(ui) = device.display().ok().and_then(|d| d.ui_orientation()) {
+        remember_interface(&info.udid, ui);
+        return ui;
+    }
+    let read = device.orientation().ok().flatten();
+    let interface =
+        sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
+    remember_interface(&info.udid, interface);
+    interface
+}
+
 /// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
 /// orientation through CoreSimulator, then the apps on screen through observe's helper. A read
 /// that fails nulls its own fields; the call fails only when neither the lock state nor the apps
@@ -2482,6 +2502,20 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
     })?;
     result.map_err(|e| as_typed(e, p))
+}
+
+/// Presses `keys` on the device's input worker, [`KEY_GAP`] apart: `act`'s text edits' chords
+/// (#2434), which no public input method sends.
+fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), String> {
+    let (set, open) = (s.set()?, s.opener());
+    let udid = udid.to_owned();
+    let extra = KEY_GAP.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX));
+    INPUT.run_within(&udid.clone(), extra, move |input| {
+        input.on_set(set, open);
+        input.repair = false;
+        input.affected = sim_core::dtuhidd::affects("key");
+        sim_coresim::autoreleasepool(|| input.run(&udid, false, |hid, _| send_keys(hid, &keys)))
+    })?
 }
 
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
@@ -5352,6 +5386,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
         }
         "exec" => {
+            sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
             Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
         }

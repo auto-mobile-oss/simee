@@ -37,6 +37,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // iOS `icon_drags`: the first call restarts SpringBoard, about 13 s, up to 33 s (#2814).
+    "drag_and_drop",
     // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
     "repair_input",
     // iOS: 0.3 s for the bridge to reread, the switch, then 3 s for apps to follow: about 3.5 s, about 7 s

@@ -66,7 +66,9 @@ use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
 
-use crate::params::{need_str, opt_bool};
+use sim_core::backend::Requested;
+
+use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module serves.
 pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop", "act", "global_action", "hit_test"];
@@ -598,6 +600,18 @@ pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, Strin
     }
 }
 
+/// Why `observe` has no `backend: stock` (#2430): what the platform's stock tool lacks.
+fn no_stock_path(platform: Platform) -> String {
+    match platform {
+        Platform::Ios => "observe has no stock path on iOS: `simctl` has no accessibility tree, no interface orientation and no \
+                          per-process read errors; only simee's in-device helper reads them"
+            .to_owned(),
+        Platform::Android => "observe has no stock path on Android: `adb` has no resident UiAutomation reader (`uiautomator dump` \
+                              is one window without displays, keys or diffs)"
+            .to_owned(),
+    }
+}
+
 /// How long `observe_stop` waits for the device's feed to let go of its reader.
 const FEED_GONE_WITHIN: Duration = Duration::from_secs(10);
 
@@ -618,7 +632,21 @@ fn call_with(
     match method {
         "observe" => {
             let automation = automation_arg(p, platform)?;
-            reader.observe(device, automation)
+            // One path, the resident reader (#2430): `backend: stock` is answered `unsupported`
+            // before anything runs, `auto` and `native` run it and say so (`backend_used`).
+            if Requested::parse(str_param(p, "backend"))? == Requested::Stock {
+                return Err(coded(code::UNSUPPORTED, no_stock_path(platform)));
+            }
+            let mut reader: &mut dyn Reader = reader;
+            crate::backend::run(
+                "observe",
+                platform,
+                p,
+                &mut reader,
+                |_| None,
+                (|_| Ok(()), |reader, ()| reader.observe(device, automation)),
+                (|_| Err(no_stock_path(platform)), |_, ()| Err(no_stock_path(platform))),
+            )
         }
         "watch" => {
             reader.available()?;
@@ -689,6 +717,18 @@ fn call_with(
         }
         "act" => {
             reader.available()?;
+            // Only iOS's text edits have a choice of path (`ios::act_text`, #2434).
+            crate::backend::refuse_on_bypass(
+                "act",
+                p,
+                &format!("on {} ({})", platform.label(), need_str(p, "action").unwrap_or("this action")),
+            )?;
+            if platform == Platform::Android && str_param(p, "action") == Some("append_text") {
+                return Err(coded(
+                    code::UNSUPPORTED,
+                    "append_text is iOS's: on Android, set_text the field's value (observe gives it) with the text after it",
+                ));
+            }
             let window = p.get("window").and_then(Value::as_i64).ok_or("`window` must be a window's `id` from observe or watch")?;
             let key = need_str(p, "key")?;
             let action = need_str(p, "action")?;
