@@ -1800,8 +1800,15 @@ mod tests {
     /// path it declares: the result says which one ran (#2428).
     #[test]
     fn every_declared_android_method_says_which_backend_ran() {
-        let (mut s, root, _adb, _emulator, _agent) = agent_session("backends");
+        let (mut s, root, _adb, _emulator, agent) = agent_session("backends");
         for (method, platform, native, stock) in crate::backend::DECLARED {
+            // `app_ops` and `notification_policy` (#2472): the agent runs their service commands on
+            // the fake guest; every other method's agent ops answer from its own tables.
+            if matches!(*method, "app_ops" | "notification_policy") {
+                agent.shell_through(&root.join("sdk/platform-tools/adb"));
+            } else {
+                agent.shell_off();
+            }
             // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
             // for: `connectivity_answers_by_either_backend` and
             // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
@@ -1857,7 +1864,11 @@ mod tests {
     /// refusals `appops` and `cmd` print on a zero exit, and values that never reach a shell.
     #[test]
     fn app_ops_and_notification_policy_run_stock_and_read_back() {
-        let (mut s, root, adb, _emulator) = session("appops");
+        // No guest agent on this host (its dex is a file that isn't there), so auto runs stock
+        // whether or not this host has built one.
+        let (mut s, root, adb, _emulator) = session_with("appops", |android, _| {
+            android.settings_agent_dex = Some(android.env.avd_home.with_file_name("no-such-agent.dex"));
+        });
         let tools = root.join("sdk/platform-tools");
         let app = json!({"bundle_id": "com.example.app"});
         let with = |extra: Value| {
@@ -1888,8 +1899,9 @@ mod tests {
         let e = run(&mut s, "app_ops", with(json!({"op": "WRITE_SETTINGS", "mode": "deny"}))).expect_err("stuck");
         assert!(e.contains("reads default after setting it to deny"), "{e}");
         let _ = std::fs::remove_file(tools.join("appops.stuck"));
-        let e = run(&mut s, "app_ops", with(json!({"backend": "native"}))).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
+        // This fake SDK can't build the guest agent: native asked for is refused before anything runs.
+        let e = run(&mut s, "app_ops", with(json!({"backend": "native"}))).expect_err("no agent here");
+        assert!(e.contains("settings agent"), "{e}");
         // Nothing hostile reaches a shell.
         for p in [json!({"bundle_id": "x; reboot"}), with(json!({"op": "A;reboot"})), with(json!({"op": "A", "mode": "allow;reboot"}))] {
             run(&mut s, "app_ops", p).expect_err("refused");
@@ -1970,8 +1982,107 @@ mod tests {
         assert!(e.contains("Unknown component"), "{e}");
         let e = run(&mut s, "notification_policy", json!({"enabled": true})).expect_err("needs an app");
         assert!(e.contains("bundle_id"), "{e}");
-        let e = run(&mut s, "notification_policy", json!({"backend": "native"})).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
+        let e = run(&mut s, "notification_policy", json!({"backend": "native"})).expect_err("no agent here");
+        assert!(e.contains("settings agent"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_ops` and `notification_policy`'s native path (#2472) through the dispatcher: the guest
+    /// agent runs each step as the service's own command on the same fake device stock drives, so
+    /// every read agrees with stock's and every change by one path reads back by the other. The
+    /// agent is sent the stock command's words, never a shell line.
+    #[test]
+    fn app_ops_and_notification_policy_run_natively_and_agree_with_stock() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("appops-native");
+        let tools = root.join("sdk/platform-tools");
+        agent.shell_through(&tools.join("adb"));
+        let app = |extra: Value| {
+            let mut p = json!({"bundle_id": "com.example.app"});
+            for (k, v) in extra.as_object().expect("object") {
+                p[k] = v.clone();
+            }
+            p
+        };
+        let both = |s: &mut Session, method: &str, p: Value| {
+            let mut by = |backend: &str| {
+                let mut p = p.clone();
+                p["backend"] = json!(backend);
+                run(s, method, p).unwrap_or_else(|e| panic!("{method} {backend}: {e}"))
+            };
+            let (native, stock) = (by("native"), by("stock"));
+            assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+            let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored(method));
+            assert!(diffs.is_empty(), "{method} {p}: {diffs:?}\nnative {native}\nstock {stock}");
+            native
+        };
+        both(&mut s, "app_ops", app(json!({})));
+        let set = |s: &mut Session, mode: &str, backend: &str| {
+            run(s, "app_ops", app(json!({"op": "SCHEDULE_EXACT_ALARM", "mode": mode, "backend": backend}))).expect("set")
+        };
+        let out = set(&mut s, "allow", "native");
+        assert_eq!((&out["mode"], &out["previous_mode"], &out["changed"]), (&json!("allow"), &json!("default"), &json!(true)), "{out}");
+        assert_eq!(both(&mut s, "app_ops", app(json!({"op": "SCHEDULE_EXACT_ALARM"})))["mode"], "allow");
+        let out = set(&mut s, "deny", "stock");
+        assert_eq!(out["previous_mode"], "allow", "{out}");
+        let listed = both(&mut s, "app_ops", app(json!({})));
+        assert_eq!((&listed["ops"][0]["op"], &listed["ops"][0]["mode"]), (&json!("SCHEDULE_EXACT_ALARM"), &json!("deny")), "{listed}");
+        // The agent got the command's words, unquoted.
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(
+            asked.iter().any(|r| r["op"] == "svc"
+                && r["service"] == "appops"
+                && r["args"] == json!(["set", "com.example.app", "SCHEDULE_EXACT_ALARM", "allow"])),
+            "{asked:?}"
+        );
+        // A refusal printed on a zero exit is the same error on both paths.
+        for backend in ["native", "stock"] {
+            let e = run(&mut s, "app_ops", app(json!({"op": "NOPE", "mode": "allow", "backend": backend}))).expect_err("unknown op");
+            assert!(e.contains("`appops get 'com.example.app' 'NOPE'` failed: Error: Unknown operation string: NOPE"), "{backend}: {e}");
+        }
+
+        // The policy: read alike, then each change by native, read back by both.
+        both(&mut s, "notification_policy", app(json!({})));
+        let out = run(&mut s, "notification_policy", app(json!({"enabled": false, "dnd_access": true, "backend": "native"}))).expect("set");
+        assert_eq!((&out["notifications_enabled"], &out["dnd_access"]), (&json!(false), &json!(["com.example.app"])), "{out}");
+        let read = both(&mut s, "notification_policy", app(json!({})));
+        assert_eq!((&read["notifications_enabled"], &read["importance"]), (&json!(false), &json!("NONE")), "{read}");
+        let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
+        assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
+        run(&mut s, "notification_policy", app(json!({"enabled": true, "dnd_access": false, "backend": "native"}))).expect("put back");
+        let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true, "backend": "native"});
+        assert_eq!(run(&mut s, "notification_policy", listener).expect("listener")["listeners"], json!(["com.example.app/.Svc$Inner"]));
+        let read = both(&mut s, "notification_policy", app(json!({})));
+        assert_eq!((&read["dnd_access"], &read["notifications_enabled"]), (&json!([]), &json!(true)), "{read}");
+        let gone = json!({"listener": "com.example.app/.Gone", "listener_access": true, "backend": "native"});
+        let e = run(&mut s, "notification_policy", gone).expect_err("refused");
+        assert!(e.contains("Unknown component"), "{e}");
+        // A dump that fails is reported, not read as no channels, on both paths.
+        std::fs::write(tools.join("notif.broken"), "").expect("broken");
+        let out = run(&mut s, "notification_policy", app(json!({"backend": "native"}))).expect("read");
+        assert_eq!((&out["channels"], &out["notifications_enabled"]), (&Value::Null, &Value::Null), "{out}");
+        assert!(out["channels_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        let _ = std::fs::remove_file(tools.join("notif.broken"));
+        // No auto call needed stock: the agent served every one.
+        assert_eq!(run(&mut s, "app_ops", app(json!({}))).expect("auto")["backend_used"], "native");
+        drop(adb);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A SecurityException from the agent before anything changed is a refusal: `auto` runs stock
+    /// for that call and says why; `native` alone reports it (#2472).
+    #[test]
+    fn app_ops_fall_back_to_stock_when_a_service_refuses_the_agent() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("appops-denied");
+        agent.shell_through(&root.join("sdk/platform-tools/adb"));
+        let guarded = json!({"bundle_id": "com.example.guarded", "op": "WRITE_SETTINGS", "mode": "allow"});
+        // The fake guest has no such app, so stock fails too: the error says both paths ran, in order.
+        let e = run(&mut s, "app_ops", guarded.clone()).expect_err("no such app for stock either");
+        assert!(e.starts_with("native failed: ") && e.contains("SecurityException") && e.contains("then stock failed"), "{e}");
+        assert!(adb.calls().iter().any(|c| c.contains("shell appops get 'com.example.guarded' 'WRITE_SETTINGS'")), "{:?}", adb.calls());
+        let mut only = guarded;
+        only["backend"] = json!("native");
+        let e = run(&mut s, "app_ops", only).expect_err("native alone");
+        assert!(e.contains("cmd appops get: java.lang.SecurityException") && !e.contains('\u{0}'), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

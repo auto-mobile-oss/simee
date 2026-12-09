@@ -2122,8 +2122,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way; \
          when the uid-level mode overrides the package's the error says so: on API 33+ POST_NOTIFICATION's is kept by the runtime \
          permission, so use notification_policy {enabled}). \
-         backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
-         stock. Not on iOS",
+         backend: stock is adb `appops`; native (API 30+) is simee's guest agent running the appops service's own shell \
+         command through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the \
+         agent can't run or the service refused it before anything changed. Not on iOS",
     ),
     (
         "notification_policy",
@@ -2136,8 +2137,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
          enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
          permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
-         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
-         (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
+         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native (API 30+) is simee's \
+         guest agent running the notification and package services' own shell commands and dumps through their binders and \
+         reading the settings provider, with no adb shell, read the same way; auto prefers native and runs stock when the \
+         agent can't run or a service refused it before anything changed. Not on iOS",
     ),
     (
         "app_compat",

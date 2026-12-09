@@ -19,6 +19,9 @@
 //! call through its `IContentProvider`, as the `content` command makes them
 //! (`sim_core::content_provider`'s request). And `ime`'s (#2770): `IInputMethodManager`'s lists and
 //! the input_method service's shell command, as `ime` makes them (`sim_core::device_ime`'s request).
+//! And `app_ops` and `notification_policy`'s (#2472): the appops, notification and package
+//! services' own shell commands and dumps, as `appops`, `cmd notification`, `pm` and `dumpsys` run
+//! them (`sim_core::app_ops::Command`'s request).
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
