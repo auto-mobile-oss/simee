@@ -780,7 +780,19 @@ actions, and scripts no job runs reach none of them, so a docs-only pull request
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
 `fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
-runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
+runs run everything.
+
+**macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
+crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
+true. Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
+routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
+online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
+fails, the `nightly-red` job opens one issue labeled `nightly-macos-red` titled "Nightly full
+macOS run failed on main", or comments on the open one: the first failing step, the commits since
+the last green nightly and the run link (`scripts/ci/nightly-red-issue.sh`). It never closes an
+issue; the owner does. Only a `schedule` run on `auto-mobile-oss/simee` may use the pool besides
+the owner's pull requests; forks and every other event stay hosted. Scoping fails safe: a path or name it can't resolve runs every job, and
 `ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
 as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
