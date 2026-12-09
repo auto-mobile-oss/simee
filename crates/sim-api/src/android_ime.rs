@@ -122,7 +122,13 @@ fn ids(sh: &impl Guest, argv: &[String]) -> Result<Vec<String>, String> {
 
 /// The default method of `user` (the current user's when none is named, the user `ime` acts on).
 fn current(sh: &impl Guest, user: Option<&User>) -> Result<Option<String>, String> {
-    let req = provider::Request::parse("get", Namespace::Secure.as_str(), Some(ime::DEFAULT_KEY), None, Some(user.cloned().unwrap_or(User::Current)))?;
+    let req = provider::Request::parse(
+        "get",
+        Namespace::Secure.as_str(),
+        Some(ime::DEFAULT_KEY),
+        None,
+        Some(user.cloned().unwrap_or(User::Current)),
+    )?;
     Ok(provider::parse_get(&sh.settings(&req.args())?).as_deref().and_then(ime::parse_current))
 }
 
@@ -454,7 +460,11 @@ mod tests {
         let plain = Fake { foreground: 10, ..fake() };
         call(&plain, json!({"action": "set", "id": LATIN})).expect("no user");
         assert!(plain.log.borrow().iter().all(|l| !l.starts_with("ime") || !l.contains("--user")), "{:?}", plain.log.borrow());
-        assert!(plain.log.borrow().iter().any(|l| l.contains("--user current get secure default_input_method")), "{:?}", plain.log.borrow());
+        assert!(
+            plain.log.borrow().iter().any(|l| l.contains("--user current get secure default_input_method")),
+            "{:?}",
+            plain.log.borrow()
+        );
     }
 
     #[test]
