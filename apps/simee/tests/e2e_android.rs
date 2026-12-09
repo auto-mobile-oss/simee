@@ -859,7 +859,19 @@ fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
     );
     let unlocked = json(&["wake-and-unlock", &avd, "--pin", PIN]);
     assert_eq!(unlocked["unlocked"], true, "{unlocked}");
-    let enrolled = sim(&["biometric", &avd, "enroll", "--pin", PIN, "--finger-id", "2"]);
+    // The PIN goes on stdin (`--pin -`), never on the command line.
+    let enrolled = {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_simee"))
+            .args(["biometric", &avd, "enroll", "--pin", "-", "--finger-id", "2"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("simee runs");
+        child.stdin.take().expect("stdin").write_all(format!("{PIN}\n").as_bytes()).expect("pin written");
+        child.wait_with_output().expect("simee finishes")
+    };
     let (out, err) = (String::from_utf8_lossy(&enrolled.stdout), String::from_utf8_lossy(&enrolled.stderr));
     assert!(!out.contains(PIN) && !err.contains(PIN), "the PIN was echoed: {out} {err}");
     if enrolled.status.success() {

@@ -213,6 +213,7 @@ fn a_wrong_pin_is_entered_twice_at_most() {
     let err = run(&mut f, &plan("1111")).expect_err("wrong pin");
     assert!(err.contains("right PIN") && !err.contains("1111"), "{err}");
     assert_eq!(f.log.iter().filter(|l| *l == "pin").count(), 2);
+    assert_eq!(f.log.last().map(String::as_str), Some("home"), "a failed enroll leaves Settings");
 }
 
 #[test]
@@ -233,7 +234,7 @@ fn an_unknown_screen_stops_the_flow_and_is_named() {
     f.pages = vec![screen(vec![node(Role::Text, "Choose a screen lock", None, None)])];
     let err = run(&mut f, &plan("4821")).expect_err("unknown");
     assert!(err.contains("Choose a screen lock") && err.contains("English"), "{err}");
-    assert_eq!(f.log, ["start"], "nothing was tapped or typed");
+    assert_eq!(f.log, ["start", "home"], "nothing was tapped or typed, and Settings was left");
 }
 
 #[test]
@@ -243,5 +244,5 @@ fn the_call_stops_at_its_limit() {
     let p = Plan::new(Some("4821"), None, Some(Duration::from_secs(30))).expect("plan");
     let err = run(&mut f, &p).expect_err("timed out");
     assert!(err.contains("ran out of its 30 s") && err.contains("still 0 enrolled"), "{err}");
-    assert!(!f.log.contains(&"home".to_owned()));
+    assert_eq!(f.log.last().map(String::as_str), Some("home"), "a timeout leaves Settings");
 }

@@ -1518,7 +1518,7 @@ public final class SimeeSettings {
         static String capture(Writer writer) throws Exception {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             ByteArrayOutputStream text = new ByteArrayOutputStream();
-            IOException[] failed = {null};
+            Throwable[] failed = {null};
             Thread reader = new Thread(() -> {
                 try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
                     byte[] buf = new byte[8192];
@@ -1526,20 +1526,25 @@ public final class SimeeSettings {
                     while ((n = in.read(buf)) > 0) {
                         text.write(buf, 0, n);
                     }
-                } catch (IOException e) {
+                } catch (Throwable e) {
                     failed[0] = e;
                 }
             }, "simee-settings-capture");
+            reader.setDaemon(true);
             reader.start();
             try {
                 writer.write(pipe[1].getFileDescriptor());
             } finally {
                 // The reader sees the end once this copy and the service's are closed.
                 pipe[1].close();
-                reader.join();
+                // Bounded: a service that handed the fd to another thread may keep its copy open.
+                reader.join(RESULT_WAIT_MS * 5);
+            }
+            if (reader.isAlive()) {
+                throw new IOException("the service kept its output open for more than " + RESULT_WAIT_MS * 5 + " ms");
             }
             if (failed[0] != null) {
-                throw failed[0];
+                throw failed[0] instanceof Exception ? (Exception) failed[0] : new IOException(failed[0]);
             }
             return new String(text.toByteArray(), StandardCharsets.UTF_8);
         }

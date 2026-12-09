@@ -2140,7 +2140,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `dumpsys notification` (null with channels_error when it fails)}. Sets and reads back: listener (a package/class component) with listener_access true or false \
          (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
          enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
-         permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
+         permission controller mirrors into the op; below it the POST_NOTIFICATION op: `enabled: true` sets `default`, `false` sets `deny`). A setting that doesn't read back is an error. \
          Changing a channel's importance isn't possible from the shell. backend: stock is adb; native (API 30+) is simee's \
          guest agent running the notification and package services' own shell commands and dumps through their binders and \
          reading the settings provider, with no adb shell, read the same way; auto prefers native and runs stock when the \

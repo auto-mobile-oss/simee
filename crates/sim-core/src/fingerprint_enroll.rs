@@ -218,7 +218,7 @@ fn count(e: &mut impl Enroll) -> Result<u64, String> {
 }
 
 /// Runs the plan: count the enrollments, open Settings' enroll screen, then read and act on one
-/// screen at a time (PIN, touch, tap) until the count goes up, and go Home. Every other end is an
+/// screen at a time (PIN, touch, tap) until the count goes up, and go Home (on every exit, error or not). Every other end is an
 /// error saying why and where; none holds the PIN.
 pub fn run(e: &mut impl Enroll, plan: &Plan) -> Result<Outcome, String> {
     let before = count(e)?;
@@ -228,12 +228,23 @@ pub fn run(e: &mut impl Enroll, plan: &Plan) -> Result<Outcome, String> {
                     Settings (`am force-stop com.android.settings`) and try again"
             .into());
     }
+    // Every exit from here leaves Settings' enroll flow, so a later `finger touch` isn't taken as
+    // an enrollment sample; a failure to leave never masks the walk's own result.
+    let result = walk(e, plan, before);
+    let left = e.home();
+    match result {
+        Ok(out) => left.map(|()| out),
+        Err(err) => Err(err),
+    }
+}
+
+/// The screen-by-screen walk of [`run`], once Settings' enroll screen is open.
+fn walk(e: &mut impl Enroll, plan: &Plan, before: u64) -> Result<Outcome, String> {
     let mut out = Outcome { finger: plan.finger, before, after: before, ..Outcome::default() };
     let (mut unknown, mut last) = (0u32, None::<String>);
     for _ in 0..MAX_STEPS {
         out.after = count(e)?;
         if out.after > before {
-            e.home()?;
             return Ok(out);
         }
         if e.elapsed() >= plan.timeout {
