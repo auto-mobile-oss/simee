@@ -585,7 +585,7 @@ pub(crate) mod fake {
         /// Canned `ip` output, keyed by its arguments joined with spaces.
         pub ip_outputs: BTreeMap<String, String>,
         /// Where reservations go; [`FakeView::container_host`] gives each host its own.
-        pub reservations: Option<std::path::PathBuf>,
+        pub reservations: Option<std::sync::Arc<crate::image::fixture::Tmp>>,
     }
 
     impl FakeView {
@@ -621,7 +621,7 @@ pub(crate) mod fake {
             static HOSTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = HOSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             FakeView {
-                reservations: Some(std::env::temp_dir().join(format!("simee-fake-veth-{}-{n}", std::process::id()))),
+                reservations: Some(std::sync::Arc::new(crate::image::fixture::tmp(&format!("fake-veth-{n}")))),
                 memfd: true,
                 arch: "x86_64".into(),
                 binderfs: Some(["binder", "hwbinder", "vndbinder"].map(String::from).to_vec()),
@@ -665,7 +665,9 @@ pub(crate) mod fake {
             self.ip_outputs.get(&args.join(" ")).cloned()
         }
         fn reservations_dir(&self) -> std::path::PathBuf {
-            self.reservations.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("simee-fake-veth-{}", std::process::id())))
+            self.reservations
+                .as_ref()
+                .map_or_else(|| std::env::temp_dir().join(format!("simee-fake-veth-{}", std::process::id())), |t| t.path().to_owned())
         }
         fn memfd_create(&self) -> bool {
             self.memfd
