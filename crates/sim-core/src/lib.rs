@@ -90,6 +90,7 @@ pub mod goldfish;
 pub mod gym;
 pub mod hang;
 pub mod hid;
+pub mod highlight;
 pub mod hinge_relay;
 pub mod hitches;
 pub mod hostfs;
