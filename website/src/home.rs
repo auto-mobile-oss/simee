@@ -27,6 +27,9 @@ const WINDOW: f32 = 2680.0 / 1740.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
     Android,
+    // No iOS cell is a headline tile now (the README's iOS screenshot figure isn't one); kept so a
+    // tile can read the iOS side again without reshaping `stat_values`.
+    #[allow(dead_code)]
     Ios,
 }
 
