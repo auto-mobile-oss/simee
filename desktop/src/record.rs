@@ -1101,12 +1101,15 @@ pub fn scene_state(s: &mut State, case: Case) {
     s.record.rec.set_fixed(Fixed { status: Status { take, ring }, saving: case == Case::Saving, starting: false });
 }
 
+use crate::bodies::{android_scene, apple_watch_scene, tv_scene};
+use crate::demo;
+
 macro_rules! scenes {
     ($($name:literal, $light:literal, $platform:ident, $case:ident;)*) => {
         /// `--scene record-<state>-<kind>` (and `-light`): each state on an iPhone, a Pixel, an
         /// Apple Watch and a Google TV.
         pub static SCENES: &[(&str, fn(&mut State))] = &[$(($name, |s| {
-            crate::$platform(s);
+            $platform(s);
             s.dark = !$light;
             scene_state(s, Case::$case);
         }),)*];

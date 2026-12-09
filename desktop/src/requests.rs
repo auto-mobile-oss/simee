@@ -2014,6 +2014,136 @@ pub fn demo(st: &mut Stream, android: bool) {
     st.merge_sockets(&[grown, first[2].clone(), sock(980, app, "UDP", "10.0.2.15:62000", "17.57.146.10:4500", "")], T0 + 4_600);
 }
 
+// ----- headless scenes ---------------------------------------------------------------------------
+
+/// The Network pane's headless scenes (`--scene`, #1765), sorted by name.
+pub static SCENES: &[crate::Scene] = &[
+    ("network", network_scene),
+    ("network-android", network_android_scene),
+    ("network-inspected", network_inspected_scene),
+    ("network-light", network_light_scene),
+    ("network-mocks", network_mocks_scene),
+    ("network-paused", network_paused_scene),
+    ("network-paused-light", network_paused_light_scene),
+    ("network-replay", network_replay_scene),
+    ("network-replay-confirm", network_replay_confirm_scene),
+];
+
+/// `network` (#641, #662): the iPhone with its Network pane: shaping, and proxied requests and
+/// sockets of every category, an HTTPS request selected with its detail open.
+pub fn network_scene(s: &mut crate::State) {
+    crate::sidebar::scene(s, crate::sidebar::PaneId::Network, false, true);
+}
+
+/// `network-light`: the same in the light theme.
+pub fn network_light_scene(s: &mut crate::State) {
+    crate::sidebar::scene(s, crate::sidebar::PaneId::Network, false, false);
+}
+
+/// `network-android`: the Android phone's Network pane: its sockets, the same columns and detail
+/// as iOS's, a DNS lookup selected.
+pub fn network_android_scene(s: &mut crate::State) {
+    crate::sidebar::scene(s, crate::sidebar::PaneId::Network, true, true);
+}
+
+/// `network-inspected` (#182): the Network pane with HTTPS inspection on, a decrypted HTTPS
+/// request selected, its JSON response body loaded and pretty-printed in the Response tab.
+pub fn network_inspected_scene(s: &mut crate::State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    let feed = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| (r.id, r.seq()));
+    if let Some((id, Some(seq))) = feed {
+        st.selected = None;
+        st.select(id);
+        let _ = st.take_body_request();
+        let body = sim_netshape::capture::Body {
+            content_type: Some("application/json".into()),
+            size: 9_412,
+            encoding: "utf8".into(),
+            data: r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":42,"title":"Tide tables"}],"next":3}"#.into(),
+            ..Default::default()
+        };
+        let flow = sim_netshape::proxy::Flow { seq, response_body: Some(body), ..Default::default() };
+        st.attach_bodies(seq, Ok(Some(&flow)));
+        st.detail = Detail::Response;
+    }
+    s.debug.net_state = serde_json::json!({"inspecting": true, "pinned": ["pinned.example.com"]});
+}
+
+/// `network-replay`: the decrypted request of `network-inspected` run again (#648), its Replay
+/// Result above the original's response.
+pub fn network_replay_scene(s: &mut crate::State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    let Some((id, Some(seq))) = st.selection().map(|r| (r.id, r.seq())) else { return };
+    st.run(id);
+    let _ = st.take_replay_request();
+    st.attach_replay(
+        seq,
+        Ok(serde_json::json!({
+            "status": 200, "status_text": "OK", "millis": 214, "ttfb_ms": 188, "error": null,
+            "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"]],
+            "response_body": {"content_type": "application/json", "size": 96, "encoding": "utf8",
+                "data": r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":43,"title":"Harbor map"}],"next":3}"#},
+        })),
+    );
+}
+
+/// `network-replay-confirm`: Run on a POST asking first, as the server may act on it twice.
+pub fn network_replay_confirm_scene(s: &mut crate::State) {
+    network_scene(s);
+    let Some(post) = s.debug.requests.rows.iter().find(|r| r.method == "POST").cloned() else { return };
+    s.debug.requests.selected = None;
+    s.debug.requests.select(post.id);
+    let _ = s.debug.requests.take_body_request();
+    crate::palette::confirm(s, &replay_tool(&post));
+}
+
+/// `network-mocks`: the mock editor (#708) open on a decrypted request, one rule listed and the
+/// form filled from the request.
+pub fn network_mocks_scene(s: &mut crate::State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.mocks.listed(&serde_json::json!({
+        "rules": [{"id": "slow-login", "match": {"method": "POST", "host": "api.example.com", "path": "/v1/login"},
+                   "respond": {"status": 503, "headers": [["retry-after", "5"]], "body": "busy"}, "delay_ms": 800}],
+    }));
+    let row = st.selection().cloned();
+    st.mocks.create(row.as_ref());
+    let _ = st.mocks.take_list_request();
+}
+
+/// `network-paused`: two exchanges held by breakpoints (#709), a request and a response, with
+/// the form open on the response: its status changed and a body typed.
+pub fn network_paused_scene(s: &mut crate::State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.paused.listed(&serde_json::json!({
+        "paused": [
+            {"id": "p1", "breakpoint": "pay", "stage": "request", "method": "POST", "host": "api.example.com", "path": "/v1/pay",
+             "request_headers": [["content-type", "application/json"], ["authorization", "[redacted]"], ["content-length", "58"]],
+             "held_ms": 6000, "timeout_ms": 30000, "remaining_ms": 24000},
+            {"id": "p2", "breakpoint": "me", "stage": "response", "method": "GET", "host": "api.example.com", "path": "/v1/me",
+             "request_headers": [["accept", "application/json"]], "status": 200,
+             "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"], ["content-length", "112"]],
+             "held_ms": 1500, "timeout_ms": 30000, "remaining_ms": 28500},
+        ],
+        "breakpoints": [{"id": "pay", "match": {"method": "POST", "path": "/v1/pay"}}, {"id": "me", "on": "response"}],
+        "inspecting": true,
+    }));
+    st.paused.edit("p2");
+    if let Some(e) = st.paused.editor.as_mut() {
+        e.status = rune::TextEdit::new("401");
+        e.body = rune::TextEdit::new(r#"{"error":"session expired"}"#);
+    }
+}
+
+/// `network-paused-light`: `network-paused` in the light theme.
+pub fn network_paused_light_scene(s: &mut crate::State) {
+    network_paused_scene(s);
+    s.dark = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2578,7 +2708,7 @@ mod tests {
         /// the four tabs, "—" fields saying why, and Run dimmed with the reason.
         #[test]
         fn rows_select_into_a_detail_with_four_tabs() {
-            let mut rt = runtime(crate::network_scene);
+            let mut rt = runtime(network_scene);
             assert_eq!(crate::sidebar::on_screen(&rt.state), Some(PaneId::Network));
             let n = rt.state.debug.requests.rows.len();
             let ids: Vec<u64> = rt.state.debug.requests.rows.iter().map(|r| r.id).collect();
@@ -2644,7 +2774,7 @@ mod tests {
                 (Side::Inspector.range().max, (2000.0, 870.0)),
             ] {
                 let mut s = crate::init();
-                crate::network_scene(&mut s);
+                network_scene(&mut s);
                 s.prefs.current.inspector.width = width;
                 let mut rt = Runtime::new(s, crate::view::view, window, Env::new(true, 2.0));
                 rt.poll = Some(crate::poll);
@@ -2687,7 +2817,7 @@ mod tests {
         #[test]
         fn a_full_stream_builds_only_the_rows_in_view() {
             fn full(s: &mut State) {
-                crate::network_scene(s);
+                network_scene(s);
                 let conns: Vec<_> = (0..MAX_ROWS as i32)
                     .map(|i| Connection {
                         pid: i + 1,
@@ -2728,7 +2858,7 @@ mod tests {
         /// a line saying what it is, and its Headers tab lists both sides' headers.
         #[test]
         fn a_decrypted_requests_body_and_headers_show() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
             let body = el(&rt, "detail-body").expect("the body");
             assert!(body.text.as_deref().is_some_and(|t| t.contains("\"page\": 2,\n")), "{:?}", body.text);
@@ -2744,7 +2874,7 @@ mod tests {
         #[test]
         fn an_html_body_shows_as_text_and_copies() {
             use sim_netshape::capture::Body;
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             let html = "<!doctype html>\n<title>Example Domain</title>";
             let set = |rt: &mut Runtime<State>, body: Body| {
                 rt.update(|s, _| {
@@ -2791,7 +2921,7 @@ mod tests {
         fn a_large_body_is_capped_and_cached_and_utf16_decodes() {
             use crate::requests::{BODY_SHOWN_MAX, SHOWN, shown};
             use sim_netshape::capture::Body;
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             let el = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
             let set = |rt: &mut Runtime<State>, body: Body| {
                 rt.update(|s, _| {
@@ -2861,7 +2991,7 @@ mod tests {
         /// Android: the same columns, tabs and controls, its gaps explained in the same words.
         #[test]
         fn android_has_the_same_view() {
-            let rt = runtime(crate::network_android_scene);
+            let rt = runtime(network_android_scene);
             for key in [
                 "requests-search",
                 "requests-filters",
@@ -2883,7 +3013,7 @@ mod tests {
         #[test]
         fn android_rows_show_resolved_names_and_dns_lookups() {
             fn scene(s: &mut State) {
-                crate::network_android_scene(s);
+                network_android_scene(s);
                 let named = Connection {
                     pid: 980,
                     process: "com.example.app".into(),
@@ -2927,7 +3057,7 @@ mod tests {
         /// leaves out, and queues `network_har`.
         #[test]
         fn export_queues_a_har_on_both_platforms() {
-            for scene in [crate::network_scene as fn(&mut State), crate::network_android_scene] {
+            for scene in [network_scene as fn(&mut State), network_android_scene] {
                 let mut rt = runtime(scene);
                 assert!(help(&rt, "requests-export").is_some_and(|h| h.contains("HAR") && h.contains("[redacted]")));
                 rt.poll = None;
@@ -2940,7 +3070,7 @@ mod tests {
         /// row's flow, and the answer shows under the original as the Replay Result.
         #[test]
         fn run_replays_a_captured_request_and_shows_the_result() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             let seq = rt.state.debug.requests.selection().and_then(|r| r.seq()).expect("a decrypted request");
             assert!(help(&rt, "detail-run").is_some_and(|h| h.starts_with("Send this request again")), "Run is live");
             press(&mut rt, "detail-run");
@@ -2972,7 +3102,7 @@ mod tests {
         /// queues the replay.
         #[test]
         fn run_asks_before_resending_a_request_that_isnt_safe_to_repeat() {
-            let mut rt = runtime(crate::network_scene);
+            let mut rt = runtime(network_scene);
             let post = rt.state.debug.requests.rows.iter().find(|r| r.method == "POST").expect("post").id;
             rt.update(|s, _| {
                 s.debug.requests.selected = None;
@@ -2999,7 +3129,7 @@ mod tests {
         /// on it queues nothing.
         #[test]
         fn run_stays_dimmed_for_what_wasnt_captured() {
-            let mut rt = runtime(crate::network_scene);
+            let mut rt = runtime(network_scene);
             assert!(help(&rt, "detail-run").is_some_and(|h| h.contains("Not decrypted")));
             press(&mut rt, "detail-run");
             let id = rt.state.debug.requests.selected.expect("selected");
@@ -3011,7 +3141,7 @@ mod tests {
         /// path (without the query), the status and headers it got, and its body.
         #[test]
         fn mock_fills_the_form_from_the_selected_request() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             assert!(rt.find("mocks").is_none(), "closed until asked for");
             press(&mut rt, "detail-mock");
             let e = rt.state.debug.requests.mocks.editor.as_ref().expect("the form is open");
@@ -3030,7 +3160,7 @@ mod tests {
         /// can't be edited.
         #[test]
         fn paused_requests_show_with_continue_drop_and_the_form() {
-            let mut rt = runtime(crate::network_paused_scene);
+            let mut rt = runtime(network_paused_scene);
             rt.poll = None;
             assert!(rt.find("paused").is_some() && rt.find("paused-hold-0").is_some() && rt.find("paused-hold-1").is_some());
             assert!(rt.find("paused-form").is_some(), "the scene opens the form on the response");
@@ -3049,7 +3179,7 @@ mod tests {
         /// A tunnel can't be mocked from: Mock stays dimmed and says why.
         #[test]
         fn mock_stays_dimmed_for_what_wasnt_decrypted() {
-            let mut rt = runtime(crate::network_scene);
+            let mut rt = runtime(network_scene);
             assert!(help(&rt, "detail-mock").is_some_and(|h| h.contains("Not decrypted")));
             press(&mut rt, "detail-mock");
             assert!(rt.state.debug.requests.mocks.editor.is_none());
@@ -3060,7 +3190,7 @@ mod tests {
         #[test]
         fn saving_and_removing_a_rule_ask_first() {
             use crate::debug::DebugAction::MockSet;
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             let existing = serde_json::json!({"id": "old", "match": {"host": "x.com"}, "respond": {"status": 404}});
             rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": [existing.clone()]})));
             press(&mut rt, "detail-mock");
@@ -3097,20 +3227,20 @@ mod tests {
             /// A scene, the field's key, its scroll area's key, its label, and how to read its text.
             type Case = (fn(&mut State), &'static str, &'static str, &'static str, Read);
             let cases: [Case; 6] = [
-                (crate::network_mocks_scene, "mock-field-headers", "mock-scroll-headers", "Response headers, Name: value a line", |s| {
+                (network_mocks_scene, "mock-field-headers", "mock-scroll-headers", "Response headers, Name: value a line", |s| {
                     s.debug.requests.mocks.editor.as_ref().map(|e| e.headers.text.clone()).unwrap_or_default()
                 }),
-                (crate::network_mocks_scene, "mock-field-body", "mock-scroll-body", "Response body", |s| {
+                (network_mocks_scene, "mock-field-body", "mock-scroll-body", "Response body", |s| {
                     s.debug.requests.mocks.editor.as_ref().map(|e| e.body.text.clone()).unwrap_or_default()
                 }),
                 (
-                    crate::network_paused_scene,
+                    network_paused_scene,
                     "paused-field-response-headers",
                     "paused-scroll-response-headers",
                     "Response headers, Name: value a line",
                     |s| s.debug.requests.paused.editor.as_ref().map(|e| e.response_headers.text.clone()).unwrap_or_default(),
                 ),
-                (crate::network_paused_scene, "paused-field-body", "paused-scroll-body", "Response body", |s| {
+                (network_paused_scene, "paused-field-body", "paused-scroll-body", "Response body", |s| {
                     s.debug.requests.paused.editor.as_ref().map(|e| e.body.text.clone()).unwrap_or_default()
                 }),
                 (
@@ -3153,7 +3283,7 @@ mod tests {
         #[test]
         fn the_breakpoint_editor_builds_network_breakpoints_and_asks_first() {
             use crate::debug::DebugAction::BreakpointSet;
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             rt.poll = None;
             assert!(rt.find("bp-rules").is_none(), "closed until asked for");
             press(&mut rt, "requests-breakpoints");
@@ -3223,7 +3353,7 @@ mod tests {
                 r[1] + r[3]
             }
             for long_body in [false, true] {
-                let mut rt = runtime(crate::network_mocks_scene);
+                let mut rt = runtime(network_mocks_scene);
                 if long_body {
                     rt.update(|s, _| {
                         if let Some(e) = s.debug.requests.mocks.editor.as_mut() {
@@ -3262,7 +3392,7 @@ mod tests {
         /// failed: the rules shown then are no basis for a change (#1209).
         #[test]
         fn save_and_remove_wait_for_a_listing() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             press(&mut rt, "detail-mock");
             rt.poll = None;
             assert!(help(&rt, "mock-save").is_some_and(|h| h.contains("haven't been listed")));
@@ -3283,7 +3413,7 @@ mod tests {
         /// A bad form says why and asks nothing.
         #[test]
         fn a_bad_form_says_why_and_asks_nothing() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": []})));
             press(&mut rt, "detail-mock");
             rt.update(|s, _| {
@@ -3300,7 +3430,7 @@ mod tests {
         /// opens the form on that rule.
         #[test]
         fn rules_and_mocked_responses_are_shown() {
-            let mut rt = runtime(crate::network_inspected_scene);
+            let mut rt = runtime(network_inspected_scene);
             rt.update(|s, _| {
                 s.debug.requests.mocks.open = true;
                 s.debug.requests.mocks.listed(&serde_json::json!({

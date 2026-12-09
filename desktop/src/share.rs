@@ -639,11 +639,11 @@ pub static SCENES: &[crate::Scene] = &[
         scene_state(s, live());
     }),
     ("share-live-android", |s| {
-        crate::android_scene(s);
+        crate::bodies::android_scene(s);
         scene_state(s, Phase::Live { id: "stream-1".into(), whep: Some("http://127.0.0.1:8889/pixel-9/whep".into()) });
     }),
     ("share-live-android-light", |s| {
-        crate::android_scene(s);
+        crate::bodies::android_scene(s);
         s.dark = false;
         scene_state(s, Phase::Live { id: "stream-1".into(), whep: Some("http://127.0.0.1:8889/pixel-9/whep".into()) });
     }),

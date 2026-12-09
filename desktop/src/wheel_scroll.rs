@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn the_wheel_over_a_phone_screen_becomes_its_scroll() {
         let mut s = crate::init();
-        crate::android_scene(&mut s);
+        crate::bodies::android_scene(&mut s);
         let mut rt = rune::Runtime::new(s, crate::view::view, (1340.0, 900.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         let (x, y) = rt.find("device-screen").expect("the screen is drawn");

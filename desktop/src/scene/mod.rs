@@ -1581,13 +1581,13 @@ mod tests {
         assert_eq!(high, Asked { detail: Some(Detail::High), quality: Some(Quality::Low) });
         assert_eq!(Asked::from_vars(Some("ultra"), None), Asked::default(), "unreadable leaves it to the renderer");
         let mut s = crate::init();
-        crate::carplay_3d_scene(&mut s);
+        crate::bodies::carplay_3d_scene(&mut s);
         assert!(s.scene.view3d.on);
         assert_eq!(detail_with(&s, high, true, &unit), Detail::High, "SIMEE_SCENE_DETAIL=high on lavapipe");
         assert_eq!(quality_with(&s, high, Detail::High, false, &unit), Some(Quality::Low), "SIMEE_SCENE_QUALITY=low on a GPU");
         assert_eq!(detail_with(&s, Asked::default(), true, &unit), Detail::Low, "nothing asked: software's choice");
         assert_eq!(quality_with(&s, Asked::default(), Detail::High, false, &unit), None);
-        crate::carplay_3d_low_scene(&mut s);
+        crate::bodies::carplay_3d_low_scene(&mut s);
         assert_eq!(detail_with(&s, high, false, &unit), Detail::Low, "the scene's own detail");
         assert_eq!(quality_with(&s, high, Detail::Low, false, &unit), Some(Quality::Low));
     }
@@ -2092,12 +2092,12 @@ mod tests {
 
         /// The iPhone Duo on iOS 27.2: its continuous hinge takes any angle.
         fn duo(device: &str) -> Runtime<State> {
-            foldable(crate::duo_scene, device, false)
+            foldable(crate::bodies::duo_scene, device, false)
         }
 
         /// The Duo scene's device on a runtime its continuous hinge isn't verified on.
         fn duo_postures_scene(s: &mut State) {
-            crate::duo_scene(s);
+            crate::bodies::duo_scene(s);
             for d in s.devices.iter_mut().filter(|d| d.udid == "H8") {
                 d.runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-27-1".into();
             }
@@ -2319,7 +2319,7 @@ mod tests {
         #[test]
         fn the_last_angle_lands_when_3d_turns_off() {
             let device = "fold-flush";
-            let mut rt = foldable(crate::foldable_scene, device, true);
+            let mut rt = foldable(crate::bodies::foldable_scene, device, true);
             let owed = owe_an_angle(&mut rt);
             rt.state.scene.view3d.on = false;
             rt.frame(1.0 / 60.0);
@@ -2332,7 +2332,7 @@ mod tests {
         #[test]
         fn the_last_angle_goes_to_its_own_device_after_a_switch() {
             let device = "fold-switch";
-            let mut rt = foldable(crate::foldable_scene, device, true);
+            let mut rt = foldable(crate::bodies::foldable_scene, device, true);
             let owed = owe_an_angle(&mut rt);
             rt.state.selected = Some("pixel_9".into());
             rt.frame(1.0 / 60.0);

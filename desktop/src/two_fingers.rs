@@ -277,7 +277,7 @@ mod tests {
     /// A watch keeps its single touch with Option held.
     #[test]
     fn a_watch_takes_no_two_fingers() {
-        let mut rt = window(crate::watch_scene);
+        let mut rt = window(crate::bodies::watch_scene);
         let (cx, cy) = center(info(&rt, "device-screen").expect("the screen"));
         hold(&mut rt, true, false);
         rt.pointer_move(cx, cy);
@@ -297,7 +297,7 @@ mod tests {
     fn android_sends_touches_lines_only_to_an_emu_that_reads_them() {
         for version in [sim_core::stream::TOUCHES_INPUT_VERSION, 1] {
             let (dir, lines) = crate::tests::recording_display(&format!("two-fingers-{version}"));
-            let mut rt = window(crate::android_scene);
+            let mut rt = window(crate::bodies::android_scene);
             rt.poll = Some(crate::poll);
             rt.update(|s, _| {
                 s.offline = false;

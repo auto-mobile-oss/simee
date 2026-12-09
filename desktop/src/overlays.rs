@@ -732,7 +732,7 @@ pub fn scene(s: &mut State) {
 
 /// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colors.
 pub fn scene_android(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     let o = &mut s.overlays;
     (o.grid, o.unit, o.mode, o.zoom) = (true, Unit::Px, Mode::Loupe, 16);
     o.pointer = Some((120.0, 200.0));
@@ -767,7 +767,7 @@ pub fn scene_android_light(s: &mut State) {
 /// `safe_area` answer of a phone at the scene's 360x800 with a 48 px status bar holding a 20 px
 /// punch hole and a 24 px navigation bar, drawn instead of the model's.
 pub fn scene_android_os(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     s.overlays.safe_area = true;
     if let Some(udid) = s.selected.clone() {
         s.debug.safe_area = Some((udid, scene_report(Rotation::Deg0)));
@@ -1022,7 +1022,7 @@ mod tests {
     #[test]
     fn a_turned_android_screen_reads_pixels_as_they_show() {
         fn turned(s: &mut State) {
-            crate::android_scene(s);
+            crate::bodies::android_scene(s);
             (s.offline_size, s.offline_turn) = ((800, 360), Rotation::Deg90);
         }
         let mut rt = window(turned);
@@ -1046,7 +1046,7 @@ mod tests {
     fn a_press_in_the_bezel_band_swipes_nothing_in_ruler_or_magnifier_mode() {
         use sim_core::gesture::ScreenEdge;
         for c in [Command::Ruler, Command::Loupe] {
-            let mut rt = window(crate::ipad_scene);
+            let mut rt = window(crate::bodies::ipad_scene);
             run(&mut rt, c);
             rt.poll = None;
             assert!(info(&rt, "device-bezel").is_some(), "the iPad has a bezel band");
@@ -1079,7 +1079,7 @@ mod tests {
         let hovers =
             |rt: &Runtime<State>| rt.state.inputs.iter().filter(|i| matches!(i, crate::Input::Hover(..) | crate::Input::Leave)).count();
         for c in [Command::Ruler, Command::Loupe] {
-            let mut rt = window(crate::android_scene);
+            let mut rt = window(crate::bodies::android_scene);
             run(&mut rt, c);
             rt.poll = None;
             rt.state.stylus.on = true;
@@ -1111,7 +1111,7 @@ mod tests {
     fn picks_and_snaps_read_a_downscaled_stream_at_its_own_size() {
         // emu streams the 360x800 screen at half size: 180x400.
         fn halved(s: &mut State) {
-            crate::android_scene(s);
+            crate::bodies::android_scene(s);
             crate::gradient(s, 180, 400);
             s.offline_size = (360, 800);
         }
@@ -1149,7 +1149,7 @@ mod tests {
     /// the screen takes (`State::screen_rotation`, the live device's turn when it is live).
     #[test]
     fn overlays_on_a_duos_inner_screen_read_the_upright_frame() {
-        let mut rt = window(crate::duo_scene);
+        let mut rt = window(crate::bodies::duo_scene);
         run(&mut rt, Command::Loupe);
         rt.poll = None;
         let (raw, turn) = (sim_core::duo::INNER_PX, crate::DUO_INNER_TURN);
@@ -1187,7 +1187,7 @@ mod tests {
             rt.pointer_up(x + w * 0.5, y + h * 0.5);
             rt.frame(1.0 / 60.0);
         };
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         run(&mut rt, Command::Loupe);
         press(&mut rt);
         assert!(rt.state.overlays.snapshot.is_some(), "a press reads the screen");
@@ -1225,7 +1225,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
             rt.frame(1.0 / 60.0);
         };
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         run(&mut rt, Command::Ruler);
         drag(&mut rt, (0.2, 0.2), (0.7, 0.6));
         assert!(info(&rt, "overlay-ruler").is_some() && text_of(&rt, "overlay-measure").is_some(), "a reading on the Pixel");
@@ -1368,7 +1368,7 @@ mod tests {
         // A turned Android screen: the loupe's turned picture has its own key, beside the
         // screen's one `device-pixels`.
         fn turned(s: &mut State) {
-            crate::android_scene(s);
+            crate::bodies::android_scene(s);
             (s.offline_size, s.offline_turn) = ((800, 360), Rotation::Deg90);
         }
         let mut rt = window(turned);
@@ -1538,7 +1538,7 @@ mod tests {
     #[test]
     fn an_android_guests_reported_safe_area_replaces_the_model_for_its_turn() {
         // The model's first: the Pixel's own keep-out.
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         run(&mut rt, Command::SafeArea);
         let model = info(&rt, "overlay-safe-area").expect("the model's safe area").rect;
         let rt = window(scene_android_os);
@@ -1563,7 +1563,7 @@ mod tests {
         s.debug.safe_area = None;
         assert_eq!(keepout(&s).map(|k| k.safe()), {
             let mut m = crate::init();
-            crate::android_scene(&mut m);
+            crate::bodies::android_scene(&mut m);
             keepout(&m).map(|k| k.safe())
         });
     }
@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn the_overlay_asks_an_android_guest_once_per_turn_and_again_later() {
         let mut s = crate::init();
-        crate::android_scene(&mut s);
+        crate::bodies::android_scene(&mut s);
         assert_eq!(wants_os_safe_area(&s), None, "the safe area is off");
         s.overlays.safe_area = true;
         // A headless scene has no live screen, so nothing is asked of a guest there.

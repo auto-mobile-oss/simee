@@ -637,7 +637,7 @@ pub fn demo_shots(s: &mut State, n: usize) {
 /// Saved screenshots' previews over an iPhone and a Pixel.
 pub static SCENES: &[crate::Scene] = &[
     ("android-screenshot", |s| {
-        crate::android_scene(s);
+        crate::bodies::android_scene(s);
         demo_shots(s, 1);
     }),
     ("screenshot", |s| {

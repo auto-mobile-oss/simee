@@ -2131,7 +2131,7 @@ pub fn split_3_scene(w: &mut Window) {
 /// turns and Recenter.
 pub fn vision_scene(w: &mut Window) {
     let mut s = crate::init();
-    crate::vision_pro_scene(&mut s);
+    crate::bodies::vision_pro_scene(&mut s);
     w.devices = s.devices.clone();
     w.key = windows::popout_key(1);
     w.split.listed = true;
@@ -3474,7 +3474,7 @@ mod tests {
     #[cfg(unix)]
     fn live_pixel(name: &str) -> (Runtime<State>, std::path::PathBuf, Arc<Mutex<Vec<String>>>) {
         let (dir, lines) = crate::tests::recording_display(&format!("popout-{name}"));
-        let mut main = main_window(crate::android_scene);
+        let mut main = main_window(crate::bodies::android_scene);
         main.update(|s, _| {
             s.offline = false;
             s.offline_screen = false;
@@ -4012,7 +4012,7 @@ mod tests {
     /// them through a refit, and drops the cap's width while its sidebar shows.
     #[test]
     fn a_watch_s_pop_out_asks_for_its_limits() {
-        let mut main = main_window(crate::watch_scene);
+        let mut main = main_window(crate::bodies::watch_scene);
         act(&mut main, Action::PopOut("wear_round".into()));
         let mut win = take_window(&mut main, "wear_round");
         win.frame(1.0 / 60.0);
@@ -5008,7 +5008,7 @@ mod tests {
         let pad = (1668, 2420);
         let ipad = read(&s, "D4", pad, LandscapeLeft, false);
         assert_eq!((crate::live_turn_of(Some(&ipad)), live_size_on(Some(&ipad))), (Rotation::Deg270, Some((2420, 1668))), "an iPad");
-        crate::duo_scene(&mut s);
+        crate::bodies::duo_scene(&mut s);
         let inner = sim_core::duo::INNER_PX;
         assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, LandscapeRight, false))), Rotation::Deg180, "the Duo");
         assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, Portrait, false))), crate::DUO_INNER_TURN);
@@ -5046,7 +5046,7 @@ mod tests {
         assert_eq!((live_touch_on(Some(&unframed), (10.0, 20.0)), live_size_on(Some(&unframed))), ((10.0, 20.0), None));
         // Popped out of the main window, the Duo keeps the turn and the upright size, and its
         // window draws the turned picture in a landscape box.
-        let mut main = main_window(crate::duo_scene);
+        let mut main = main_window(crate::bodies::duo_scene);
         act(&mut main, Action::PopOut("H8".into()));
         let win = take_window(&mut main, "H8");
         let d = win.state.device.as_ref().expect("the popped Duo");
@@ -5582,7 +5582,7 @@ mod tests {
     #[test]
     fn nav_calls_waits_for_a_turn_queued_behind_a_call_in_flight() {
         use sim_body::headnav::Step;
-        let mut main = main_window(crate::vision_pro_scene);
+        let mut main = main_window(crate::bodies::vision_pro_scene);
         act(&mut main, Action::PopOut("G7".into()));
         let mut win = take_window(&mut main, "G7");
         win.state.line = crate::bezel::Bezel::with_call(gated_nav_call);
@@ -5611,7 +5611,7 @@ mod tests {
     #[test]
     fn a_popped_out_vision_pro_looks_around() {
         use sim_body::headnav::{BUTTON_TURN, MOVE_STEP};
-        let mut main = main_window(crate::vision_pro_scene);
+        let mut main = main_window(crate::bodies::vision_pro_scene);
         act(&mut main, Action::PopOut("G7".into()));
         let mut win = take_window(&mut main, "G7");
         win.state.line = crate::bezel::Bezel::with_call(pop_nav_call);
@@ -5690,7 +5690,7 @@ mod tests {
 
     /// Two Vision Pros running, the first selected.
     fn two_headsets(s: &mut State) {
-        crate::vision_pro_scene(s);
+        crate::bodies::vision_pro_scene(s);
         let mut second = s.devices.iter().find(|d| d.udid == "G7").cloned().expect("the demo's Vision Pro");
         (second.udid, second.name) = ("G8".into(), "Apple Vision Pro (2)".into());
         s.devices.push(second);

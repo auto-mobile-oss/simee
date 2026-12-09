@@ -66,12 +66,12 @@ pub fn jogging_low_scene(s: &mut State) {
 
 /// An Apple Watch raised for a glance, in the sun.
 pub fn jogging_watch_scene(s: &mut State) {
-    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 9.0, Quality::High));
+    scene_on(s, crate::bodies::apple_watch_scene, jogging(Hold::Wrist, 9.0, Quality::High));
 }
 
 /// The watch between glances: the arm swinging, the wrist turned away and the trail smeared.
 pub fn jogging_watch_swing_scene(s: &mut State) {
-    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 6.0, Quality::High));
+    scene_on(s, crate::bodies::apple_watch_scene, jogging(Hold::Wrist, 6.0, Quality::High));
 }
 
 /// The run going, at the quality the governor holds: what the frame-time numbers are measured on

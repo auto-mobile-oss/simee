@@ -274,7 +274,7 @@ pub fn scene(s: &mut crate::State) {
 
 /// `--scene hud-android`: a Pixel at 57 fps with two long frames (amber).
 pub fn scene_android(s: &mut crate::State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     s.prefs.current.frame_rate = true;
     s.hud_scene = Some(scene_rollup(57.0, 2));
 }
