@@ -186,15 +186,24 @@ queue
 check "both busy, 1 job waiting: lint-test waits for the Mac" "$(is routes self-hosted)"
 check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=in_progress&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
 check "this run's own jobs are not counted" "$(is test -z "$(grep 'actions/runs/7/jobs' "$FAKE_GH_LOG")")"
-check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 10 wait' "$work/summary")"
+check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 9 wait' "$work/summary")"
 
-# A short queue on a busy Mac is still faster than 38 minutes hosted: (4 + 1) / 2 * 7.5 = 18.75.
+# A short queue on a busy Mac is still faster than 38 minutes hosted: 4 / 2 * 7.5 + 7.5 = 22.5.
 qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
-check "both busy, 4 jobs waiting (18.75 min): still the Mac" "$(is routes self-hosted)"
+check "both busy, 4 jobs waiting (22.5 min): still the Mac" "$(is routes self-hosted)"
 
-# A very long queue: 10 waiting on two runners, (10 + 1) / 2 * 7.5 = 41 min >= 38.
+for r in 1 2; do
+  qjobs "$r" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+done
+queue
+check "both busy, 8 waiting (8 / 2 * 7.5 + 7.5 = 37.5 min): the Mac" "$(is routes self-hosted)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "both busy, 9 waiting (41.25 min): hosted" "$(is routes hosted)"
+
+# A very long queue: 12 waiting on two runners, (12 / 2 + 1) * 7.5 = 52 min >= 38.
 for r in 1 2 7; do
   qjobs "$r" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 done
@@ -209,7 +218,7 @@ check "one busy runner, 10 waiting: hosted" "$(is routes hosted)"
 qruns 1 7
 qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
-check "one busy runner, 4 waiting (37.5 min): the Mac" "$(is routes self-hosted)"
+check "one busy runner, 4 waiting (4 * 7.5 + 7.5 = 37.5 min): the Mac" "$(is routes self-hosted)"
 qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
 check "one busy runner, 5 waiting (45 min): hosted" "$(is routes hosted)"
@@ -382,7 +391,7 @@ mkdir -p "$work/runner-temp"
 mac setup
 check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
 check "setup: the target dir is the runner's, per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/runner-work/simee-ci.noindex/target/lint-test" "$work/env")"
-check "setup: incremental compilation is on for the ci profile" "$(is grep -qx 'CARGO_PROFILE_CI_INCREMENTAL=true' "$work/env")"
+check "setup: incremental compilation is on, overriding ci.yml's CARGO_INCREMENTAL=0" "$(is grep -qx 'CARGO_INCREMENTAL=1' "$work/env")"
 check "setup: sign-run stamps live in the runner's directory, not the job's TMPDIR" "$(is grep -qx "SIGN_RUN_STAMPS=$work/runner-work/simee-ci.noindex/sign-run-stamps" "$work/env")"
 check "setup: HOME moves under RUNNER_TEMP" "$(is grep -qx "HOME=$work/runner-temp/simee-job/home" "$work/env")"
 check "setup: rustup is read, never auto-installed into" "$(is grep -qx 'RUSTUP_AUTO_INSTALL=0' "$work/env")"

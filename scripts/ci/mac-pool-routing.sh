@@ -16,7 +16,8 @@
 # a `simee-mac` runner is online and idle. When every online one is busy the job waits for the Mac
 # unless the wait would cost as much as hosted: a job there takes about 7.5 minutes (measured) and
 # on hosted `macos-26` about 38 including its cold caches, so it waits while
-# (waiting + 1) / online * MAC_POOL_JOB_MINUTES stays under MAC_POOL_HOSTED_MINUTES. With
+# waiting / online * MAC_POOL_JOB_MINUTES (the queue ahead) plus MAC_POOL_JOB_MINUTES (its own run)
+# stays under MAC_POOL_HOSTED_MINUTES. With
 # MAC_QUEUE_READ_TOKEN (the run's token, Actions: read) it counts the `simee-mac` jobs queued in
 # this workflow's running pull request runs. Without the token the job is hosted, as it is for a
 # token whose API call fails or an unreadable answer, and with no runner online: a sleeping Mac
@@ -144,9 +145,9 @@ source="$free idle of $online online \`$label\` runner(s)"
 if ((free >= 1)); then
   lint_test=self-hosted
 elif ((online >= 1 && job_t > 0 && job_t < hosted_t)) && [[ -n ${MAC_QUEUE_READ_TOKEN:-} ]]; then
-  # Hosted once (waiting + 1) * job >= hosted * online, that is from `need` jobs in the queue on:
-  # ceil(hosted * online / job) - 1. Counting stops there.
-  limit=$(((hosted_t * online + job_t - 1) / job_t - 1))
+  # Hosted once waiting * job + online * job >= hosted * online, that is from
+  # ceil((hosted - job) * online / job) jobs in the queue on. Counting stops there.
+  limit=$((((hosted_t - job_t) * online + job_t - 1) / job_t))
   if waiting="$(waiting_jobs "$limit")"; then
     source="$source, $waiting job(s) already waiting for one (at most $limit wait: $job_minutes min a job here, $hosted_minutes on hosted)"
     if ((waiting < limit)); then lint_test=self-hosted; else lint_test=hosted; fi

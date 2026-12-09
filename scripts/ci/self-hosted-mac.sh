@@ -13,7 +13,7 @@
 #                       removed, so a truncated rustdoc file can't outlive its job), the owner's
 #                       rustup read-only (RUSTUP_HOME, RUSTUP_AUTO_INSTALL=0), Xcode for this job
 #                       only (DEVELOPER_DIR, never xcode-select). Incremental compilation is on
-#                       for the `ci` profile and sign-run.sh's stamps live in the runner's directory.
+#                       (CARGO_INCREMENTAL=1) and sign-run.sh's stamps live in the runner's directory.
 #   toolchain [comp...] checks that rust-toolchain.toml's toolchain, its components and these are
 #                       in the owner's rustup, without installing anything; fails saying how to
 #                       install what is missing.
@@ -106,8 +106,10 @@ setup() {
     echo "CARGO_HOME=$root/cargo-home"
     echo "CARGO_TARGET_DIR=$root/target/$GITHUB_JOB"
     # The target dir persists per runner, so incremental caches pay off (profile.ci turns them
-    # off for hosted runners' fresh checkouts); the cap wipe clears a bad one.
-    echo "CARGO_PROFILE_CI_INCREMENTAL=true"
+    # off for hosted runners' fresh checkouts); the cap wipe clears a bad one. CARGO_INCREMENTAL,
+    # not CARGO_PROFILE_CI_INCREMENTAL: ci.yml's workflow-level CARGO_INCREMENTAL=0 overrides the
+    # profile variable, and this GITHUB_ENV entry overrides the workflow's for the later steps.
+    echo "CARGO_INCREMENTAL=1"
     # Signing stamps outlive the job's TMPDIR, so sign-run.sh signs a test binary again only
     # when it changed.
     echo "SIGN_RUN_STAMPS=$root/sign-run-stamps"
