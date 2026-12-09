@@ -9,7 +9,7 @@
 - `events.rs`: per-prototype event buffering: `EventBuffer` (bounded at 64, high-water sequence, destructive filtered take) and `EventBuffers` keyed by session, device and prototype.
 - `json.rs`: JSON helpers with JavaScript semantics (UTF-16 length and order, `JSON.stringify` sizes, structural equality, the 32-byte number cost) and strict decoding (no duplicate members, no lone surrogates, nesting 128).
 - `patch.rs`: `apply_patch` for `/data`, `/state` and `replaceNode` ops: atomic, pure, errors with the op's path; `patch_touches_state` and `patch_data_paths`.
-- `policy.rs`: secure storage (`storage.secure`, `secureAuth`, where a secure key may flow) and the library policy (host-only features, secure text field values kept out of requests, payloads and storage), ported from the corpus fixtures.
+- `policy.rs`: secure storage (`storage.secure`, `secureAuth`, the bindings a secure key may not reach) and the library policy (shaders, privileged windows, host requests and channels, secure text field values kept out of requests, payloads and storage), ported from AutoMobile's `prototypeSecureStorage.ts` and `prototypeStrictPolicy.ts`.
 - `pointer.rs`: RFC 6901 data pointers: validity, tokens, array indexes and resolution.
 - `revisions.rs`: `Revisions`, the spec revision store: per-id numbering that a re-show never rewinds, 20 kept per id, a 32 MiB cap, session filters and the lookup errors.
 - `semantic.rs`: checks over the whole tree after the contract walk (grid span, swipe actions, pagers, stacks, repeat sources, literal state bindings, list limits).

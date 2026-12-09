@@ -161,7 +161,6 @@ invalid/commerce-catalog-trial-on-non-consumable.json
 invalid/commerce-catalog-undeclared-module.json
 invalid/commerce-purchase-unknown-product.json
 invalid/commerce-purchase-without-catalog.json
-invalid/custom-shader-library.json
 invalid/custom-shader-without-capability.json
 invalid/data-action-key-only-in-data.json
 invalid/data-condition-templated-operand.json
@@ -605,7 +604,6 @@ invalid/realtime-review-gate-setData-platform.json
 invalid/realtime-review-gate-setState-event.json
 invalid/realtime-review-gate-setState-platform.json
 invalid/realtime-review-gate-whole-event-argument.json
-invalid/realtime-review-host-default.json
 invalid/realtime-review-nested-connect.json
 invalid/realtime-review-onClose-connect.json
 invalid/realtime-review-onClose-navigation.json
@@ -796,12 +794,7 @@ invalid/share-no-items.json
 invalid/share-non-http.json
 invalid/share-oversized-text.json
 invalid/share-relative.json
-invalid/share-secure-contact.json
-invalid/share-secure-file.json
-invalid/share-secure-handler.json
-invalid/share-secure-mime.json
 invalid/share-secure-scan-budget.json
-invalid/share-secure-text.json
 invalid/share-state-placeholder-outside-repeat.json
 invalid/share-templated-scheme.json
 invalid/share-text-type.json

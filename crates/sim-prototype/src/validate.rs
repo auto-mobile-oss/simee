@@ -748,17 +748,23 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
         return Err(error);
     }
-    if let Some(error) = crate::semantic::errors(spec, &ctx) {
+    // Secure storage is a platform check: after the layout checks, before the node references.
+    let semantic = crate::semantic::layout_errors(spec, &ctx)
+        .or_else(|| crate::policy::secure_storage_errors(spec, &ctx))
+        .or_else(|| crate::semantic::reference_errors(spec, &ctx));
+    if let Some(error) = semantic {
         return Err(error);
     }
-    if let Some(error) = crate::policy::errors(spec, &ctx, options) {
-        return Err(error);
-    }
-    // Capability policy comes last: it only judges a spec that is otherwise valid.
+    // The strict policy comes last, capabilities first: it only judges an otherwise valid spec.
     if let Some(supported) = &options.supported_capabilities
         && let Some(message) = crate::capability::unsupported_error(spec, supported)
     {
         return Err(fail("$", message));
+    }
+    if options.library
+        && let Some(error) = crate::policy::library_errors(spec, &ctx)
+    {
+        return Err(error);
     }
     Ok(())
 }

@@ -55,7 +55,7 @@ mismatch and on a fixture that now matches but is still listed
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
-- strict policy: the library and secure-storage taint is ported (`policy.rs`: 51 fixtures, plus 7 `realtime-review-secure-*` and 2 `request-upload-secure-*` that match as a side effect); the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
+- strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`library-sensitive/`) and sensitive platform modules are not, and the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
 - platform modules and their gates (`platform-*`, `open-*`, `permissions-*`, `camera-*`, `map-*` and the rest, about 170)
 - realtime channels (`realtime-*`, 98)
 - checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
