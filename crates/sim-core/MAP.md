@@ -55,6 +55,7 @@
 - `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
 - `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
+- `highlight.rs` (`highlight`'s shapes drawn over a device's frames on the host, #2525: rect, circle, AutoMobile's hand-drawn circle and label in a box, scaled from a source image's size, checked with the bad shape named; the rasterizer: anti-aliased round-capped strokes and 8x8-font labels blended into RGBA or BGRA; golden images in `testdata/highlight/`, tests in `highlight/tests.rs`)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
 - `hitches.rs` (an iOS app's frames from Core Animation `Commit` and UIKit `UpdateSequence` signposts in `log stream --signpost --style ndjson`: commit intervals, janky, missed vsyncs, hitch time; the fields it can't give and why; #676; docs/research/ios-app-frames.md)
 - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows)
