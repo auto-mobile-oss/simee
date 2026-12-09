@@ -151,6 +151,8 @@ pub mod runtime_advice;
 pub mod runtime_label;
 pub mod runtime_why;
 pub mod safe_area;
+#[cfg(not(target_family = "wasm"))]
+pub mod scratch;
 pub mod screen_events;
 pub mod screen_lock;
 pub mod screen_spec;
