@@ -603,6 +603,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("apps", "[string]"),
     (
+        "users",
+        r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",
+            flags: number, flag_names: [string], running: boolean, current: boolean}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "getprop",
+        r#"{count: number, properties: {*: string|null}, missing?: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "tasks",
         r#"{count: number, resumed_task: number|null, backend_used: "native"|"stock", fallback_reason?: string,
             tasks: [{id: number, user: number|null, package: string|null, affinity: string|null, root_activity: string|null,

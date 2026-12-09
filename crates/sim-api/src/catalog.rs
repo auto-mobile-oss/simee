@@ -171,9 +171,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
-        | "app_info" | "tasks" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports"
-        | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check"
-        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du"
+        | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle"
+        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -481,6 +481,8 @@ pub fn group(method: &str) -> Option<Group> {
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        // Android's users and system properties (#2474).
+        "users" | "getprop" => Settings,
         "appearance"
         | "location"
         | "status_bar"

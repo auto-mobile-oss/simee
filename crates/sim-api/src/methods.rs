@@ -1124,6 +1124,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
          modes\". Not on iOS",
     ),
+    // Android's users and system properties (#2474).
+    (
+        "users",
+        "device, backend?(auto|native|stock)",
+        "Android's users from `pm list users` and `am get-current-user`: {count, current, users: [{id, name, kind(full|guest|\
+         profile|restricted|demo|system), flags, flag_names, running, current}]}. current is null when the release has no \
+         `am get-current-user`; a `pm` that prints no user is an error (it exits 0 on failure). backend: stock is adb; native \
+         (emu's guest channel) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
+        "getprop",
+        "device, keys?, backend?(auto|native|stock)",
+        "Android's system properties from one `getprop`: {count, properties: {key: value|null}, missing?: [key]}. With keys \
+         (names like ro.build.version.sdk) one entry per key, null and listed in missing for a property the device doesn't \
+         have (an empty one is \"\"); without, every property. backend: stock is adb; native (emu's guest channel) isn't built \
+         yet, so auto runs stock. Not on iOS",
+    ),
     // Android's settings provider (#2444).
     (
         "settings",
@@ -1346,11 +1363,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "exec",
-        "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?",
+        "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?, root?",
         "Run a program inside the device; returns stdout/stderr. Android: over adb as the shell user, the argv passed through \
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
-         and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too",
+         and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
+         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         fails before anything runs and never falls back to the shell user",
     ),
     (
         "logs",
@@ -2515,6 +2534,9 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // Users and system properties (#2474).
+    "users",
+    "getprop",
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",

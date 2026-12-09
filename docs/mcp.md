@@ -350,6 +350,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `clear_status_bar`
   - `content_size`
   - `display_density`
+  - `users`
+  - `getprop`
   - `settings`
   - `system`
   - `clock`

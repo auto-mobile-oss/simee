@@ -242,7 +242,13 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
                 timeout: timeout.map_or(defaults.timeout, Duration::from_secs),
                 max_bytes: at_least_1("max_bytes")?.map_or(defaults.max_bytes, |n| usize::try_from(n).unwrap_or(usize::MAX)),
             };
-            let out = d.adb(android)?.exec(program, &args, &env, limits)?;
+            // Root is asked for exactly: a flag that isn't a boolean never runs as the shell user.
+            let adb = d.adb(android)?;
+            let out = if opt_bool(p, "root")?.unwrap_or(false) {
+                adb.exec_root(program, &args, &env, limits)?
+            } else {
+                adb.exec(program, &args, &env, limits)?
+            };
             Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr, "exit_code": out.exit_code, "truncated": out.truncated}))
         }
     }
@@ -965,6 +971,34 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::tasks::window_mode_stock(&adb, &req, d.api_level(&android)),
             ),
         ),
+        // Users and system properties (#2474): adb's path only so far.
+        "users" => crate::backend::run(
+            "users",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+                |_: &mut (), ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+            ),
+            (|_: &mut ()| crate::android_users::stock_adb(&d, &android), |_: &mut (), adb| crate::android_users::users_stock(&adb)),
+        ),
+        "getprop" => crate::backend::run(
+            "getprop",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+                |_: &mut (), ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+            ),
+            (
+                |_: &mut ()| Ok((crate::android_users::keys(p)?, crate::android_users::stock_adb(&d, &android)?)),
+                |_: &mut (), (keys, adb)| crate::android_users::getprop_stock(&adb, keys.as_deref()),
+            ),
+        ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
         // simee's own adb client (native) or the `adb` binary (stock).
         "app_info" => {
@@ -1311,7 +1345,7 @@ mod tests {
             "key" => json!({"android_keycode": "CTRL+C"}),
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
-            "tasks" => json!({}),
+            "tasks" | "users" | "getprop" => json!({}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" => json!({}),
@@ -1847,6 +1881,74 @@ mod tests {
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
         let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "freeform", "backend": "native"})).expect_err("no native");
         assert!(e.contains("native"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `users` and `getprop` (#2474) over adb: parsed, the current user marked, a `pm` that fails
+    /// on a zero exit an error, keys picked on this side, and no native path.
+    #[test]
+    fn users_and_getprop_run_stock_and_read_the_output() {
+        let (mut s, root, adb, _emulator) = session("users");
+        let tools = root.join("sdk/platform-tools");
+        let out = run(&mut s, "users", json!({})).expect("users");
+        assert_eq!(
+            (out["backend_used"].as_str(), out["count"].as_u64(), out["current"].as_u64()),
+            (Some("stock"), Some(2), Some(0)),
+            "{out}"
+        );
+        assert_eq!((out["users"][1]["kind"].as_str(), out["users"][1]["running"].as_bool()), (Some("profile"), Some(false)), "{out}");
+        assert_eq!(out["users"][0]["current"], true);
+        std::fs::write(tools.join("users.current"), "10\n").expect("current");
+        assert_eq!(run(&mut s, "users", json!({"backend": "stock"})).expect("stock")["users"][1]["current"], true);
+        std::fs::write(tools.join("users.nocurrent"), "").expect("nocurrent");
+        assert_eq!(run(&mut s, "users", json!({})).expect("no am")["current"], Value::Null);
+        std::fs::write(tools.join("users.broken"), "").expect("broken");
+        let e = run(&mut s, "users", json!({})).expect_err("pm failed on a zero exit");
+        assert!(e.contains("listed no users") && e.contains("system server is dead"), "{e}");
+        let e = run(&mut s, "users", json!({"backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+
+        let all = run(&mut s, "getprop", json!({})).expect("getprop");
+        assert_eq!((all["count"].as_u64(), all["properties"]["ro.build.version.sdk"].as_str()), (Some(5), Some("36")), "{all}");
+        let some = run(&mut s, "getprop", json!({"keys": ["ro.build.type", "persist.sys.empty", "ro.nope"]})).expect("keys");
+        assert_eq!(some["properties"], json!({"ro.build.type": "userdebug", "persist.sys.empty": "", "ro.nope": null}), "{some}");
+        assert_eq!((some["missing"].clone(), some["backend_used"].as_str()), (json!(["ro.nope"]), Some("stock")), "{some}");
+        // A key is a name: nothing with a space or a shell metacharacter's word break reaches adb.
+        for keys in [json!(["ro.a; reboot"]), json!([""]), json!("ro.a"), json!([1])] {
+            let e = run(&mut s, "getprop", json!({"keys": keys})).expect_err("refused");
+            assert!(e.contains("keys"), "{e}");
+        }
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{:?}", adb.calls());
+        assert!(adb.calls().iter().all(|c| !c.contains("ro.nope")), "keys are picked here, not sent");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `exec {root: true}` (#2474): runs through `su 0` where the image has it, the stop line too;
+    /// on a user build it refuses and the program never runs as the shell user.
+    #[test]
+    fn exec_as_root_runs_through_su_and_refuses_a_user_build() {
+        let (mut s, root, adb, _emulator) = session("execroot");
+        let tools = root.join("sdk/platform-tools");
+        let out = run(&mut s, "exec", json!({"program": "sh", "args": ["-c", "echo \"$1\"", "sh", "it's"], "root": true})).expect("root");
+        assert_eq!((out["stdout"].as_str(), out["exit_code"].as_i64()), (Some("it's\n"), Some(0)), "{out}");
+        let log = std::fs::read_to_string(tools.join("root.log")).expect("root.log");
+        assert!(log.starts_with("su 0 sh -c 'r="), "{log}");
+        assert!(adb.calls().iter().any(|c| c.contains("su 0 id -u")), "{:?}", adb.calls());
+        // Without `root` the shell user runs it, and no su is involved.
+        let _ = std::fs::remove_file(tools.join("root.log"));
+        run(&mut s, "exec", json!({"program": "true"})).expect("shell");
+        assert!(!tools.join("root.log").exists());
+        // A user build: no su the shell may use.
+        std::fs::write(tools.join("noroot"), "").expect("noroot");
+        let before = adb.calls().len();
+        let e = run(&mut s, "exec", json!({"program": "touch", "args": ["/tmp/simee-exec-root-ran"], "root": true})).expect_err("no root");
+        assert!(
+            e.contains("can't run a program as root") && e.contains("ro.build.type=user") && e.contains("not run as the shell user"),
+            "{e}"
+        );
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("simee_start") || c.contains("touch")), "{:?}", adb.calls());
+        let e = run(&mut s, "exec", json!({"program": "true", "root": "yes"})).expect_err("not a boolean");
+        assert!(e.contains("`root` must be true or false"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
