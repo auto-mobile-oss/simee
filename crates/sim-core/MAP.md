@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `android_install.rs` (Android `install` options, #2441: `downgrade`, `grant_all`, `test`, `user` as `adb install` / `install-multiple` arguments, `pm install-existing`, and the `pm install-create`/`write`/`commit` session commands of the native path; pm's `Failure [CODE]` mapped to what to do, a refused downgrade first)
 - `android_users.rs` (`users`, #2474: `pm list users`' rows (id, name, flags, running) and `am get-current-user`; an output with no row is an error, since `pm` exits 0 on failure)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
 - `app_ops.rs` (Android app ops, #2472: op and mode names checked, the shell-quoted `appops get|set` commands, `appops get`'s output read into ops, and its zero-exit refusals)

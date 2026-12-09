@@ -203,6 +203,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime),
-  `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`).
+  `docs/design/session-broker.md` (sessions, leases, pools, the mutation journal and plans; `sim-broker`),
+  `docs/design/sdk-channel.md` (the AutoMobile SDK's channel to simee: the in-app-only audit, arming, messages).
   Android: `docs/android.md` (status, provisioning, benchmarks, performance notes),
   `docs/reference/stock-board.md`, `docs/design/desktop-and-display.md`, `docs/roadmap-android.md`.

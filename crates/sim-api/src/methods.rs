@@ -998,9 +998,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
-        "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode \
-         keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831)",
+        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
+         empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a \
+         `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
     ),
     (
         "key",
@@ -1021,8 +1022,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
-        "device, path; iOS: set?",
-        "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH)",
+        "device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits)",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
@@ -2398,8 +2399,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "select",
-        "device, extent?(all|left|right|up|down|word_left|word_right|line_start|line_end), count?",
-        "Android: select text in the focused field with key presses: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys (before API 34, with no Ctrl, Alt forms), `count` steps (default 1, at most 1000). `type` with `clear` empties the field first",
+        "device, extent?(all|left|right|up|down|word_left|word_right|line_start|line_end), count?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "Select text in the focused field with key presses, `count` steps (default 1, at most 1000). Android: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys (before API 34, with no Ctrl, Alt forms). iOS (#2435): Cmd+A for all, Shift with the arrow keys, Option+Shift for words, Cmd+Shift+Left or Right for the line's start or end; backend: stock answers unsupported (simctl sends no keys). `type` with `clear` empties the field first",
     ),
     (
         "touchpad",
@@ -2760,6 +2761,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "link_status",
     // iOS: SwiftUI's trace or Instruments; Android: the Compose inspector or Compose's trace sections.
     "ui_updates",
+    // Key chords in the focused field: Android's Ctrl, Shift and Alt forms, iOS's Cmd, Option and Shift (#2435).
+    "select",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
@@ -2810,7 +2813,6 @@ const ANDROID_ONLY: &[&str] = &[
     "xr",
     "vehicle",
     "touchpad",
-    "select",
     "car_start",
     "car_stop",
     "mem_meminfo",
@@ -5396,6 +5398,14 @@ pub(crate) mod tests {
         let refused = err(&mut s, "type", json!({"device": "fold", "text": "a\u{e9}", "mode": "keys", "clear": true}));
         assert!(refused.contains("no key for"), "{refused}");
         assert!(err(&mut s, "type", json!({"device": "fold", "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
+        for (method, params) in [
+            ("type", json!({"device": "fold", "text": "a", "backend": "stock"})),
+            ("select", json!({"device": "fold", "backend": "native"})),
+        ] {
+            let refused = err(&mut s, method, params);
+            assert!(refused.contains("on Android has one path and takes no `backend`"), "{method}: {refused}");
+        }
         assert_eq!(fake.console.lock().expect("console").len(), before, "nothing reached the emulator");
         assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a device with Rotary"));
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
@@ -7197,6 +7207,8 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // `path | existing`: a package the fake's `pm install-existing` knows, not the dummy path (no file).
+            "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
             "intent" => vec![("backend", json!("stock"))],

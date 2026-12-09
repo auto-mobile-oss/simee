@@ -387,7 +387,7 @@ fn sheet_button(choice: Choice, primary: bool, t: Theme) -> El {
         .px(12.0)
         .center_y()
         .radius(crate::host_look::control_radius())
-        .fill(if primary { crate::host_look::accent() } else { t.control_off })
+        .fill(if primary { crate::host_look::dialog_accent(tok::accent(0, true)) } else { t.control_off })
         .on_press(move |s: &mut State| choose(s, choice))
         .child(text(choice.label()).font(type_::LABEL).color(t.text))
 }

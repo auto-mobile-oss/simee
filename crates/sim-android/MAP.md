@@ -16,6 +16,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `foreground.rs` (`foreground`'s stock path, #2447: one `adb shell` of `sim_core::foreground::ANDROID_COMMAND` (activities, window policy, power, displays), read by `sim_core::foreground::android`)
 - `forward.rs` (`adb forward` and `reverse`)
 - `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
+- `install.rs` (`install` with options, #2441: the stock path (`adb install`/`install-multiple`/`pm install-existing` through the binary) and the native one (files pushed over simee's own adb client, one `pm install-create`/`write`/`commit` session); the commands are `sim_core::android_install`'s; tests against a fake adb and a fake device)
 - `mem.rs` (one app's smaps, meminfo, unreachable scan and `am dumpheap` over adb)
 - `method_trace.rs` (`method_trace`: `am profile start --streaming`, a window, `stop`, the file read over `adb exec-out cat` (256 MiB cap) and removed from the device on every path; #723)
 - `settings.rs` (`settings get|put|delete|list` over adb's shell, #2444: the stock path of `sim-api`'s `settings`, refusals read as errors; arguments and parsing in `sim_core::settings_provider`)

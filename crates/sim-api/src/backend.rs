@@ -78,6 +78,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `install` options (#2441). Native: the files pushed over simee's own adb client and one `pm`
+    // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
+    // `pm install-existing`. iOS has one path.
+    ("install", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
     // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
     // push`, `adb pull` and `adb shell` through the binary.
@@ -147,6 +151,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
     // accessibility actions.
     ("act", Platform::Ios, Support::All, Support::Missing),
+    // `type` and `select` on iOS (#2435). Native: key reports through simee's HID (`type`'s
+    // `clear` is Cmd+A and Backspace). Stock: none; simctl sends no key input. Android's have one
+    // path (the console's keys and adb's paste) and refuse `backend`.
+    ("type", Platform::Ios, Support::All, Support::Missing),
+    ("select", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
