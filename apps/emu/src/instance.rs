@@ -1029,7 +1029,7 @@ impl BootPlan {
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
-                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_from_env)?;
+                let c = avd.sdk_root.as_deref().and_then(|r| emu_sdk::renderer::choose_from_env(r).ok().flatten())?;
                 (&c.lib64 == r).then_some(c.reason)
             }),
             renderer,

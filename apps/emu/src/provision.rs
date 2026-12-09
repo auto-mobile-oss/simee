@@ -273,7 +273,7 @@ fn warm_renderer(_: &std::path::Path) {}
 /// renderer the SDK already has will do, including the SDK's own emulator package.
 fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
     let root = sdk.root();
-    let chosen = renderer::choose_from_env(root);
+    let chosen = renderer::choose_from_env(root).ok().flatten();
     let installed = renderer::installed(root);
     let existing = chosen.as_ref().map(|c| c.lib64.clone());
     if let Some(why) = renderer::sdk_arch_mismatch(root) {
@@ -321,7 +321,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         emu_sdk::format_size(renderer::disk_usage(&inst.dir)),
         emu_sdk::format_size(d.size)
     );
-    if let Some(c) = renderer::choose_from_env(root) {
+    if let Some(c) = renderer::choose_from_env(root).ok().flatten() {
         println!("emu will use {} ({})", c.lib64.display(), c.reason);
     }
     Ok(())
