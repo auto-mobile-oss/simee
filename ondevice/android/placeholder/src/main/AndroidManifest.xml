@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- An application with no code, no activity and no launcher entry: the build's first artifact
-     (#2453), replaced by the real modules as they are added. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="simee on-device placeholder" android:hasCode="false" />
-</manifest>
