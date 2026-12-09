@@ -39,6 +39,11 @@ tests the change can reach on macOS (the changed crates and every crate that dep
 dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
 them; the `linux` and `linux-coverage` jobs still test the whole workspace on every change that
 reaches it.
+A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
+jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
+`docs-scripts` and the push-only ones) set only their own scopes, not the macOS ones. The preamble
+before `jobs:` (env, triggers), `changes`, `mac-route`, `lint-test`, `ci-ok`, a job it doesn't
+know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -954,8 +959,65 @@ NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.
 LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$)")
+CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")
+
+# ci.yml edits scope by top-level job block. These jobs run on Linux and read only the scopes
+# listed: an edit confined to them sets those scopes, not the macOS ones. Anything else (the
+# preamble before `jobs:`: triggers, env, permissions; `changes`, `mac-route`, `lint-test`,
+# `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
+# this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
+LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"}, "mediamtx": {"streaming"},
+                "kvm-x86": {"kvm"}, "kvm-arm64-smoke": {"arm64"}, "fmt": set(), "docs-scripts": set(),
+                # They run on pushes, the nightly run and manual runs only, which scope everything.
+                "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
+CI_JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")
+YAML_ALIAS = re.compile(r"(?:^|[\s\[{,])[&*][A-Za-z_][\w-]*|<<:")
+
+
+def ci_blocks(text):
+    """{block: text} for a ci.yml: "" is everything before `jobs:`, then one entry per top-level
+    job, the comment lines above it included."""
+    blocks, name, buf, pending, in_jobs = {}, "", [], [], False
+    for line in text.splitlines():
+        if not in_jobs:
+            buf.append(line)
+            in_jobs = line.rstrip() == "jobs:"
+            continue
+        m = CI_JOB.match(line)
+        if m:
+            blocks[name] = "\n".join(buf)
+            name, buf, pending = m.group(1), pending + [line], []
+        elif line.strip() == "" or line.lstrip().startswith("#") and line.startswith("  #"):
+            pending.append(line)
+        else:
+            buf += pending + [line]
+            pending = []
+    blocks[name] = "\n".join(buf + pending)
+    return blocks
+
+
+def ci_yml_scopes(trees):
+    """The scopes an edit to ci.yml needs, from its job blocks that differ between the head tree
+    (trees[0]) and each other tree; None when it scopes everything."""
+    if len(trees) < 2:
+        return None
+    try:
+        texts = [open(os.path.join(t, CI_YML), encoding="utf-8").read() for t in trees]
+    except OSError:
+        return None
+    head, out = ci_blocks(texts[0]), set()
+    for text in texts[1:]:
+        base = ci_blocks(text)
+        for name in set(head) | set(base):
+            if head.get(name) == base.get(name):
+                continue
+            if name not in LINUX_BLOCKS or YAML_ALIAS.search((head.get(name) or "") + (base.get(name) or "")):
+                return None
+            out |= LINUX_BLOCKS[name]
+    return out
+
 # What runs scripts in these jobs: the workflow and its actions (every job), and cargo's config
 # (its runner, scripts/sign-run.sh, runs the macOS tests and the desktop's).
 SCRIPT_USERS = ((".github/workflows/ci.yml", {"lint", "desktop", "emu", "kvm", "arm64", "linux"}),
@@ -1022,6 +1084,8 @@ def script_scopes(rust_refs, linux_refs=None):
     return out, unresolved
 
 
+# Set by scopes(): the scopes a ci.yml edit needs, or None for all of them (ci_yml_scopes).
+CI_SCOPES = None
 JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
@@ -1125,7 +1189,9 @@ def tree_scopes(paths):
             hit.add("streaming")
         if ONDEVICE.match(p):
             hit.add("ondevice")
-        if EVERYTHING.match(p):
+        if p == CI_YML and CI_SCOPES is not None:
+            hit |= CI_SCOPES
+        elif EVERYTHING.match(p):
             hit |= set(JOBS)
             tested = None
         elif p == "Cargo.lock" or p.startswith(".config/"):
@@ -1189,6 +1255,8 @@ def scopes(paths, trees=None):
     can't be judged and needs every job."""
     paths = [p.strip() for p in paths if p.strip()]
     need, seen = {k: [] for k in JOBS + (TESTS,)}, set()
+    global CI_SCOPES
+    CI_SCOPES = ci_yml_scopes(trees or [ROOT]) if CI_YML in paths else None
     for tree in trees or [ROOT]:
         got, here = at_root(tree, tree_scopes, paths)
         seen |= here

@@ -783,7 +783,15 @@ The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy c
 runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
 `ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
-as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
+as `scripts/target` did that from late November to 2026-12-08).
+A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
+(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
+`docs-scripts`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
+permissions), `changes`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+(their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
+a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
+scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
 
