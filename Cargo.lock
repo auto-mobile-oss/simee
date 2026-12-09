@@ -2506,6 +2506,7 @@ dependencies = [
  "base64 0.23.1",
  "png",
  "rsa",
+ "rustix",
  "serde_json",
  "sha2",
  "simee-a11y",
