@@ -13,12 +13,24 @@ port=5720
 trace_window=30
 while [ $# -gt 0 ]; do
   case $1 in
-    --image) image=$2; shift 2 ;;
-    --port) port=$2; shift 2 ;;
-    --trace-window) trace_window=$2; shift 2 ;;
-    --simee) BENCH_SIMEE=$2; shift 2 ;;
-    --emu) BENCH_EMU=$2; shift 2 ;;
-    *) bench_opt "$@"; shift "$BENCH_SHIFT" ;;
+    --image)
+      image=$2; shift 2
+      ;;
+    --port)
+      port=$2; shift 2
+      ;;
+    --trace-window)
+      trace_window=$2; shift 2
+      ;;
+    --simee)
+      BENCH_SIMEE=$2; shift 2
+      ;;
+    --emu)
+      BENCH_EMU=$2; shift 2
+      ;;
+    *)
+      bench_opt "$@"; shift "$BENCH_SHIFT"
+      ;;
   esac
 done
 android_env
