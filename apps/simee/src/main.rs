@@ -53,6 +53,10 @@ struct Cli {
     /// `SIMEE_IOS_DEVICE_SET` instead.
     #[arg(long, global = true, value_name = "DIR")]
     set: Option<String>,
+    /// Act as this lease owner (`device-lease`): a device another owner has leased refuses this
+    /// command's mutating calls unless it names that owner. Also `SIMEE_LEASE_OWNER`.
+    #[arg(long, global = true, value_name = "NAME", env = "SIMEE_LEASE_OWNER")]
+    owner: Option<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -388,6 +392,19 @@ enum Cmd {
         /// Park a device that isn't settled (its work stops where it is).
         #[arg(long)]
         force: bool,
+    },
+    /// Lease a device (Android and iOS): while an owner holds it, other owners' mutating calls on it
+    /// are refused with `device_owned_by_other` naming the holder (reads still work). The lease lives
+    /// in the server (`simee serve`); it ends at its ttl or on `release`. Name the owner with
+    /// `--owner` (or `SIMEE_LEASE_OWNER`); later commands pass it to act as the holder.
+    DeviceLease {
+        device: String,
+        /// What to do.
+        #[arg(value_parser = ["acquire", "renew", "release", "force", "status"], default_value = "status")]
+        action: String,
+        /// Seconds the lease lasts from now (default 60, at most 3600).
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<f64>,
     },
     /// iOS: unpark a device (SIGCONT what `park` stopped) and wait until it is ready.
     Unpark {
@@ -1793,7 +1810,7 @@ fn main() -> Result<()> {
         Cmd::Call { method, params, socket } => {
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
-            let result = sim_api::call(&path, method, with_set(params, set.as_deref()));
+            let result = sim_api::call(&path, method, with_owner(with_set(params, set.as_deref()), cli.owner.as_deref()));
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -1809,6 +1826,7 @@ fn main() -> Result<()> {
         transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose }));
     }
     transport.set = set;
+    transport.owner = cli.owner.clone();
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
@@ -1864,12 +1882,33 @@ fn command_set(flag: Option<&str>, env: Option<&str>) -> Option<String> {
 
 /// `params` with the command's `set` added when they have none (#409).
 fn with_set(params: Value, set: Option<&str>) -> Value {
-    let Some(set) = set else { return params };
+    with_default(params, "set", set)
+}
+
+/// `params` with the lease owner the command acts as (`--owner`), unless the call names its own.
+fn with_owner(params: Value, owner: Option<&str>) -> Value {
+    with_default(params, "owner", owner)
+}
+
+fn with_default(params: Value, key: &str, value: Option<&str>) -> Value {
+    let Some(value) = value else { return params };
     let mut params = if params.is_null() { json!({}) } else { params };
     if let Some(p) = params.as_object_mut() {
-        p.entry("set").or_insert_with(|| json!(set));
+        p.entry(key).or_insert_with(|| json!(value));
     }
     params
+}
+
+/// One line for `device-lease`'s result: the device, whether it is held and by whom.
+fn lease_line(r: &Value) -> String {
+    let mut line = format!("device={} held={}", text(&r["device"]), r["held"]);
+    if let Some(h) = r["holder"].as_object() {
+        line.push_str(&format!(" owner={} expires_in_s={}", text(&h["owner"]), h["expires_in_s"]));
+    }
+    if let Some(released) = r["released"].as_bool() {
+        line.push_str(&format!(" released={released}"));
+    }
+    line
 }
 
 /// Whether an on/off environment variable is on (set, not empty, not `0`).
@@ -1908,6 +1947,8 @@ struct Transport {
     require: bool,
     /// The command's iOS device set ([`command_set`]), sent with every method.
     set: Option<String>,
+    /// The lease owner the command acts as ([`with_owner`]), sent with every method.
+    owner: Option<String>,
     /// Starts a server when none answers (`SIMEE_AUTOSTART`); `None`: never.
     autostart: Option<Starter>,
     /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
@@ -1924,6 +1965,7 @@ impl Transport {
             verbose: false,
             require: false,
             set: None,
+            owner: None,
             autostart: None,
             start_failed: false,
         }
@@ -1971,7 +2013,7 @@ impl Transport {
     /// or here: the result and those bytes.
     /// [`Transport::call`] that never goes to a server: for what lives and dies with this process.
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         if self.verbose {
             eprintln!("simee: `{method}` runs in this process (a take of this command)");
         }
@@ -1983,7 +2025,7 @@ impl Transport {
 
     /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
     fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
         let result = client.call(method, &params);
         warn_deprecated(method);
@@ -1995,7 +2037,7 @@ impl Transport {
     }
 
     fn route(&mut self, method: &str, params: Value, binary: bool) -> Result<(Value, Option<Vec<u8>>)> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         let forwards = sim_api::forwards(method);
         let forward = forwards && self.connected();
         if forwards && !forward {
@@ -2371,6 +2413,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             for e in items(&r["errors"]) {
                 writeln!(err, "simee: not stopped: {}", text(e))?;
+            }
+        }
+        Cmd::DeviceLease { device, action, ttl } => {
+            let mut params = json!({"device": device, "action": action, "persist": true});
+            if let Some(ttl) = ttl {
+                params["ttl_s"] = json!(ttl);
+            }
+            // A lease is state of the server process: taken in this command's own process it would
+            // end with the command, and look taken.
+            if action != "status" && !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee device-lease {action}` needs a running server of this build (`simee serve`): a lease lives in the server process and would end with this command ({why})"
+                );
+            }
+            let r = transport.call("device_lease", params)?;
+            writeln!(out, "{}", lease_line(&r))?;
+            if let Some(previous) = r["previous"]["owner"].as_str() {
+                writeln!(err, "simee: took the lease over from `{previous}`")?;
             }
         }
         Cmd::Unpark { device, no_ready, ready_timeout } => {
@@ -5718,6 +5779,13 @@ mod tests {
         ));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
+        assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
+        assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
+        assert!(parse(&["device-lease", "a", "grab"]).is_err());
+        assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
+        assert_eq!(with_owner(json!({"device": "a"}), Some("ci")), json!({"device": "a", "owner": "ci"}));
+        assert_eq!(with_owner(json!({"owner": "me"}), Some("ci")), json!({"owner": "me"}));
+        assert_eq!(with_owner(json!({"device": "a"}), None), json!({"device": "a"}));
         assert!(matches!(parse(&["park", "a", "--force"]), Ok(Cmd::Park { force: true, .. })));
         assert!(matches!(parse(&["unpark", "a"]), Ok(Cmd::Unpark { no_ready: false, ready_timeout: 30, .. })));
         assert!(matches!(

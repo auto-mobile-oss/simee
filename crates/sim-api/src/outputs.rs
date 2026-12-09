@@ -364,6 +364,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
+    (
+        "device_lease",
+        "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
+            previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean}",
+    ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (

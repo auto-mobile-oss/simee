@@ -310,6 +310,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `scene_tap` | Android, iOS | device, x, y, width?(1280), height?(800), hinge?, hold_ms?; iOS: set? | Taps the device where a point of `scene_render`'s picture lands on its drawn screen (#156): `scene_locate`'s pixel, then `tap` there, held `hold_ms`. Returns what `scene_locate` does. A point that isn't on the screen is refused and taps nothing |
 | `farm_status` | Android, iOS | iOS: set? | The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host admits now, ceiling included, and the verdict and reasons for one more) |
 | `farm_ceiling` | Android, iOS | ceiling? | Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process (0 clears it; none is set by default). Admission applies it: a boot past it is held (admission wait waits, refuse fails) with the reason. Returns ceiling |
+| `device_lease` | Android, iOS | device, action?(acquire\|renew\|release\|force\|observe\|unobserve\|status), owner?, ttl_s?, persist? | Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it is held, another client's mutating call on the device (any method that isn't read-only) is refused with `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease refuses nobody. A call acts as the holder by passing `owner` (every method takes it), and a socket connection that took the lease is the holder for its own calls. `acquire` takes it (the holder asking again renews), `renew` extends it from now, `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. State lives in the server process: a restart clears it. Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. Pure in-process state: no stock tool does this, so `backend` does not apply |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard; an "Application Not Responding" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone |
 | `profile` | Android, iOS | device, name(slim\|automobile; automobile: iOS), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd) |
 | `clone` | Android, iOS | device, name, admission?(ignore\|refuse), created_by?; iOS: set? | Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns the copy with `admission`, as `create` does |
@@ -1522,6 +1523,48 @@ farm's view in [farm.md](farm.md#parking-spares)).
 - **Outside simee, a parked device hangs.** `simctl io`, `simctl launch`, `xcodebuild test`, and
   AutoMobile talk to the device's own services and wait until it is unparked. Unpark before a
   lease hands the device to them.
+
+## Device leases and ordering (`device_lease`)
+
+`device_lease {device, action, owner, ttl_s}` (#2461) says who may change a device, on Android and iOS. It is
+pure server state: no stock tool does this, so `backend` doesn't apply, and a server restart clears every lease.
+
+- **Taking it.** `acquire` gives `owner` the device for `ttl_s` seconds (default 60, at most 3600); the holder
+  acquiring again renews. `renew` extends it to `ttl_s` from now, `release` gives it up, `force` takes it from
+  another holder (the result's `previous` names who lost it), `status` (the default) reads it. A lease ends at its
+  ttl whether or not anyone is watching: it is judged when the next call arrives, with no timer.
+- **What it refuses.** A lease only refuses other owners. A device with no lease refuses nobody, so the CLI, MCP and
+  the desktop work as before until someone takes one. While a lease is held, a call that isn't read-only
+  (`catalog::call_effect`: anything but `Read`, and any method nobody has classified) fails with
+  `device_owned_by_other: <device> is leased by `<owner>` (expires in <n>s)...`. Reads (`screenshot`, `info`,
+  `observe`, `logs`, `device_lease status`) are never refused. Calls that name no `device`, and `create` and `import`
+  (whose `device` is a new name), are not gated.
+- **Acting as the holder.** Every method takes `owner`: a call that names the lease's owner acts as the holder from
+  any client (`simee --owner <name>` or `SIMEE_LEASE_OWNER` sends it with every call; an MCP client passes it as an
+  argument; the gate reads it and the method never sees it). On a socket connection (`simee serve`, the desktop), the connection that took the lease is also the
+  holder for its own calls with no `owner`.
+- **When it ends besides the ttl.** A lease taken on a socket connection ends when that connection closes, unless
+  `persist: true` (the CLI sends it: each command is its own connection). A session with no connection of its own
+  (`simee --in-process`, MCP) holds by `owner` only, so its lease lasts until its ttl or a release.
+- **Observers.** `observe` attaches the socket connection as a read-only observer of the device (at most 32 per
+  device); while the device is leased, its mutating calls fail with `device_observer_read_only`, naming the holder.
+  `unobserve` or closing the connection detaches it. Observers need a socket connection, so MCP has none.
+- **Ordering.** Only the short input calls queue: tap, swipe, scroll, touch, button, type, key, select, rotate, fold, touchpad, stylus, rotary, remote_swipe, pointer, pinch, multi_touch, drag_path, drag_and_drop, act, global_action and clipboard_set. On one device they run one at a
+  time, in arrival order, with or without a lease: a call takes a turn on its device and holds it until it ends
+  (`device_queue.rs`, `lease::ORDERED`). Nothing else is ordered: long-running methods (`install`, `startup_time`,
+  `scene_play`, `db_exec`, `app_import`), `exec` and `spawn`, streams, windowed reads (`ui_updates`, `method_trace`)
+  and settings never hold a turn, so one can't park the rest. (`type` is in the MCP long-running list too; it
+  queues because its keystrokes must not interleave with a tap.) A lease still refuses other owners' mutating
+  calls whether or not the method queues. A call made from inside a running call (a method that calls another through
+  the dispatcher, or a route's player thread) passes through, so a call never waits for itself. A call waits at most
+  10 minutes for the calls ahead, then fails with `device_busy` and gives its place up. Reads don't wait.
+  The queue is keyed by the device as the call names it (its resolved id once any lease exists; an iOS simulator's
+  name or `booted` is looked up then), and covers one process; the iOS pointer's file lock (`pointer-mark.lock`)
+  still keeps processes apart.
+- **Not a security boundary.** A lease coordinates cooperating clients: any client can name the holder's `owner`, or
+  `force` the lease. It stops two well-behaved tools from driving one device at once, nothing more. State lives in
+  one server process; the desktop and an in-process MCP server keep their own tables, so a lease taken in one is
+  not seen by the other.
 
 ## Admission
 

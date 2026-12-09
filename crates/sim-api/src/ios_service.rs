@@ -40,6 +40,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "scene_record",
     // The farm's ceiling: a file on the host (#207).
     "farm_ceiling",
+    "device_lease",
     // The performance store: files on the host, keyed by device id (#664).
     "perf_series",
     "perf_metrics",
