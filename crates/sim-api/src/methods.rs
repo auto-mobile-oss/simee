@@ -1545,11 +1545,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "logs",
         "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps the lines it matches. With backend, \
-         since (Unix ms, e.g. a session's start) or, on Android, buffer (main, system, crash, events, radio, comma-separated; \
-         default or all) or clear (empties the buffers), one read of the running device's log answers {lines, buffers \
-         (Android), cleared (Android), backend_used, fallback_reason?}. Android native: simee's guest agent reading logd's \
-         sockets (API 30+); stock: adb logcat -d -b (-c). iOS native: log show through CoreSimulator; stock: simctl spawn log show",
+         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix \
+         ms, e.g. a session's start), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
+         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: Android, simee's guest agent on logd's sockets (API 30+); iOS, log show via CoreSimulator. \
+         Stock: adb logcat -d -b (-c); simctl spawn log show",
     ),
     (
         "processes",
