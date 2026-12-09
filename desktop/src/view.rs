@@ -412,7 +412,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(crate::mark::mark(sim_core::mark::Motion::Working, clock, 14.0).key("window-busy-mark"))
+            .child(crate::mark::mark(sim_body::mark::Motion::Working, clock, 14.0).key("window-busy-mark"))
             .child(text(work).key("window-busy").font(type_::MONO_CAPTION).color(t.text_secondary).truncate().min_w(0.0))
     });
     let search = rune::text_input(&s.list.search, type_::BODY)
@@ -845,7 +845,7 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
     let device = s.scan.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected);
     let empty = Empty::of(booting, device.and_then(|d| d.running.as_ref()));
-    let motion = if booting { sim_core::mark::Motion::Boot } else { sim_core::mark::Motion::Idle };
+    let motion = if booting { sim_body::mark::Motion::Boot } else { sim_body::mark::Motion::Idle };
     let mut body = col()
         .key("placeholder")
         .w_full()

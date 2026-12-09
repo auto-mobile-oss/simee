@@ -230,6 +230,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "display_profile" => Set,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // Input methods (#2438): each change is read back, and repeating it changes nothing more.
+        "ime" => Set,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
@@ -340,6 +342,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         return Some(Effect::Read);
     }
     if method == "clock" && !given("time_s") && !given("offset_s") {
+        return Some(Effect::Read);
+    }
+    // `ime` list and current only read (#2438).
+    if method == "ime" && matches!(params.get("action").and_then(serde_json::Value::as_str), None | Some("list" | "current")) {
         return Some(Effect::Read);
     }
     // A relative move lands somewhere else each time it is called.
@@ -511,7 +517,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Simulated conditions (#165).
         "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
-        "settings" | "system" | "clock" => Settings,
+        "settings" | "system" | "clock" | "ime" => Settings,
         "connectivity" => Settings,
         "display_profile" => Settings,
         // Beside `type`, which pastes through the same clipboard.

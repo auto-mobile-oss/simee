@@ -6,7 +6,7 @@ simee's mark is a cut emerald: two pyramids joined at a ten-sided girdle, with a
 ring of facets on each pyramid. It is 1.5 times taller than it is wide and has 60 facets. It is
 never given eyes, a face or anything else that makes it a character.
 
-One description of the stone draws it everywhere. `crates/sim-core/src/mark/` holds its shape
+One description of the stone draws it everywhere. `crates/sim-body/src/mark/` holds its shape
 (`Cut::SIMEE`), its light and framing (`Style::MARK`, `Pose::LIGHT`, `Pose::GLOW`), its colors
 (`Tone`) and its motion states (`Motion`). The desktop window projects it live into Rune fills,
 and `scripts/brand.sh` writes every file in `assets/brand/` from it. To change the mark, change it
@@ -63,7 +63,7 @@ parameters" gives the cut as JSON. These names map to `Cut`'s fields: `n` is `si
 | `png/simee-motion.png` | Every motion state below, one row each, 8 moments across its period |
 
 The app icon's ground is a superellipse (exponent 5) 824 of 1024 units wide, Apple's icon grid
-body. The rasterizer (`sim_core::mark::raster`) samples each pixel 16 to 64 times and gives each
+body. The rasterizer (`sim_body::mark::raster`) samples each pixel 16 to 64 times and gives each
 sample to exactly one facet, so neighboring facets meet with no seam.
 
 ## Colors

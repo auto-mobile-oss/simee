@@ -3,11 +3,11 @@
 //! outside Look around, the gaze following the pointer, so what a click would pinch lights up
 //! first, as it does under the eyes. Everything goes out as the API's `vision` on the bezel's line,
 //! after the pinches already on it. Steps made while the line is busy fold into one
-//! (`sim_core::headnav::Pending`), and only the pointer's latest place is gazed at, so a slow device
+//! (`sim_body::headnav::Pending`), and only the pointer's latest place is gazed at, so a slow device
 //! never builds a backlog.
 //!
 //! Holding ⌘ and moving the mouse over the flat screen turns the head of a Vision Pro or an
-//! Android XR headset or glasses, no click needed (`sim_core::headnav::MouseLook`): a Vision Pro's
+//! Android XR headset or glasses, no click needed (`sim_body::headnav::MouseLook`): a Vision Pro's
 //! as `vision look`, Android XR's as the console's `xr rotate` (radians, relative), one call in
 //! flight at a time with the moves made meanwhile folded into the next.
 //!
@@ -19,10 +19,10 @@
 use rune::tok::{radius, type_};
 use rune::{Color, El, Key, KeyEvent, col, row, text};
 use serde_json::json;
+use sim_body::headnav::{self, Held, NavKey, Pitch, Speed, Step};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::FormFactor;
 use sim_core::gesture::Phase;
-use sim_core::headnav::{self, Held, NavKey, Pitch, Speed, Step};
 use sim_core::platform::Platform;
 
 use std::sync::Arc;

@@ -396,6 +396,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `settings` | Android | device, action(get\|put\|delete\|list), namespace(system\|secure\|global), key?, value?, user?, backend?(auto\|native\|stock) | Get, put, delete or list keys of Android's settings provider (the system, secure or global table) for the default user (0) or user (a user id or current). key names the setting for get, put and delete; value (a string, number or boolean, sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it exactly; native keeps each row whole). Not on iOS |
 | `system` | Android | device, dnd?(off\|priority\|alarms\|none), animation_scale?, brightness?, screen_timeout_ms?, backend?(auto\|native\|stock) | Set and read back Android's do not disturb filter (dnd: off, priority, alarms or none, and on or true for none, as `set_dnd on` reads; `cmd notification set_dnd`, API 30+), the window, transition and animator animation scales (animation_scale: 0 to 10, one value for all three; 0 turns animations off), the screen brightness (brightness: 0 to 255, and the manual mode so it applies) and the screen-off timeout (screen_timeout_ms: 1 to 2147483647), each over `settings put` and read back (a reading that isn't what was set is an error). With none of them it only reads. Returns {dnd, animation_scale (null when the three differ), animation_scales: {window, transition, animator}, brightness, brightness_auto, screen_timeout_ms, commands}; null is a setting no one has set. backend: stock is adb's shell; native (the guest channel's settings call) isn't built yet, so auto runs stock. Not on iOS |
 | `clock` | Android | device, time_s?, offset_s?, backend?(auto\|native\|stock) | Read the guest's wall clock and time zone, or set it: time_s is Unix seconds, offset_s moves it by signed seconds from what the guest reads now (not both). Returns {epoch_s, time_zone, utc_offset, utc_offset_s, host_epoch_s, skew_s, commands}, read back after a set (it must be within 10 s of what was asked). Stock is `date` and `cmd alarm set-time` (`date -u` as root on an image without it); auto_time says whether automatic time is on, which may move a set clock back (`settings put global auto_time 0`); the time zone is `locale`'s time_zone. emu's console `clock` is the guest's timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS |
+| `ime` | Android | device, action?(list\|enable\|disable\|set\|current\|reset), id?, backend?(auto\|native\|stock) | Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the enabled set; set makes an enabled method the default; current reads the default; reset restores the image's defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) isn't built yet, so auto runs stock. Not on iOS |
 | `connectivity` | Android | device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto\|native\|stock) | Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth (`svc bluetooth`), NFC (`svc nfc`), airplane mode (`cmd connectivity airplane-mode`) and location services (`cmd location set-location-enabled`) to true or false, and every one of the six is read back: {wifi, data, bluetooth, nfc, airplane, location: boolean\|null (null: no such radio), commands, backend_used}. Airplane mode is applied first, so a radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios |
 | `display_profile` | Android | device, cutout?(none\|corner\|double\|hole\|tall\|waterfall), nav_mode?(default\|gesture\|threebutton\|twobutton), oem?, force_dark?, backend?(auto\|native\|stock) | Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is `adb shell`; native isn't built, so auto runs stock. Not on iOS |
 | `clipboard_get` | Android, iOS | device; iOS: set? | The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) |
@@ -820,9 +821,10 @@ says what an agent needs to choose and call it. The rest is here.
   the profile runs; it answers once both are done, at the first sample whose whole window is quiet, and `settle_timeout_s`
   runs from then. A burst during the boot is still in the window when it may answer. `settle_trace` adds the samples and
   their replay (`trace`, as `settle` returns it): `samples` are `[t, cpu_pct, background_cpu_pct]` over the interval
-  each ends (t from the boot call; on Android `settle`, the guest's uptime), and `replay` gives, for a 3, 5 and 10 s window
-  and the rule's own, `settled_s` (where it would have settled) and `unsettled_s` (when a whole window of that length read
-  busy again after that: a late burst it would have let through). That is how a shorter window is judged against late
+  each ends (t from the boot call; on Android `settle`, the guest's uptime), `open_s` is when the wait could first answer
+  (the boot and profile done; 0 for `settle`), and `replay` gives, for a 3, 5 and 10 s window and the rule's own,
+  `settled_s` (where a wait with that window would have answered: its first quiet sample from `open_s` on) and
+  `unsettled_s` (when a whole window of that length read busy again after that: a late burst it would have let through). That is how a shorter window is judged against late
   bursts before it becomes a default (#2184). `profile` writes
   its daemon list before the boot of a shut-down device, so they never start; it names them as the `profile` method does
   (`automobile`: what AutoMobile turns off in every simulator it creates).
@@ -1766,7 +1768,7 @@ alone.
   malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
   stacks (`record_allocs`). The call fails with that reason (#699).
 - **On a device** (#698, API 36 `google_apis` and `google_apis_playstore`, 2026-12-03): the parsers
-  are tested on what those images printed (sim-core's `testdata/androidmem/README.md`), and the
+  are tested on what those images printed (sim-trace's `testdata/androidmem/README.md`), and the
   refusals above are the ones they gave; the research's "What needs a device" has each check.
 - **Cost: not yet measured** under the quiet-host protocol (docs/benchmarks.md "Not yet
   measured"). `python3 -I scripts/bench/android-mem.py` measures each call's wall time, output size
@@ -2722,7 +2724,7 @@ scene). The window draws what the scene says, and its own drags and keys write b
   target), `out_cubic` (leaves at speed) or `in_cubic` (leaves gently, arrives at speed). Without
   it the window picks: in-out from rest, out-cubic when the change interrupts a motion. The scene
   keeps both with the change (`scene_get` answers them), and the window and `scene_render {at_ms}`
-  share one curve set (`sim_core::scene::ease`). `reset` returns the default scene first.
+  share one curve set (`sim_body::scene::ease`). `reset` returns the default scene first.
 - `revision` rises with each change that changes something, so a poller knows when to look again.
 
 `scene_describe` and `scene_render` answer for one device what the window would draw in a slot of
@@ -2735,12 +2737,12 @@ scene). The window draws what the scene says, and its own drags and keys write b
   matrix (column-major, world millimeters to clip space with depth 0 to 1), the eye, the vertical
   field of view, where the flat view draws the screen (`flat_screen`) and where the live screen's
   corners land (`screen_corners`, null when the screen faces away). The camera, placement and stage
-  layout are `sim_core::scene`'s, the code the desktop's 3D view draws with, so for a body alone in
+  layout are `sim_body::scene`'s, the code the desktop's 3D view draws with, so for a body alone in
   a window's slot of the same size the numbers are the window's.
 - `scene_render`: that scene as a PNG, written to `path` or returned as base64 `png` like
   `screenshot`. The device's own screenshot goes on its screen while it runs; otherwise the screen
   is dark glass and `frame_error` says why. `transparent` leaves the background clear. It is a
-  software render (`sim_core::scene::raster`): the body's own mesh in its finish under a studio
+  software render (`sim_body::scene::raster`): the body's own mesh in its finish under a studio
   light set, with depth testing and 2x2 supersampling. It does not draw the environment's glare,
   reflections or weather, and its pixels are not the desktop GPU compositor's. Every host draws
   the same picture (up to the last bit of a host's `sin` and `powf`), so a test can compare a
@@ -2761,7 +2763,7 @@ A point of that picture is a point on the device's screen (#156):
 
 - `scene_locate {device, x, y}`: `x` and `y` are pixels of the slot from its top-left, as in
   `scene_render`'s picture of the same `width` and `height`. The point becomes a ray from the eye,
-  cast at the drawn body's own triangles (`sim_core::scene::pick`, which the desktop's pointer
+  cast at the drawn body's own triangles (`sim_body::scene::pick`, which the desktop's pointer
   casts through too), so a tilted, turned, spun or half-folded device needs no case of its own.
   On the live screen it answers `uv` (0 to 1 across and down the upright frame), `x` and `y` in
   the device's pixels (what `tap` takes; the frame's size as `screen` reports it, else the
@@ -2784,7 +2786,7 @@ picture itself.
 
 `scene_play` plays a timeline of `scene_set` changes, so a device rotates, flips, folds to hinge
 angles and flips while it folds, the way a product demo does. The format and its planner are
-`sim_core::scene::timeline`, pure and tested without a window: the plan is a function of the script
+`sim_body::scene::timeline`, pure and tested without a window: the plan is a function of the script
 alone, and the runner makes each call at its planned time on one clock started at the first call,
 so a script plays, and records, the same way twice.
 
@@ -2819,14 +2821,14 @@ so a script plays, and records, the same way twice.
 
 `scene_record` renders a `scene_play` timeline to a video in software: no window, no GPU, no
 ffmpeg, on any host that has an H.264 encoder. The script or demo is `scene_play`'s, and so is its
-plan (`sim_core::scene::timeline`). What differs is the clock: a take's frame `i` is at `i / fps`,
+plan (`sim_body::scene::timeline`). What differs is the clock: a take's frame `i` is at `i / fps`,
 each planned change is applied at its own planned time over its own duration and ease
-(`sim_core::scene::motion`'s `Motion` and `Ease`), and the frame is what
-`scene_render` draws for that camera, turn and hinge (`sim_core::scene::record::Track`). So a take
+(`sim_body::scene::motion`'s `Motion` and `Ease`), and the frame is what
+`scene_render` draws for that camera, turn and hinge (`sim_body::scene::record::Track`). So a take
 is a function of its script, the scene it started from, the device and the source, and renders the
 same on any host however slowly it draws: two takes of one script are byte-identical PNGs.
 
-A take moves as the desktop window does, by one rule (`sim_core::scene::record::steer`, which the
+A take moves as the desktop window does, by one rule (`sim_body::scene::record::steer`, which the
 window's `follow::apply` calls too): a motion restarts only when its target changes, over that
 change's own duration and ease, so a camera step leaves a flip that is already turning alone. A 1 s
 flip with a 400 ms pitch step after it lands at 1.0 s in the window and in a take (#2309).

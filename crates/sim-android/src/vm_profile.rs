@@ -1,5 +1,5 @@
 //! The whole-system profiler's device side (#186): emu's console `profile` samples the vCPUs and
-//! writes the raw stacks (`sim_core::profile::raw`) to the AVD's state directory; the guest
+//! writes the raw stacks (`sim_trace::profile::raw`) to the AVD's state directory; the guest
 //! kernel's symbols come from `/proc/kallsyms` over adb, as root.
 //!
 //! `kptr_restrict` is 2 on Android images, so kallsyms shows root all-zero addresses: the read
@@ -74,7 +74,7 @@ fn read_capped(path: &std::path::Path, max: u64) -> Result<String, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Captured {
     pub path: PathBuf,
-    /// `sim_core::profile::raw`'s text.
+    /// `sim_trace::profile::raw`'s text.
     pub text: String,
 }
 

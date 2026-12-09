@@ -34,6 +34,7 @@ sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.4.0
 sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.4.0" }
 sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.4.0" }
 sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.4.0" }
+sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.4.0" }
 sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.4.0" }
 sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.4.0" }
 sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.4.0" }
@@ -49,6 +50,7 @@ emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0
 emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.4.0" }
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.4.0" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.4.0" }
+sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.4.0" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.4.0" }
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.4.0" }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.

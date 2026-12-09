@@ -4,6 +4,7 @@
 
 the JSON-lines unix socket API:
 
+- `android_ime.rs` (`ime` on Android, #2438: list, enable, disable, set, current and reset over adb's `ime` and `settings`, each change read back; `set` reports the previous method; native declared missing)
 - `android_system.rs` (`system` and `clock` on Android, #2446: do not disturb, animation scales, brightness, screen timeout and the guest wall clock set over adb and read back, on `android_settings_provider`; native declared missing)
 - `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; native through simee's settings agent (`sim_android::settings_agent`, #2603, API 30+), stock `adb shell settings`, both a `Provider`; put and delete read the key back)
 - `android_intent.rs` (`intent` and `app_links` on Android, #2440: stock over adb's `am` and `pm`; native, #2617, through simee's guest agent (`sim_android::settings_agent`): the intent's binder calls from API 30, `DomainVerificationManager` from API 31; reading `sim_core::intent` and `sim_core::app_links`)

@@ -34,7 +34,7 @@ fn run(sh: &impl Shell, argv: &[String], ran: &mut Vec<String>) -> Result<String
 }
 
 /// `settings get` of one key.
-fn get(sh: &impl SettingsCmd, ns: Namespace, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn get(sh: &impl SettingsCmd, ns: Namespace, key: &str) -> Result<Option<String>, String> {
     let req = Request::parse("get", ns.as_str(), Some(key), None, None)?;
     Ok(sim_core::settings_provider::parse_get(&sh.settings(&req.args())?))
 }

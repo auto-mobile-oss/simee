@@ -1179,6 +1179,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
     ),
     (
+        "ime",
+        "device, action?(list|enable|disable|set|current|reset), id?, backend?(auto|native|stock)",
+        "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
+         enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
+         defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
+         Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore \
+         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. \
+         Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
+         isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "connectivity",
         "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
         "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
@@ -2545,6 +2556,8 @@ const ANDROID_ONLY: &[&str] = &[
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
+    // Input methods over adb (`android_ime.rs`, #2438).
+    "ime",
     // Intents and app links over adb (`android_intent.rs`, #2440).
     "intent",
     "app_links",
