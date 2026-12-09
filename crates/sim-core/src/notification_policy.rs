@@ -1,8 +1,10 @@
 //! `notification_policy` (#2472): who may listen to, and silence, an Android device's
 //! notifications, and whether an app may post. Listeners and do-not-disturb access are read from
 //! the secure settings that hold them and changed with `cmd notification`; an app's posting is the
-//! `POST_NOTIFICATION` app op (API 33+). `cmd` exits 0 on failure, so output is what says whether a
-//! command worked. Values reaching the guest's shell are validated and single quoted.
+//! `POST_NOTIFICATIONS` runtime permission from API 33 (`pm grant|revoke`, which the permission
+//! controller mirrors into the `POST_NOTIFICATION` app op) and the bare app op below it. `cmd`
+//! exits 0 on failure, so output is what says whether a command worked. Values reaching the
+//! guest's shell are validated and single quoted.
 
 use serde_json::{Value, json};
 
@@ -12,6 +14,28 @@ use crate::intent::quote;
 pub const LISTENERS_SETTING: &str = "enabled_notification_listeners";
 /// The secure setting holding the packages with do-not-disturb access, colon separated.
 pub const POLICY_ACCESS_SETTING: &str = "enabled_notification_policy_access_packages";
+
+/// The runtime permission that gates an app's posting from API 33.
+pub const POST_PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
+/// The first API level with [`POST_PERMISSION`]: from it, `pm grant|revoke` changes an app's
+/// posting (setting only the app op there is undone when the permission controller resyncs it).
+pub const POST_PERMISSION_API: u32 = 33;
+
+/// `pm grant|revoke <package> android.permission.POST_NOTIFICATIONS`.
+pub fn permission_command(package: &str, grant: bool) -> String {
+    format!("pm {} {} {}", if grant { "grant" } else { "revoke" }, quote(package), quote(POST_PERMISSION))
+}
+
+/// The shell command that reads an app's permissions (`dumpsys package`).
+pub fn package_command(package: &str) -> String {
+    format!("dumpsys package {}", quote(package))
+}
+
+/// Whether an app may post: the `POST_NOTIFICATION` op's effective mode allows it and, where
+/// `dumpsys package` lists [`POST_PERMISSION`], it is granted.
+pub fn posting_enabled(op_mode: &str, granted: Option<bool>) -> bool {
+    !matches!(op_mode, "ignore" | "deny" | "errored") && granted != Some(false)
+}
 
 /// The shell command that reads secure setting `key`.
 pub fn read_setting_command(key: &str) -> String {
@@ -123,6 +147,17 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posting_is_the_permission_and_the_op() {
+        assert_eq!(permission_command("com.example.app", false), "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'");
+        assert_eq!(permission_command("com.example.app", true), "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'");
+        assert_eq!(package_command("com.example.app"), "dumpsys package 'com.example.app'");
+        assert!(posting_enabled("default", None));
+        assert!(posting_enabled("allow", Some(true)));
+        assert!(!posting_enabled("ignore", Some(true)));
+        assert!(!posting_enabled("allow", Some(false)));
+    }
 
     #[test]
     fn lists_split_on_colons_and_null_is_empty() {

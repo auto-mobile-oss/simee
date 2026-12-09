@@ -1859,10 +1859,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "app_ops",
         "device, bundle_id, op?, mode?(allow|ignore|deny|default|foreground), backend?(auto|native|stock)",
-        "Android app ops (`appops`): with no op, every op the app has set: {bundle_id, ops: [{op, mode, detail}]}; with op \
+        "Android app ops (`appops`): with no op, every op the app has set: {bundle_id, ops: [{op, mode, scope(uid|package), detail}]}; with op \
          (SCHEDULE_EXACT_ALARM, SYSTEM_ALERT_WINDOW, MANAGE_EXTERNAL_STORAGE, WRITE_SETTINGS, POST_NOTIFICATION (API 33+), or \
-         any op name `appops` knows, with or without the android: prefix), its mode ({bundle_id, op, mode}; an op the app \
-         never set is default); with mode too, sets it and reads it back ({bundle_id, op, mode, previous_mode, changed}; \
+         any op name `appops` knows, with or without the android: prefix), its effective mode ({bundle_id, op, mode, scope}: a uid \
+         mode other than default wins over the package's; an op the app never set is default); with mode too, sets the package's \
+         mode and reads it back ({bundle_id, op, mode, scope, previous_mode, changed}; \
          a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way). \
          backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
          stock. Not on iOS",
@@ -1871,10 +1872,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "notification_policy",
         "device, bundle_id?, enabled?, dnd_access?, listener?, listener_access?, backend?(auto|native|stock)",
         "Android's notification policy. Reads {listeners: [component], dnd_access: [package], changes: [], and, with bundle_id, \
-         notifications_enabled (the POST_NOTIFICATION op, API 33+; null before it), channels: [{id, name, importance}] from \
-         `dumpsys notification`}. Sets and reads back: listener (a package/class component) with listener_access true or false \
+         notifications_enabled (the POST_NOTIFICATIONS permission and the POST_NOTIFICATION op's effective mode, API 33+; null with \
+         notifications_error when they can't be read, as before API 33), channels: [{id, name, importance}] from \
+         `dumpsys notification` (null with channels_error when it fails)}. Sets and reads back: listener (a package/class component) with listener_access true or false \
          (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
-         enabled true or false for bundle_id (POST_NOTIFICATION allow or deny, API 33+). A setting that doesn't read back is an error. \
+         enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
+         permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
          Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
          (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
     ),

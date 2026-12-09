@@ -1435,6 +1435,25 @@ mod tests {
         let out = run(&mut s, "notification_policy", with(json!({"enabled": false, "dnd_access": true}))).expect("set");
         assert_eq!((&out["notifications_enabled"], &out["dnd_access"]), (&json!(false), &json!(["com.example.app"])), "{out}");
         assert_eq!(out["changes"].as_array().map(Vec::len), Some(2), "{out}");
+        // API 36: the permission is what changes, and the uid's op (`Uid mode: …: ignore`) reads denied
+        // although the package's op allows.
+        let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
+        assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
+        std::fs::write(tools.join("appops.POST_NOTIFICATION"), "allow\n").expect("package op");
+        let out = run(&mut s, "app_ops", with(json!({"op": "POST_NOTIFICATION"}))).expect("uid op");
+        assert_eq!((&out["mode"], &out["scope"]), (&json!("ignore"), &json!("uid")), "{out}");
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("both scopes");
+        assert_eq!((&out["ops"][0]["scope"], &out["ops"][0]["mode"]), (&json!("uid"), &json!("ignore")), "{out}");
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("denied for the uid");
+        assert_eq!(out["notifications_enabled"], false, "{out}");
+        let out = run(&mut s, "notification_policy", with(json!({"enabled": true}))).expect("grant");
+        assert_eq!(out["notifications_enabled"], true, "{out}");
+        // A dump that fails says so instead of reading as no channels.
+        std::fs::write(tools.join("notif.broken"), "").expect("broken");
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("read");
+        assert_eq!(out["channels"], Value::Null, "{out}");
+        assert!(out["channels_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        let _ = std::fs::remove_file(tools.join("notif.broken"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");
         assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");

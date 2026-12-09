@@ -41,18 +41,36 @@ pub fn set_command(package: &str, op: &str, mode: &str) -> String {
     format!("appops set {} {} {}", quote(package), quote(op), quote(mode))
 }
 
+/// Where an op's mode is set: for the app's whole uid (`Uid mode: OP: mode`, which `appops get`
+/// prints first) or for the package (`OP: mode; …`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Uid,
+    Package,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Uid => "uid",
+            Scope::Package => "package",
+        }
+    }
+}
+
 /// One op's state as `appops get` prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Op {
     pub op: String,
     pub mode: String,
+    pub scope: Scope,
     /// What follows the mode (`time=+2d1h ago`), as printed.
     pub detail: Option<String>,
 }
 
 impl Op {
     pub fn to_json(&self) -> Value {
-        json!({"op": self.op, "mode": self.mode, "detail": self.detail})
+        json!({"op": self.op, "mode": self.mode, "scope": self.scope.as_str(), "detail": self.detail})
     }
 }
 
@@ -71,11 +89,18 @@ pub fn refusal(out: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The ops `appops get` printed, in order. `No operations.` is an empty list.
+/// The ops `appops get` printed, in order, each with its scope: AppOpsService's shell prints the
+/// uid's modes as `Uid mode: POST_NOTIFICATION: ignore` before the package's `OP: mode; time=…`
+/// lines. `No operations.` is an empty list.
 pub fn parse(out: &str) -> Vec<Op> {
     out.lines()
         .filter_map(|line| {
-            let (name, rest) = line.trim().split_once(": ")?;
+            let line = line.trim();
+            let (scope, line) = match line.strip_prefix("Uid mode:") {
+                Some(rest) => (Scope::Uid, rest.trim_start()),
+                None => (Scope::Package, line),
+            };
+            let (name, rest) = line.split_once(": ")?;
             if name.is_empty()
                 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 || name.chars().any(|c| c.is_ascii_lowercase())
@@ -86,16 +111,24 @@ pub fn parse(out: &str) -> Vec<Op> {
                 Some((m, d)) => (m.trim(), Some(d.trim().to_owned()).filter(|d| !d.is_empty())),
                 None => (rest.trim(), None),
             };
-            (!mode.is_empty()).then(|| Op { op: name.to_owned(), mode: mode.to_owned(), detail })
+            (!mode.is_empty()).then(|| Op { op: name.to_owned(), mode: mode.to_owned(), scope, detail })
         })
         .collect()
 }
 
-/// `op`'s mode in `ops`, matching `SCHEDULE_EXACT_ALARM` and `android:schedule_exact_alarm` alike.
-/// An op `appops get` didn't list is at its default.
+/// `op`'s effective mode in `ops`, matching `SCHEDULE_EXACT_ALARM` and
+/// `android:schedule_exact_alarm` alike: a uid mode other than `default` wins over the package's
+/// (as AppOpsService checks them), then the package's. An op `appops get` didn't list is at its
+/// default.
 pub fn mode_of(ops: &[Op], op: &str) -> String {
+    effective(ops, op).map_or_else(|| "default".to_owned(), |o| o.mode.clone())
+}
+
+/// The entry that decides `op`'s mode (see [`mode_of`]), if `appops get` listed one.
+pub fn effective<'a>(ops: &'a [Op], op: &str) -> Option<&'a Op> {
     let want = op.strip_prefix("android:").unwrap_or(op).to_ascii_uppercase();
-    ops.iter().find(|o| o.op == want).map_or_else(|| "default".to_owned(), |o| o.mode.clone())
+    let of = |scope: Scope| ops.iter().find(|o| o.op == want && o.scope == scope);
+    of(Scope::Uid).filter(|o| o.mode != "default").or_else(|| of(Scope::Package)).or_else(|| of(Scope::Uid))
 }
 
 #[cfg(test)]
@@ -111,9 +144,44 @@ mod tests {
     fn parses_each_op_with_its_mode_and_detail() {
         let ops = parse(ALL);
         assert_eq!(ops.len(), 3);
-        assert_eq!(ops[0], Op { op: "SCHEDULE_EXACT_ALARM".into(), mode: "allow".into(), detail: Some("time=+3d4h5m ago".into()) });
-        assert_eq!(ops[1], Op { op: "POST_NOTIFICATION".into(), mode: "ignore".into(), detail: None });
+        let op = |op: &str, mode: &str, detail: Option<&str>| Op {
+            op: op.into(),
+            mode: mode.into(),
+            scope: Scope::Package,
+            detail: detail.map(Into::into),
+        };
+        assert_eq!(ops[0], op("SCHEDULE_EXACT_ALARM", "allow", Some("time=+3d4h5m ago")));
+        assert_eq!(ops[1], op("POST_NOTIFICATION", "ignore", None));
         assert_eq!(ops[2].mode, "default");
+    }
+
+    // AppOpsService.Shell's `get`, in AOSP's format, written by hand: the uid's modes first
+    // (`Uid mode: <OP>: <mode>`), then the package's. Device-captured fixtures (an API 33+ AVD) are
+    // owed.
+    const UID_DENIED: &str = "Uid mode: POST_NOTIFICATION: ignore\nPOST_NOTIFICATION: allow; time=+5m2s ago\n";
+    const UID_DEFAULT: &str = "Uid mode: POST_NOTIFICATION: default\nPOST_NOTIFICATION: ignore; rejectTime=+1m ago\n";
+
+    #[test]
+    fn uid_lines_are_read_with_their_scope() {
+        let ops = parse(UID_DENIED);
+        assert_eq!(ops.len(), 2);
+        assert_eq!((ops[0].op.as_str(), ops[0].mode.as_str(), ops[0].scope), ("POST_NOTIFICATION", "ignore", Scope::Uid));
+        assert_eq!((ops[1].mode.as_str(), ops[1].scope), ("allow", Scope::Package));
+        assert_eq!(ops[0].to_json()["scope"], "uid");
+        assert_eq!(ops[1].to_json()["scope"], "package");
+    }
+
+    #[test]
+    fn a_uid_mode_other_than_default_wins() {
+        // Denied for the uid: the package's allow doesn't make it allowed.
+        assert_eq!(mode_of(&parse(UID_DENIED), "POST_NOTIFICATION"), "ignore");
+        assert_eq!(effective(&parse(UID_DENIED), "android:post_notification").map(|o| o.scope), Some(Scope::Uid));
+        // A default uid mode leaves the package's in force.
+        assert_eq!(mode_of(&parse(UID_DEFAULT), "POST_NOTIFICATION"), "ignore");
+        assert_eq!(effective(&parse(UID_DEFAULT), "POST_NOTIFICATION").map(|o| o.scope), Some(Scope::Package));
+        // A uid line alone is the mode.
+        assert_eq!(mode_of(&parse("Uid mode: POST_NOTIFICATION: default\n"), "POST_NOTIFICATION"), "default");
+        assert_eq!(mode_of(&parse("Uid mode: RUN_IN_BACKGROUND: deny\n"), "RUN_IN_BACKGROUND"), "deny");
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
+pub mod app_ops;
 pub mod apple_runtime;
 pub mod art_trace;
 pub mod audio_tee;
@@ -61,7 +62,6 @@ pub mod duo;
 pub mod dyld;
 pub mod emu_help;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
-pub mod app_ops;
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
 pub mod environment;

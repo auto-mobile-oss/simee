@@ -29,6 +29,21 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The op a notification post is gated by (API 33+).
 const POST_OP: &str = "POST_NOTIFICATION";
 
+/// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
+fn api_level(adb: &Adb, known: Option<u32>) -> Result<u32, String> {
+    if let Some(api) = known {
+        return Ok(api);
+    }
+    let out = run(adb, "getprop ro.build.version.sdk", |_| None)?;
+    out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
+}
+
+/// Whether `package` holds `POST_NOTIFICATIONS`, if `dumpsys package` lists it as granted or not.
+fn post_granted(adb: &Adb, package: &str) -> Result<Option<bool>, String> {
+    let pkg = sim_core::android_settings::parse_package(&run(adb, &np::package_command(package), |_| None)?, package)?;
+    Ok(pkg.granted.get(np::POST_PERMISSION).copied())
+}
+
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     let api = d.api_level(android);
     match method {
@@ -53,7 +68,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             (|_: &mut ()| Err(NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(NATIVE_MISSING.to_owned())),
             (
                 |_: &mut ()| Ok((policy_request(p)?, d.adb_stock(android)?)),
-                |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_stock(&adb, &req),
+                |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_stock(&adb, &req, api),
             ),
         ),
         other => Err(format!("{other} isn't an app ops method")),
@@ -106,10 +121,12 @@ pub(crate) fn app_ops_stock(adb: &Adb, req: &OpsRequest) -> Result<Value, String
         out["ops"] = json!(listed(&all));
         return Ok(out);
     };
-    let before = ops::mode_of(&read_ops(adb, &req.package, Some(op))?, op);
+    let read = read_ops(adb, &req.package, Some(op))?;
+    let before = ops::mode_of(&read, op);
     out["op"] = json!(op);
     let Some(want) = req.mode.as_deref() else {
         out["mode"] = json!(before);
+        out["scope"] = json!(ops::effective(&read, op).map(|o| o.scope.as_str()));
         return Ok(out);
     };
     run(adb, &ops::set_command(&req.package, op, want), ops::refusal)?;
@@ -119,6 +136,7 @@ pub(crate) fn app_ops_stock(adb: &Adb, req: &OpsRequest) -> Result<Value, String
         return Err(format!("`{op}` of {} reads {after} after setting it to {want}", req.package));
     }
     out["mode"] = json!(after);
+    out["scope"] = json!(ops::effective(&now, op).map(|o| o.scope.as_str()));
     out["previous_mode"] = json!(before);
     out["changed"] = json!(before != want);
     Ok(out)
@@ -158,7 +176,12 @@ fn setting(adb: &Adb, key: &str) -> Result<Vec<String>, String> {
     Ok(np::parse_list(&run(adb, &np::read_setting_command(key), |_| None)?))
 }
 
-pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest) -> Result<Value, String> {
+pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> Result<Value, String> {
+    let api = match req.package {
+        Some(_) => Some(api_level(adb, api)?),
+        None => api,
+    };
+    let permission = api.is_some_and(|a| a >= np::POST_PERMISSION_API);
     let mut changes = Vec::new();
     if let (Some(component), Some(allow)) = (&req.listener, req.listener_access) {
         run(adb, &np::listener_command(component, allow), np::refusal)?;
@@ -177,9 +200,20 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest) -> Result<Value, Stri
         changes.push(json!({"dnd_access": allow, "bundle_id": pkg}));
     }
     if let (Some(pkg), Some(enabled)) = (&req.package, req.enabled) {
-        let mode = if enabled { "allow" } else { "deny" };
-        let o = OpsRequest { package: pkg.clone(), op: Some(POST_OP.into()), mode: Some(mode.into()) };
-        app_ops_stock(adb, &o).map_err(|e| format!("{e} (an app's posting is the {POST_OP} app op, which Android has from API 33)"))?;
+        if permission {
+            // From API 33 the permission controller keeps the op in step with the runtime
+            // permission, so the permission is what changes posting.
+            run(adb, &np::permission_command(pkg, enabled), np::refusal)?;
+            let granted = post_granted(adb, pkg)?;
+            if granted != Some(enabled) {
+                let now = granted.map_or("nothing".to_owned(), |g| g.to_string());
+                return Err(format!("{} of {pkg} reads granted={now} after the call", np::POST_PERMISSION));
+            }
+        } else {
+            let mode = if enabled { "allow" } else { "deny" };
+            let o = OpsRequest { package: pkg.clone(), op: Some(POST_OP.into()), mode: Some(mode.into()) };
+            app_ops_stock(adb, &o).map_err(|e| format!("{e} (an app's posting is the {POST_OP} app op, which Android has from API 33)"))?;
+        }
         changes.push(json!({"notifications_enabled": enabled, "bundle_id": pkg}));
     }
     let mut out = json!({
@@ -189,16 +223,23 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest) -> Result<Value, Stri
     });
     if let Some(pkg) = &req.package {
         out["bundle_id"] = json!(pkg);
-        // Below API 33 there is no such op, so the posting state is unknown rather than guessed.
-        out["notifications_enabled"] = match read_ops(adb, pkg, Some(POST_OP)) {
-            Ok(v) => match ops::mode_of(&v, POST_OP).as_str() {
-                "ignore" | "deny" | "errored" => json!(false),
-                _ => json!(true),
-            },
-            Err(_) => Value::Null,
-        };
-        let dump = run(adb, "dumpsys notification --noredact", |_| None).unwrap_or_default();
-        out["channels"] = json!(np::parse_channels(&dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>());
+        // A read that fails (below API 33 there is no such op) leaves the posting state unknown,
+        // with the reason beside it, rather than guessed.
+        let granted = if permission { post_granted(adb, pkg) } else { Ok(None) };
+        match read_ops(adb, pkg, Some(POST_OP)).and_then(|v| Ok((v, granted?))) {
+            Ok((v, granted)) => out["notifications_enabled"] = json!(np::posting_enabled(&ops::mode_of(&v, POST_OP), granted)),
+            Err(e) => {
+                out["notifications_enabled"] = Value::Null;
+                out["notifications_error"] = json!(e);
+            }
+        }
+        match run(adb, "dumpsys notification --noredact", |_| None) {
+            Ok(dump) => out["channels"] = json!(np::parse_channels(&dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>()),
+            Err(e) => {
+                out["channels"] = Value::Null;
+                out["channels_error"] = json!(e);
+            }
+        }
     }
     Ok(out)
 }
