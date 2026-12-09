@@ -10,7 +10,8 @@
 # scripts/cloud-env-setup.sh writes also names the checkout of the worker the Snapshot was taken
 # from, which no later worker has, so low-disk.sh's settings never load. Everything here is
 # idempotent and offline; anything it cannot repair it names, and scripts/cloud-env-setup.sh is
-# the full reinstall.
+# the full reinstall. It also restores the toolchain wrappers setup writes into /usr/local/bin
+# (scripts/rust-wrappers.sh) and replaces a dangling proxy link.
 # Test overrides: SIMEE_REPAIR_BIN (default /usr/local/bin), SIMEE_REPAIR_BASHRC (default ~/.bashrc).
 set -uo pipefail
 
@@ -26,6 +27,7 @@ esac
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 BIN=${SIMEE_REPAIR_BIN:-/usr/local/bin}
 BASHRC=${SIMEE_REPAIR_BASHRC:-$HOME/.bashrc}
 SUDO=""
@@ -53,7 +55,8 @@ fix() { # description, command...
 # keeps more often.
 if [ -x "$CARGO_HOME/bin/rustup" ]; then
   for p in cargo rustc rustdoc rustfmt cargo-clippy cargo-fmt clippy-driver rust-gdb rust-lldb; do
-    [ -e "$CARGO_HOME/bin/$p" ] || fix "rustup proxy $CARGO_HOME/bin/$p" ln -s rustup "$CARGO_HOME/bin/$p"
+    # -e is false for a dangling link too, so -f replaces it.
+    [ -e "$CARGO_HOME/bin/$p" ] || fix "rustup proxy $CARGO_HOME/bin/$p" ln -sf rustup "$CARGO_HOME/bin/$p"
   done
 else
   echo "broken: no rustup in $CARGO_HOME/bin: run scripts/cloud-env-setup.sh" >&2
@@ -92,6 +95,16 @@ for b in cargo-nextest cargo-llvm-cov typos lychee; do
     fix "$BIN/$b" link_tool "$CARGO_HOME/bin/$b" "$BIN/$b"
   fi
 done
+
+# The toolchain's wrappers in $BIN, written as cloud-env-setup.sh writes them (scripts/rust-wrappers.sh).
+# shellcheck source=scripts/rust-wrappers.sh
+. "$REPO/scripts/rust-wrappers.sh"
+# Every wrapped tool is rustup or one of its proxies, which the loop above has put back.
+if [ -x "$CARGO_HOME/bin/rustup" ]; then
+  for b in "${SIMEE_RUST_WRAPPED[@]}"; do
+    [ -x "$BIN/$b" ] || fix "$BIN/$b wrapper" simee_install_rust_wrapper "$RUSTUP_HOME" "$CARGO_HOME" "$b" "$BIN" "$SUDO"
+  done
+fi
 
 # The ~/.bashrc block's checkout path: point it at this checkout (no sed -i: BSD and GNU differ).
 repoint_bashrc() {

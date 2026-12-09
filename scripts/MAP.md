@@ -21,7 +21,7 @@
 - `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` to the owner's `simee-mac` runners (idle, or busy with a short queue) or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `mac-runner-lost.sh` warns when a job ended because its runner was stopped (#1662), `test-mac-pool.sh` tests them; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"; `ffmpeg-fetch.sh`, the pinned static ffmpeg CI's Linux jobs test with (#2631); `apt-install.sh`, every CI apt install with each download bounded and a slow Azure mirror dropped, #1716; `cache-mtimes.sh`, the Linux jobs' cached workspace crates: dates every tracked file by what changed since the commit the cache was built from, records that commit when main saves, else falls back to a full workspace build, docs/build.md "Caching the workspace crates", tested by `test-cache-mtimes.sh`, #2629)
 - `desktop-app.sh` (the desktop as `simee.app` with its icon; `--target` for release.yml)
 - `gen-ctrlproxy-spec.py`: regenerates `sim-core`'s CtrlProxy message tables and fixtures from AutoMobile's `android/protocol` Kotlin sources (#2457)
-- `hive-repair.sh`: repairs what a Hive Snapshot restore drops (rustup's proxies, the mold linker config, `/usr/local/bin` links, the `~/.bashrc` checkout path); `--check` only reports
+- `hive-repair.sh`: repairs what a Hive Snapshot restore drops (rustup's proxies, dangling ones included, the mold linker config, `/usr/local/bin` links and toolchain wrappers, the `~/.bashrc` checkout path); `--check` only reports
 - `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
@@ -32,6 +32,7 @@
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `release/` (release.yml's packaging: `make-dmg.sh`, `simee.app` in a `.dmg` with an Applications link; `macos-sign.sh`, Developer ID signing and notarization; `windows-msi.sh`, the per-user MSI with WiX (release.yml, windows-install.yml); `windows-sign.sh`, Authenticode; each signing step skipped without its secrets, docs/release-packages.md)
+- `rust-wrappers.sh`: sourced by `cloud-env-setup.sh` and `hive-repair.sh`: the `/usr/local/bin` wrappers for `cargo`, `rustc`, `rustup` and the other toolchain tools, carrying `RUSTUP_HOME` and `CARGO_HOME`, written the same way by both
 - `sccache-env.sh`: opt-in shared sccache for local builds: `RUSTC_WRAPPER`, one cache dir, `SCCACHE_BASEDIRS`, and `--lane` for `CARGO_INCREMENTAL=0` (#2595)
 - `sim-core-modules.py`: sim-core's module coupling (#2634): per module its lines, what it uses, what uses it, the crates outside, the cycles and the leaves; `--json`, `--detail`; each step of the split (#2633) reruns it
 - `sdk-shim.sh` (SDK overlay whose `emulator` is simee)
