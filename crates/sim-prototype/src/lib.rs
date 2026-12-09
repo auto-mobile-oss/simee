@@ -11,6 +11,7 @@ pub mod contract;
 pub mod events;
 pub mod json;
 pub mod patch;
+mod platform;
 pub mod pointer;
 mod policy;
 pub mod revisions;

@@ -37,7 +37,7 @@ fn is_type(node: &Map<String, Value>, name: &str) -> bool {
 
 /// Secure storage (`prototypeSecureStorageError`, a root block check): the module, each listed
 /// key, then `secureAuth`, which is checked even without `storage.secure`.
-pub(crate) fn secure_storage_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+pub(crate) fn secure_storage_errors(spec: &Value) -> Failure {
     let storage = record(spec.get("storage"))?;
     let platform = strings(spec.get("requires").and_then(|r| r.get("platform")));
     let secure: &[Value] = storage.get("secure").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -61,6 +61,13 @@ pub(crate) fn secure_storage_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
             return Some(fail(path, "Biometric secure keys require biometric in requires.platform"));
         }
     }
+    None
+}
+
+/// Where a secure key may be bound (`prototypeSecureStorageActionError`): AutoMobile checks each
+/// action after every platform use.
+pub(crate) fn secure_storage_action_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+    let storage = record(spec.get("storage"))?;
     let flow = Flow { secure: strings(storage.get("secure")), derive: spec.get("derive") };
     if flow.secure.is_empty() {
         return None;
