@@ -703,6 +703,15 @@ with nothing poked were caught by 1001 and 1021 (automation off sends no 4002 fo
 `TouchEventsCompleted` came). In the first 20 to 45 s after a fresh boot the home screen really
 changes (widgets fill in, SpringBoard's tree becomes readable, the clock's minute) and each is a change.
 
+Settings' root screen is not idle on a freshly booted device (#2219). Seen on an iPhone 17
+simulator, iOS 27.2: right after boot its "Optimizing Search and Siri" row updates about every 6 s,
+and each update is a real change in the tree, so `watch` sends a diff for it while the screen looks
+still. Settings > General stays idle. `watch` keeps sending every real change; there is no debounce
+for progress-only rows (owner decision). An idle check (no pushes on a static screen, an idle-cost
+measure) should use another screen, such as Settings > General. #2122's only idle measure so far is
+Android's (`scripts/bench/ui-observe.sh`, idle pushes per minute on the Contacts new-contact form);
+its iOS arm is still to come under #2122 and should idle on such a screen.
+
 Seen on an iPhone 17 simulator, iOS 27.2, with automation mode turned on for the test only (spike
 S4's tool) and off again afterward (`with_automation_on_the_settle_actions_settle_reads_and_dont_loop`
 in `crates/sim-coresim/tests/axwatch_e2e.rs`). Every read was settled by the actions. The answers
