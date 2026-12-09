@@ -313,22 +313,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "park",
-        "device, force?(false), set?",
-        "Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
+        "device, force?(false); iOS: set?",
+        "Park a booted, settled spare. iOS: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
          is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that \
          isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While \
          parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that \
          needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), \
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
-         stopped, procs, passes, gone and stop_ms",
+         stopped, procs, passes, gone and stop_ms. Android (simee's emu, Hypervisor.framework): freezes the guest's clock \
+         (console `clock freeze`; settled means `settle` within 30 s), recorded in simee's state; info and thumbnail answer \
+         parked, anything else unparks first, and adb's shell hangs while parked. Returns frozen and stop_ms",
     ),
     (
         "unpark",
-        "device, ready?(true), ready_timeout_s?(30), set?",
-        "Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still \
+        "device, ready?(true), ready_timeout_s?(30); iOS: set?",
+        "Unpark a device. iOS: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still \
          stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) \
          and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms \
-         (null without ready) or ready false with ready_error",
+         (null without ready) or ready false with ready_error. Android: `clock resume`, ready once adb's shell answers, then \
+         the guest's wall clock stepped forward by frozen_ms (clock_stepped_ms, or clock_error)",
     ),
     (
         "admission_check",
@@ -2574,6 +2577,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "admission_check",
     "farm_status",
     "farm_ceiling",
+    // A spare held at no cost: iOS stops its process tree, Android freezes emu's guest clock (#2717).
+    "park",
+    "unpark",
     // Who may change a device, and in what order (#2461): the process's lease table, no device call.
     "device_lease",
     "scene_get",
@@ -3110,7 +3116,7 @@ fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     }
 }
 
-/// What a parked iOS device needs before `method` (#653, `sim_core::park::before`): continued
+/// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
@@ -3119,6 +3125,7 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
     }
     match resolve(s, p) {
         Ok((Platform::Ios, query)) => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive),
+        Ok((Platform::Android, avd)) => crate::android_park::ensure_unparked(&mut s.android, &avd, method, passive),
         _ => Ok(Prior::Untouched),
     }
 }
@@ -4454,7 +4461,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
             // The host's process table is read only when some device has a ledger: the list
             // watcher of every MCP client polls `devices` each second or two.
-            let parked = if crate::park::any_parked() { crate::ios::parked_states(&booted) } else { Default::default() };
+            let any_parked = crate::park::any_parked();
+            let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
+            // Android's from its records, trusted while the emu that froze it runs: no console is asked.
+            let parked_avds = match &avds {
+                Some(avds) if any_parked => crate::android_park::parked_states(avds),
+                _ => Default::default(),
+            };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
             // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
             let check = s.android.checks_guest();
@@ -4472,6 +4485,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 crate::links::put_links(&links, v);
                 if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
                     v["boot_blocker"] = json!(why);
+                }
+                if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                    put_parked(v, parked_avds.get(&d.udid).copied());
                 }
                 if d.platform == Platform::Ios {
                     put_golden(v, goldens.by_udid(&d.udid));
@@ -5606,11 +5622,9 @@ pub(crate) mod tests {
         assert!(err.starts_with("`audio` must be true or false"), "{err}");
         let boot = METHODS.iter().find(|m| m.0 == "boot").expect("boot");
         assert!(boot.1.contains("Android: audio?(false)"), "{}", boot.1);
-        // Parking is a simulator's (an emulator's guest clock would jump).
-        for m in ["park", "unpark"] {
-            let err = call(&mut s, m, &json!({"device": "pixel"})).expect_err("iOS only");
-            assert!(err.starts_with(&format!("`{m}` isn't available on Android devices")), "{err}");
-        }
+        // Parking a stopped AVD is refused for what it is, not for its platform (#2717).
+        let err = call(&mut s, "park", &json!({"device": "pixel"})).expect_err("not running");
+        assert!(err.contains("isn't booted: only a booted, settled device parks"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -5639,7 +5653,7 @@ pub(crate) mod tests {
         assert_eq!(ensure_unparked(&mut s, "help", &json!({}), false), Ok(Prior::Untouched));
         assert_eq!(ensure_unparked(&mut s, "stream_stop", &json!({"stream_id": "s1"}), false), Ok(Prior::Untouched));
         for m in ["park", "unpark"] {
-            assert_eq!(platforms(m), [Platform::Ios]);
+            assert_eq!(platforms(m), Platform::ALL);
             let schema = crate::input_schema(m).expect(m);
             assert!(schema["properties"]["set"].is_object(), "{m} takes the device set");
         }
