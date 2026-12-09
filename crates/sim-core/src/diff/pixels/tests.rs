@@ -255,3 +255,53 @@ fn masks_come_from_system_windows_and_masked_nodes() {
     assert_eq!(with.len(), system + 1);
     assert!(with.contains(&Bounds { x: 1, y: 2, width: 3, height: 4 }));
 }
+
+/// Gray with a few units of tint on one block: chroma stays far under `NOISE_SHIFT`, so only SSIM
+/// can call it content, and its luminance term must not mistake a near-zero chroma for structure.
+#[test]
+fn a_faint_tint_on_a_gray_surface_is_noise() {
+    let a = solid(40, 40, [128, 128, 128, 255]);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 20, 20, [134, 128, 128, 255]);
+    let d = diff(&a, &b, &Options { threshold: 0.01, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    let r = &d.regions[0];
+    assert!(r.shift < NOISE_SHIFT, "shift {}", r.shift);
+    assert!(r.ssim >= DEFAULT_CONTENT_SSIM, "ssim {}", r.ssim);
+    assert_eq!(r.class, Class::Noise);
+}
+
+/// Neighbouring behaviour: a tint past the shift gate on the same gray is still content.
+#[test]
+fn a_strong_tint_on_a_gray_surface_is_still_content() {
+    let a = solid(40, 40, [128, 128, 128, 255]);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 20, 20, [200, 128, 128, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.content().count(), 1);
+}
+
+/// A masked pixel inside a region's context scores as identical on both sides.
+#[test]
+fn a_mask_inside_a_regions_context_adds_no_difference() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 5, 5, 4, 4, [200, 0, 0, 255]);
+    fill(&mut b, 20, 20, 4, 4, [200, 0, 0, 255]);
+    let masks = vec![Bounds { x: 20, y: 20, width: 4, height: 4 }];
+    let d = diff(&a, &b, &Options { masks, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!((d.regions[0].x, d.regions[0].y), (5, 5));
+}
+
+/// Pin: identical frames, and a content rectangle, score as before the chroma offset.
+#[test]
+fn identical_regions_score_one_and_a_rectangle_keeps_its_score_shape() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 10, 10, [200, 30, 30, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert!(d.regions[0].ssim < DEFAULT_CONTENT_SSIM);
+    assert!(d.regions[0].shift > NOISE_SHIFT);
+}

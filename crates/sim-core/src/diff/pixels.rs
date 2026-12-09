@@ -145,22 +145,10 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         }
     }
 
-    // Per call, three f64 planes per frame (24 bytes a pixel each) and the hit and mask grids;
-    // a 1080x2400 pair is about 125 MB, held until the regions are scored.
-    let pa = yiq_planes(&a.rgba);
-    let mut pb = yiq_planes(&b.rgba);
-    // A masked pixel is the same on both sides, so it adds no difference.
-    for (i, m) in masked.iter().enumerate() {
-        if *m {
-            for c in 0..3 {
-                pb[c][i] = pa[c][i];
-            }
-        }
-    }
     let regions = group(&hit, w, h, gap)
         .into_iter()
         .map(|g| {
-            let (ssim, shift) = region_score(&pa, &pb, w, h, &g);
+            let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
             let class = if ssim < opts.content_ssim || shift > NOISE_SHIFT { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
@@ -357,26 +345,47 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     out
 }
 
-fn yiq_planes(rgba: &[u8]) -> [Vec<f64>; 3] {
-    let mut out = [Vec::new(), Vec::new(), Vec::new()];
-    for p in &mut out {
-        p.reserve(rgba.len() / 4);
-    }
-    for i in 0..rgba.len() / 4 {
-        let (y, ci, q) = yiq(blended(rgba, i));
-        out[0].push(y);
-        out[1].push(ci);
-        out[2].push(q);
+/// Chroma (I, Q) is centered on 0 and Y runs 0-255, but SSIM's constants assume a 0-255 channel:
+/// a near-gray surface (chroma near 0) would score a tiny tint as structure. Chroma is offset by
+/// this much so it sits mid-range like a color channel. A shift is unaffected.
+const CHROMA_OFFSET: f64 = 128.0;
+
+/// The Y, I (offset) and Q (offset) planes of the box, row-major with the box's width. Only the
+/// box and its context are held (`f32`, a region at a time), not the whole frame. A masked pixel
+/// takes `a`'s value on both sides, so it adds no difference.
+fn box_planes(rgba: &[u8], other: &[u8], masked: &[bool], w: usize, bx: &Rect) -> [Vec<f32>; 3] {
+    let n = (bx.x1 - bx.x0 + 1) * (bx.y1 - bx.y0 + 1);
+    let mut out = [Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n)];
+    for y in bx.y0..=bx.y1 {
+        for x in bx.x0..=bx.x1 {
+            let i = y * w + x;
+            let src = if masked[i] { other } else { rgba };
+            let (py, pi, pq) = yiq(blended(src, i));
+            out[0].push(py as f32);
+            out[1].push((pi + CHROMA_OFFSET) as f32);
+            out[2].push((pq + CHROMA_OFFSET) as f32);
+        }
     }
     out
 }
 
+struct Rect {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
 /// The lowest per-plane mean SSIM and the largest per-plane mean absolute difference over the
 /// region's box plus context.
-fn region_score(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3], w: usize, h: usize, g: &Group) -> (f64, f64) {
+fn region_score(a: &[u8], b: &[u8], masked: &[bool], w: usize, h: usize, g: &Group) -> (f64, f64) {
+    let pad = SSIM_PAD as usize;
+    let bx = Rect { x0: g.x0.saturating_sub(pad), y0: g.y0.saturating_sub(pad), x1: (g.x1 + pad).min(w - 1), y1: (g.y1 + pad).min(h - 1) };
+    let (pa, pb) = (box_planes(a, a, masked, w, &bx), box_planes(b, a, masked, w, &bx));
+    let (rw, rh) = (bx.x1 - bx.x0 + 1, bx.y1 - bx.y0 + 1);
     let (mut ssim, mut shift) = (1.0f64, 0.0f64);
     for c in 0..3 {
-        let (s, d) = plane_score(&a[c], &b[c], w, h, g);
+        let (s, d) = plane_score(&pa[c], &pb[c], rw, rh);
         ssim = ssim.min(s);
         shift = shift.max(d);
     }
@@ -384,16 +393,10 @@ fn region_score(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3], w: usize, h: usize, g: &Gr
 }
 
 /// Mean SSIM (Wang et al., 2004) over 8x8 windows of the region's box plus a little context.
-fn plane_score(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> (f64, f64) {
-    let pad = SSIM_PAD as usize;
-    let (x0, y0) = (g.x0.saturating_sub(pad), g.y0.saturating_sub(pad));
-    let (x1, y1) = ((g.x1 + pad).min(w - 1), (g.y1 + pad).min(h - 1));
-    let (rw, rh) = (x1 - x0 + 1, y1 - y0 + 1);
+fn plane_score(a: &[f32], b: &[f32], rw: usize, rh: usize) -> (f64, f64) {
     let mut abs = 0.0;
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            abs += (a[y * w + x] - b[y * w + x]).abs();
-        }
+    for (p, q) in a.iter().zip(b) {
+        abs += f64::from(p - q).abs();
     }
     let shift = abs / (rw * rh) as f64;
     let win = (SSIM_WINDOW as usize).min(rw).min(rh);
@@ -407,8 +410,8 @@ fn plane_score(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> (f64, f64
             let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
             for yy in 0..win {
                 for xx in 0..win {
-                    let i = (y0 + wy + yy) * w + x0 + wx + xx;
-                    let (p, q) = (a[i], b[i]);
+                    let i = (wy + yy) * rw + wx + xx;
+                    let (p, q) = (f64::from(a[i]), f64::from(b[i]));
                     sa += p;
                     sb += q;
                     saa += p * p;
