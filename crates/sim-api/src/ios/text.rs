@@ -38,8 +38,10 @@ impl Editor for Device<'_> {
         press_keys(self.s, self.udid, keys.to_vec())
     }
 
-    fn type_text(&mut self, text: &str) -> Result<(), String> {
-        input(self.s, "type", &json!({"device": self.udid, "text": text})).map(drop)
+    fn type_text(&mut self, text: &str, secret: bool) -> Result<(), String> {
+        // A secure field's text with no US key is pasted: put the pasteboard back after, so the
+        // password isn't left there (or in a host pasteboard synced with it).
+        input(self.s, "type", &json!({"device": self.udid, "text": text, "restore_clipboard": secret})).map(drop)
     }
 
     fn pause(&mut self, d: Duration) {

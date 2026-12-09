@@ -58,7 +58,7 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 | `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
 | `extract` | The reader ran but the read failed. The message carries the reader's reason. |
 | `stale` | `act` only: the window or the node key it names is gone, and nothing was performed. Observe again. |
-| `ambiguous` | `act` only: the connection failed after the action was sent, so it may or may not have run. Observe before sending it again; never retry blindly. |
+| `ambiguous` | `act` only: the connection failed after the action was sent (on iOS, a text edit failed after its first key reached the device), so it may or may not have run. Observe before sending it again; never retry blindly. |
 
 Bad parameters are the API's usual refusal and carry no code.
 
@@ -82,6 +82,13 @@ Bad parameters are the API's usual refusal and carry no code.
   extend_selection?}`, `next_html_element` and `previous_html_element {element?}`,
   `scroll_in_direction {direction: up|down|left|right|forward|backward}`, `press_and_hold
   {duration_ms?}`, `move_window {x, y}`. Any other argument is refused.
+- iOS (#2434) runs `set_text`, `append_text` and `clear_text` with simee's HID input (a tap to
+  focus, Cmd+A and Delete, the text typed as `type` types it) and reads the value back: the answer
+  adds `value` (null for a secure field), `secure` and `verified`. `stale` is answered only before a
+  key reaches the device. After that, a failure partway is `ambiguous`, and a field gone from the
+  screen or unreadable once the text is typed answers `value: null`, `verified: false` and a
+  `warning`. `verified: false` means the edit ran: observe, and don't send it again, or the text
+  is typed twice. A secure field's text that had to be pasted is taken off the pasteboard after.
 - The answer is `{accepted, offered, window, key, action}`: `accepted` is what
   `AccessibilityNodeInfo.performAction` returned (the framework took the action), `offered` whether
   the node listed it. A standard action the node doesn't list is still tried and usually answers

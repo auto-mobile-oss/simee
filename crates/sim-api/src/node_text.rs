@@ -10,6 +10,11 @@
 //! `verified: false` with a `warning` saying what it holds). `window` and `key` are where the
 //! field was read back: a field that moved in the tree when it took the focus (a search bar that
 //! became its search controller's) is found again as the focused one.
+//!
+//! `stale` promises nothing ran, so it is answered only before a key reaches the device. After
+//! that a failure partway is `ambiguous`, and a field that can't be read back once every step ran
+//! (gone from the screen, or the read failed) answers `value: null`, `verified: false` and a
+//! warning: a client that resent the edit would type it twice.
 
 use std::time::{Duration, Instant};
 
@@ -29,7 +34,15 @@ const POLL: Duration = Duration::from_millis(nt::POLL_MS);
 const FOCUS_TAPS: u32 = 2;
 /// How long select-all and Delete have to empty the field before it is deleted a character at a
 /// time.
-const EMPTY_WAIT: Duration = Duration::from_millis(600);
+const EMPTY_WAIT_MS: u64 = 600;
+const EMPTY_WAIT: Duration = Duration::from_millis(EMPTY_WAIT_MS);
+/// The most an edit waits in all, typing and reads aside: every focus tap's wait, the wait for
+/// select-all to empty the field and the read-back, each overshooting by at most one poll.
+/// `act`'s help states it.
+#[cfg(test)]
+pub const MAX_WAIT: Duration = Duration::from_millis(
+    FOCUS_TAPS as u64 * (nt::FOCUS_WAIT_MS + nt::POLL_MS) + (EMPTY_WAIT_MS + nt::POLL_MS) + (nt::READ_BACK_MS + nt::POLL_MS),
+);
 
 /// What the edit runs on: one device's reads and input.
 pub trait Editor {
@@ -39,8 +52,9 @@ pub trait Editor {
     fn tap(&mut self, x: i32, y: i32) -> Result<(), String>;
     /// Key reports, in order.
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String>;
-    /// Text entered as `type` enters it.
-    fn type_text(&mut self, text: &str) -> Result<(), String>;
+    /// Text entered as `type` enters it. `secret` is a secure field's text: what has to be
+    /// pasted (no US key) mustn't stay on the pasteboard.
+    fn type_text(&mut self, text: &str, secret: bool) -> Result<(), String>;
     /// The wait between two reads.
     fn pause(&mut self, d: Duration);
     fn now(&self) -> Instant;
@@ -96,52 +110,47 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
     let plan = nt::plan(req.edit, &field, &req.text)?;
     // Where the field is read: a tap can move it in the tree.
     let mut here = req.clone();
+    // Whether a key or text has reached the device: from then on the edit may have run, so no
+    // failure is `stale` (which promises nothing ran) and the caller is told not to resend it.
+    let mut sent = false;
     for step in &plan.steps {
-        match step {
-            Step::Focus => {
-                // A tap can land before the page or view takes touches (seen on iOS 26.5 with a web
-                // page just loaded): a field that didn't take the focus is tapped once more.
-                let mut focused = None;
-                for _ in 0..FOCUS_TAPS {
-                    ed.tap(field.center.0, field.center.1)?;
-                    let deadline = ed.now() + FOCUS_WAIT;
-                    focused = wait_for(ed, &here, deadline, |f| f.focused)?;
-                    if focused.is_some() {
-                        break;
-                    }
-                }
-                let (window, key, _) = focused.ok_or_else(|| {
-                    format!(
-                        "tapped the field at ({}, {}) {FOCUS_TAPS} times but it didn't take the keyboard's focus within {} ms of either",
-                        field.center.0,
-                        field.center.1,
-                        FOCUS_WAIT.as_millis()
-                    )
-                })?;
-                (here.window, here.key) = (window, key);
-            }
+        let done = match step {
+            Step::Focus => focus(ed, &field, &mut here),
             Step::Empty => {
-                ed.keys(&nt::select_all_delete())?;
-                // A field that ignores select-all (a React Native wrapper) keeps its text: delete
-                // it a character at a time. A secure field reads its bullets.
-                let deadline = ed.now() + EMPTY_WAIT;
-                if wait_for(ed, &here, deadline, |f| f.text.is_empty())?.is_none()
-                    && let Some((_, _, left)) = last_read(ed, &here)?
-                {
-                    ed.keys(&nt::deletes(&left.text))?;
-                }
+                sent = true;
+                empty(ed, &here)
             }
-            Step::ToEnd => ed.keys(&nt::to_end())?,
-            Step::Type(text) => ed.type_text(text)?,
-        }
+            Step::ToEnd => {
+                sent = true;
+                ed.keys(&nt::to_end())
+            }
+            Step::Type(text) => {
+                sent = true;
+                ed.type_text(text, field.secure)
+            }
+        };
+        done.map_err(|e| if sent { partly_ran(&e) } else { e })?;
     }
     let deadline = ed.now() + READ_BACK;
-    let (verified, read) = match wait_for(ed, &here, deadline, |f| plan.expected.matches(f))? {
-        Some(found) => (true, Some(found)),
-        None => (false, last_read(ed, &here)?),
+    let read = wait_for(ed, &here, deadline, |f| plan.expected.matches(f)).and_then(|found| match found {
+        Some(found) => Ok((true, Some(found))),
+        None => last_read(ed, &here).map(|read| (false, read)),
+    });
+    let (verified, read) = match read {
+        Ok(read) => read,
+        Err(e) if sent => return Ok(unread(req, &here, &field, &format!("reading it back failed: {}", uncoded(&e)))),
+        Err(e) => return Err(e),
     };
     let Some((window, key, field)) = read else {
-        return Err(coded(code::STALE, "the field is gone from the screen after the edit: observe again".to_owned()));
+        if sent {
+            return Ok(unread(
+                req,
+                &here,
+                &field,
+                "the field is gone from the screen (a form that moved on, a search bar that changed nodes)",
+            ));
+        }
+        return Err(coded(code::STALE, "the field is gone from the screen and no key reached it: observe again".to_owned()));
     };
     let mut out = json!({
         "accepted": true,
@@ -157,6 +166,69 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
         out["warning"] = json!(mismatch(&plan.expected, &field));
     }
     Ok(out)
+}
+
+/// Taps the field until it takes the keyboard's focus; `here` follows it if it moved in the tree.
+fn focus(ed: &mut dyn Editor, field: &Field, here: &mut Request) -> Result<(), String> {
+    // A tap can land before the page or view takes touches (seen on iOS 26.5 with a web page just
+    // loaded): a field that didn't take the focus is tapped once more.
+    for _ in 0..FOCUS_TAPS {
+        ed.tap(field.center.0, field.center.1)?;
+        let deadline = ed.now() + FOCUS_WAIT;
+        if let Some((window, key, _)) = wait_for(ed, here, deadline, |f| f.focused)? {
+            (here.window, here.key) = (window, key);
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "tapped the field at ({}, {}) {FOCUS_TAPS} times but it didn't take the keyboard's focus within {} ms of either",
+        field.center.0,
+        field.center.1,
+        FOCUS_WAIT.as_millis()
+    ))
+}
+
+/// Select-all and Delete; a field that ignores select-all (a React Native wrapper) keeps its text
+/// and is deleted a character at a time. A secure field reads its bullets.
+fn empty(ed: &mut dyn Editor, here: &Request) -> Result<(), String> {
+    ed.keys(&nt::select_all_delete())?;
+    let deadline = ed.now() + EMPTY_WAIT;
+    if wait_for(ed, here, deadline, |f| f.text.is_empty())?.is_none()
+        && let Some((_, _, left)) = last_read(ed, here)?
+    {
+        ed.keys(&nt::deletes(&left.text))?;
+    }
+    Ok(())
+}
+
+/// `e`, which came after keys reached the device, as `ambiguous`: the edit may have partly run.
+fn partly_ran(e: &str) -> String {
+    format!(
+        "{}: the edit may have partly run (keys reached the device before this failed: {}): observe before sending it again",
+        code::AMBIGUOUS,
+        uncoded(e)
+    )
+}
+
+/// `e` without the code it may start with.
+fn uncoded(e: &str) -> &str {
+    code::ALL.iter().find_map(|c| e.strip_prefix(c).and_then(|rest| rest.strip_prefix(": "))).unwrap_or(e)
+}
+
+/// The answer to an edit whose steps all ran but whose field couldn't be read back (`why`): the
+/// value is unknown, so it is null and unverified, and the warning says not to send it again.
+fn unread(req: &Request, here: &Request, field: &Field, why: &str) -> Value {
+    json!({
+        "accepted": true,
+        "offered": Value::Null,
+        "window": here.window,
+        "key": here.key,
+        "action": req.edit.action(),
+        "value": Value::Null,
+        "secure": field.secure,
+        "verified": false,
+        "warning": format!("the edit ran but its value is unknown: {why}; observe to see it, and don't send it again (it would type twice)"),
+    })
 }
 
 /// Reads until `done` holds for the field (found by key, else as the focused one) or `deadline`

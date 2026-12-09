@@ -19,6 +19,15 @@ struct Fake {
     deaf_taps: u32,
     /// Typed text the app drops past this many characters.
     max_len: Option<usize>,
+    /// The field leaves the screen once text is typed (a form that advances).
+    gone_after_type: bool,
+    /// Reads fail once keys are sent (`after_keys`) or text is typed (`after_type`).
+    fail_reads_after_keys: bool,
+    fail_reads_after_type: bool,
+    /// Typing fails (a HID worker that died mid-text).
+    type_fails: bool,
+    typed: bool,
+    keyed: bool,
     clock: Instant,
     log: Vec<String>,
     gui: bool,
@@ -35,6 +44,12 @@ impl Fake {
             focused_key: None,
             deaf_taps: 0,
             max_len: None,
+            gone_after_type: false,
+            fail_reads_after_keys: false,
+            fail_reads_after_type: false,
+            type_fails: false,
+            typed: false,
+            keyed: false,
             clock: Instant::now(),
             log: Vec::new(),
             gui: false,
@@ -51,6 +66,12 @@ impl Fake {
 
 impl Editor for Fake {
     fn observe(&mut self) -> Result<Value, String> {
+        if (self.fail_reads_after_keys && self.keyed) || (self.fail_reads_after_type && self.typed) {
+            return Err("stale: the reader's connection closed".into());
+        }
+        if self.gone_after_type && self.typed {
+            return Ok(json!({"focus": null, "windows": [{"id": 5, "root": {"key": "w", "role": "group", "children": []}}]}));
+        }
         let key = match self.focused_key {
             Some(k) if self.focused => k,
             _ => "field",
@@ -76,6 +97,7 @@ impl Editor for Fake {
     }
 
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String> {
+        self.keyed = true;
         for k in keys {
             match (k.usage, k.direction) {
                 (0xe3, d) => self.gui = d == Direction::Down,
@@ -95,8 +117,12 @@ impl Editor for Fake {
         Ok(())
     }
 
-    fn type_text(&mut self, text: &str) -> Result<(), String> {
-        self.log.push(format!("type {text}"));
+    fn type_text(&mut self, text: &str, secret: bool) -> Result<(), String> {
+        self.typed = true;
+        self.log.push(if secret { format!("type secret {text}") } else { format!("type {text}") });
+        if self.type_fails {
+            return Err("stale: the input worker's connection closed".into());
+        }
         self.text.push_str(text);
         if let Some(max) = self.max_len {
             self.text = self.text.chars().take(max).collect();
@@ -224,4 +250,69 @@ fn the_parameters_are_checked_first() {
     assert!(
         bad(json!({"window": 1, "key": "k", "action": "set_text", "args": {"text": "a"}, "expect": {"bounds": "x"}})).contains("expect")
     );
+}
+
+#[test]
+fn a_field_gone_after_typing_answers_what_is_known_never_stale() {
+    for (action, args) in [("set_text", json!({"text": "wifi"})), ("append_text", json!({"text": "fi"}))] {
+        let mut fake = Fake::new("wi");
+        fake.gone_after_type = true;
+        let out = edit(&mut fake, &req(action, args)).expect("typed, so answered");
+        assert_eq!(fake.log.iter().filter(|l| l.starts_with("type")).count(), 1, "typed once: {:?}", fake.log);
+        assert_eq!((out["accepted"].as_bool(), out["verified"].as_bool()), (Some(true), Some(false)), "{out}");
+        assert_eq!(out["value"], Value::Null);
+        assert_eq!((out["window"].as_i64(), out["key"].as_str()), (Some(5), Some("field")));
+        let warning = out["warning"].as_str().expect("warning");
+        assert!(warning.contains("ran") && warning.contains("don't send it again"), "{warning}");
+    }
+}
+
+#[test]
+fn a_read_that_fails_after_typing_answers_unverified() {
+    let mut fake = Fake::new("");
+    fake.fail_reads_after_type = true;
+    let out = edit(&mut fake, &req("set_text", json!({"text": "a"}))).expect("typed, so answered");
+    assert_eq!((out["value"].clone(), out["verified"].as_bool()), (Value::Null, Some(false)));
+    assert!(out["warning"].as_str().expect("warning").contains("connection closed"), "{out}");
+}
+
+#[test]
+fn a_failure_after_keys_were_sent_is_ambiguous_not_stale() {
+    let mut fake = Fake::new("abc");
+    fake.fail_reads_after_keys = true;
+    let e = edit(&mut fake, &req("set_text", json!({"text": "x"}))).expect_err("read failed mid-edit");
+    assert!(e.starts_with("ambiguous: "), "{e}");
+    assert!(!e.contains("stale"), "{e}");
+    let mut fake = Fake::new("");
+    fake.type_fails = true;
+    let e = edit(&mut fake, &req("append_text", json!({"text": "x"}))).expect_err("typing failed");
+    assert!(e.starts_with("ambiguous: ") && e.contains("observe"), "{e}");
+}
+
+#[test]
+fn secure_text_is_typed_as_a_secret() {
+    let mut fake = Fake::new("");
+    fake.secure = true;
+    edit(&mut fake, &req("set_text", json!({"text": "pw"}))).expect("set");
+    assert_eq!(fake.log.last().map(String::as_str), Some("type secret pw"));
+    let mut fake = Fake::new("");
+    edit(&mut fake, &req("set_text", json!({"text": "pw"}))).expect("set");
+    assert_eq!(fake.log.last().map(String::as_str), Some("type pw"));
+}
+
+#[test]
+fn the_worst_case_waits_within_the_documented_bound() {
+    let mut fake = Fake::new("abc");
+    fake.deaf_taps = 1;
+    fake.ignores_select_all = true;
+    fake.max_len = Some(0);
+    let start = fake.now();
+    let out = edit(&mut fake, &req("set_text", json!({"text": "xyz"}))).expect("set");
+    assert_eq!(out["verified"], false);
+    let waited = fake.now() - start;
+    assert!(waited <= super::MAX_WAIT, "{waited:?} > {:?}", super::MAX_WAIT);
+    // `act`'s help states the bound in whole seconds.
+    let help = crate::methods::METHODS.iter().find(|m| m.0 == "act").expect("act").2;
+    let said = format!("at most {} s in all", super::MAX_WAIT.as_secs());
+    assert!(help.contains(&said), "act's help should say `{said}`");
 }
