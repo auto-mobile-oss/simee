@@ -65,10 +65,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
-    // `push_file` and `pull_file` (#2475). Stock: `adb push` and `adb pull`, and `pm path` through `adb
-    // shell` for an app's APKs. Native, emu's shared file channel, is missing (the issue stays open).
-    ("push_file", Platform::Android, Support::Missing, Support::All),
-    ("pull_file", Platform::Android, Support::Missing, Support::All),
+    // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
+    // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
+    // push`, `adb pull` and `adb shell` through the binary.
+    ("push_file", Platform::Android, Support::All, Support::All),
+    ("pull_file", Platform::Android, Support::All, Support::All),
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),

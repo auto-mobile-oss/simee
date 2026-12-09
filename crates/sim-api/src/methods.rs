@@ -1187,18 +1187,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "push_file",
         "device, host_path, device_path, backend?(auto|native|stock)",
         "Copy a host file to a path on an Android device (#2475): anywhere the shell can write (/sdcard, /data/local/tmp), \
-         binary-safe, an existing file overwritten. device_path is absolute, with no `..`. Returns {host_path, device_path, \
-         bytes, backend_used}. backend: stock is `adb push`; native (emu's shared file channel) isn't built, so auto runs \
-         stock. `push` is the FCM method; for an app's own container files use `write`. Not on iOS",
+         binary-safe, an existing file overwritten. host_path and device_path are absolute; device_path has no `..`, and \
+         an existing device directory takes the file under its own name. Returns {host_path, device_path (where the file \
+         landed), bytes, backend_used}. backend: native runs over simee's own adb client (no adb binary; devices simee's \
+         emu runs), stock is `adb push`. `push` is the FCM method; for an app's own container files use `write`. Not on iOS",
     ),
     (
         "pull_file",
         "device, device_path?, host_path, bundle_id?, apks?, backend?(auto|native|stock)",
-        "Copy a file from an Android device to the host (#2475): anywhere the shell can read, binary-safe, an existing host \
-         file overwritten, missing host directories made. With `bundle_id` and `apks: true`, host_path is a directory and \
+        "Copy a file from an Android device to the host (#2475): anywhere the shell can read, binary-safe, missing host \
+         directories made. host_path is absolute; the file arrives beside it as `<host_path>.simee-partial` and replaces \
+         an existing host file only once complete. With `bundle_id` and `apks: true`, host_path is a directory and \
          every APK of the installed app (`pm path`: the base and its splits) is copied there. Returns {device_path, \
          host_path, bytes, backend_used}, or {bundle_id, apks: [{device_path, host_path, bytes}], backend_used}. backend: \
-         stock is `adb pull`; native isn't built, so auto runs stock. Not on iOS",
+         native runs over simee's own adb client (no adb binary; devices simee's emu runs), stock is `adb pull`. Not on iOS",
     ),
     (
         "display_profile",
@@ -6989,8 +6991,8 @@ pub(crate) mod tests {
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
         ),
-        ("push_file", "copies through the adb binary, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
-        ("pull_file", "copies through the adb binary, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        ("push_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
         (
             "display_profile",
             "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",

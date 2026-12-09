@@ -3909,9 +3909,10 @@ fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, us
 }
 
 /// `push_file`'s and `pull_file`'s parameters: the device side under `key` (`device_path`, or
-/// `bundle_id` for APKs), the host path, `apks` when asked and the backend.
+/// `bundle_id` for APKs), the host path made absolute (the server may run in another working
+/// directory), `apks` when asked and the backend.
 fn transfer_params(device: &str, key: &str, source: &str, host_path: &str, apks: bool, backend: Option<&str>) -> Value {
-    let mut params = json!({"device": device, key: source, "host_path": host_path});
+    let mut params = json!({"device": device, key: source, "host_path": absolute(host_path)});
     if apks {
         params["apks"] = json!(true);
     }
@@ -4529,11 +4530,12 @@ mod tests {
     fn transfers_send_the_side_each_flag_names() {
         assert_eq!(
             transfer_params("d", "device_path", "/sdcard/a", "a", false, None),
-            json!({"device": "d", "device_path": "/sdcard/a", "host_path": "a"})
+            json!({"device": "d", "device_path": "/sdcard/a", "host_path": absolute("a")})
         );
+        assert!(std::path::Path::new(&absolute("a")).is_absolute());
         assert_eq!(
             transfer_params("d", "bundle_id", "com.a", "out", true, Some("stock")),
-            json!({"device": "d", "bundle_id": "com.a", "host_path": "out", "apks": true, "backend": "stock"})
+            json!({"device": "d", "bundle_id": "com.a", "host_path": absolute("out"), "apks": true, "backend": "stock"})
         );
         assert!(matches!(
             Cli::try_parse_from(["simee", "pull-file", "d", "com.a", "out", "--apks"]).map(|c| c.command),
