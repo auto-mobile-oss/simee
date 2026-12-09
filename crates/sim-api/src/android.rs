@@ -1687,6 +1687,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A provider that refuses the agent's shell identity with a SecurityException acted on
+    /// nothing, so `auto` runs stock `content` for that write and says so (#2775); `native` alone
+    /// reports the refusal, and another native failure of a write still never falls back.
+    #[test]
+    fn content_falls_back_to_stock_when_the_provider_refuses_the_agent() {
+        let (mut s, root, adb, _emulator, _agent) = agent_session("content-denied");
+        let insert = json!({"action": "insert", "uri": "content://guarded/rows", "values": {"name": "k"}});
+        let r = run(&mut s, "content", insert.clone()).expect("stock ran");
+        assert_eq!(r["backend_used"], "stock", "{r}");
+        let why = r["fallback_reason"].as_str().unwrap_or_default();
+        assert!(why.starts_with("native failed: ") && why.contains("java.lang.SecurityException"), "{why}");
+        assert!(adb.calls().iter().any(|c| c.contains("'content' 'insert' '--uri' 'content://guarded/rows'")), "{:?}", adb.calls());
+
+        let mut only = insert;
+        only["backend"] = json!("native");
+        let e = run(&mut s, "content", only).expect_err("native alone");
+        assert!(e.contains("SecurityException") && !e.contains('\u{0}'), "{e}");
+
+        let gone = json!({"action": "insert", "uri": "content://nope/x", "values": {"name": "k"}});
+        let e = run(&mut s, "content", gone).expect_err("no fallback");
+        assert!(e.contains("Could not find provider"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `app_compat` over the stock path on a fake guest (#2589): the target's changes are listed,
     /// each is set, and the result says the app was stopped and which path ran.
     #[test]

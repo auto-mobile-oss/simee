@@ -1111,7 +1111,15 @@ public final class SimeeSettings {
             }
         }
 
-        /** The caller's leading arguments: an AttributionSource (API 31+), or shell's package and no tag. */
+        /**
+         * The caller's leading arguments: an AttributionSource (API 31+), or shell's package and no
+         * tag. This always names shell (uid 2000, com.android.shell), as the agent's settings calls
+         * do. Stock `content` names its real caller instead, which is root (uid 0, package `root`)
+         * when adbd runs as root: a provider that checks or notes an app op against the package can
+         * then refuse the agent where it lets `content` through. The agent doesn't claim root's
+         * identity; a SecurityException is reported as `<action>: java.lang.SecurityException`, and
+         * `backend: auto` runs stock for that call (sim-api's android_content).
+         */
         static Object[] lead() throws Exception {
             try {
                 Class<?> builder = Class.forName("android.content.AttributionSource$Builder");
@@ -1123,20 +1131,64 @@ public final class SimeeSettings {
             }
         }
 
-        /** `provider.<name>(lead.., rest..)`, the overload whose first parameter takes `lead[0]`. */
+        /**
+         * `provider.<name>(lead.., rest..)`: the overload every non-null argument fits. Since R the
+         * interface keeps `@Deprecated` default overloads of the same arity (`delete(String, Uri,
+         * String, String[])` beside `delete(String, String, Uri, Bundle)`), and `getMethods()`'s
+         * order is unspecified, so the first-argument type alone can pick the wrong one. When
+         * several fit (nulls fit any reference type), the one that isn't deprecated wins, then the
+         * one that isn't a default method, then the lowest signature text, so the pick is the same
+         * every run.
+         */
         static Object providerCall(Object provider, String name, Object[] lead, Object... rest) throws Exception {
             int n = lead.length + rest.length;
+            Object[] a = new Object[n];
+            System.arraycopy(lead, 0, a, 0, lead.length);
+            System.arraycopy(rest, 0, a, lead.length, rest.length);
+            Method best = null;
             for (Method m : provider.getClass().getMethods()) {
-                Class<?>[] p = m.getParameterTypes();
-                if (!m.getName().equals(name) || p.length != n || !p[0].isInstance(lead[0])) {
-                    continue;
+                if (m.getName().equals(name) && fits(m.getParameterTypes(), a) && (best == null || prefer(m, best))) {
+                    best = m;
                 }
-                Object[] a = new Object[n];
-                System.arraycopy(lead, 0, a, 0, lead.length);
-                System.arraycopy(rest, 0, a, lead.length, rest.length);
-                return invoke(m, provider, a);
             }
-            throw new IllegalStateException("IContentProvider has no `" + name + "` with " + n + " parameters this agent knows");
+            if (best == null) {
+                throw new IllegalStateException("content " + name + " on API " + Build.VERSION.SDK_INT
+                        + ": IContentProvider has no `" + name + "` overload taking these " + n + " arguments");
+            }
+            return invoke(best, provider, a);
+        }
+
+        /** Whether each argument fits its parameter: a null any reference type, a value its class. */
+        static boolean fits(Class<?>[] p, Object[] a) {
+            if (p.length != a.length) {
+                return false;
+            }
+            for (int i = 0; i < p.length; i++) {
+                if (a[i] == null ? p[i].isPrimitive() : !box(p[i]).isInstance(a[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static Class<?> box(Class<?> c) {
+            if (!c.isPrimitive()) return c;
+            if (c == int.class) return Integer.class;
+            if (c == long.class) return Long.class;
+            if (c == boolean.class) return Boolean.class;
+            if (c == double.class) return Double.class;
+            if (c == float.class) return Float.class;
+            if (c == short.class) return Short.class;
+            if (c == byte.class) return Byte.class;
+            return Character.class;
+        }
+
+        /** Whether `m` is the better of two overloads that both fit: see [providerCall]. */
+        static boolean prefer(Method m, Method than) {
+            boolean dm = m.isAnnotationPresent(Deprecated.class), dt = than.isAnnotationPresent(Deprecated.class);
+            if (dm != dt) return !dm;
+            if (m.isDefault() != than.isDefault()) return !m.isDefault();
+            return m.toGenericString().compareTo(than.toGenericString()) < 0;
         }
 
         /** The rows, each value as `content query` prints it. */

@@ -67,9 +67,15 @@ fn stamp(mut result: Value, req: &Request, command: String) -> Value {
 
 /// Runs `req` through the agent: the same result as [`run`], with the provider call it made as
 /// its `command`.
+/// A provider that throws SecurityException refused before acting (the agent calls as shell,
+/// stock `content` as its real caller, root under a root adbd), so `auto` runs stock for that call.
 pub(crate) fn run_native(agent: &impl Agent, req: &Request) -> Result<Value, String> {
     let call = req.agent_call();
-    let reply = agent.request(&req.agent_request()).map_err(|e| format!("{call}: {e}"))?;
+    let denied = format!("{}: java.lang.SecurityException", req.action_name());
+    let reply = agent.request(&req.agent_request()).map_err(|e| {
+        let why = format!("{call}: {e}");
+        if e.contains(&denied) { sim_core::backend::refused(why) } else { why }
+    })?;
     let result = cp::agent_json(req, &reply).map_err(|e| format!("{call}: {e}"))?;
     Ok(stamp(result, req, call))
 }
@@ -212,7 +218,14 @@ mod tests {
             json!({"action": "query", "uri": "content://x/y"}),
         );
         let e = r.expect_err("refused");
-        assert!(e.starts_with("IContentProvider.query(content://x/y): ") && e.contains("Permission Denial"), "{e}");
+        let why = "IContentProvider.query(content://x/y): the settings agent: query: java.lang.SecurityException: Permission Denial";
+        assert_eq!(e, sim_core::backend::refused(why), "a SecurityException is a refusal before acting: auto may run stock");
+        let (r, _) = native(
+            Err("the settings agent: delete: java.lang.IllegalStateException: busy".into()),
+            json!({"action": "delete", "uri": "content://x/y"}),
+        );
+        let e = r.expect_err("failed");
+        assert!(e.starts_with("IContentProvider.delete(content://x/y): ") && !e.contains('\u{0}'), "any other failure may have run: {e}");
         let (r, _) = native(Ok(json!({"ok": true})), json!({"action": "query", "uri": "content://x/y"}));
         assert!(r.expect_err("malformed").contains("columns"));
     }

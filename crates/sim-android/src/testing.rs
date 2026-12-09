@@ -2193,10 +2193,17 @@ impl FakeSettingsAgent {
     /// `content`'s native path (#2775) over the same tables, for `content://settings/<namespace>`:
     /// a query's `name` and `value` columns (a `where` of `name='k'` picks one row), an insert or
     /// update of `name` and `value`, a delete by the same `where`, and a call that answers null.
+    /// `content://guarded/...` refuses every action with a SecurityException, as a provider that
+    /// lets root (stock `content` under a root adbd) through but not the agent's shell identity.
     /// Any other authority is a provider that isn't there.
     fn content(req: &serde_json::Value, rows: &mut SettingsRows, user: i64) -> serde_json::Value {
         use serde_json::json;
         let uri = req["uri"].as_str().unwrap_or_default();
+        if uri.starts_with("content://guarded/") {
+            let action = req["action"].as_str().unwrap_or_default();
+            let why = format!("{action}: java.lang.SecurityException: Permission Denial: writing {uri} requires root");
+            return json!({"ok": false, "code": "failed", "error": why});
+        }
         let Some(ns) = uri.strip_prefix("content://settings/").map(str::to_owned) else {
             return json!({"ok": false, "code": "failed", "error": format!("query: Could not find provider: {uri}")});
         };

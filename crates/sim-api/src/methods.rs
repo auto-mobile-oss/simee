@@ -1251,7 +1251,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          exported or shell-granted providers (a refusal is an error); `content` often exits 0 on failure, so its output is read \
          for the error. backend: stock is the guest's `content` command over adb (API 24+; user current is resolved with `am \
          get-current-user` first); native is simee's guest agent (the app_process server `settings` uses) calling the \
-         provider's IContentProvider directly, API 30+; command is the content line or the provider call. Not on iOS",
+         provider's IContentProvider directly, API 30+, as shell (uid 2000, com.android.shell) where stock `content` calls as \
+         its real caller (root under a root adbd); a provider that refuses the agent with a SecurityException acted on \
+         nothing, so auto runs stock for that call and says why; command is the content line or the provider call. Neither \
+         path caps a query's rows. Not on iOS",
     ),
     // Android's device-wide state (#2446).
     (
