@@ -104,7 +104,9 @@ fn containers(root: &Path, kind: &str, container_id: &dyn Fn(&Path) -> Option<St
 /// `.com.apple.mobile_container_manager.metadata.plist`), or `None` to leave the directory out; the
 /// caller reads the metadata in process, so listing spawns nothing per container (#2743).
 pub fn apps(root: &Path, sizes: bool, container_id: impl Fn(&Path) -> Option<String>) -> Vec<App> {
-    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned();
+    // Container paths are data, reported with `/` on every host (Windows would print `\`).
+    let rel =
+        |p: &Path| p.strip_prefix(root).unwrap_or(p).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let mut apps: Vec<App> = Vec::new();
     for (id, path) in containers(root, "Data", &container_id) {
         let data_bytes = if sizes { size(&path) } else { 0 };
