@@ -2111,6 +2111,15 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   87-98%) vs 42, 41, 16% without (p50 10-22 ms, 70-82%). The role did not help frame pacing under
   load in this smoke and may hurt it (vCPUs at 47 above the renderer at 37 is one candidate); it
   needs the quiet-host run in research/frame-path-qos.md section 5 before the default changes.
+  For a farm of headless devices, `SIMEE_EMU_QOS=farm` runs every class emu sets one lower
+  (#2721): vCPUs and the frame path at user-initiated, device workers and the renderer's threads
+  at utility; housekeeping stays at utility. The role stays on. `ps -M` on one API 36 google_apis
+  phone, release emu, `-no-window`, booted (M3 Max, 2026-12-09, a loaded host; priorities, not
+  timings): default 10 threads at 47, 68 at 37, 1 at 31, 6 at 20; farm 2 at 47 (the main thread
+  and one thread emu doesn't class through `emu_hvf::host`), 9 at 37 (the 4 vCPUs among them), 82
+  at 20. Off by default: `boot_many`'s headless boots take it once the farm A/B
+  (`scripts/bench/android-farm.sh --sizes "4 8"`, settle and step time per device, quiet host)
+  shows it helps.
 
 - **The renderer's threads (#1645).** gfxstream creates its own threads (the render thread per
   guest connection, the thread pool, the sync and post threads) and never calls back into emu on
