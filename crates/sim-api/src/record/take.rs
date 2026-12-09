@@ -13,12 +13,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
-use sim_core::recording::events::Event;
-use sim_core::recording::feed::gap_warning;
-use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
+use sim_recording::recording::events::Event;
+use sim_recording::recording::feed::gap_warning;
+use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
+use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 
 use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
@@ -522,7 +522,7 @@ impl Take {
         }
     }
 
-    fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
+    fn update(&self, change: impl FnOnce(&mut sim_recording::recording::Manifest)) -> Result<(), String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
 

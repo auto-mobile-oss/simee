@@ -31,7 +31,7 @@ use emu_sdk::stage::Staged;
 use emu_sdk::update::{Check, Status};
 use emu_sdk::{Revision, Sdk};
 use serde_json::{Value, json};
-use sim_core::tooling_apply::{self, Gate, Use};
+use sim_apple_tooling::tooling_apply::{self, Gate, Use};
 use sim_core::tooling_policy::{Action, Class, Context, Decision, Lock, Pins, Policy, decide};
 
 use super::check::Package;

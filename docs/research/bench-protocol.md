@@ -1,14 +1,14 @@
 # The quiet-host benchmark protocol
 
-Research and reference for [#450](https://github.com/kaeawc/simee/issues/450), part of the
-benchmark-rigor epic [#456](https://github.com/kaeawc/simee/issues/456). Many published numbers were
+Research and reference for [#450](https://github.com/auto-mobile-oss/simee/issues/450), part of the
+benchmark-rigor epic [#456](https://github.com/auto-mobile-oss/simee/issues/456). Many published numbers were
 taken at a 1-minute load of 13 to 146 on a shared Mac while other builds and devices ran: the iOS
 idle CPU and settle rows are marked noisy, one renderer arm ran at load 90 to 146, and the
 `-gpu metal` latency tail came from one run while the load was falling. This is the protocol that
 stops that: a benchmark refuses to run on a busy host, records the host it ran on, and marks a run
 whose rounds disagree.
 
-It lives here, not in `benchmarks.md`, because [#385](https://github.com/kaeawc/simee/pull/385)
+It lives here, not in `benchmarks.md`, because [#385](https://github.com/auto-mobile-oss/simee/pull/385)
 holds that file; the protocol belongs in its "Reproducing a number" section once that merges, with
 this page as the reference behind it.
 
@@ -67,7 +67,7 @@ the same host) and exits 4.
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
   `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
   has just built the workspace and is never quiet. Runner data is not published
-  ([#453](https://github.com/kaeawc/simee/issues/453)): `summarize.py check` calls it not
+  ([#453](https://github.com/auto-mobile-oss/simee/issues/453)): `summarize.py check` calls it not
   publishable, so it stays in the workflow's artifact, the history and research notes
   (`docs/research/linux-kvm-bench.md`), never in `docs/benchmarks.md`. The history compares a run only with
   earlier runs on the same CPU model and with at least 3 rounds and a settled runner (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
@@ -107,7 +107,7 @@ budgets are in `scripts/bench/noise-budgets.tsv`: a glob over the measure's lowe
 match wins, `-` for a count or verdict with no spread to budget. They are first
 estimates of what a quiet host shows, not fitted to data (there is none yet: the published runs were
 not quiet), and are meant to be tightened with the quiet-host re-runs of
-[#451](https://github.com/kaeawc/simee/issues/451):
+[#451](https://github.com/auto-mobile-oss/simee/issues/451):
 
 | Measures | Budget (IQR / p50) |
 | --- | --- |

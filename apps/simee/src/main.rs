@@ -53,6 +53,10 @@ struct Cli {
     /// `SIMEE_IOS_DEVICE_SET` instead.
     #[arg(long, global = true, value_name = "DIR")]
     set: Option<String>,
+    /// Act as this lease owner (`device-lease`): a device another owner has leased refuses this
+    /// command's mutating calls unless it names that owner. Also `SIMEE_LEASE_OWNER`.
+    #[arg(long, global = true, value_name = "NAME", env = "SIMEE_LEASE_OWNER")]
+    owner: Option<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -389,6 +393,19 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Lease a device (Android and iOS): while an owner holds it, other owners' mutating calls on it
+    /// are refused with `device_owned_by_other` naming the holder (reads still work). The lease lives
+    /// in the server (`simee serve`); it ends at its ttl or on `release`. Name the owner with
+    /// `--owner` (or `SIMEE_LEASE_OWNER`); later commands pass it to act as the holder.
+    DeviceLease {
+        device: String,
+        /// What to do.
+        #[arg(value_parser = ["acquire", "renew", "release", "force", "status"], default_value = "status")]
+        action: String,
+        /// Seconds the lease lasts from now (default 60, at most 3600).
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<f64>,
+    },
     /// iOS: unpark a device (SIGCONT what `park` stopped) and wait until it is ready.
     Unpark {
         device: String,
@@ -699,6 +716,10 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use).
         #[arg(long, default_value = "main")]
         display: String,
+        /// iOS: `true` lets home-screen icons drag first (iOS 27.2 pauses them: a shim in
+        /// SpringBoard clears that, restarting SpringBoard once); `false` takes the shim out.
+        #[arg(long)]
+        icon_drags: Option<bool>,
     },
     /// Press a hardware button: home, lock (power), side, siri, apple-pay, action (iOS); back,
     /// volume-up, volume-down, recents, menu (Android); up, down, left, right, select, play-pause
@@ -770,7 +791,7 @@ enum Cmd {
         /// Wait for the launch and report it (start only).
         #[arg(long)]
         wait: bool,
-        /// `native`, `stock` or `auto` (only stock exists today).
+        /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
@@ -788,7 +809,7 @@ enum Cmd {
         state: Option<String>,
         #[arg(long)]
         user: Option<u32>,
-        /// `native`, `stock` or `auto` (only stock exists today).
+        /// `native` (simee's guest agent), `stock` (adb) or `auto` (native, falling back to stock).
         #[arg(long)]
         backend: Option<String>,
     },
@@ -807,6 +828,12 @@ enum Cmd {
         /// (Android: a userdebug image, root).
         #[arg(long)]
         malloc_stack_logging: bool,
+        /// Android: start this activity of the app (`.Main`, `com.example.app.Main` or `com.example.app/.Main`), not its launcher activity.
+        #[arg(long)]
+        activity: Option<String>,
+        /// Android: wait until the app is the one in front.
+        #[arg(long)]
+        wait_foreground: bool,
     },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
@@ -833,6 +860,52 @@ enum Cmd {
         device: String,
         bundle_id: String,
         /// Which path reads it: `native` (simee's own), `stock` (adb or simctl) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// An app's state as JSON: foreground, background, suspended or terminated, with its pid.
+    AppState {
+        device: String,
+        bundle_id: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Wait until an app is in a state (running, foreground, background, suspended, terminated);
+    /// prints the state as JSON with `matched` and `waited_ms`, and exits non-zero if it never came.
+    WaitForAppState {
+        device: String,
+        bundle_id: String,
+        state: String,
+        /// How long to wait, in milliseconds (default 5000, at most 60000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
+    BackgroundApp {
+        device: String,
+        bundle_id: String,
+        #[arg(long)]
+        kill: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Crash a running app with a signal (default SIGABRT) and wait for its crash report; prints
+    /// the result as JSON.
+    CrashApp {
+        device: String,
+        bundle_id: String,
+        /// SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGTRAP.
+        #[arg(long)]
+        signal: Option<String>,
+        /// How long to wait for the crash and its report, in milliseconds (default 60000, at most 180000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -919,6 +992,66 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: a display profile, set and read back: a display-cutout overlay, the navigation-bar
+    /// mode, an OEM persona's display facets and force dark; with none given, only read them.
+    DisplayProfile {
+        device: String,
+        /// none, corner, double, hole, tall or waterfall.
+        #[arg(long)]
+        cutout: Option<String>,
+        /// default, gesture, threebutton or twobutton.
+        #[arg(long)]
+        nav_mode: Option<String>,
+        /// An OEM persona, such as samsung-oneui; `--cutout` and `--nav-mode` win over its facets.
+        #[arg(long)]
+        oem: Option<String>,
+        #[arg(long)]
+        force_dark: Option<bool>,
+        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: set the screen lock to a PIN or password, or clear it. The credential is secret:
+    /// it is never logged or echoed (but a command line is visible to other users' `ps`).
+    ScreenLock {
+        device: String,
+        /// A PIN: digits, at least 4.
+        #[arg(long)]
+        pin: Option<String>,
+        /// A password: printable ASCII, at least 4.
+        #[arg(long)]
+        password: Option<String>,
+        /// Clear the lock.
+        #[arg(long)]
+        none: bool,
+        /// The credential in force now, which changing or clearing a set lock needs.
+        #[arg(long)]
+        old: Option<String>,
+        /// Which path runs it: `native` (not built yet), `stock` (`locksettings` over adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: copy a host file to the device (`adb push`): `push-file <device> <host> <device-path>`.
+    PushFile {
+        device: String,
+        host_path: String,
+        device_path: String,
+        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: copy a device file to the host (`adb pull`): `pull-file <device> <device-path> <host>`;
+    /// with `--apks <package>` the host path is a directory that gets the installed app's APKs.
+    PullFile {
+        device: String,
+        /// The device path, or with `--apks` the package name.
+        source: String,
+        host_path: String,
+        #[arg(long)]
+        apks: bool,
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -944,6 +1077,154 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: the tasks, topmost first, with each one's windowing mode and bounds and its activity
+    /// stack (root first), as JSON; with `--table`, one line per task.
+    Tasks {
+        device: String,
+        /// One line per task: id, mode, bounds, top activity.
+        #[arg(long)]
+        table: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: move a task to a windowing mode (fullscreen, freeform, pip or split), by task id
+    /// or by app, and read it back: `window-mode <device> freeform --bundle-id com.example.app
+    /// --bounds 100,200,700,900`.
+    WindowMode {
+        device: String,
+        /// fullscreen, freeform, pip or split.
+        mode: String,
+        /// The task's id, from `tasks`.
+        #[arg(long)]
+        task: Option<u32>,
+        /// The app whose resumed or topmost task to move.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Freeform's window as `left,top,right,bottom` pixels.
+        #[arg(long, value_delimiter = ',', allow_negative_numbers = true)]
+        bounds: Option<Vec<i64>>,
+        /// Split's stage: top, left, bottom (default) or right.
+        #[arg(long)]
+        side: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: the users and the current one, as JSON; with `--table`, one line per user.
+    Users {
+        device: String,
+        /// One line per user: id, kind, running, name; `*` marks the current user.
+        #[arg(long)]
+        table: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: system properties as JSON; name them (`getprop <device> ro.build.version.sdk
+    /// ro.build.type`) to read just those, with `--value` and one name to print only its value.
+    Getprop {
+        device: String,
+        /// The properties to read; none reads them all.
+        keys: Vec<String>,
+        /// With one name: print the value alone (empty when the device doesn't have it).
+        #[arg(long)]
+        value: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android's do not disturb, animation scales, brightness and screen timeout: `system <device>
+    /// --dnd alarms --animation-scale 0 --brightness 40 --screen-timeout-ms 1800000` sets each and
+    /// reads it back; with none of them it prints the state.
+    System {
+        device: String,
+        /// off, priority, alarms or none.
+        #[arg(long)]
+        dnd: Option<String>,
+        /// 0 (animations off) to 10, for the window, transition and animator scales together.
+        #[arg(long)]
+        animation_scale: Option<f64>,
+        /// 0 to 255.
+        #[arg(long)]
+        brightness: Option<u32>,
+        /// How long the screen stays on, in milliseconds.
+        #[arg(long)]
+        screen_timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Android's input methods: `ime <device>` lists them; `ime <device> set <id>` makes an enabled
+    /// one the default and prints the one it replaced; also enable, disable, current and reset.
+    Ime {
+        device: String,
+        /// list (default), enable, disable, set, current or reset.
+        action: Option<String>,
+        /// `package/class`, as list shows it; for enable, disable and set.
+        id: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Android: a content provider's `query`, `insert`, `update`, `delete` or `call` through the
+    /// guest's `content` command: `content <device> query content://settings/system --projection
+    /// name --projection value --where "name='font_scale'"`. `--values` and `--extras` take a JSON
+    /// object.
+    Content {
+        device: String,
+        /// query, insert, update, delete or call.
+        action: String,
+        /// content://authority[/path].
+        uri: String,
+        /// A column to return (repeat for several).
+        #[arg(long)]
+        projection: Vec<String>,
+        /// The SQL selection for query, update and delete.
+        #[arg(long = "where")]
+        selection: Option<String>,
+        #[arg(long)]
+        sort: Option<String>,
+        /// insert and update: a JSON object of column to value.
+        #[arg(long)]
+        values: Option<String>,
+        /// call: the provider method.
+        #[arg(long)]
+        method: Option<String>,
+        /// call: the argument.
+        #[arg(long)]
+        arg: Option<String>,
+        /// call: a JSON object of extras.
+        #[arg(long)]
+        extras: Option<String>,
+        /// A user id or `current`.
+        #[arg(long)]
+        user: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Android's wall clock: `clock <device>` reads it and the time zone; `--time-s <unix seconds>`
+    /// sets it, `--offset-s <seconds>` (negative allowed) moves it from what it reads now.
+    #[command(allow_negative_numbers = true)]
+    Clock {
+        device: String,
+        #[arg(long)]
+        time_s: Option<f64>,
+        #[arg(long)]
+        offset_s: Option<f64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Android: list an app's compatibility changes, or enable, disable or reset one (`--change
     /// target_sdk:37`: every change a target of 37 turns on).
     AppCompat {
@@ -956,6 +1237,45 @@ enum Cmd {
         #[arg(long)]
         change: Option<String>,
         /// auto, native (simee's adb client) or stock (the adb binary).
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: an app's app ops: `app-ops <device> com.example.app` lists them, `--op
+    /// POST_NOTIFICATION` reads one, and `--mode deny` sets it and reads it back.
+    AppOps {
+        device: String,
+        /// The app (its package name).
+        bundle_id: String,
+        /// An op name, like SCHEDULE_EXACT_ALARM.
+        #[arg(long)]
+        op: Option<String>,
+        /// allow, ignore, deny, default or foreground.
+        #[arg(long)]
+        mode: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android's notification policy: with no option, the listeners and do-not-disturb access (and,
+    /// with `--bundle-id`, the app's posting and channels); `--enabled true`, `--dnd-access true`
+    /// and `--listener pkg/.Svc --listener-access true` set and read back.
+    NotificationPolicy {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Whether the app may post (the POST_NOTIFICATION op, API 33+).
+        #[arg(long)]
+        enabled: Option<bool>,
+        /// Whether the app has do-not-disturb access.
+        #[arg(long)]
+        dnd_access: Option<bool>,
+        /// A notification listener's component, package/class.
+        #[arg(long)]
+        listener: Option<String>,
+        /// Allow (true) or disallow (false) `--listener`.
+        #[arg(long)]
+        listener_access: Option<bool>,
+        /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -972,6 +1292,12 @@ enum Cmd {
         /// portrait, landscape-right, portrait-upside-down or landscape-left (iOS).
         #[arg(long)]
         orientation: Option<String>,
+        /// Android: lock (true) or unlock (false) auto-rotate, instead of turning.
+        #[arg(long)]
+        lock: Option<bool>,
+        /// Android: the side a locked display holds, 0 (upright), 1 (90°), 2 (180°) or 3 (270°), instead of turning.
+        #[arg(long)]
+        user_rotation: Option<u8>,
     },
     /// Set a foldable's hinge: fold, unfold, a posture (closed, half-opened, opened, flipped, tent) or an angle (0-180;
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
@@ -1180,13 +1506,19 @@ enum Cmd {
     ObserveStop(observe_cli::StopArgs),
     /// Run an accessibility action on one node, addressed by its window id and key from observe
     /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
-    /// that is gone is refused as `stale`. Android only for now (docs/observe.md "Actions")
+    /// that is gone is refused as `stale`. Both platforms; iOS's names in docs/observe.md "Actions"
     Act(observe_cli::ActArgs),
     /// Run a global action through the UI reader: back, home, recents, notifications,
-    /// quick_settings, power_dialog, lock_screen... Android only for now
+    /// quick_settings, power_dialog, lock_screen...; iOS: home
     GlobalAction(observe_cli::GlobalArgs),
     /// The node at a screen pixel, from one observe read: its window, key and fields
     HitTest(observe_cli::HitArgs),
+    /// The software keyboard: shown, its type and return key, as one JSON line; `--hide` hides it
+    /// first and waits for it to go
+    Keyboard(observe_cli::KeyboardArgs),
+    /// Perform the focused text field's editor action (go, search, send, done, next), as its
+    /// return key does; refused when no keyboard is shown or its return key is another action
+    ImeAction(observe_cli::ImeActionArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
     /// App Switcher is up. Prints one `field: value` line per known field
@@ -1197,6 +1529,21 @@ enum Cmd {
         backend: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
+    /// prints the result: the steps it took and the screen's state after
+    WakeAndUnlock {
+        device: String,
+        /// Android: the screen lock's PIN (digits). It is never logged or echoed, but a command line
+        /// is visible to other users' `ps`: `--pin -` reads it from the first line of stdin instead.
+        #[arg(long)]
+        pin: Option<String>,
+        /// The whole call's limit in seconds (default 20).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// auto (default), native or stock (Android: the `adb` binary; iOS has only native).
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
@@ -1294,6 +1641,10 @@ enum Cmd {
         /// Environment for the program, `KEY=VALUE` (repeatable).
         #[arg(long = "env", value_name = "KEY=VALUE")]
         env: Vec<String>,
+        /// Android: run it as root (adbd's root, else `su 0`); a device with neither (a user build)
+        /// refuses and runs nothing.
+        #[arg(long)]
+        root: bool,
         program: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -1565,7 +1916,7 @@ fn main() -> Result<()> {
         Cmd::Call { method, params, socket } => {
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
-            let result = sim_api::call(&path, method, with_set(params, set.as_deref()));
+            let result = sim_api::call(&path, method, with_owner(with_set(params, set.as_deref()), cli.owner.as_deref()));
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -1581,6 +1932,7 @@ fn main() -> Result<()> {
         transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose }));
     }
     transport.set = set;
+    transport.owner = cli.owner.clone();
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
@@ -1636,12 +1988,33 @@ fn command_set(flag: Option<&str>, env: Option<&str>) -> Option<String> {
 
 /// `params` with the command's `set` added when they have none (#409).
 fn with_set(params: Value, set: Option<&str>) -> Value {
-    let Some(set) = set else { return params };
+    with_default(params, "set", set)
+}
+
+/// `params` with the lease owner the command acts as (`--owner`), unless the call names its own.
+fn with_owner(params: Value, owner: Option<&str>) -> Value {
+    with_default(params, "owner", owner)
+}
+
+fn with_default(params: Value, key: &str, value: Option<&str>) -> Value {
+    let Some(value) = value else { return params };
     let mut params = if params.is_null() { json!({}) } else { params };
     if let Some(p) = params.as_object_mut() {
-        p.entry("set").or_insert_with(|| json!(set));
+        p.entry(key).or_insert_with(|| json!(value));
     }
     params
+}
+
+/// One line for `device-lease`'s result: the device, whether it is held and by whom.
+fn lease_line(r: &Value) -> String {
+    let mut line = format!("device={} held={}", text(&r["device"]), r["held"]);
+    if let Some(h) = r["holder"].as_object() {
+        line.push_str(&format!(" owner={} expires_in_s={}", text(&h["owner"]), h["expires_in_s"]));
+    }
+    if let Some(released) = r["released"].as_bool() {
+        line.push_str(&format!(" released={released}"));
+    }
+    line
 }
 
 /// Whether an on/off environment variable is on (set, not empty, not `0`).
@@ -1680,6 +2053,8 @@ struct Transport {
     require: bool,
     /// The command's iOS device set ([`command_set`]), sent with every method.
     set: Option<String>,
+    /// The lease owner the command acts as ([`with_owner`]), sent with every method.
+    owner: Option<String>,
     /// Starts a server when none answers (`SIMEE_AUTOSTART`); `None`: never.
     autostart: Option<Starter>,
     /// Auto-start was asked for and failed: a method that could go to a server fails, saying why.
@@ -1696,6 +2071,7 @@ impl Transport {
             verbose: false,
             require: false,
             set: None,
+            owner: None,
             autostart: None,
             start_failed: false,
         }
@@ -1743,7 +2119,7 @@ impl Transport {
     /// or here: the result and those bytes.
     /// [`Transport::call`] that never goes to a server: for what lives and dies with this process.
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         if self.verbose {
             eprintln!("simee: `{method}` runs in this process (a take of this command)");
         }
@@ -1755,7 +2131,7 @@ impl Transport {
 
     /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
     fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
         let result = client.call(method, &params);
         warn_deprecated(method);
@@ -1767,7 +2143,7 @@ impl Transport {
     }
 
     fn route(&mut self, method: &str, params: Value, binary: bool) -> Result<(Value, Option<Vec<u8>>)> {
-        let params = with_set(params, self.set.as_deref());
+        let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         let forwards = sim_api::forwards(method);
         let forward = forwards && self.connected();
         if forwards && !forward {
@@ -2145,6 +2521,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: not stopped: {}", text(e))?;
             }
         }
+        Cmd::DeviceLease { device, action, ttl } => {
+            let mut params = json!({"device": device, "action": action, "persist": true});
+            if let Some(ttl) = ttl {
+                params["ttl_s"] = json!(ttl);
+            }
+            // A lease is state of the server process: taken in this command's own process it would
+            // end with the command, and look taken.
+            if action != "status" && !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee device-lease {action}` needs a running server of this build (`simee serve`): a lease lives in the server process and would end with this command ({why})"
+                );
+            }
+            let r = transport.call("device_lease", params)?;
+            writeln!(out, "{}", lease_line(&r))?;
+            if let Some(previous) = r["previous"]["owner"].as_str() {
+                writeln!(err, "simee: took the lease over from `{previous}`")?;
+            }
+        }
         Cmd::Unpark { device, no_ready, ready_timeout } => {
             let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
             let mut line = String::new();
@@ -2418,13 +2813,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?)?;
             input = true;
         }
-        Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display } => {
+        Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display, icon_drags } => {
             let mut params = json!({
                 "device": device, "from": {"x": from_x, "y": from_y}, "to": {"x": to_x, "y": to_y}, "display": display,
             });
             put(
                 &mut params,
-                [("hold_ms", json!(hold_ms)), ("duration_ms", json!(duration_ms)), ("release_hold_ms", json!(release_hold_ms))],
+                [
+                    ("hold_ms", json!(hold_ms)),
+                    ("duration_ms", json!(duration_ms)),
+                    ("release_hold_ms", json!(release_hold_ms)),
+                    ("icon_drags", json!(icon_drags)),
+                ],
             );
             let r = call("drag_and_drop", params)?;
             writeln!(
@@ -2483,8 +2883,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging } => {
-            writeln!(out, "{}", call("launch", launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging))?["pid"])?
+        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
+            let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
+            let more = launch_intent_params(activity.as_deref(), wait_foreground);
+            for (k, v) in more {
+                params[k] = v;
+            }
+            writeln!(out, "{}", call("launch", params)?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::StartupTime { device, bundle_id, kind, runs } => {
@@ -2504,6 +2909,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["backend"] = json!(b);
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
+        }
+        Cmd::AppState { device, bundle_id, backend } => {
+            let r = call("app_state", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::WaitForAppState { device, bundle_id, state, timeout_ms, backend } => {
+            let r = call(
+                "wait_for_app_state",
+                json!({"device": device, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["matched"] != json!(true) {
+                anyhow::bail!("{bundle_id} wasn't {state} within the timeout (it is {})", text(&r["state"]));
+            }
+        }
+        Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
+            let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::CrashApp { device, bundle_id, signal, timeout_ms, backend } => {
+            let r = call(
+                "crash_app",
+                json!({"device": device, "bundle_id": bundle_id, "signal": signal, "timeout_ms": timeout_ms, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
@@ -2570,6 +3000,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
         }
+        Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend } => {
+            let params =
+                display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
+        }
+        Cmd::ScreenLock { device, pin, password, none, old, backend } => {
+            let params = screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("screen_lock", params)?)?)?;
+        }
+        Cmd::PushFile { device, host_path, device_path, backend } => {
+            let params = transfer_params(&device, "device_path", &device_path, &host_path, false, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("push_file", params)?)?)?;
+        }
+        Cmd::PullFile { device, source, host_path, apks, backend } => {
+            let params =
+                transfer_params(&device, if apks { "bundle_id" } else { "device_path" }, &source, &host_path, apks, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pull_file", params)?)?)?;
+        }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
@@ -2586,6 +3034,147 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
             }
         }
+        Cmd::Users { device, table, backend } => {
+            let r = call("users", json!({"device": device, "backend": backend}))?;
+            if table {
+                for u in r["users"].as_array().into_iter().flatten() {
+                    let star = if u["current"] == true { "*" } else { " " };
+                    let running = if u["running"] == true { "running" } else { "stopped" };
+                    writeln!(
+                        out,
+                        "{star}{} {} {running} {}",
+                        u["id"],
+                        u["kind"].as_str().unwrap_or("-"),
+                        u["name"].as_str().unwrap_or("")
+                    )?;
+                }
+            } else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
+        }
+        Cmd::Getprop { device, keys, value, backend } => {
+            if value && keys.len() != 1 {
+                anyhow::bail!("--value takes exactly one property name");
+            }
+            let keys = (!keys.is_empty()).then_some(keys);
+            let r = call("getprop", json!({"device": device, "keys": keys, "backend": backend}))?;
+            match (value, &keys) {
+                (true, Some(keys)) => writeln!(out, "{}", r["properties"][&keys[0]].as_str().unwrap_or(""))?,
+                _ => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
+            }
+        }
+        Cmd::Tasks { device, table, backend } => {
+            let r = call("tasks", json!({"device": device, "backend": backend}))?;
+            if table {
+                for t in r["tasks"].as_array().into_iter().flatten() {
+                    let b = &t["bounds"];
+                    let bounds =
+                        if b.is_null() { "-".to_owned() } else { format!("{},{},{},{}", b["left"], b["top"], b["right"], b["bottom"]) };
+                    let id = t["id"].as_u64().unwrap_or(0);
+                    let star = if t["resumed"] == true { "*" } else { " " };
+                    writeln!(
+                        out,
+                        "{star}{id} {} {bounds} {}",
+                        t["mode"].as_str().unwrap_or("-"),
+                        t["top_activity"].as_str().or_else(|| t["package"].as_str()).unwrap_or("-")
+                    )?;
+                }
+            } else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
+        }
+        Cmd::WindowMode { device, mode, task, bundle_id, bounds, side, backend } => {
+            let bounds = match bounds.as_deref() {
+                None => None,
+                Some(&[left, top, right, bottom]) => Some(json!({"left": left, "top": top, "right": right, "bottom": bottom})),
+                Some(_) => anyhow::bail!("--bounds takes left,top,right,bottom"),
+            };
+            let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
+        }
+        Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
+            let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
+            let r = call("system", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                let show = |v: &serde_json::Value| {
+                    v.as_str().map_or_else(|| if v.is_null() { "unset".to_owned() } else { v.to_string() }, str::to_owned)
+                };
+                for (label, key) in [
+                    ("dnd", "dnd"),
+                    ("animation scale", "animation_scale"),
+                    ("brightness", "brightness"),
+                    ("screen timeout ms", "screen_timeout_ms"),
+                ] {
+                    writeln!(out, "{label}: {}", show(&r[key]))?;
+                }
+            }
+        }
+        Cmd::Ime { device, action, id, backend, json } => {
+            let r = call("ime", json!({"device": device, "action": action, "id": id, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                let current = r["current"].as_str().unwrap_or("none");
+                let enabled = |m: &str| r["enabled"].as_array().is_some_and(|e| e.iter().any(|v| v == m));
+                if let Some(all) = r["installed"].as_array() {
+                    for m in all.iter().filter_map(|m| m.as_str()) {
+                        let mark = if m == current {
+                            "*"
+                        } else if enabled(m) {
+                            "+"
+                        } else {
+                            " "
+                        };
+                        writeln!(out, "{mark} {m}")?;
+                    }
+                } else {
+                    writeln!(out, "{current}")?;
+                }
+                if let Some(prev) = r.get("previous") {
+                    writeln!(out, "previous: {}", prev.as_str().unwrap_or("none"))?;
+                }
+            }
+        }
+        Cmd::Content { device, action, uri, projection, selection, sort, values, method, arg, extras, user, backend, json } => {
+            let object = |name: &str, text: Option<String>| -> Result<serde_json::Value> {
+                text.map_or(Ok(serde_json::Value::Null), |t| {
+                    serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("--{name} is not JSON: {e}"))
+                })
+            };
+            let params = json!({
+                "device": device, "action": action, "uri": uri, "where": selection, "sort": sort, "method": method, "arg": arg,
+                "projection": (!projection.is_empty()).then_some(projection), "values": object("values", values)?,
+                "extras": object("extras", extras)?, "user": user, "backend": backend,
+            });
+            let r = call("content", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if let Some(rows) = r["rows"].as_array() {
+                for row in rows {
+                    let cells: Vec<String> =
+                        row.as_object().into_iter().flatten().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("NULL"))).collect();
+                    writeln!(out, "{}", cells.join(", "))?;
+                }
+            } else {
+                writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
+            }
+        }
+        Cmd::Clock { device, time_s, offset_s, backend, json } => {
+            let r = call("clock", json!({"device": device, "time_s": time_s, "offset_s": offset_s, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                writeln!(
+                    out,
+                    "{} {} ({})",
+                    r["epoch_s"],
+                    r["utc_offset"].as_str().unwrap_or("?"),
+                    r["time_zone"].as_str().unwrap_or("zone unknown")
+                )?;
+            }
+        }
         Cmd::AppCompat { device, action, bundle_id, change, backend } => {
             let mut p = json!({"device": device, "action": action});
             for (key, value) in [("bundle_id", bundle_id), ("change", change), ("backend", backend)] {
@@ -2595,6 +3184,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("app_compat", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::AppOps { device, bundle_id, op, mode, backend } => {
+            let r = call("app_ops", json!({"device": device, "bundle_id": bundle_id, "op": op, "mode": mode, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::NotificationPolicy { device, bundle_id, enabled, dnd_access, listener, listener_access, backend } => {
+            let p = json!({"device": device, "bundle_id": bundle_id, "enabled": enabled, "dnd_access": dnd_access,
+                "listener": listener, "listener_access": listener_access, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -2606,8 +3204,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{note}")?;
             }
         }
-        Cmd::Rotate { device, orientation } => {
-            let r = call("rotate", json!({"device": device, "orientation": orientation}))?;
+        Cmd::Rotate { device, orientation, lock, user_rotation } => {
+            let r = call("rotate", rotate_params(&device, orientation.as_deref(), lock, user_rotation))?;
+            if r["locked"].is_boolean() || r["user_rotation"].is_u64() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
             if let Some(o) = r["orientation"].as_str() {
                 writeln!(out, "{o}")?;
             }
@@ -2732,6 +3333,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
         Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
+        Cmd::WakeAndUnlock { device, pin, timeout, backend } => {
+            let pin = match pin {
+                Some(p) if p == "-" => Some(pin_from(&mut std::io::stdin().lock())?),
+                pin => pin,
+            };
+            let params = wake_and_unlock_params(&device, pin, timeout, backend);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("wake_and_unlock", params)?)?)?;
+        }
+        Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
+        Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::Foreground { device, backend, json } => {
             let r = call("foreground", json!({"device": device, "backend": backend}))?;
             if json {
@@ -2752,10 +3363,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
             anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
-        Cmd::Exec { device, env, program, args } => {
+        Cmd::Exec { device, env, root, program, args } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
-            let result = call("exec", json!({"device": device, "program": program, "args": args, "env": env}))?;
+            let mut params = json!({"device": device, "program": program, "args": args, "env": env});
+            if root {
+                params["root"] = json!(true);
+            }
+            let result = call("exec", params)?;
             write!(out, "{}", text(&result["stdout"]))?;
             write!(err, "{}", text(&result["stderr"]))?;
         }
@@ -3656,6 +4271,93 @@ fn intent_params(
 /// `simee key`'s parameters for the `key` method (#2437): a number is a HID `usage` unless
 /// `--keycode` says it is an Android keycode; anything else is an `android_keycode`. Only the
 /// flags given are sent.
+/// `rotate`'s parameters: only what was given (a bare `rotate` sends none of them).
+fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, user_rotation: Option<u8>) -> Value {
+    let mut params = json!({"device": device});
+    if let Some(o) = orientation {
+        params["orientation"] = json!(o);
+    }
+    if let Some(l) = lock {
+        params["lock"] = json!(l);
+    }
+    if let Some(r) = user_rotation {
+        params["user_rotation"] = json!(r);
+    }
+    params
+}
+
+/// `--pin -`'s PIN: the first line of `input`, its line ending cut. The error never holds it.
+fn pin_from(input: &mut impl std::io::BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line).context("reading the PIN from stdin")?;
+    let pin = line.trim_end_matches(['\r', '\n']).to_owned();
+    anyhow::ensure!(!pin.is_empty(), "`--pin -` read no PIN from stdin");
+    Ok(pin)
+}
+
+/// `wake_and_unlock`'s parameters: only what was given.
+fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64>, backend: Option<String>) -> Value {
+    let mut params = json!({"device": device});
+    if let Some(pin) = pin {
+        params["pin"] = json!(pin);
+    }
+    if let Some(t) = timeout {
+        params["timeout_s"] = json!(t);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+/// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
+fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 3], none: bool, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (name, value) in creds {
+        if let Some(v) = value {
+            params[name] = json!(v);
+        }
+    }
+    if none {
+        params["none"] = json!(true);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+/// `push_file`'s and `pull_file`'s parameters: the device side under `key` (`device_path`, or
+/// `bundle_id` for APKs), the host path made absolute (the server may run in another working
+/// directory), `apks` when asked and the backend.
+fn transfer_params(device: &str, key: &str, source: &str, host_path: &str, apks: bool, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device, key: source, "host_path": absolute(host_path)});
+    if apks {
+        params["apks"] = json!(true);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
+/// `display_profile`'s parameters: each string facet and `force_dark` given, and the backend.
+fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], force_dark: Option<bool>, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (name, value) in facets {
+        if let Some(v) = value {
+            params[name] = json!(v);
+        }
+    }
+    if let Some(f) = force_dark {
+        params["force_dark"] = json!(f);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
 fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -3709,6 +4411,18 @@ fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_log
         }
     }
     params
+}
+
+/// `simee launch`'s Android parameters: only what was given.
+fn launch_intent_params(activity: Option<&str>, wait_foreground: bool) -> Vec<(&'static str, Value)> {
+    let mut v = Vec::new();
+    if let Some(a) = activity {
+        v.push(("activity", json!(a)));
+    }
+    if wait_foreground {
+        v.push(("wait_foreground", json!(true)));
+    }
+    v
 }
 
 /// `simee multi-touch`'s action as the `multi_touch` method's (`long-press` is the API's
@@ -4242,11 +4956,95 @@ mod tests {
         assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
     }
 
+    /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.
+    #[test]
+    fn transfers_send_the_side_each_flag_names() {
+        assert_eq!(
+            transfer_params("d", "device_path", "/sdcard/a", "a", false, None),
+            json!({"device": "d", "device_path": "/sdcard/a", "host_path": absolute("a")})
+        );
+        assert!(std::path::Path::new(&absolute("a")).is_absolute());
+        assert_eq!(
+            transfer_params("d", "bundle_id", "com.a", "out", true, Some("stock")),
+            json!({"device": "d", "bundle_id": "com.a", "host_path": absolute("out"), "apks": true, "backend": "stock"})
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["simee", "pull-file", "d", "com.a", "out", "--apks"]).map(|c| c.command),
+            Ok(Cmd::PullFile { apks: true, .. })
+        ));
+    }
+
+    #[test]
+    fn display_profile_and_rotate_send_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["display-profile", "Pixel", "--cutout", "hole", "--force-dark", "true", "--backend", "stock"]) {
+            Ok(Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend }) => assert_eq!(
+                display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref()),
+                json!({"device": "Pixel", "cutout": "hole", "force_dark": true, "backend": "stock"})
+            ),
+            _ => panic!("display-profile didn't parse"),
+        }
+        match parse(&["display-profile", "Pixel", "--oem", "samsung-oneui"]) {
+            Ok(Cmd::DisplayProfile { oem, .. }) => assert_eq!(oem.as_deref(), Some("samsung-oneui")),
+            _ => panic!("--oem didn't parse"),
+        }
+        assert_eq!(rotate_params("Pixel", None, None, None), json!({"device": "Pixel"}));
+        assert_eq!(rotate_params("Pixel", None, Some(true), Some(1)), json!({"device": "Pixel", "lock": true, "user_rotation": 1}));
+        match parse(&["rotate", "Pixel", "--lock", "true", "--user-rotation", "3"]) {
+            Ok(Cmd::Rotate { lock, user_rotation, .. }) => assert_eq!((lock, user_rotation), (Some(true), Some(3))),
+            _ => panic!("rotate --lock didn't parse"),
+        }
+        assert!(parse(&["rotate", "Pixel", "--user-rotation", "x"]).is_err());
+    }
+
+    /// #2450: `simee wake-and-unlock` sends only what was given, the PIN as a string.
+    #[test]
+    fn a_pin_from_stdin_is_its_first_line() {
+        assert_eq!(pin_from(&mut &b"4821\n0000\n"[..]).expect("pin"), "4821");
+        assert_eq!(pin_from(&mut &b"0123\r\n"[..]).expect("pin"), "0123");
+        assert!(pin_from(&mut &b""[..]).is_err());
+    }
+
+    #[test]
+    fn wake_and_unlock_sends_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["wake-and-unlock", "Pixel", "--pin", "0482", "--timeout", "9", "--backend", "stock"]) {
+            Ok(Cmd::WakeAndUnlock { device, pin, timeout, backend }) => assert_eq!(
+                wake_and_unlock_params(&device, pin, timeout, backend),
+                json!({"device": "Pixel", "pin": "0482", "timeout_s": 9, "backend": "stock"})
+            ),
+            _ => panic!("wake-and-unlock didn't parse"),
+        }
+        match parse(&["wake-and-unlock", "booted"]) {
+            Ok(Cmd::WakeAndUnlock { device, pin, timeout, backend }) => {
+                assert_eq!(wake_and_unlock_params(&device, pin, timeout, backend), json!({"device": "booted"}))
+            }
+            _ => panic!("wake-and-unlock didn't parse"),
+        }
+    }
+
+    /// #2473: `simee screen-lock` sends only what was given.
+    #[test]
+    fn screen_lock_sends_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["screen-lock", "Pixel", "--pin", "4821", "--old", "1111", "--backend", "stock"]) {
+            Ok(Cmd::ScreenLock { device, pin, password, none, old, backend }) => assert_eq!(
+                screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref()),
+                json!({"device": "Pixel", "pin": "4821", "old": "1111", "backend": "stock"})
+            ),
+            _ => panic!("screen-lock didn't parse"),
+        }
+        match parse(&["screen-lock", "Pixel", "--none"]) {
+            Ok(Cmd::ScreenLock { none, .. }) => assert!(none),
+            _ => panic!("--none didn't parse"),
+        }
+    }
+
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) =
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) =
             parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
         else {
             panic!("launch --malloc-stack-logging didn't parse");
@@ -4255,13 +5053,28 @@ mod tests {
             launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
         );
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) = parse(&["launch", "Pixel", "com.example"]) else {
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) = parse(&["launch", "Pixel", "com.example"]) else {
             panic!("launch didn't parse");
         };
         assert_eq!(
             launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example"})
         );
+    }
+
+    #[test]
+    fn launch_sends_its_android_parts_only_when_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Launch { activity, wait_foreground, .. }) =
+            parse(&["launch", "Pixel", "com.example", "--activity", ".Main", "--wait-foreground"])
+        else {
+            panic!("launch didn't parse");
+        };
+        assert_eq!(
+            launch_intent_params(activity.as_deref(), wait_foreground),
+            [("activity", json!(".Main")), ("wait_foreground", json!(true))]
+        );
+        assert!(launch_intent_params(None, false).is_empty());
     }
 
     /// #1802: `simee drag-path` takes X Y pairs, at least two points, and gives every segment
@@ -4330,13 +5143,19 @@ mod tests {
     #[test]
     fn drag_and_drop_parses() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display }) =
+        let Ok(Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display, icon_drags }) =
             parse(&["drag-and-drop", "Pixel", "100", "200", "100", "-5", "--hold-ms", "800", "--display", "inner"])
         else {
             panic!("drag-and-drop didn't parse");
         };
         assert_eq!((device.as_str(), from_x, from_y, to_x, to_y), ("Pixel", 100.0, 200.0, 100.0, -5.0));
-        assert_eq!((hold_ms, duration_ms, release_hold_ms, display.as_str()), (Some(800), None, None, "inner"));
+        assert_eq!((hold_ms, duration_ms, release_hold_ms, display.as_str(), icon_drags), (Some(800), None, None, "inner", None));
+        // #1841: iOS 27.2's home-screen icons drag with the shim in.
+        let Ok(Cmd::DragAndDrop { icon_drags, .. }) = parse(&["drag-and-drop", "iPhone", "1", "2", "3", "4", "--icon-drags", "true"])
+        else {
+            panic!("--icon-drags didn't parse");
+        };
+        assert_eq!(icon_drags, Some(true));
         assert!(parse(&["drag-and-drop", "Pixel", "1", "2", "3"]).is_err(), "a target needs its Y");
     }
 
@@ -4417,6 +5236,10 @@ mod tests {
             "startup_time",
             "apps",
             "app_info",
+            "app_state",
+            "wait_for_app_state",
+            "background_app",
+            "crash_app",
             "appearance",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
@@ -4425,7 +5248,17 @@ mod tests {
             "location",
             "privacy",
             "settings",
+            "tasks",
+            "window_mode",
+            "users",
+            "getprop",
+            "system",
+            "clock",
+            "content",
+            "ime",
             "app_compat",
+            "app_ops",
+            "notification_policy",
             "memory_warning",
             "repair_input",
             "foreground",
@@ -5152,6 +5985,13 @@ mod tests {
         ));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
+        assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
+        assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
+        assert!(parse(&["device-lease", "a", "grab"]).is_err());
+        assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
+        assert_eq!(with_owner(json!({"device": "a"}), Some("ci")), json!({"device": "a", "owner": "ci"}));
+        assert_eq!(with_owner(json!({"owner": "me"}), Some("ci")), json!({"owner": "me"}));
+        assert_eq!(with_owner(json!({"device": "a"}), None), json!({"device": "a"}));
         assert!(matches!(parse(&["park", "a", "--force"]), Ok(Cmd::Park { force: true, .. })));
         assert!(matches!(parse(&["unpark", "a"]), Ok(Cmd::Unpark { no_ready: false, ready_timeout: 30, .. })));
         assert!(matches!(

@@ -90,7 +90,7 @@ async function callTool(name, args) {
 
 function target() { return state.device ? { device: state.device } : {}; }
 
-// ---- The live stream (sim_core::avcc_stream): a 4-byte big-endian payload length, a tag, the payload.
+// ---- The live stream (sim_recording::avcc_stream): a 4-byte big-endian payload length, a tag, the payload.
 const TAG = { CONFIG: 1, KEY: 2, DELTA: 3, END: 4 };
 const MAX_PAYLOAD = 16 << 20;
 // Chunks waiting in the decoder past this, and the page reconnects: the server starts every

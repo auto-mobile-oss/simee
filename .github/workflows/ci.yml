@@ -114,7 +114,7 @@ jobs:
       contents: read
       actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
-      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
       # The base branch's routing script and nothing else, so the pull request can't change the
       # script, its environment or its outputs. Neither step can fail the run: a failed step
@@ -127,7 +127,7 @@ jobs:
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
         continue-on-error: true
         env:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
@@ -152,6 +152,8 @@ jobs:
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
       - run: python3 scripts/check-map.py
+      # The sim-core module coupling scan (#2634), on a fixture tree.
+      - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
 
@@ -185,11 +187,13 @@ jobs:
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
       - run: bash scripts/test-xcode-env.sh
       - run: bash scripts/test-cargo-recover.sh
+      - run: bash scripts/test-hive-repair.sh
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/ci/test-cache-prune.sh
+      - run: bash scripts/ci/test-cache-mtimes.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       - run: bash scripts/bench/test-checkpoint.sh
@@ -249,10 +253,23 @@ jobs:
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
       # stays half built until the key next changes, and every run until then compiles the rest.
+      # The workspace crates too (`cache-workspace-crates`), with the commit they were built from in
+      # `cache-directories`: every job restoring the `linux` entry names that same path, since the
+      # paths are part of an entry's version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
@@ -330,6 +347,14 @@ jobs:
         with:
           shared-key: linux
           save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
@@ -368,9 +393,12 @@ jobs:
           fi
       - uses: ./.github/actions/mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: linux-coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Workspace crates aren't cached here (#2629): the instrumented build would push the
+      # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
@@ -429,6 +457,14 @@ jobs:
         with:
           shared-key: linux
           save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - name: MediaMTX
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
@@ -479,18 +515,19 @@ jobs:
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # The on-device Android build (ondevice/android, #2453): the debug APKs, on the runner image's
+  # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
     needs: changes
     if: needs.changes.outputs.ondevice == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - id: gradle-cache
@@ -499,10 +536,17 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
-      - name: Build the debug APKs
-        run: scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+      # A pull request tests the modules it changes (and their dependents); main tests them all.
+      - name: Build the debug APKs and run the unit tests
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          since=()
+          if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
+          scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
       - name: Save the Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

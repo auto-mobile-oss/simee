@@ -4,9 +4,9 @@ Three different things are called "a car and a phone": Android Auto (the phone r
 unit shows it), Android Automotive OS (the car runs Android and a phone pairs with it over
 Bluetooth) and CarPlay (the iPhone simulator's own external display). What each needs, what can be
 automated, what simee would expose, and in which order to build it. Issue
-[#425](https://github.com/kaeawc/simee/issues/425), part of the device pairing epic
-[#429](https://github.com/kaeawc/simee/issues/429); the link model it feeds is
-[#427](https://github.com/kaeawc/simee/issues/427).
+[#425](https://github.com/auto-mobile-oss/simee/issues/425), part of the device pairing epic
+[#429](https://github.com/auto-mobile-oss/simee/issues/429); the link model it feeds is
+[#427](https://github.com/auto-mobile-oss/simee/issues/427).
 
 - Written 2026-11-28 from documentation, package manifests and this repository's code. The VM it
   was written on has no KVM and no Mac: **nothing here was run**, and no SDK package was
@@ -31,7 +31,7 @@ Recommended order: **CarPlay's surface first** (it is already implemented and on
 check and a listing), **Android Auto second** (the most used car platform for app developers and
 buildable from the host side), **Android Automotive with a phone last** (it waits for the
 Bluetooth link, which the Wear OS lane
-[#424](https://github.com/kaeawc/simee/issues/424) also needs, and for a car image to boot at
+[#424](https://github.com/auto-mobile-oss/simee/issues/424) also needs, and for a car image to boot at
 all). Details in [Recommended order](#recommended-order).
 
 ## 1. Android Auto through the Desktop Head Unit
@@ -85,7 +85,7 @@ The DHU itself is scriptable, which is what makes a console client possible **[v
   `-h/--headless` ("no UI"), `-t` (always on top).
 
 Not documented: whether `--headless` still renders so that `screenshot` works, and a screenshot's
-latency. That is the first thing to measure ([#438](https://github.com/kaeawc/simee/issues/438)).
+latency. That is the first thing to measure ([#438](https://github.com/auto-mobile-oss/simee/issues/438)).
 
 ### What the DHU needs, and the terms
 
@@ -106,7 +106,7 @@ latency. That is the first thing to measure ([#438](https://github.com/kaeawc/si
   when the user asks, verifies size and sha1, and unpacks it into the SDK, which is how
   `crates/emu-sdk` already treats system images and the renderer. Nothing is fetched otherwise.
   The Android Auto app is a Google Play app under its own terms; simee doesn't fetch it, and a
-  user installs it with `install` ([#436](https://github.com/kaeawc/simee/issues/436)).
+  user installs it with `install` ([#436](https://github.com/auto-mobile-oss/simee/issues/436)).
   *Default, owner may override.*
 
 ### Showing the DHU as a device or window
@@ -128,9 +128,9 @@ Video can come later, if a measurement says polling isn't enough.
 
 ### Steps and risks
 
-1. Provision the DHU on request ([#436](https://github.com/kaeawc/simee/issues/436)).
-2. Spike the phone side, on a Mac ([#438](https://github.com/kaeawc/simee/issues/438)).
-3. Console client, port allocation and the API ([#437](https://github.com/kaeawc/simee/issues/437)).
+1. Provision the DHU on request ([#436](https://github.com/auto-mobile-oss/simee/issues/436)).
+2. Spike the phone side, on a Mac ([#438](https://github.com/auto-mobile-oss/simee/issues/438)).
+3. Console client, port allocation and the API ([#437](https://github.com/auto-mobile-oss/simee/issues/437)).
 
 | Risk | Why |
 | --- | --- |
@@ -164,7 +164,7 @@ issues **[verified]**
 failing is not necessarily emu's fault.
 
 Which profiles *emu's* image enables, and its connection policy, aren't in these pages: read
-them from a booted image ([#439](https://github.com/kaeawc/simee/issues/439)).
+them from a booted image ([#439](https://github.com/auto-mobile-oss/simee/issues/439)).
 
 Android Auto's "receiver" mode (a phone projecting onto an Automotive device) is documented only
 for the Pixel Tablet's Automotive build, over Bluetooth then Wi-Fi, with wired connections
@@ -200,7 +200,7 @@ raw HCI connection shows up as a device other devices see, and the address netsi
 **simee needs, then**: the opt-in netsim bridge, a netsimd per link group (so unlinked devices
 stay invisible), the car image booted, and the phone's side authorized. The bridge is shared work:
 the Wear OS lane (#424) needs the same link, so it is its own issue
-([#435](https://github.com/kaeawc/simee/issues/435)) and the car lane waits for it.
+([#435](https://github.com/auto-mobile-oss/simee/issues/435)) and the car lane waits for it.
 
 ### What simee would expose
 
@@ -217,7 +217,7 @@ broken), and the link is saved with both devices so it survives a reboot.
    (`docs/android.md`, [Automotive](../android.md#automotive)).
 3. Read the image's profiles and policy; link; check each profile with a fixture: a call from the
    phone's modem reaches the car's Telecom account, contacts over PBAP, an SMS over MAP, media
-   over A2DP and AVRCP ([#439](https://github.com/kaeawc/simee/issues/439)).
+   over A2DP and AVRCP ([#439](https://github.com/auto-mobile-oss/simee/issues/439)).
 
 | Risk | Why |
 | --- | --- |
@@ -272,9 +272,9 @@ screen is unmeasured.
 ### Steps and risks
 
 1. Verify `carplay on` on a Mac with an iOS 26 runtime, then list and show the display
-   ([#440](https://github.com/kaeawc/simee/issues/440)).
+   ([#440](https://github.com/auto-mobile-oss/simee/issues/440)).
 2. Re-check Device Hub and the iOS 27 runtimes on each Xcode release
-   ([#441](https://github.com/kaeawc/simee/issues/441)).
+   ([#441](https://github.com/auto-mobile-oss/simee/issues/441)).
 
 | Risk | Why |
 | --- | --- |
@@ -314,13 +314,13 @@ where to put its row in `docs/benchmarks.md`.
 
 | Issue | Scope | Labels |
 | --- | --- | --- |
-| [#435](https://github.com/kaeawc/simee/issues/435) | the netsim bridge for emu's Bluetooth port, opt-in, measured | enhancement, area:emu |
-| [#436](https://github.com/kaeawc/simee/issues/436) | provision the DHU on request (`extras;google;auto`) | enhancement, area:emu, cloud-ready |
-| [#437](https://github.com/kaeawc/simee/issues/437) | DHU console client, supervisor, `car_start`, `car_stop`, `display: "car"` | enhancement, area:api |
-| [#438](https://github.com/kaeawc/simee/issues/438) | spike: Android Auto on an emu phone, the head unit server without taps | research, needs-device |
-| [#439](https://github.com/kaeawc/simee/issues/439) | boot an Automotive image, read its profiles, link it to a phone | enhancement, area:emu, needs-device |
-| [#440](https://github.com/kaeawc/simee/issues/440) | verify CarPlay on iOS 26, list and show it with its phone | enhancement, area:ios-sim, needs-device |
-| [#441](https://github.com/kaeawc/simee/issues/441) | re-check Xcode 27's CarPlay each release | research, upstream |
+| [#435](https://github.com/auto-mobile-oss/simee/issues/435) | the netsim bridge for emu's Bluetooth port, opt-in, measured | enhancement, area:emu |
+| [#436](https://github.com/auto-mobile-oss/simee/issues/436) | provision the DHU on request (`extras;google;auto`) | enhancement, area:emu, cloud-ready |
+| [#437](https://github.com/auto-mobile-oss/simee/issues/437) | DHU console client, supervisor, `car_start`, `car_stop`, `display: "car"` | enhancement, area:api |
+| [#438](https://github.com/auto-mobile-oss/simee/issues/438) | spike: Android Auto on an emu phone, the head unit server without taps | research, needs-device |
+| [#439](https://github.com/auto-mobile-oss/simee/issues/439) | boot an Automotive image, read its profiles, link it to a phone | enhancement, area:emu, needs-device |
+| [#440](https://github.com/auto-mobile-oss/simee/issues/440) | verify CarPlay on iOS 26, list and show it with its phone | enhancement, area:ios-sim, needs-device |
+| [#441](https://github.com/auto-mobile-oss/simee/issues/441) | re-check Xcode 27's CarPlay each release | research, upstream |
 
 ## Sources
 

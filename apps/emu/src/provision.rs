@@ -273,7 +273,7 @@ fn warm_renderer(_: &std::path::Path) {}
 /// renderer the SDK already has will do, including the SDK's own emulator package.
 fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
     let root = sdk.root();
-    let chosen = renderer::choose_from_env(root);
+    let chosen = renderer::choose_lenient(root);
     let installed = renderer::installed(root);
     let existing = chosen.as_ref().map(|c| c.lib64.clone());
     if let Some(why) = renderer::sdk_arch_mismatch(root) {
@@ -308,7 +308,12 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         return Ok(());
     }
     println!("installing renderer r{} (lib64 of the {} package)", d.revision, renderer::PACKAGE);
-    let inst = sdk.install_renderer(&d)?;
+    // Asked again under the renderer's lock: a concurrent install may have finished meanwhile.
+    let present = || installed_and_current(&renderer::installed(root), renderer::current_revision(root), d.revision).is_some();
+    let Some(inst) = sdk.install_renderer_new(&d, present)? else {
+        println!("have renderer r{} (installed by another run)", d.revision);
+        return Ok(());
+    };
     println!(
         "installed renderer r{} at {} ({} on disk, from a {} archive)",
         d.revision,
@@ -316,7 +321,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         emu_sdk::format_size(renderer::disk_usage(&inst.dir)),
         emu_sdk::format_size(d.size)
     );
-    if let Some(c) = renderer::choose_from_env(root) {
+    if let Some(c) = renderer::choose_lenient(root) {
         println!("emu will use {} ({})", c.lib64.display(), c.reason);
     }
     Ok(())

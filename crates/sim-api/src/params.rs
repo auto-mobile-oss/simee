@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use base64::Engine as _;
+use emu_proto::vhal;
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
 use sim_core::frame::Frame;
@@ -18,7 +19,7 @@ use sim_core::indigo::PointerButton;
 use sim_core::platform::Platform;
 use sim_core::pointer::PointerAction;
 use sim_core::screenshot::{Format, Shape};
-use sim_core::{stylus, vhal};
+use sim_core::stylus;
 
 pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)

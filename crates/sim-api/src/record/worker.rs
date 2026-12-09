@@ -1,6 +1,6 @@
 //! Who starts the transcode worker (design: "One transcode queue per host", #1064). The worker's
 //! loop, the host's ffmpeg and a job are [`crate::transcode`]'s (#1048); the host lock is
-//! `recordings/transcode.lock` ([`sim_core::recording::queue`]), one job at a time per host.
+//! `recordings/transcode.lock` ([`sim_recording::recording::queue`]), one job at a time per host.
 //!
 //! Three things start a worker: the startup scan of a long-lived front end ([`startup_scan`]),
 //! a take that ends in one (`take.rs`, through `transcode::kick`) and the foreground `simee record
@@ -10,8 +10,8 @@
 use std::io;
 use std::path::Path;
 
-use sim_core::recording::RecordingStore;
-use sim_core::recording::queue;
+use sim_recording::recording::RecordingStore;
+use sim_recording::recording::queue;
 
 /// The store a worker of this host drains.
 fn store() -> Result<RecordingStore, String> {

@@ -444,7 +444,7 @@ pub struct MachineConfig {
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): a mac80211_hwsim radio whose `wlan0` associates with an access point,
     /// "AndroidWifi", in front of a second NAT.
     pub wifi: bool,
@@ -453,7 +453,7 @@ pub struct MachineConfig {
     pub car: Option<Arc<pipe::car::Car>>,
     /// The virtio-snd card (ALSA card 0) and what it may do on the host.
     pub sound: Option<crate::audio::Options>,
-    /// Intel HDA instead (API 29 and 30, whose kernels have no virtio-snd driver; #2269), on the
+    /// Intel HDA instead (API 29 to 31, which don't enable `VirtioSndCard`; #2269, #2094), on the
     /// PCIe host where stock has it, and what it may do on the host. Shares the tap and injection.
     pub hda: Option<crate::audio::Options>,
     /// The tap on the card's playback (console `audio capture`).
@@ -669,7 +669,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
 
     let mut bus = Bus::new();
     // Goldfish address space (the ranchu gralloc's host memory) on a PCIe host, with graphics;
-    // Intel HDA there too on API 29 and 30, with both where stock has them.
+    // Intel HDA there too on API 29 to 31, with both where stock has them.
     let mut as_area = None;
     if cfg.gpu.is_some() || cfg.hda.is_some() {
         use devices::pci::{Bar, BarKind, PciFunction, Placed};

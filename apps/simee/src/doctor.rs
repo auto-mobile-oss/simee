@@ -9,14 +9,14 @@ use std::process::Command;
 use serde_json::{Value, json};
 use sim_core::support::{self, Host, Version};
 
-/// The developer directory and who chose it (`sim_core::xcode_host`: `DEVELOPER_DIR`, the selection
+/// The developer directory and who chose it (`sim_apple_tooling::xcode_host`: `DEVELOPER_DIR`, the selection
 /// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
 /// what was tried.
 fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value>) {
     if !cfg!(target_os = "macos") && std::env::var_os("DEVELOPER_DIR").is_none() {
         return (None, None, Vec::new());
     }
-    let r = sim_core::xcode_host::resolve();
+    let r = sim_apple_tooling::xcode_host::resolve();
     let tried = r
         .tried
         .iter()
@@ -31,8 +31,8 @@ fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value
 
 /// The newest installed Xcode app with SimulatorKit (`/Applications/Xcode-27.2.0.app`).
 fn installed_xcode() -> Option<String> {
-    let installed = sim_core::xcode_host::installed();
-    let best = sim_core::xcode::newest_installed(&installed, true)?;
+    let installed = sim_apple_tooling::xcode_host::installed();
+    let best = sim_apple_tooling::xcode::newest_installed(&installed, true)?;
     support::xcode_app(&best.dir).map(str::to_owned)
 }
 

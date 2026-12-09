@@ -32,14 +32,14 @@ so it can flag that before the bump ships.
 
 | Piece | Where | Use here |
 | --- | --- | --- |
-| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-core/src/a11y/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
+| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-a11y/src/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
 | Screenshots, raw or PNG, color-blindness simulation | `screenshot` in `docs/api.md` (`format: raw`, #121) | The pixels for the perceptual diff |
 | Plans: parse, validate, map steps to methods; run them under a lease | #2467 (`sim_core::plan`), #2468 (`plan_run`), `docs/design/session-broker.md` "Plans" | The input. A plan run already keeps per-step timing and failure artifacts |
 | Recording export as a plan | #2500 (`recording_export {format: "plan"}`) | A person records once on one device; the export is the plan the matrix runs |
 | Sessions, leases, requirements, pools, reset, journal | #2465, #2461, #2466, #2464, #2462; `docs/design/session-broker.md` | One session per matrix cell; reset between cells; every setting the run changes reverts |
 | Golden clones | `docs/farm.md` "Goldens", `docs/farm-android.md` "Golden user data per system image", #1100 | Every cell starts from a byte-identical settled device of its image or runtime |
 | Per-process traffic on iOS | boot-injected shaper `crates/sim-netshape/native/netshape.c`, `docs/research/network-shaping.md` | Sees every socket of every process, LAN addresses included, with hostnames learned from DNS |
-| Proxy flows, HAR, mocks | `network_flows`, `network_har`, `network_mock`, `network_inspect` (`docs/api.md`); `crates/sim-netshape/src/mock.rs` (#708), `sim_core::recording::har` (#1069) | Per-request outcomes to diff, and fixed responses so servers aren't a source of noise |
+| Proxy flows, HAR, mocks | `network_flows`, `network_har`, `network_mock`, `network_inspect` (`docs/api.md`); `crates/sim-netshape/src/mock.rs` (#708), `sim_recording::recording::har` (#1069) | Per-request outcomes to diff, and fixed responses so servers aren't a source of noise |
 | Per-uid byte counts on Android | `traffic` (`docs/api.md`) | Bytes per app, not per destination |
 | Crashes, ANRs, logs | `crash_reports`, `logs` (`docs/api.md`); `sim_core::logline` (#1042) | New crash or new error-level tag in one cell |
 | Startup and frame timing | `startup_time` (#166), `frame_stats` (`docs/api.md`) | The timing engine |

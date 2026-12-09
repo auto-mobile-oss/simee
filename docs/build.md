@@ -172,6 +172,60 @@ lockfile or toolchain bump), and its GitHub Actions backend stores each compiled
 entry in the same 10 GB cache that rust-cache keeps near 8 GB (#1977), evicting rust-cache's
 entries. The coverage merge (about 160 s) is a larger target than either.
 
+## Caching the workspace crates (#2629)
+
+rust-cache restored the dependencies but not the workspace's own crates, so every Linux run
+compiled all of them again: about 60% of a test build's CPU (272 of 455 CPU-s in a local
+`cargo test --workspace --no-run --profile ci --timings`, 2026-12-08) and about 210 s of `linux`
+and 128 s of `linux-coverage` (run 48105080958). `linux` now saves them too
+(rust-cache's `cache-workspace-crates`), and every job restoring its entry runs
+`scripts/ci/cache-mtimes.sh` right after rust-cache. `linux-coverage` doesn't: its instrumented
+build would take the repository's caches past GitHub's 10 GB cap and evict others.
+
+Cargo calls a path dependency fresh when none of its sources is newer than its artifact, and
+`actions/checkout` dates every file at checkout time, so a restored workspace crate always looked
+dirty. One old date for every file (or each file's commit date) would be wrong the other way: a
+pull request's changed file could be older than main's artifact, and cargo would reuse a stale
+build. So each entry records the commit it was built from, in `$RUNNER_TEMP/simee-cache-stamp/sha`
+(rust-cache's `cache-directories`: a file inside `target/` would not survive rust-cache's
+cleaning, and every job restoring the `linux` entry names the same paths, which are part of its
+version), and after checkout:
+
+- **Saving** (main, when rust-cache will save: its restore was not an exact key hit, the only case
+  it saves in): the workspace crates' artifacts are deleted (`cargo clean -p` for each member),
+  every tracked file is dated 2000-01-01 as a restore dates unchanged files, and HEAD's sha
+  recorded, so an entry holds only what one run built from that commit. Artifacts left
+  from an older entry that the run doesn't build again (another feature set's unit, a removed test
+  target) would otherwise be saved under the newer sha and later taken as fresh.
+- **Otherwise**: the cached commit is fetched (`--depth 1`, the repository is public), every
+  tracked file is dated 2000-01-01 and the files `git diff --no-renames <sha> HEAD` names get the
+  current time. A crate rebuilds exactly when a file it reads changed since the artifacts were
+  built: its `include_str!`/`include_bytes!` inputs are tracked files (checked 2026-12-08: none
+  goes through `concat!`/`env!`), the build scripts' only `rerun-if-changed` is `build.rs` (the
+  others read no file and watch only environment variables or cargo's default, their package's
+  files: emu-vmm's, emu-gfxstream's and simee's on Linux, which is why the saving run dates its
+  files the same way), and generated files live in OUT_DIR inside the cached target.
+- **Fallback** to the old full workspace build (the artifacts deleted, not just every file
+  touched): no stamp, a commit that can't be fetched or diffed, or a change since it to a
+  manifest, `Cargo.lock`, `.cargo/` or `rust-toolchain.toml` (which can rename units and leave the
+  old ones behind), or a removed or renamed target root (`lib.rs`, `main.rs`, `build.rs`,
+  `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
+  still read as an object. `desktop/` and `website/` changes don't count.
+
+Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
+manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
+recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
+since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
+fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
+HTML exists, and rust-cache deletes it.
+
+Checked locally (macOS, `--profile ci`, 2026-12-08) in a scratch clone: build `simee-api` at
+7ec2f3a, record it, check out 198001e (two `crates/sim-api` files), date every file as checkout
+does and run the script: `cargo build -p simee-api -v` reports only `simee-api` dirty
+(`scene_record.rs` changed). Without the script, 18 workspace crates compile. A further commit
+appending to `crates/sim-core/src/lib.rs` rebuilds `simee-core` and the 11 crates from it up to
+`simee-api`, and leaves the 6 that don't depend on it fresh.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a
@@ -180,10 +234,113 @@ change to CI's build:
 1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
    the run that saved the new cache entries (warm against warm). A pull request's own runs are
    cold when the change moves rust-cache's key; compare those only against cold main runs.
-2. Per job, per run: `gh run view <id> --repo kaeawc/simee --json jobs` gives `startedAt` and
-   `completedAt`; per step, `gh api repos/kaeawc/simee/actions/runs/<id>/jobs` gives the steps'
+2. Per job, per run: `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives `startedAt` and
+   `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
    `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
    step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
    runner, not quiet-host". Runner load varies by 20% between runs (`linux` above: 619-753 s), so a
    change smaller than that needs more runs before it is called a win.
+
+# sim-core split baseline (#2634, epic #2633)
+
+Status: **not published**. The quiet-host gate refused for 30 minutes (other lanes' `rustc` and a
+1-minute load of 12 to 60 on 16 CPUs), so the rows below come from `--no-quiet-gate`: load 13 at
+the start and 32 at the end, 3 rounds, `summarize.py check` says not publishable (gate disabled;
+the clean-build wall times and the unit-duration sums are also over their noise budgets). Read the
+CPU-seconds rows and the crate counts, which load doesn't inflate; read the wall and unit times as
+upper bounds. Every later step of the split compares against these rows, so rerun them on a quiet
+host before the first extraction merges and replace the "unpublished" label (the host records
+beside the results, and the timings HTML, are kept outside the checkout).
+
+Measured 2026-12-08 on a MacBook Pro (`Mac15,9`, Apple M3 Max, 16 CPUs, 128 GB, macOS 26.6.2),
+`main` at 3877368c, medians of 3 with the three rounds in brackets. Reproduce:
+
+```sh
+BUILD_TIMES_TIMINGS_DIR=<dir outside the checkout> scripts/bench/build-times.sh \
+  --only "ci ci4 inc-a11y inc-body inc-recording inc-form_factor" --rounds 3
+```
+
+`ci` is `cargo test --workspace --no-run --profile ci --timings` into an empty target directory
+(CI's test build); `ci4` is the same with `-j 4`, the CPU count of CI's runner. The incremental
+rows warm a target directory with `cargo test --workspace --no-run` (dev test profile), append one
+comment line to the file named, and time the same command again; "crates compiled" counts cargo's
+`Compiling` lines.
+
+| Measure | All CPUs | `-j 4` |
+|---|---|---|
+| Clean test build, wall | 79 s [61, 87, 79] | 116 s [116, 88, 130] |
+| Clean test build, CPU (user + system) | 377 s [371-384] | 359 s [342-372] |
+| Critical path, sum of unit durations | 76 s [67-107] | 87 s [74-108] |
+| `simee-core` lib | 22.7 s [15.5-24.1] | 15.2 s [15.1-21.8] |
+| `simee-core` lib test (its largest unit) | 42.2 s [30.7-44.2] | 40.9 s [30.1-54.1] |
+| `simee-core` 7 other targets (examples, `frame_trace_*` tests) | 0.4-1.1 s each | 0.3-0.6 s each |
+
+The critical path (`scripts/bench/cargo-timings.py`: from the unit that ends last, back through
+the unit that unblocked each) is not stable between rounds. Round 1 at all CPUs: `proc-macro2`,
+`quote`, `syn`, `serde_derive`, `serde`, **`simee-core` lib (15.5 s)**, `simee-bundle`,
+`simee-coresim`, `simee-host`, `simee-android` (5.4 s), `simee-encode`, `simee-api` lib (12.6 s),
+`simee-api` lib test (22.7 s). Round 3 and every `-j 4` round: `aws-lc-sys` build script run
+(21-31 s), `aws-lc-sys`, `aws-lc-rs`, `rustls-webpki`, `rustls`, `simee-netshape`, `simee-api` lib
+(11-15 s), `simee-api` lib test (26-34 s). So `simee-core` is on the critical path when `aws-lc-sys`
+isn't the longer chain, and its test unit (30-44 s) runs beside the `simee-api` chain either way:
+a split shortens the wall time only until the `aws-lc-sys` and `simee-api` chains take over, and
+lowers CPU-seconds wherever a change stops recompiling dependents.
+
+| One-line change in | Wall | CPU | Crates compiled |
+|---|---|---|---|
+| `a11y/` (`wire.rs`) | 24 s [21-32] | 83 s [81-84] | 18 [18, 18, 18] |
+| `body/` (`mod.rs`) | 25 s [21-38] | 80 s [74-84] | 18 [18, 18, 18] |
+| `recording/` (`mod.rs`) | 18 s [17-31] | 83 s [82-83] | 18 [18, 18, 18] |
+| `form_factor.rs` | 30 s [20-39] | 83 s [83-84] | 18 [18, 18, 18] |
+
+Every change recompiles 18 crates (`simee-core` and the 17 that depend on it, as the epic says),
+whichever module it is in; that is the number the split lowers. Wall time varied with the other
+lanes' load (17 to 39 s for the same change); CPU did not (74-84 s).
+
+## The module coupling scan
+
+`python3 -I scripts/sim-core-modules.py` (`--json`, `--detail`, `--with-tests`) lists, per
+top-level module, its lines, what it uses in `sim-core`, what uses it, the crates outside that use
+it, its cycle, and the leaves; `scripts/test-sim-core-modules.sh` checks it on a fixture tree. At
+`main` 3877368c: 174 modules, 126,175 lines (the epic's 166 and 121k were taken earlier).
+
+- **Leaves:** 86 modules, 47,133 lines use nothing else in `sim-core`; 108 modules, 58,527 lines
+  are used by no other module (several are both: `a11y` 6.3k lines is used only by `diff`).
+  `vhal` (1.3k) and `grpc` (1.2k) use nothing and nothing in `sim-core` uses them.
+- **Cycles, library code only** (`#[cfg(test)]` blocks and `tests.rs` files left out, because a
+  test's use doesn't stop the library from being split): `duo`, `fold`, `form_factor`, `hid`,
+  `rotation` (4.3k lines, used by 23 modules and 10 outside crates) and `body`, `ios_display`,
+  `overlay`, `safe_area` (11.6k lines; `body` alone is 9.9k). The edges between them are
+  `ios_display`, `overlay` and `safe_area` using `body`'s screen types, and `body` using
+  `ios_display`.
+- **With tests counted** (`--with-tests`): one set of 11 modules, 17.4k lines: `body`, `device`,
+  `duo`, `fold`, `form_factor`, `hid`, `ios_display`, `overlay`, `rotation`, `safe_area`,
+  `window`. The epic's 12-module, 17.8k-line set also names `logcat` and `carplay`; `carplay` uses
+  the set and `logcat` uses nothing, and nothing in the set uses either, so the scan puts neither
+  in the cycle (the epic's count may include test-only or doc-comment paths).
+- The emulator side's modules (`vhal`, `grpc`, `guest_time`, `segment`, `frame_trace`,
+  `audio_tee`, `memory`, `stream`, `dns`, `profile`, `frames`, `rotation`, `fold`, `hid`, `clock`,
+  `cert`, `form_factor`) total 14.0k lines.
+- `body` (used by `desktop`, `sim-api`, `sim-android`) uses `device`, `duo`, `fold`,
+  `form_factor`, `ios_display`, `platform`; `scene` (4.4k) uses `body`, `frame`, `hinge`,
+  `rotation`; `recording` (7.8k) is used by `app_info`, `playback` and `timeline`, and by `desktop`
+  and `sim-api` outside.
+
+The scan reads `crate::x`, `crate::{x, ...}` and a top-level file's `super::x`, with comments and
+strings blanked. It does not follow `#[cfg(test)] use` lines outside a `mod` block (they count as
+library edges) or macro-generated paths.
+
+## Split step: 3D bodies and scenes (#2638)
+
+`body`, `scene`, `environment`, `finish`, `headnav`, `hinge`, `mark` and `screen_hold` (21,307
+lines with their tests) moved from `simee-core` to `simee-body`, above it. `hinge_relay` stayed:
+`simee-coresim` uses it and doesn't draw bodies. Counted from `cargo metadata` (normal and build dependencies), 20 crates besides `simee-body`
+depend on `simee-core` and still do; only 6 depend on `simee-body` (`simee`, `simee-android`,
+`simee-api`, `simee-mcp`, `simee-encode`, `simee-whep-tests`), and the desktop. `simee-emu`, `simee-emu-vmm`, `simee-coresim`, `simee-camera`, `simee-recording` and the rest no
+longer compile the body table, the meshes or the scene, and `body::tests` (meshes and sculpts, most
+of `simee-core`'s slowest tests) is its own test binary, `simee-body`'s: 321 tests, 52.6 s in a
+4-CPU Linux VM, beside `simee-core`'s 1,941 in 26.3 s (one run each, not quiet-host, not
+comparable with the macOS rows above; `cargo test -p simee-body -p simee-core -j2`). Wall and CPU
+times for the one-line-change rows are not yet remeasured for this step: they wait for the quiet-host
+rerun the baseline above asks for.

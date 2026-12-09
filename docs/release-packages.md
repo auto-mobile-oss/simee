@@ -102,11 +102,11 @@ since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `li
 ```ruby
   on_macos do
     on_arm do
-      url "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-apple-darwin.tar.gz"
       sha256 "<sha256 of simee-v0.4.0-aarch64-apple-darwin.tar.gz>"
 
       resource "desktop" do
-        url "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz"
+        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz"
         sha256 "<sha256 of simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz>"
       end
     end
@@ -114,15 +114,15 @@ since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `li
 
   on_linux do
     on_arm do
-      url "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "<sha256 of simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz>"
     end
     on_intel do
-      url "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "<sha256 of simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
 
       resource "desktop" do
-        url "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
+        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
         sha256 "<sha256 of simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
       end
     end
@@ -180,10 +180,10 @@ cask "simee-desktop" do
   sha256 arm:   "<sha256 of simee-v0.4.0-aarch64-apple-darwin.dmg>",
          intel: "<sha256 of simee-v0.4.0-x86_64-apple-darwin.dmg>"
 
-  url "https://github.com/kaeawc/simee/releases/download/v#{version}/simee-v#{version}-#{arch}-apple-darwin.dmg"
+  url "https://github.com/auto-mobile-oss/simee/releases/download/v#{version}/simee-v#{version}-#{arch}-apple-darwin.dmg"
   name "simee"
   desc "Desktop window for iOS simulators and Android emulators"
-  homepage "https://github.com/kaeawc/simee"
+  homepage "https://github.com/auto-mobile-oss/simee"
 
   livecheck do
     url :url

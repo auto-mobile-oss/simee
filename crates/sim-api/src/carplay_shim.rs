@@ -33,28 +33,9 @@ fn strings(args: &[&str]) -> Vec<String> {
 }
 
 /// Copies the built shim to `<data>/simee/carplay-<hash>/libsimee-carplay.dylib`, the path the
-/// device inserts: a rebuild or a cleared cache can't leave launchd inserting a library that is gone
-/// (dyld would then stop every process the device starts).
+/// device inserts ([`crate::launchd_env::stage`]).
 pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
-    use std::hash::{Hash, Hasher};
-    let bytes = std::fs::read(built).map_err(|e| format!("reading {}: {e}", built.display()))?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let dir = data_dir.join("simee").join(format!("{STAGED_PREFIX}{:016x}", hasher.finish()));
-    let staged = dir.join(SHIM_NAME);
-    let text = staged.display().to_string();
-    if text.contains([':', '\n', '\r', '\0']) {
-        return Err(format!("the CarPlay shim's path {text} has a character DYLD_INSERT_LIBRARIES can't hold"));
-    }
-    if std::fs::read(&staged).is_ok_and(|b| b == bytes) {
-        return Ok(staged);
-    }
-    let fail = |e: std::io::Error| format!("staging the CarPlay shim in {}: {e}", dir.display());
-    std::fs::create_dir_all(&dir).map_err(fail)?;
-    let tmp = dir.join(format!(".{SHIM_NAME}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, &bytes).map_err(fail)?;
-    std::fs::rename(&tmp, &staged).map_err(fail)?;
-    Ok(staged)
+    crate::launchd_env::stage(data_dir, built, STAGED_PREFIX, SHIM_NAME, LIBRARY.what)
 }
 
 /// Removes the staged builds of the shim other than `keep`'s and any the device's launchd still
@@ -196,6 +177,25 @@ mod tests {
     use crate::launchd_env::tests::Launchd;
 
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
+
+    /// `shutdown --force`'s CarPlay check against a device whose `launchctl` never answers (a
+    /// stopped `launchd_sim`, #2800): bounded the way `force_shutdown` bounds it, it is abandoned
+    /// at the bound instead of holding the sweep forever.
+    #[test]
+    fn a_carplay_check_whose_launchctl_blocks_is_abandoned_before_the_sweep() {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let answer = sim_core::device_stuck::bounded(std::time::Duration::from_millis(300), move || {
+            let mut launchctl = |_: &[String], _: &[(String, String)]| {
+                let _ = blocked.recv();
+                Err::<(String, String), String>("launchd_sim stopped".into())
+            };
+            app_running(&mut launchctl)
+        });
+        assert!(answer.is_none(), "{answer:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        drop(release);
+    }
 
     #[test]
     fn inject_keeps_other_libraries_and_stops_only_a_running_carplayapp() {

@@ -1,13 +1,13 @@
 //! `scene_record`: a scene timeline rendered to a video, in software, with no window and no GPU
 //! (docs/research/3d-capture.md, gap 4, the software path). The plan is `scene_play`'s
-//! (`sim_core::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
+//! (`sim_body::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
 //! each edit is applied at its planned time over its own duration and ease
-//! (`sim_core::scene::record::Track`, which moves as the desktop window does, #2309), and each frame is `scene_render`'s picture of that moment
-//! (`sim_core::scene::raster`). So a take is a function of its script, the scene it starts from and
+//! (`sim_body::scene::record::Track`, which moves as the desktop window does, #2309), and each frame is `scene_render`'s picture of that moment
+//! (`sim_body::scene::raster`). So a take is a function of its script, the scene it starts from and
 //! the device, and renders the same however slowly the host draws it.
 //!
 //! The frames go to H.264 (`sim_encode::offline`: VideoToolbox or OpenH264) in a fragmented MP4
-//! (`sim_core::fmp4`), and, with `frames_dir`, to a PNG sequence. Frames draw in parallel, a batch
+//! (`sim_recording::fmp4`), and, with `frames_dir`, to a PNG sequence. Frames draw in parallel, a batch
 //! at a time, and encode in order. The MP4 streams: each keyframe's run goes to the file as the
 //! next keyframe arrives, so a take holds at most one run of encoded frames ([`Mp4Sink`]), and
 //! the file is written beside `path` and moved there only once the take finishes. The process's own scene isn't touched: the take starts from it
@@ -29,14 +29,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+use sim_body::scene::describe::{self, Ask};
+use sim_body::scene::record::{self, Pose, Track};
+use sim_body::scene::{Edit, timeline};
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
-use sim_core::scene::describe::{self, Ask};
-use sim_core::scene::record::{self, Pose, Track};
-use sim_core::scene::{Edit, timeline};
 use sim_encode::AccessUnit;
 use sim_encode::offline::{self, RgbaEncoder};
+use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, shot_path_ready};
@@ -291,8 +291,8 @@ impl Take {
         warnings: &mut Vec<String>,
     ) -> Result<Take, String> {
         let body = crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
-        let choice = crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_core::finish::Choice::Default);
-        let finish = sim_core::finish::resolve(&body, &choice).unwrap_or(body.finish);
+        let choice = crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_body::finish::Choice::Default);
+        let finish = sim_body::finish::resolve(&body, &choice).unwrap_or(body.finish);
         let scene = crate::scene::snapshot();
         // The step devices, as the dispatcher would resolve each (a name or `booted`).
         let mut resolved = std::collections::BTreeMap::new();

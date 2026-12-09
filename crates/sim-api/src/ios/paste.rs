@@ -46,7 +46,7 @@ pub(super) struct Simctl<'a> {
 
 impl Simctl<'_> {
     fn command(&self, verb: &str) -> std::process::Command {
-        let mut cmd = sim_core::xcode_host::xcrun();
+        let mut cmd = sim_apple_tooling::xcode_host::xcrun();
         cmd.arg("simctl");
         if let Some(set) = self.set {
             cmd.arg("--set").arg(set);

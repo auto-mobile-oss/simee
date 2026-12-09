@@ -1,0 +1,43 @@
+# Imported from AutoMobile
+
+These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at commit
+`c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`main`, 2026-12-09), from its `android/` directory:
+
+| Module | Role |
+| --- | --- |
+| `control-proxy` | CtrlProxy: the accessibility service, IME and device admin receiver (`dev.jasonpearson.automobile.ctrlproxy`) |
+| `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
+| `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
+| `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
+| `control-proxy-baselineprofile` | the baseline profile generator CtrlProxy packages (never runs in CI) |
+| `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
+| `build-logic` | the convention plugins every module applies |
+
+The package names and the protocol are unchanged, so AutoMobile's existing client keeps working
+during the switch (#2454). The Gradle files, the `libs.versions.toml` catalog and the sources are
+otherwise as imported. The tree also carries what the builds and tests read from AutoMobile's
+repository root, with the same relative paths from a module (`../../`): `ondevice/schemas`,
+`ondevice/test/fixtures` and `ondevice/benchmark/prototype-frame`.
+
+## Licensing
+
+AutoMobile is Apache-2.0 and has outside contributors, so the imported tree stays Apache-2.0:
+`ondevice/android/LICENSE` is the license text and `ondevice/NOTICE` names AutoMobile. The imported
+sources carry no per-file headers; the license covers `ondevice/android`, `ondevice/schemas`,
+`ondevice/test` and `ondevice/benchmark`. The rest of simee, including `ondevice/ios`, is Apache-2.0 too (LICENSE).
+
+## Changes from upstream
+
+- `settings.gradle.kts` includes only the modules above, without the Foojay toolchain resolver
+  (CI and `scripts/ondevice-build.sh` use the JDK 21 on the path); the root `build.gradle.kts` drops
+  the desktop plugins. `gradle-daemon-jvm.properties` is not imported.
+- `junit-runner` leaves out its Koog AI recovery agent and plan generation, and the Koog catalog
+  entry (owner decision, #2490). `AutoMobileAgent` keeps the MCP client types the runner uses;
+  `attemptAiRecovery` fails at once and recovery is always disabled. The tests that drove the Koog
+  agent are not imported. Its jar and daemon package versions come from `VERSION_NAME`, not
+  `package.json`.
+- The ProtoViewer release build logic (`automobile.protoviewer-play-release`, its tests and version
+  vectors) is not imported: ProtoViewer is not part of this import. The Maven publishing plugins stay,
+  because `protocol`, `junit-runner` and `test-plan-validation` apply `automobile.published-library`;
+  the POM metadata names simee and Apache-2.0.
+- Trimming the SDK to its in-app features is #2478.

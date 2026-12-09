@@ -1,6 +1,6 @@
 //! The display store's frame trace stages (its own process: the trace is the process's).
 
-use sim_core::frame_trace::{self, Stage};
+use emu_proto::frame_trace::{self, Stage};
 use simee_emu_vmm::display::{DisplaySink, FrameStore};
 use std::sync::atomic::{AtomicU64, Ordering};
 

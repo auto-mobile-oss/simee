@@ -11,17 +11,28 @@ extend-exclude = [
   "crates/emu-sdk/testdata/",
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
-  "crates/sim-core/testdata/xctrace-*.xml",
+  "crates/sim-trace/testdata/xctrace-*.xml",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
   "crates/sim-core/testdata/foreground/",
   # Accessibility trees captured from real pages, in the languages those pages are written in.
-  "crates/sim-core/testdata/a11y-axserver-*.json",
+  "crates/sim-a11y/testdata/a11y-axserver-*.json",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and
+  # name misspelled keys on purpose): both projects must run the same bytes.
+  "crates/sim-prototype/contract/",
+  "crates/sim-prototype/testdata/prototype-spec/",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
+  # AutoMobile's Android sources and what they read, imported as they are (#2454): the wire and
+  # fixture names (`colour`, for one) are part of the protocol, and the comments stay diffable
+  # against upstream. Build files and the docs written here are still checked.
+  "ondevice/android/*/src/",
+  "ondevice/test/",
+  "ondevice/schemas/",
+  "ondevice/benchmark/",
 ]
 
 [default]
@@ -48,6 +59,9 @@ extend-ignore-re = [
 [default.extend-identifiers]
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
+# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
+POM_LICENCE_NAME = "POM_LICENCE_NAME"
+POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
 # The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.

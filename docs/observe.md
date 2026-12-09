@@ -7,7 +7,7 @@ UiAutomation (#2104), on iOS an in-device accessibility helper (#2118). Nothing 
 device or the app.
 
 The first cut is Android's reader (#2104, PR #2124), which speaks this format itself since #2113:
-`crates/sim-android/native/SimeeUi.java` sends v1 frames, and `crates/sim-core/src/a11y/wire.rs`
+`crates/sim-android/native/SimeeUi.java` sends v1 frames, and `crates/sim-a11y/src/wire.rs`
 holds the typed frames, the hash and the receiver that applies diffs. [The Android reader
 protocol](#the-android-reader-protocol-first-cut) describes the transport between them; [Gaps in the
 first cut](#gaps-in-the-first-cut) lists what still differs from this page.
@@ -19,12 +19,20 @@ on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::d
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device, automation?}`: one read of every window, answered as an observe frame ([The
-  envelope](#the-envelope)). There is no fallback reader in v1: when the reader can't run, `observe`
-  fails with one of the [error codes](#errors).
-- `automation` (iOS, on `observe` and `watch`): `report`, the default, or `assert`, which turns the
-  device's automation mode on and holds it until `observe_stop` ([Automation
-  mode](#automation-mode-ios)). A call with `assert` is a set; Android refuses it.
+- `observe {device, automation?, backend?}`: one read of every window, answered as an observe frame
+  ([The envelope](#the-envelope)) with `backend_used: "native"`. There is no fallback reader in v1:
+  when the reader can't run, `observe` fails with one of the [error codes](#errors). The resident
+  reader is the one path: `backend: auto` and `native` run it, and `backend: stock` answers
+  `unsupported` and says what the stock tool lacks (`simctl` has no accessibility tree, no
+  interface orientation and no per-process read errors; `adb` has no resident UiAutomation reader),
+  before anything is read.
+- `automation` (iOS, on `observe` and `watch`): left out, the call turns the device's automation
+  mode on (without it the helper reads no windows) and holds it until the reader stops, which puts
+  it back ([Automation mode](#automation-mode-ios)). Where another simee process already asserts
+  it, the runtime can't set it, or simee has no state directory (no `HOME` and no
+  `SIMEE_STATE_DIR`), the call reads as it is. `assert` does the same but fails with
+  `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
+  never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
 - `watch {device, cursor?, wait_ms?, stop?, automation?}`: a long poll on a cursor, the way
   `prefs_watch` works (see [Watching](#watching)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
@@ -54,7 +62,7 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 | `unsupported` | This device has no reader yet (the platform, the OS version or the form factor). The message says what is missing. |
 | `extract` | The reader ran but the read failed. The message carries the reader's reason. |
 | `stale` | `act` only: the window or the node key it names is gone, and nothing was performed. Observe again. |
-| `ambiguous` | `act` only: the connection failed after the action was sent, so it may or may not have run. Observe before sending it again; never retry blindly. |
+| `ambiguous` | `act` only: the connection failed after the action was sent (on iOS, a text edit failed after its first key reached the device), so it may or may not have run. Observe before sending it again; never retry blindly. |
 
 Bad parameters are the API's usual refusal and carry no code.
 
@@ -78,6 +86,13 @@ Bad parameters are the API's usual refusal and carry no code.
   extend_selection?}`, `next_html_element` and `previous_html_element {element?}`,
   `scroll_in_direction {direction: up|down|left|right|forward|backward}`, `press_and_hold
   {duration_ms?}`, `move_window {x, y}`. Any other argument is refused.
+- iOS (#2434) runs `set_text`, `append_text` and `clear_text` with simee's HID input (a tap to
+  focus, Cmd+A and Delete, the text typed as `type` types it) and reads the value back: the answer
+  adds `value` (null for a secure field), `secure` and `verified`. `stale` is answered only before a
+  key reaches the device. After that, a failure partway is `ambiguous`, and a field gone from the
+  screen or unreadable once the text is typed answers `value: null`, `verified: false` and a
+  `warning`. `verified: false` means the edit ran: observe, and don't send it again, or the text
+  is typed twice. A secure field's text that had to be pasted is taken off the pasteboard after.
 - The answer is `{accepted, offered, window, key, action}`: `accepted` is what
   `AccessibilityNodeInfo.performAction` returned (the framework took the action), `offered` whether
   the node listed it. A standard action the node doesn't list is still tried and usually answers
@@ -112,9 +127,72 @@ Bad parameters are the API's usual refusal and carry no code.
   because the reader may have performed it before it closed (another client's `observe_stop`, a
   restart, a crash before its answer). That error has the code `ambiguous` (`ambiguous: the action may or may not have run: ...`):
   observe the screen before sending it again.
+- iOS (#2429): see [Actions on iOS](#actions-on-ios).
 - The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON] [--expect JSON]`, `simee
   global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing
   the method's answer as one JSON line.
+
+### Actions on iOS
+
+iOS's `act` (#2429) runs in the device's accessibility helper (`axserver`, the one `observe` keeps),
+with simee's HID input where UIKit has no accessibility action. Each call reads the screen first, finds
+the node by window `id` and `key` exactly as that read's frame keys it, checks `expect`, and performs
+the action on the node's AX element from that same read, so nothing is acted on that the read didn't
+show; a window or key that is gone is `stale`. The names are Android's where iOS has the same action
+(`sim_a11y::ios_act`), and the numbers are UIKit's (UIAccessibility's
+`_iosAccessibilityPerformAction:withValue:fencePort:`, read from iOS 26.5 and checked on 26.5 and 27.2):
+
+| `action` | What runs |
+| --- | --- |
+| `click` | `accessibilityActivate` (2010). When the app refuses it (some table rows answer -25200), a tap on the node, as XCUITest's `tap()` does (see below) |
+| `long_click`, `press_and_hold {duration_ms?}` | A press held on the node through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
+| `increment`, `decrement` | 2004, 2005 (a slider, a stepper, anything adjustable) |
+| `show_on_screen` | Scroll to visible (2003); an element already on screen may answer `accepted: false` |
+| `scroll_forward`, `scroll_down`, `page_down` / `scroll_backward`, `scroll_up`, `page_up` / `scroll_right`, `page_right` / `scroll_left`, `page_left` | A page of a scroll view or list (2006 / 2007 / 2008 / 2009): forward moves the content toward its end |
+| `dismiss` | Escape (2013): closes a menu, sheet or popover |
+| `focus` | Native focus (2044); a tap on the node when refused, as for `click` |
+| `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
+| `activate_link {text?, occurrence?}` | The node itself when it is a link; else the `occurrence`-th link (from 0, in reading order) under it whose label is `text`, case ignored (a WebKit `<a>` and the link inside it count once), activated with 2010. The answer's `link` names it; no match answers `accepted: false, offered: false` |
+| `set_text`, `append_text`, `clear_text` | Text edits through HID (#2434) |
+
+The answer is Android's `{accepted, offered, window, key, action}` plus `via` (`ax` or `hid`),
+`ax_error` (the action's AX error; 0 when accepted) and `backend_used` (`native`; simctl has no element
+actions, so `backend: stock` answers `unsupported`). `accepted` is the app's answer to the action, not
+proof the screen changed: observe after it.
+
+simee's presses land only where the node is what a finger touches (`sim_a11y::ios_act::press_point`):
+the node's center, else the point of its visible part nearest the center, where in the same read no
+window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
+no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
+node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
+a banner, Control Center). Elements whose box spans their whole window are UIKit's containers and
+cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
+where a touch dismisses the sheet. Points are in the display's pixels as the interface is turned (a
+landscape iPhone's 2622x1206), the space of the helper's boxes and of `tap`. A node drawn by another
+process inside the window (a remote view: the share sheet's items, whose boxes the helper reads in
+the sheet's own space) is never pressed. Overlap within a window is judged by sibling order, later
+on top, which a table's pinned section header can break, and the read is a few milliseconds old when
+the press lands. A node with no such point gets no press: a long press is refused with an error
+naming what covers it (its window, role, label and key), saying it is off screen (`show_on_screen` or
+scroll first) or that a remote view draws it, and nothing is sent.
+
+The tap after a refused `click` or `focus` is a second attempt, so `via: hid` means two: the AX
+action that answered a failure, then the tap. An action can run and still answer a failure (a web
+field takes focus and answers -25200), so the tap needs a read after the refusal in which the node is
+still there and unchanged (label, value, checked, selected, focused, enabled, and its window's
+element count); a node that changed or went away, or one covered as above, is not tapped, and the
+answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An action is sent once:
+a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
+numbers above are ever sent, and the helper itself refuses any other number from any client: others
+can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value
+isn't a point). The numbers were read from iOS 26.5 and checked on 26.5 and 27.2, so the actions
+they carry answer `unsupported` on a runtime outside iOS 26.5 through 27.2 (`long_click` and
+`press_and_hold`, simee's input, still run there).
+
+`global_action` on iOS runs `home` (the Home button, `via: hid`). iOS has no back, and the App
+Switcher, Notification Center and Control Center have no accessibility call a simulator process may
+make (AXSpringBoardServer's `openAppSwitcher`, `showNotificationCenter` and `showControlCenter:` do
+nothing from one), so those answer `unsupported`: swipe from the screen's edge instead.
 
 ## The envelope
 
@@ -134,7 +212,10 @@ Every observe frame is one envelope:
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
+| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
+| `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
+| `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
 
 ## Bounds and scale
@@ -160,7 +241,12 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 - iOS: the interface orientation of the scene the windows are in (not the device orientation, which
   can be face up or locked): `portrait` 0, `landscapeRight` 1, `portraitUpsideDown` 2, `landscapeLeft`
   3 (`UIInterfaceOrientation.landscapeRight` is `UIDeviceOrientation.landscapeLeft`, the device turned
-  a quarter turn counterclockwise).
+  a quarter turn counterclockwise). simee reads it from the screen's own `uiOrientation`
+  (SpringBoard's, through CoreSimulator) at every frame, so a rotation by anyone shows in the next
+  one, and the display's `width` and `height` are the portrait screen's swapped when it is
+  sideways (an iPhone 17 is 1206x2622 turned 0 or 2 and 2622x1206 turned 1 or 3). An app's window
+  bounds are already in that turned space; SpringBoard's root windows keep their portrait-sized
+  frames (see the gaps).
 
 ## Windows
 
@@ -183,17 +269,25 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 On Android the kind comes from `AccessibilityWindowInfo.getType()`: `TYPE_APPLICATION` is `app`,
 `TYPE_INPUT_METHOD` is `keyboard`, `TYPE_SYSTEM` and `TYPE_SPLIT_SCREEN_DIVIDER` are `system`,
 `TYPE_ACCESSIBILITY_OVERLAY` and `TYPE_MAGNIFICATION_OVERLAY` are `overlay`. Android has no window
-type for a dialog or the status bar, so `alert` and `status_bar` need more than the type (see the gaps).
+type for a dialog, so an `app` or `system` window is `alert` when its tree shows one (#2431):
+AlertDialog's title or buttons (a node whose resource id is `<package>:id/alertTitle`, or
+`android:id/button1`, `button2` or `button3`, which the platform's, AppCompat's and Material's
+dialogs all use), or the permission controller's or package installer's grant dialog
+(`<package>:id/grant_dialog` or `<package>:id/permission_*_button` in a `*.permissioncontroller` or
+`*.packageinstaller` package). The ids are the same in every language. A window kind is never
+`status_bar` on Android (see the gaps).
 
 On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window showing an alert
 (SpringBoard's alert window, or an alert controller's view) is `alert`, the software keyboard's is
-`keyboard`, SpringBoard's others are `system`, and an app's are `app`. A window's `id` is FNV-1a of
+`keyboard`, SpringBoard's others are `system` (the home screen's widget renderer,
+`com.apple.chrono.WidgetRenderer-Default`, which RunningBoard lists as an app on screen, is
+SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
 The helper doesn't read window levels yet, so windows are ordered by kind (alerts, the keyboard,
 apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (the edited field's, else an alert, else the
-first app window). `title` is null and `pip` false.
+first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
 
 ## Nodes
 
@@ -240,6 +334,7 @@ each when not empty. A client that needs both reads them there.
 | --- | --- |
 | `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key` |
 | `text` | `getText()` |
+| `links` | the links in the text (#2431): one `{start, end, text, url}` per `ClickableSpan` of `getText()`, `start` and `end` in UTF-16 units of `text`, `url` a `URLSpan`'s (left out for another span) |
 | `desc` | `getContentDescription()` |
 | `class` | `getClassName()` |
 | `resource-id` | `getViewIdResourceName()` |
@@ -261,10 +356,59 @@ each when not empty. A client that needs both reads them there.
 `native.base_class` its class and its UIKit base class. The others, when the helper read them:
 `placeholder`, `view_controller`, `view_controller_title`, `url`, `window_context`,
 `window_display`, `native_focus`, `user_interaction_enabled`, `pid` (content another process
-draws, under a remote element), `remote` and `remote_error`.
+draws, under a remote element), `remote` and `remote_error`. A remote view's content (a share
+sheet's items, drawn by a view service) is read in that process's own space and moved into the
+window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
+`remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
+space).
 
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
+
+## Keyboard
+
+The envelope's `keyboard` (#2431, `sim_a11y::keyboard`) is the software keyboard's state, read from
+the frame's windows and focus, so a receiver that holds the frame can derive it the same way. Android's
+reader doesn't send it: simee's client adds it to each observe frame, and to a diff when it changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `shown` | boolean | A `keyboard` window is on screen with a non-empty box (on iOS, one holding a keyboard element: the window outlives the keyboard). |
+| `window` | integer or null | That window's id. |
+| `type` | string or null | The layout: `text`, `number`, `decimal`, `phone`, `email`, `url` or `datetime`; null when the keyboard is hidden or the layout can't be told. |
+| `return_key` | string or null | The return key's kind, lowercase: `return`, `go`, `search`, `send`, `done`, `next`, `previous` (Android), `join`, `route`, `google`, `yahoo`, `emergency_call` or `continue`; null when the keyboard is hidden or its kind can't be told. |
+| `return_label` | string or null | The return key's label as the keyboard shows it (translated). |
+
+- Android: `type` is the focused field's `native.input_type` (`InputType`'s class and variation:
+  `TYPE_CLASS_TEXT` is `text`, its URI variation `url` and its email variations `email`;
+  `TYPE_CLASS_NUMBER` is `number`, or `decimal` with `TYPE_NUMBER_FLAG_DECIMAL`; `TYPE_CLASS_PHONE`
+  `phone`; `TYPE_CLASS_DATETIME` `datetime`). A password field's layout is its class's. The return
+  key is the IME's action key when the IME exposes its keys to accessibility: Gboard's (the Google
+  APIs images' keyboard) is the node `<package>:id/key_pos_ime_action`, whose label is the
+  translated action (`Search`), so `return_key` is read from its English label (`Enter` is
+  `return`) and is null in another language, with `return_label` still set. An IME that doesn't
+  expose its keys gives null for both.
+- iOS: a field's `keyboardType` isn't exposed (the helper reads the same attributes and traits for
+  every type), so `type` comes from the keys. Letters are a text keyboard's letters plane: `email`
+  with an `@` key, `url` with `/` or `.com`, else `text` (a web search or ASCII-capable keyboard
+  reads `text`). A text keyboard switched to its numbers or symbols plane (a plane key, identifier
+  `more`, and no letters) is reported as `text`: that plane is the same for every text field, so
+  `email` and `url` can't be told there, and a numbers-and-punctuation field shows it too. A pad
+  without a plane key is `phone` with `+`, `*` or `#` or with two keys besides the digits (its
+  `Shift` key and delete; the number pad leaves that place blank), `decimal` with a decimal
+  separator, `number` with digits. The return key is the key whose identifier is one of
+  `UIReturnKeyType`'s titles (`Return`, `Go`, `Search`, `Send`, `Done`, `Next`...), the same in
+  every language; its label is the translation iOS shows (`search` for the `Search` key in English).
+
+  `type` can change while the user types: an email or URL field reads `email` or `url` on the letters
+  plane and `text` while its 123 plane is up, then back, because the 123 plane is the same for every
+  text field. The reader keeps no state between frames (each frame's keyboard is read from that frame
+  alone, so a receiver holding a frame derives the same answer), so it doesn't remember the letters
+  plane's type; a client that needs it holds the last non-`text` `type` for the focused node's `key`
+  and resets it when `focus` moves to another node (#2837).
+  The phone-pad rule relies on the number pad's blank key, in the place of the phone pad's plane key,
+  having no label; the captures in `crates/sim-a11y/testdata/a11y-ios-keyboard-keys-*.json` pin it, and
+  each new iOS runtime needs its capture added (docs/ios-versions.md).
 
 ## Hashing
 
@@ -377,8 +521,9 @@ A diff frame:
       still reaches (step 5d below). A sender sends one `remove` for the top of each removed subtree.
     - An op's `node` is the node's fields without `key` (the op's `key` is the node's key, given once),
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
-- `order` (every window id, topmost first), `displays` and `focus`, as in the envelope, each present
-  only when it changed. Absent means unchanged. `focus: null` means no node has input focus now.
+- `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
+  each present only when it changed. Absent means unchanged. `focus: null` means no node has input
+  focus now.
   `order` must be present whenever a window is added or removed.
 
 Sending a window whole in `added` instead of as ops in `changed` is always allowed: when to do it
@@ -409,8 +554,8 @@ receiver keeps what it had and starts again from a fresh observe frame: `watch` 
    one the diff sent.
 7. `order`, when present, must name every window held now exactly once. When absent, the windows held
    must be the ones the old order named.
-8. `displays` and `focus` replace the frame's when present. A `focus` must name a window held and a
-   node in it; every window's `display` must be one of the `displays`.
+8. `displays`, `focus` and `keyboard` replace the frame's when present. A `focus` must name a window
+   held and a node in it; every window's `display` must be one of the `displays`.
 9. The frame takes the diff's `seq`, `captured_ns`, `device_uptime_ms` and `read_ms`, and its
    `automation` when present.
 
@@ -533,7 +678,8 @@ seen (`{"source": "simee", "method": "tap", "count": 1}`, `{"source": "accessibi
 drops its causes. A static screen gets no read: there is no idle poll. A diff frame carries its
 change's causes as `causes` (`[{"source": "simee", "method": "tap", "count": 1}]`); a read the
 watch saw change but the wire didn't (only what isn't sent moved) hands its causes to the next
-diff. Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
+diff, unless that diff comes more than 3 s later (past the debounce's longest hold of 2 s and the read), when they are
+dropped (`sim_core::a11y::watch::HeldCauses`). Past 16 distinct causes the rest are counted in one `{"source": "more", "count": n}`.
 
 The one read without a trigger is a retry: after a read in which a process couldn't be read (its
 accessibility server not loaded yet, right after boot or launch), the watch reads again after
@@ -582,7 +728,7 @@ reads: it adds plain container nodes (Settings went from 134 to 167 nodes in spi
 the settle actions only while it is on. Turning it on also turns `ApplicationAccessibilityEnabled` on;
 turning it off turns both off.
 
-simee reports it and, by default, never sets it:
+simee reports it on every frame and, on `observe` and `watch`, asserts it by default (#2228):
 
 - The iOS helper's observe and settle answers say whether it was on at the read (`automation`), and
   `sim_coresim::AxServer::automation` holds the last answer. Every iOS observe and diff frame
@@ -594,12 +740,30 @@ simee reports it and, by default, never sets it:
   isn't running (above); simee leaves that alone, because the value it last read may already be
   stale (another client's session may have ended since), and only the client that turned them on
   knows what they should be. A reader that only read changes nothing by exiting.
-- Asserting it is opt-in: `automation: "assert"` on `observe` or `watch` (`--automation assert` in
-  the CLI; `sim_coresim::AxServer::start_with` with `AutomationMode::Assert`, or
-  `AxServer::assert_automation` on a helper that reports). The device's helper in that process
-  asserts from then until it stops: `observe_stop`, the server's shutdown, a one-shot call's end,
-  or a helper that failed and was started again (reporting, unless the call that restarted it
-  asked). A call without `automation` uses the helper as it is. simee records both switches, writes a marker
+- Asserting it is the default: an `observe` or `watch` that leaves `automation` out, or passes
+  `assert` (`--automation assert` in the CLI; `sim_coresim::AxServer::start_with` with
+  `AutomationMode::Assert`, or `AxServer::assert_automation` on a helper that reports). The setting
+  is device-wide: XCUITest runners and other accessibility clients see it while simee asserts.
+  The device's helper in that process asserts from then until it stops: `observe_stop`, the
+  server's shutdown, a one-shot call's end, or a helper that failed and was started again
+  (reporting, unless it asserted, its default gave way, or the call that restarted it asks). A watch that joins a running
+  feed asserts on its first call, not on each poll. Left out, the assert gives way: where another
+  simee process holds the device's assert (automation mode is on then), the runtime can't set it,
+  or there is no state directory for the marker, the call reports instead of failing; `assert`
+  answers that as an error. The default starts the helper reporting and then asserts on it, so
+  giving way costs one helper launch, not two. A helper that gave way to another process asks
+  again when that process lets go: the next default `observe` or change the watch feed reads that
+  finds automation mode off takes the mode, and an idle feed asks every 2 s (the holder's switches
+  going back don't wake the watch), so its next diff carries `automation: true`. Asking looks at
+  the device's marker before the helper: while the holder holds it, that is all it costs, and the
+  switches are read only once the marker is gone, so they are never the holder's. A marker whose
+  owner is gone is undone and the mode taken; one that can't be undone isn't asked about again. An
+  owner counts as gone when this user can't see its process, so a marker written by another user
+  or host sharing the state directory is undone too (the state directory is per user). Seen on an
+  iPhone 17 Pro simulator, iOS 27.2, 2026-12-08: a reporting helper still read every window after
+  the holder put the switches back, so the read's `automation`, not its windows, tells. A helper restarted by an `automation: "off"` call keeps asserting as the default
+  does, giving way rather than failing `busy`. `automation: "off"`
+  (`--automation off`; `report` is its older name) uses the helper as it is. simee records both switches, writes a marker
   (`<state dir>/ios-automation/<UDID>.json`, written whole and read, replaced and removed only under
   `<UDID>.lock`), turns automation mode on, and turns it on again before any read or settle that
   finds it off. When the reader stops, simee puts the switches back after the reader has exited, so
@@ -821,7 +985,7 @@ pixels on Android and points on iOS, so only iOS divides by the scale.
 ## The Android reader protocol (first cut)
 
 How simee reaches the Android reader: `crates/sim-android/native/SimeeUi.java` (the server),
-`crates/sim-android/src/ui.rs` (the client) and `crates/sim-core/src/a11y/wire.rs` (the frames, the
+`crates/sim-android/src/ui.rs` (the client) and `crates/sim-a11y/src/wire.rs` (the frames, the
 hash and the receiver). The frames on this socket are the v1 frames above; only the transport and the
 reader's own replies are internal.
 
@@ -871,8 +1035,10 @@ reader's own replies are internal.
 
 Where the code and this spec still differ, or the spec leaves a choice open.
 
-1. Window `kind` is never `alert` or `status_bar` on Android: they can't come from the window type
-   alone, and the rule for them is undecided. A window type a later Android adds reads as `system`.
+1. Window `kind` is never `status_bar` on Android: it can't come from the window type alone, and the
+   rule is undecided. `alert` comes from the dialog's resource ids ([Windows](#windows)), so a
+   dialog drawn without them (a Compose `AlertDialog`) is still `app`. A window type a later Android
+   adds reads as `system`.
 2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
 3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
    `accessibility_focused` in `native.flags`. Where it goes is undecided.
@@ -885,15 +1051,25 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    message text, not a code it sends: the client reports the server's start failure as text.
    `not_built` is decided at the reader's start only: a connect or first frame that fails after
    the server started keeps its own code (#2173).
-6. iOS (#2180): `rotation` is always 0 and the display's `width` and `height` are the portrait
-   screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
+6. iOS (#2180, #2430): an iPhone's interface stays in the orientation of its last landscape app
+   when the device is turned upside down (SpringBoard keeps it), so `rotation` follows the screen's
+   own orientation, not the device's. SpringBoard's root windows (and their trees) keep their
+   portrait-sized frames when an app is in landscape: the helper reports them so, and they are not
+   rotated into the display's space (not verified against a SpringBoard element drawn sideways).
+   `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
-   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s). Until
+   at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s from
+the read in which a process first failed; one that first fails later starts the 30 s again, while one that answers once and fails again does not). Until
    then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
-   going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
-   sent in the frame yet.
-7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Actions are
-   Android's only: iOS's `act` and `global_action` answer `unsupported`, and what `act` does there
-   is undecided. `hit_test` reads an observe frame, so it works on iOS as it does on Android.
+   going away and coming back; `observe` leaves them out, and says them in the frame's `errors`, as does
+   every diff in which the list changed.
+7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Decided for iOS
+   (#2429): `act` runs the accessibility helper's actions (`AXUIElementPerformAction` on the element
+   the call's own read found) and simee's HID input where UIKit has none ([Actions on
+   iOS](#actions-on-ios)); an element AX refuses is tapped for `click` and `focus`, and the
+   simee-installed XCTest runner (#2458) is not a fallback yet. Custom actions aren't listed in a
+   node's `actions` (reading them for every node would slow every read): `act` with `custom:<name>`
+   answers the names. `global_action` is `home` only. `hit_test` reads an observe frame, so it works
+   on iOS as it does on Android.

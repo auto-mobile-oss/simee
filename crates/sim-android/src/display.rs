@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use emu_avd::display_link::{self, Stream};
-use sim_core::frame_trace::{self, Stage};
+use emu_proto::frame_trace::{self, Stage};
 use sim_core::hostfs::FileExt;
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, HEADER_LEN, Input, Record, ring};

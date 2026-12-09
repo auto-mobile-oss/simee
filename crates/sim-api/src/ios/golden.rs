@@ -1,14 +1,15 @@
 //! iOS goldens (#1100): `golden_ensure`, `golden_list` and `boot_many {clone_from, count}`'s
-//! clones. What a golden is, the registry file and every decision are `sim_core::ios_golden`;
+//! clones. What a golden is, the registry file and every decision are `sim_apple_tooling::ios_golden`;
 //! this module asks the simulator service and does the work.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
+use sim_apple_tooling::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_core::boot_watch::{self, Watchdog};
+use sim_core::clone_slots::{Outcome, Slots};
 use sim_core::device::{DeviceState, RuntimeInfo};
-use sim_core::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_coresim::{Context, Device};
 
 use super::{Session, boot_device, boot_plan, shutdown_device};
@@ -54,7 +55,7 @@ fn refuse_goldens_in(state: Option<&Path>, devices: &[(String, String)]) -> Resu
 
 /// The Xcode simee uses, as `27.2.0 (27B52)`, when its `version.plist` can be read.
 fn xcode_label() -> Option<String> {
-    let dir = sim_core::xcode_host::developer_dir().ok()?;
+    let dir = sim_apple_tooling::xcode_host::developer_dir().ok()?;
     let app = sim_core::support::xcode_app(&dir)?;
     let plist = std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?;
     let (v, build) = sim_core::support::xcode_version(&plist)?;
@@ -280,12 +281,86 @@ fn count(p: &Value) -> Result<usize, String> {
     }
 }
 
-/// `boot_many {clone_from, count}`'s clones, made before the boot: `count` clones of the golden
-/// `clone_from` names, in the call's set, named `<golden> clone <n>` with the lowest free `n`s.
-/// `None` when the call has no `clone_from`. The golden must be recorded, valid and shut down,
-/// and the call must not also name `devices`. Its clone lock is held (shared) while they are made;
-/// a clone that fails deletes the ones made before it.
-pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<Vec<Value>>, String> {
+/// `boot_many {clone_from, count}`'s planned clones (#2733): `count` clones of a golden, named
+/// and reserved before the boot and each made by the boot worker that boots it, just before its
+/// boot ([`ClonePlan::make`]), so the first device boots after one clone, not after all of them.
+/// The golden's naming lock and its (shared) clone lock are kept until every name has been tried,
+/// then released; whatever is left of them goes when the plan does.
+pub(crate) struct ClonePlan {
+    golden_udid: String,
+    golden_name: String,
+    runtime_id: String,
+    form_factor: Option<sim_core::form_factor::FormFactor>,
+    slots: std::sync::Mutex<Slots>,
+    locks: std::sync::Mutex<Option<(std::fs::File, std::fs::File)>>,
+}
+
+impl ClonePlan {
+    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The reserved names, in boot order.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.slots().names().to_vec()
+    }
+
+    /// Whether `name` is one of this plan's clones.
+    pub(crate) fn planned(&self, name: &str) -> bool {
+        self.slots().planned(name)
+    }
+
+    /// The golden's form factor, which each clone has.
+    pub(crate) fn form_factor(&self) -> Option<sim_core::form_factor::FormFactor> {
+        self.form_factor
+    }
+
+    /// The golden's runtime, which each clone has.
+    pub(crate) fn runtime_id(&self) -> &str {
+        &self.runtime_id
+    }
+
+    /// Records `name`'s outcome, releasing the golden's locks once every name has been tried.
+    fn record(&self, name: &str, outcome: Outcome) {
+        if self.slots().record(name, outcome) {
+            self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        }
+    }
+
+    /// Makes `name`'s clone in `ctx` (a boot worker's own connection): the device to boot, or why
+    /// the clone failed.
+    pub(crate) fn make(&self, ctx: &Context, name: &str) -> Result<Device, String> {
+        let t = Instant::now();
+        let made = ctx.device(&self.golden_udid).map_err(err).and_then(|g| ctx.clone_device(&g, name).map_err(err));
+        match made {
+            Ok(d) => {
+                self.record(name, Outcome::Made { udid: d.info().udid, clone_s: round(t.elapsed().as_secs_f64()) });
+                Ok(d)
+            }
+            Err(e) => {
+                let why = format!("cloning {} as {name} failed: {e}", self.golden_name);
+                self.record(name, Outcome::Failed(why.clone()));
+                Err(why)
+            }
+        }
+    }
+
+    /// `name` won't be cloned: its boot never started (canceled, or refused before its turn).
+    pub(crate) fn skip(&self, name: &str) {
+        self.record(name, Outcome::Skipped);
+    }
+
+    /// `cloned`: each clone made, `{device, name, clone_s}`, in boot order.
+    pub(crate) fn cloned(&self) -> Vec<Value> {
+        self.slots().made().into_iter().map(|(name, udid, clone_s)| json!({"device": udid, "name": name, "clone_s": clone_s})).collect()
+    }
+}
+
+/// `boot_many {clone_from, count}`'s plan: `count` clones of the golden `clone_from` names, in
+/// the call's set, named `<golden> clone <n>` with the lowest free `n`s, each made in its boot
+/// slot. `None` when the call has no `clone_from`. The golden must be recorded, valid and shut
+/// down, and the call must not also name `devices`.
+pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<std::sync::Arc<ClonePlan>>, String> {
     let Some(query) = str_param(p, "clone_from") else { return Ok(None) };
     if p.get("devices").is_some_and(|d| !d.is_null()) {
         return Err("give `devices` or `clone_from`, not both".into());
@@ -305,42 +380,28 @@ pub(crate) fn clones_for_boot(s: &mut Session, p: &Value) -> Result<Option<Vec<V
     if golden_dev.state() != DeviceState::Shutdown {
         return Err(format!("the golden {} must be shut down to clone it", g.name));
     }
-    // Names are picked under the naming lock, which is kept while the clones are made: shared
-    // clone locks overlap, so two calls would otherwise both pick `clone 1`.
-    let _naming = reg::hold_names(&state, &g.udid, lock_deadline(), &crate::progress::call_canceled)?;
-    let _held = reg::hold_for_clone(&state, &g.udid)?;
+    // Names are picked under the naming lock, which is kept until every clone has been made (or
+    // tried): shared clone locks overlap, so two calls would otherwise both pick `clone 1`.
+    let naming = reg::hold_names(&state, &g.udid, lock_deadline(), &crate::progress::call_canceled)?;
+    let held = reg::hold_for_clone(&state, &g.udid)?;
     let taken: Vec<String> = ctx.devices().map_err(err)?.iter().map(|d| d.info().name).collect();
     let names = reg::clone_names(&g.name, n, taken.iter().map(String::as_str));
-    let mut made: Vec<(Device, Value)> = Vec::with_capacity(n);
-    for name in names {
-        let t = Instant::now();
-        let cloned =
-            if crate::progress::call_canceled() { Err("canceled".to_owned()) } else { ctx.clone_device(&golden_dev, &name).map_err(err) };
-        match cloned {
-            Ok(d) => {
-                let v = json!({"device": d.info().udid, "name": name, "clone_s": round(t.elapsed().as_secs_f64())});
-                made.push((d, v));
-            }
-            Err(e) => {
-                let undone: Vec<String> = made.iter().map(|(d, _)| discard(ctx, d)).collect();
-                return Err(format!(
-                    "cloning {} as {name} failed: {e}; the {} clones made before it were removed ({})",
-                    g.name,
-                    made.len(),
-                    if undone.is_empty() { "none".into() } else { undone.join("; ") }
-                ));
-            }
-        }
-    }
-    Ok(Some(made.into_iter().map(|(_, v)| v).collect()))
+    Ok(Some(std::sync::Arc::new(ClonePlan {
+        golden_udid: g.udid.clone(),
+        golden_name: g.name.clone(),
+        runtime_id: info.runtime_id,
+        form_factor: info.form_factor,
+        slots: std::sync::Mutex::new(Slots::new(names)),
+        locks: std::sync::Mutex::new(Some((naming, held))),
+    })))
 }
 
-/// Deletes the clones `clones_for_boot` made, when the boot that was to use them failed.
-pub(crate) fn discard_clones(s: &mut Session, clones: &[Value]) -> String {
+/// Deletes the clones `plan` made, when the boot that was to use them failed as a whole.
+pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan) -> String {
+    let made = plan.slots().made().into_iter().map(|(_, udid, _)| udid.to_owned()).collect::<Vec<_>>();
     let Ok(ctx) = s.ctx() else { return "the clones it made couldn't be reached to delete them".into() };
-    let outcomes: Vec<String> =
-        clones.iter().filter_map(|c| c["device"].as_str()).filter_map(|udid| ctx.device(udid).ok()).map(|d| discard(ctx, &d)).collect();
-    clones_discarded(&outcomes, clones.len())
+    let outcomes: Vec<String> = made.iter().filter_map(|udid| ctx.device(udid).ok()).map(|d| discard(ctx, &d)).collect();
+    clones_discarded(&outcomes, made.len())
 }
 
 /// What [`discard_clones`] says, from each reachable clone's [`discard`] outcome: how many went,

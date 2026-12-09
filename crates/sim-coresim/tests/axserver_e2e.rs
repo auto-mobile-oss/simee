@@ -122,7 +122,7 @@ fn observes_the_app_springboard_the_keyboard_an_alert_and_web_content() {
     server.ping().expect("pong");
 
     // SpringBoard's location prompt over Maps, answered at its button's bounds.
-    let reset = sim_core::xcode_host::xcrun()
+    let reset = sim_apple_tooling::xcode_host::xcrun()
         .args(["simctl", "privacy", &udid, "reset", "location", "com.apple.Maps"])
         .status()
         .expect("simctl privacy");

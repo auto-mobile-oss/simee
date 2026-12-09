@@ -78,7 +78,7 @@ One-time setup, by someone with access to the Fly organization and the repositor
 
 ```bash
 fly apps create simee
-fly tokens create deploy -a simee -x 8760h | gh secret set FLY_API_TOKEN --env website -R kaeawc/simee
+fly tokens create deploy -a simee -x 8760h | gh secret set FLY_API_TOKEN --env website -R auto-mobile-oss/simee
 ```
 
 A deploy token is scoped to that one app, so the secret can't touch anything else in the Fly

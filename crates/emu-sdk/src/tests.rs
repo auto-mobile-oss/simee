@@ -14,11 +14,8 @@ fn repo() -> Manifest {
     Manifest::parse(REPO, REPO_URL).expect("parse repository fixture")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("emu-sdk-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("mkdir");
-    d
+fn scratch(name: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("emu-sdk-{name}"))
 }
 
 #[test]
@@ -377,6 +374,18 @@ fn file_arch_reads_elf_and_macho_headers() {
     m.extend(0x0100_000cu32.to_le_bytes());
     m.resize(20, 0);
     assert_eq!(w("m", &m), Some(renderer::Arch::Aarch64));
+    // A PE: DOS header, e_lfanew at 0x3c, then `PE\0\0` and the COFF machine field.
+    let pe = |machine: u16| {
+        let mut b = vec![0u8; 0x40];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x3c] = 0x40;
+        b.extend(b"PE\0\0");
+        b.extend(machine.to_le_bytes());
+        b
+    };
+    assert_eq!(w("pe-x", &pe(0x8664)), Some(renderer::Arch::X86_64));
+    assert_eq!(w("pe-a", &pe(0xaa64)), Some(renderer::Arch::Aarch64));
+    assert_eq!(w("pe-other", &pe(0x14c)), None);
     assert_eq!(w("empty", b""), None);
     let _ = std::fs::remove_dir_all(d);
 }
@@ -393,26 +402,43 @@ fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() 
     symlink_dir(Path::new("37.3.9"), &renderer::root(&sdk).join(renderer::CURRENT)).expect("symlink");
     // A lib64 built for another architecture is skipped, with the reason.
     sdk_lib64(&sdk, &elf(other), "99.0.0");
-    let c = renderer::choose(&sdk, None).expect("choice");
+    let c = renderer::choose(&sdk, None).expect("valid").expect("choice");
     assert_eq!((c.lib64.clone(), c.source), (own.clone(), renderer::Source::Simee));
     assert!(c.skipped[0].contains("emulator/lib64 is built for"), "{:?}", c.skipped);
     assert!(c.reason.contains("r37.3.9"), "{}", c.reason);
     // An older SDK package loses to simee's copy; a newer one wins.
     sdk_lib64(&sdk, &elf(same), "36.1.0");
-    let c = renderer::choose(&sdk, None).expect("choice");
+    let c = renderer::choose(&sdk, None).expect("valid").expect("choice");
     assert_eq!((c.lib64, c.source), (own, renderer::Source::Simee));
     assert!(c.reason.contains("newer than the SDK's r36.1.0"), "{}", c.reason);
     sdk_lib64(&sdk, &elf(same), "38.0.0");
-    let c = renderer::choose(&sdk, None).expect("choice");
+    let c = renderer::choose(&sdk, None).expect("valid").expect("choice");
     assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
     // The override wins over both; one without the backend is reported and passed over.
     let custom = scratch("choice-custom");
     std::fs::write(custom.join(renderer::BACKEND), b"").expect("write");
-    let c = renderer::choose(&sdk, Some(&custom)).expect("choice");
-    assert_eq!((c.lib64, c.source), (custom.clone(), renderer::Source::Override));
-    let c = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect("choice");
-    assert_eq!(c.source, renderer::Source::SdkPackage);
-    assert!(c.skipped[0].contains(renderer::OVERRIDE_ENV));
+    let c = renderer::choose(&sdk, Some(&custom)).expect("valid").expect("choice");
+    assert_eq!((c.lib64, c.source), (custom.to_path_buf(), renderer::Source::Override));
+    // An invalid override is an error, never a fallback: no directory, no backend, wrong arch.
+    let err = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect_err("missing dir");
+    assert!(err.contains("not a directory"), "{err}");
+    let empty = scratch("choice-empty");
+    let err = renderer::choose(&sdk, Some(&empty)).expect_err("no backend");
+    assert!(err.contains("has no"), "{err}");
+    let foreign = scratch("choice-foreign");
+    std::fs::write(foreign.join(renderer::BACKEND), elf(other)).expect("write");
+    let err = renderer::choose(&sdk, Some(&foreign)).expect_err("wrong arch");
+    assert!(err.contains("is built for"), "{err}");
+    // Named, the error and the plan line say which of the flag and the variable it was; the
+    // lenient choice (inventories, warm-ups) falls back to what loads without the override.
+    let err = renderer::choose_named(&sdk, Some((empty.to_path_buf(), "SIMEE_RENDERER"))).expect_err("no backend");
+    assert!(err.ends_with("(named by SIMEE_RENDERER)"), "{err}");
+    let c = renderer::choose_named(&sdk, Some((custom.to_path_buf(), "-renderer"))).expect("valid").expect("choice");
+    assert_eq!(c.reason, "named by -renderer");
+    let c = renderer::choose_lenient_named(&sdk, Some((empty.to_path_buf(), "SIMEE_RENDERER"))).expect("falls back");
+    assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
+    let _ = std::fs::remove_dir_all(empty);
+    let _ = std::fs::remove_dir_all(foreign);
     let _ = std::fs::remove_dir_all(sdk);
     let _ = std::fs::remove_dir_all(custom);
 }
@@ -1773,6 +1799,101 @@ fn install_adb_takes_the_package_lock_before_fetching() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+/// A second install of a package that the lock's holder just installed returns `have` without
+/// fetching or staging anything.
+#[cfg(unix)]
+#[test]
+fn install_new_rechecks_right_after_the_lock() {
+    if !have_tools("install_new_rechecks_right_after_the_lock", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("new-recheck");
+    let d = platform_tools(&work, "37.0.3");
+    let archive = std::fs::read(work.join("platform-tools_r37.0.3.zip")).expect("zip");
+    let pin = adb_pin_for(&d, &archive);
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let lock = sdk.lock_package("platform-tools").expect("lock");
+    std::thread::scope(|s| {
+        let a = s.spawn(|| sdk.install_new(&d));
+        let b = s.spawn(|| sdk.install_adb_new(&d, &pin));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The holder installs while both wait.
+        std::fs::create_dir_all(sdk.root().join("platform-tools")).expect("dir");
+        std::fs::write(sdk.root().join("platform-tools/source.properties"), "Pkg.Revision=37.0.3\n").expect("props");
+        drop(lock);
+        assert!(a.join().expect("thread").expect("new").is_none());
+        assert!(b.join().expect("thread").expect("adb new").is_none());
+    });
+    assert!(!sdk.downloads().join("platform-tools_r37.0.3.zip.part").exists(), "nothing fetched");
+    assert!(!sdk.staged_root().exists() || std::fs::read_dir(sdk.staged_root()).expect("ls").next().is_none(), "nothing staged");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Two concurrent installs of a missing package share one download: the second waits on the lock,
+/// finds the package installed and fetches nothing.
+#[cfg(unix)]
+#[test]
+fn concurrent_installs_of_a_missing_package_download_once() {
+    if !have_tools("concurrent_installs_of_a_missing_package_download_once", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("new-once");
+    let d = platform_tools(&work, "37.0.3");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = fetches.clone();
+    let counting = Sdk {
+        hooks: Hooks {
+            canceled: None,
+            progress: Some(std::sync::Arc::new(move |m: &str| {
+                if m.starts_with("downloading") {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })),
+        },
+        ..sdk.clone()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| counting.install_new(&d));
+        let b = s.spawn(|| counting.install_new(&d));
+        (a.join().expect("thread").expect("a"), b.join().expect("thread").expect("b"))
+    });
+    assert_eq!(a.is_some() as u8 + b.is_some() as u8, 1, "exactly one run installs");
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1, "one download");
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn install_renderer_new_skips_when_present_under_the_lock() {
+    let work = scratch("renderer-recheck");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let d = Download {
+        path: "emulator".into(),
+        revision: "1".parse().expect("revision"),
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: "file:///nowhere.zip".into(),
+        size: 1,
+        sha1: "0".repeat(40),
+    };
+    let got = sdk.install_renderer_new(&d, || true).expect("skips");
+    assert!(got.is_none());
+    assert!(!sdk.downloads().exists(), "nothing fetched");
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn a_cached_manifest_read_creates_no_download_directory() {
+    let work = scratch("offline-manifest");
+    let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    sdk.offline = true;
+    assert!(sdk.manifest("https://example.invalid/repo.xml").is_err());
+    assert!(!sdk.downloads().exists());
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 #[test]
 fn each_curl_exit_code_gets_its_hint() {
     let sdk = std::path::Path::new("/nonexistent/sdk");
@@ -1816,7 +1937,7 @@ fn too_little_room_is_refused_with_the_shortfall() {
         size: 1_000_000_000,
         sha1: String::new(),
     };
-    let need = sim_core::tooling_apply::space_needed(d.size);
+    let need = sim_apple_tooling::tooling_apply::space_needed(d.size);
     let sdk = std::path::Path::new("/sdk");
     let err = check_free_space(Some(need - 1), &d, 0, sdk).expect_err("refused").to_string();
     assert!(err.contains("1 B short") || err.contains("short"), "{err}");
@@ -1860,4 +1981,19 @@ fn tee_progress_keeps_carriage_returns_and_the_last_line() {
     let last = super::tee_progress(&input[..], &mut out);
     assert_eq!(out, input, "each fragment leaves with its own separator");
     assert_eq!(last, "curl: (22) The requested URL returned error: 404");
+}
+
+#[test]
+fn rollback_renderer_waits_for_the_renderer_lock() {
+    let work = scratch("renderer-rollback-lock");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let lock = sdk.lock_package(renderer::HISTORY_PACKAGE).expect("lock");
+    std::thread::scope(|s| {
+        let t = s.spawn(|| sdk.rollback_renderer("test"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!t.is_finished(), "a rollback took no lock");
+        drop(lock);
+        assert!(matches!(t.join().expect("thread"), Err(Error::NoPrevious(_))));
+    });
+    let _ = std::fs::remove_dir_all(&work);
 }

@@ -8,7 +8,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// A private class, method or symbol is missing: this Xcode or CoreSimulator is a version simee
     /// doesn't know. The message names both and the tested Xcodes installed to pin
-    /// ([`sim_core::xcode::api_hint`]), never `xcode-select`.
+    /// ([`sim_apple_tooling::xcode::api_hint`]), never `xcode-select`.
     #[error("simulator service API unavailable: {0}. {hint}", hint = api_hint())]
     Unavailable(String),
     /// The service answered but gave nothing usable (an empty runtime root, a screen size of zero,
@@ -51,7 +51,7 @@ pub enum Error {
 /// [`Error::Unavailable`]'s advice, worked out per error from the Xcode in use now: the selection
 /// can change under a long-running server (`simee tooling xcode`), and errors are rare.
 fn api_hint() -> String {
-    sim_core::xcode::api_hint(&sim_core::xcode_host::api_host())
+    sim_apple_tooling::xcode::api_hint(&sim_apple_tooling::xcode_host::api_host())
 }
 
 #[cfg(test)]
@@ -65,7 +65,7 @@ mod tests {
         assert!(api.contains("CoreSimulator ") && api.contains("simee is tested with Xcode 26 to 27.2"), "{api}");
         assert!(!api.contains("xcode-select"), "{api}");
         println!("{api}");
-        let setup = Error::Setup(sim_core::xcode::framework_missing("/x/CoreSimulator", None)).to_string();
+        let setup = Error::Setup(sim_apple_tooling::xcode::framework_missing("/x/CoreSimulator", None)).to_string();
         assert!(setup.starts_with("cannot load /x/CoreSimulator:") && setup.contains("-runFirstLaunch"), "{setup}");
         let unusable = Error::Unusable("runtime root is empty".into()).to_string();
         assert_eq!(unusable, "runtime root is empty");

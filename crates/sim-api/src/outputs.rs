@@ -59,7 +59,9 @@ const DEFS: &[(&str, &str)] = &[
         r#"active: [string], doze: boolean|null, idle_state: string|null, battery_saver: boolean|null, data_saver: boolean|null,
             thermal_override: boolean|null, thermal_status: string|null, always_finish_activities: boolean|null,
             storage: {total_bytes: number, free_bytes: number}|null, ballast_bytes: number|null,
-            packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null}]"#,
+            selinux: string|null, data_readonly: boolean|null, memory_pressure_mb: number|null,
+            packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null,
+            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null}]"#,
     ),
     ("device", "{...@device_fields}"),
     (
@@ -227,7 +229,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
     (
         "tooling_inventory",
-        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
@@ -255,7 +257,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "storage",
         r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, reclaimable_bytes: number}}, bytes: number, reclaimable_bytes: number,
-            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number}"#,
+            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number,
+            runtime_advice?: [{kind: string, title: string, bytes?: number, mounted_bytes?: number, estimate: boolean, overlaps?: string, ids: [string], how: string}]}"#,
     ),
     (
         "reclaim",
@@ -361,6 +364,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
+    (
+        "device_lease",
+        "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
+            previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean}",
+    ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
@@ -568,15 +576,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
-    ("tap", "null"),
-    ("swipe", "null"),
+    ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
+    ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("scroll", "{strokes: number, via: string}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),
     ("drag_and_drop", "{hold_ms: number, duration_ms: number, release_hold_ms: number, distance: number}"),
     ("touch", "null"),
-    ("button", "null"),
+    ("button", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("type", "null"),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -599,10 +607,54 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("launch", "{pid: number|null, activity?: string}"),
     ("terminate", "null"),
     (
+        "app_state",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "wait_for_app_state",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, matched: boolean, waited_ms: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "background_app",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, was: string, pressed_home: boolean, killed: boolean, waited_ms: number, note?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "crash_app",
+        r#"{bundle_id: string, pid: number, signal: string, crashed: boolean, state: string, report: string|null, waited_ms: number,
+            note?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "startup_time",
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),
     ("apps", "[string]"),
+    (
+        "users",
+        r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",
+            flags: number, flag_names: [string], running: boolean, current: boolean}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "getprop",
+        r#"{count: number, properties: {*: string|null}, missing?: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "tasks",
+        r#"{count: number, resumed_task: number|null, backend_used: "native"|"stock", fallback_reason?: string,
+            tasks: [{id: number, user: number|null, package: string|null, affinity: string|null, root_activity: string|null,
+            top_activity: string|null, mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null,
+            resumed: boolean, activities: [{component: string, index: number}]}]}"#,
+    ),
+    (
+        "window_mode",
+        r#"{task: number, package: string|null, mode: "fullscreen"|"freeform"|"pip"|"split", previous_mode: string|null,
+            windowing_mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null, changed: boolean,
+            attempts: [{command: string, outcome: "ok"|"failed"|"not_reached", detail?: string}], method?: string,
+            settings_before?: {*: string|null}, restore?: [{action: "put"|"delete", namespace: "global", key: string, value?: string}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     (
         "app_info",
         r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
@@ -647,6 +699,48 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "connectivity",
         r#"{wifi: boolean|null, data: boolean|null, bluetooth: boolean|null, nfc: boolean|null, airplane: boolean|null,
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "display_profile",
+        r#"{cutout: string|null, nav_mode: string|null, force_dark: boolean|null, oem?: string,
+            previous: {cutout: string|null, nav_mode: string|null},
+            available: {cutout: [string]|null, nav_mode: [string]|null}, commands: [string], backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
+    (
+        "screen_lock",
+        r#"{lock: "pin"|"password"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "push_file",
+        r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "pull_file",
+        r#"{device_path?: string, host_path?: string, bytes?: number, bundle_id?: string,
+            apks?: [{device_path: string, host_path: string, bytes: number}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "system",
+        r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
+            transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
+            screen_timeout_ms: number|null, commands: [string]}"#,
+    ),
+    (
+        "content",
+        r#"{action: "query"|"insert"|"update"|"delete"|"call", uri: string, command: string, backend_used: "native"|"stock", fallback_reason?: string,
+            columns?: [string], count?: number, rows?: [{*: string|null}], output?: string,
+            result?: string|null, bundle?: {*: string|null}|null}"#,
+    ),
+    (
+        "ime",
+        r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
+            installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "clock",
+        r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
+            skew_s: number, commands: [string]}"#,
     ),
     ("clipboard_get", "{text: string}"),
     ("clipboard_set", "null"),
@@ -789,20 +883,35 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "observe",
-        "{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
+        r#"{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
             device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
-            windows: [object]}",
+            errors?: [{pid: number, app: string|null, error: string}], windows: [object], backend_used: "native"}"#,
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
-    ("global_action", "{accepted: boolean, action: string}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string}"),
+    ("global_action", "{accepted: boolean, action: string, via?: string}"),
+    (
+        "keyboard",
+        r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
+            hidden?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "ime_action",
+        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (
         "foreground",
         r#"{bundle_id: string|null, pid: number|null, activity: string|null, task_id: number|null, user: number|null,
             screen_on: boolean|null, locked: boolean|null, keyguard_showing: boolean|null, secure: boolean|null,
             rotation: number|null, orientation: string|null, app_switcher: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "wake_and_unlock",
+        r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
@@ -876,8 +985,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
     ),
-    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number}"#),
+    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string]}"#),
     ("fault_state", "{...@fault_state_fields}"),
+    (
+        "app_ops",
+        r#"{bundle_id: string, ops?: [{op: string, mode: string, scope: "uid"|"package"|null, detail: string|null}], op?: string, mode?: string, scope?: "uid"|"package"|null, previous_mode?: string, changed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "notification_policy",
+        r#"{listeners: [string], dnd_access: [string], changes: [{listener?: string, allowed?: boolean, dnd_access?: boolean, notifications_enabled?: boolean, bundle_id?: string}], bundle_id?: string, notifications_enabled?: boolean|null, notifications_error?: string, importance?: string|null, channels?: [{id: string, name: string|null, importance: number|null}]|null, channels_error?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     (
         "app_compat",
         "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
@@ -963,7 +1080,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
-    ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
+    ("rotate", "{orientation?: string, rotation?: number|null, note?: string, locked?: boolean|null, user_rotation?: number|null}"),
     (
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \

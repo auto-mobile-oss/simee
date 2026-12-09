@@ -13,8 +13,9 @@
 //! The host reaches it through `adb forward tcp:0 localabstract:simee-ui` ([`Adb::forward_abstract`]).
 //! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
 //! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
-//! (`sim_hostclock::mono_ns()` when the frame arrived), and applies diffs with
-//! `sim_core::a11y::wire::Frame`, which checks each window's hash.
+//! (`sim_hostclock::mono_ns()` when the frame arrived), adds `keyboard`, the keyboard's state the
+//! frame shows (`sim_a11y::keyboard`; on a diff when it changed), and applies diffs with
+//! `sim_a11y::wire::Frame`, which checks each window's hash.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -24,8 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::a11y::act::{self, Act, Acted, Global};
-use sim_core::a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
+use sim_a11y::act::{self, Act, Acted, Global};
+use sim_a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
@@ -180,23 +181,44 @@ pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 fn dex_in(dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
-    let out = dir.join(dex_name());
+    dex_of(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, sdk_root)
+}
+
+/// A one-file Java program simee runs on a device through `app_process`: this server, or the
+/// settings agent (`crate::settings_agent`).
+pub(crate) struct Program {
+    /// Its main class (the source has no package).
+    pub class: &'static str,
+    pub source: &'static str,
+    /// Its dex's file name, on the host and on the device.
+    pub dex: String,
+}
+
+/// Builds (or reuses) `program`'s dex in `dir` and returns its path on the host.
+pub(crate) fn dex_of(program: &Program, dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
+    let out = dir.join(&program.dex);
     if out.is_file() {
         return Ok(out);
     }
     let tools = Toolchain::find(sdk_root)?;
-    build_cached(dir, &tools)
+    build_program(program, dir, &tools)
 }
 
-/// Builds into a directory of this build's own and renames the dex into place, so concurrent
-/// builds never see each other's files; a build that fails while another put the dex in place
-/// returns that one.
+/// The UI server's [`build_program`].
+#[cfg(test)]
 fn build_cached(dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
-    let out = dir.join(dex_name());
+    build_program(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, tools)
+}
+
+/// Builds `program` into a directory of this build's own and renames the dex into place, so
+/// concurrent builds never see each other's files; a build that fails while another put the dex in
+/// place returns that one.
+pub(crate) fn build_program(program: &Program, dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
+    let out = dir.join(&program.dex);
     let work = dir.join(format!("build.{}.{}", std::process::id(), BUILDS.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let source = work.join(format!("{CLASS}.java"));
-    let built = std::fs::write(&source, SOURCE)
+    let source = work.join(format!("{}.java", program.class));
+    let built = std::fs::write(&source, program.source)
         .map_err(|e| format!("{}: {e}", source.display()))
         .and_then(|()| tools.build(&source, &work))
         .and_then(|dex| std::fs::rename(&dex, &out).map_err(|e| format!("{}: {e}", out.display())));
@@ -543,9 +565,11 @@ impl UiClient {
         let now = sim_hostclock::mono_ns();
         match message {
             Message::Observe(mut v) => {
+                let keyboard = json!(sim_a11y::keyboard::of_frame(&v));
                 if let Some(o) = v.as_object_mut() {
                     o.insert("captured_ns".into(), json!(now));
                     o.insert("device".into(), json!(self.device));
+                    o.insert("keyboard".into(), keyboard);
                 }
                 Message::Observe(v)
             }
@@ -752,9 +776,12 @@ impl Watch {
             match self.client.recv(deadline)? {
                 None => return Ok(None),
                 Some(Message::Diff(_)) if self.resyncing => {}
-                Some(Message::Diff(d)) => match self.frame.apply(&d) {
+                Some(Message::Diff(mut d)) => match self.frame.apply(&d) {
                     Ok(()) => {
                         self.after_resync = false;
+                        // The server doesn't send the keyboard's state: it is the host's, from
+                        // what the diff left (`sim_a11y::keyboard`), sent when it changed.
+                        d.keyboard = self.frame.refresh_keyboard();
                         return Ok(Some(Update::Diff(d)));
                     }
                     Err(e) if self.after_resync => return Err(format!("{e}, right after a resync")),

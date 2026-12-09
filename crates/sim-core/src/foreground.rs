@@ -6,9 +6,12 @@
 //! Android reads one `adb shell` ([`ANDROID_COMMAND`]): `dumpsys activity activities` (the
 //! resumed activity on display 0 and the pid of its process), `dumpsys window policy` (the
 //! keyguard: showing, occluded, secure, and the screen's state), `dumpsys power`'s wakefulness
-//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]). iOS is put
-//! together from the accessibility helper's apps on screen ([`ios_front`], [`app_switcher`]) and
-//! SpringBoard's Darwin notification states ([`IOS_LOCKSTATE`], [`IOS_BLANKED`]).
+//! and `dumpsys window displays` (the rotation, [`crate::window::WindowState`]). iOS's native path
+//! is put together from the accessibility helper's apps on screen ([`ios_front`], [`app_switcher`])
+//! and SpringBoard's Darwin notification states ([`IOS_LOCKSTATE`], [`IOS_BLANKED`]); its stock
+//! path ([`ios_stock`]) reads the same states with `notifyutil -g` ([`notify_states`]), the running
+//! apps from `launchctl list` ([`launchd_apps`]) and which of them RunningBoard made the focal one
+//! from the host's `ps -o pid=,pri=` ([`ps_priorities`], [`ios_focal`]: a heuristic).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -34,7 +37,8 @@ pub struct Foreground {
     pub screen_on: Option<bool>,
     /// Whether the lock screen is in front: the keyguard is showing and no app shows over it.
     pub locked: Option<bool>,
-    /// Android: whether the keyguard is showing at all (an app may show over it: `locked` false).
+    /// Whether the keyguard (iOS: SpringBoard's `lockstate`) is showing at all; an app may show
+    /// over it (Camera), and `locked` is then false.
     pub keyguard_showing: Option<bool>,
     /// Android: whether unlocking needs a PIN, pattern or password.
     pub secure: Option<bool>,
@@ -58,10 +62,11 @@ impl Foreground {
 const MARK: &str = "@@simee-foreground:";
 
 /// The one shell [`android`] reads: four dumps, each after a marker line. Every part runs
-/// whatever the one before it did (`;`), and the last is an `echo`, so the shell succeeds.
-pub const ANDROID_COMMAND: &str = "dumpsys activity activities; echo @@simee-foreground:policy; dumpsys window policy; \
-     echo @@simee-foreground:power; dumpsys power | grep -E 'mWakefulness=|Display Power: state='; \
-     echo @@simee-foreground:displays; dumpsys window displays; echo @@simee-foreground:end";
+/// whatever the one before it did (`;`), and the last is an `echo`, so the shell succeeds. Each
+/// `dumpsys` has its own 3 s limit (`-t`), so one hung service costs its section, not the read.
+pub const ANDROID_COMMAND: &str = "dumpsys -t 3 activity activities; echo @@simee-foreground:policy; dumpsys -t 3 window policy; \
+     echo @@simee-foreground:power; dumpsys -t 3 power | grep -E 'mWakefulness=|Display Power: state='; \
+     echo @@simee-foreground:displays; dumpsys -t 3 window displays; echo @@simee-foreground:end";
 
 /// Reads [`ANDROID_COMMAND`]'s output.
 pub fn android(out: &str) -> Foreground {
@@ -83,7 +88,10 @@ pub fn android(out: &str) -> Foreground {
     let keyguard = keyguard(section("policy"));
     if let Some(k) = keyguard {
         f.keyguard_showing = Some(k.showing);
-        f.locked = Some(k.showing && !k.occluded);
+        // The policy's delegate and `KeyguardController` (in the activities dump) each say
+        // whether an activity occludes the keyguard; either one is enough.
+        let occluded = k.occluded || controller_occluded(activities, 0) == Some(true);
+        f.locked = Some(k.showing && !occluded);
         f.secure = k.secure;
     }
     f.screen_on = awake(section("power")).or(keyguard.and_then(|k| k.screen_on));
@@ -218,6 +226,18 @@ pub fn keyguard(policy: &str) -> Option<Keyguard> {
     Some(Keyguard { showing, occluded: flag("occluded").unwrap_or(false), secure: flag("secure"), screen_on })
 }
 
+/// `Occluded=` of display `display` in `KeyguardController`'s part of `dumpsys activity
+/// activities` (API 29 and later print it on the line with `at display=N`; the dump's
+/// `mKeyguardOccluded=` is another field). `None` when the dump has no such line.
+pub fn controller_occluded(activities: &str, display: u32) -> Option<bool> {
+    let tail = format!("at display={display}");
+    activities
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.ends_with(&tail))
+        .find_map(|l| l.split_whitespace().find_map(|t| t.strip_prefix("Occluded=")).and_then(|v| v.parse::<bool>().ok()))
+}
+
 /// Whether the screen is on by `dumpsys power`'s `mWakefulness=` (`Awake` or `Dreaming`: on;
 /// `Asleep` or `Dozing`: off), else its `Display Power: state=`.
 pub fn awake(power: &str) -> Option<bool> {
@@ -238,13 +258,13 @@ pub const IOS_LOCKSTATE: &str = "com.apple.springboard.lockstate";
 /// SpringBoard's screen blanking, a Darwin notification state: 1 while the screen is off.
 pub const IOS_BLANKED: &str = "com.apple.springboard.hasBlankedScreen";
 /// SpringBoard's bundle id: the foreground app when no app is in front.
-pub const SPRINGBOARD: &str = "com.apple.springboard";
+pub use crate::a11y::ios_ax::SPRINGBOARD;
 
 /// The app in front of an iOS observation whose windows are front to back
 /// ([`crate::a11y::ios_ax::AppOrder::apply`]): the first app window's process, else
 /// SpringBoard's (home screen, lock screen).
 pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
-    let app = o.windows.iter().find(|w| w.kind == WindowKind::Application);
+    let app = o.windows.iter().find(|w| w.kind == WindowKind::Application && !w.bundle_id.as_deref().is_some_and(springboard_hosted));
     let front = app.or_else(|| o.windows.iter().find(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)))?;
     let bundle = front.bundle_id.clone().or_else(|| app.is_none().then(|| SPRINGBOARD.to_owned()))?;
     Some((bundle, front.pid))
@@ -281,12 +301,7 @@ fn collect(n: &A11yNode, content: &mut Vec<Bounds>, cards: &mut Vec<Bounds>) {
 /// An iOS device's [`Foreground`]: SpringBoard's `lockstate` and `hasBlankedScreen` states, the
 /// interface orientation, and the observation's apps (`None`: not read).
 pub fn ios(lockstate: Option<u64>, blanked: Option<u64>, orientation: Option<&str>, o: Option<&Observation>) -> Foreground {
-    let mut f = Foreground {
-        locked: lockstate.map(|s| s != 0),
-        screen_on: blanked.map(|s| s == 0),
-        orientation: orientation.map(str::to_owned),
-        ..Foreground::default()
-    };
+    let mut f = Foreground { orientation: orientation.map(str::to_owned), ..Foreground::default() };
     if let Some(o) = o {
         if let Some((bundle, pid)) = ios_front(o) {
             f.bundle_id = Some(bundle);
@@ -294,6 +309,134 @@ pub fn ios(lockstate: Option<u64>, blanked: Option<u64>, orientation: Option<&st
         }
         f.app_switcher = Some(app_switcher(o));
     }
+    ios_lock(&mut f, lockstate, blanked);
+    f
+}
+
+/// The lock and screen fields from SpringBoard's states, once the front app is known: the lock
+/// screen is in front (`locked`) while `lockstate` is set and no app shows over it (Camera from
+/// the lock screen); `keyguard_showing` is `lockstate` alone. Without a front app, a set
+/// `lockstate` counts as locked.
+fn ios_lock(f: &mut Foreground, lockstate: Option<u64>, blanked: Option<u64>) {
+    let over = f.bundle_id.as_deref().is_some_and(|b| b != SPRINGBOARD);
+    f.keyguard_showing = lockstate.map(|s| s != 0);
+    f.locked = f.keyguard_showing.map(|showing| showing && !over);
+    f.screen_on = blanked.map(|s| s == 0);
+}
+
+/// Processes SpringBoard runs as apps for its own UI, which RunningBoard makes focal on the home
+/// screen: the home screen's widgets (`com.apple.chrono.WidgetRenderer-Default`, iOS 26.5 and
+/// 27.2). They are SpringBoard in front, not an app.
+pub fn springboard_hosted(bundle: &str) -> bool {
+    bundle.starts_with("com.apple.chrono.WidgetRenderer")
+}
+
+/// The priority band of an app RunningBoard gave the darwin role `UserInteractiveFocal`: the
+/// kernel's foreground-application band. A visible but not focal app is 46, a default one 31, a
+/// background one 4 (measured on iOS 26.5 and 27.2). `ps -o pri` isn't that base priority but the
+/// current priority of the process's highest thread: a busy main thread decays below 47, a
+/// display-link or audio thread reads above it.
+pub const FOCAL_PRIORITY: i32 = 47;
+
+/// The default band (`ps -o pri` 31): an app at or below it isn't in front.
+pub const DEFAULT_PRIORITY: i32 = 31;
+
+/// The highest timesharing priority (the kernel's `MAXPRI_USER`): above it, `ps -o pri` is a
+/// real-time thread's (an audio IO thread, also in a background app), which says nothing of the band.
+pub const MAX_USER_PRIORITY: i32 = 63;
+
+/// The states `notifyutil -g <name>...` prints, one `<name> <value>` per line.
+pub fn notify_states(out: &str) -> Vec<(String, u64)> {
+    out.lines()
+        .filter_map(|l| {
+            let (name, value) = l.trim().rsplit_once(char::is_whitespace)?;
+            Some((name.trim().to_owned(), value.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The running apps and SpringBoard of a simulator's `launchctl list` (`PID\tStatus\tLabel`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchdApps {
+    /// Each running `UIKitApplication:<bundle id>[<hash>][...]` job: its pid and bundle id.
+    pub apps: Vec<(i32, String)>,
+    /// `com.apple.SpringBoard`'s pid.
+    pub springboard: Option<i32>,
+}
+
+/// Reads `launchctl list`; a job with no pid (`-`) isn't running and is left out.
+pub fn launchd_apps(out: &str) -> LaunchdApps {
+    let mut found = LaunchdApps::default();
+    for line in out.lines() {
+        let mut cols = line.split('\t');
+        let (Some(pid), Some(_), Some(label)) = (cols.next(), cols.next(), cols.next()) else { continue };
+        let Ok(pid) = pid.trim().parse::<i32>() else { continue };
+        let label = label.trim();
+        if label == "com.apple.SpringBoard" {
+            found.springboard = Some(pid);
+        } else if let Some(rest) = label.strip_prefix("UIKitApplication:") {
+            let bundle = rest.split('[').next().unwrap_or(rest);
+            if !bundle.is_empty() {
+                found.apps.push((pid, bundle.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// Reads `ps -o pid=,pri=`: each process's pid and the current priority of its highest thread.
+pub fn ps_priorities(out: &str) -> Vec<(i32, i32)> {
+    out.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The app RunningBoard made focal, a heuristic over `ps -o pri` ([`FOCAL_PRIORITY`]): among the
+/// running apps (not [`springboard_hosted`]) above [`DEFAULT_PRIORITY`], the only one (a focal app
+/// whose busy main thread decayed to 44 still counts), or the highest when it is at least
+/// [`FOCAL_PRIORITY`] and no other is (a focal 47 over a visible 46). SpringBoard when no app is
+/// above the default band. Anything else can't be told apart and is `None`: two apps in the focal
+/// band, a busy app beside a visible one, an app above [`MAX_USER_PRIORITY`] (a real-time thread).
+pub fn ios_focal(apps: &LaunchdApps, priorities: &[(i32, i32)]) -> Option<(String, Option<i32>)> {
+    let pri = |pid: i32| priorities.iter().find(|(p, _)| *p == pid).map(|(_, pri)| *pri);
+    let mut up: Vec<(i32, i32, &str)> = apps
+        .apps
+        .iter()
+        .filter(|(_, b)| !springboard_hosted(b))
+        .filter_map(|(pid, b)| pri(*pid).filter(|p| *p > DEFAULT_PRIORITY).map(|p| (p, *pid, b.as_str())))
+        .collect();
+    if up.is_empty() {
+        return Some((SPRINGBOARD.to_owned(), apps.springboard));
+    }
+    if up.iter().any(|(p, _, _)| *p > MAX_USER_PRIORITY) {
+        return None;
+    }
+    up.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let (top, pid, bundle) = up[0];
+    let clear = match up.get(1) {
+        None => true,
+        Some((second, _, _)) => top >= FOCAL_PRIORITY && *second < FOCAL_PRIORITY,
+    };
+    clear.then(|| (bundle.to_owned(), Some(pid)))
+}
+
+/// An iOS device's [`Foreground`] from the stock tools: `notifyutil -g`'s states
+/// ([`notify_states`]), `launchctl list` ([`launchd_apps`]) and `ps -o pid=,pri=` of its apps
+/// ([`ps_priorities`]); `None` is a read that failed, whose fields stay null. Orientation and the
+/// App Switcher have no stock source.
+pub fn ios_stock(states: Option<&[(String, u64)]>, apps: Option<&LaunchdApps>, priorities: Option<&[(i32, i32)]>) -> Foreground {
+    let state = |name: &str| states.and_then(|s| s.iter().find(|(n, _)| n == name).map(|(_, v)| *v));
+    let mut f = Foreground::default();
+    if let (Some(apps), Some(priorities)) = (apps, priorities)
+        && let Some((bundle, pid)) = ios_focal(apps, priorities)
+    {
+        f.bundle_id = Some(bundle);
+        f.pid = pid;
+    }
+    ios_lock(&mut f, state(IOS_LOCKSTATE), state(IOS_BLANKED));
     f
 }
 
@@ -360,6 +503,29 @@ mod tests {
         let old = "    KeyguardServiceDelegate\n      showing=true\n      occluded=true\n      screenState=2\n      interactiveState=2\n";
         assert_eq!(keyguard(old), Some(Keyguard { showing: true, occluded: true, secure: None, screen_on: Some(true) }));
         assert_eq!(keyguard("mKeyguardOccluded=false\n"), None, "no delegate block: unknown");
+    }
+
+    #[test]
+    fn keyguard_controller_occlusion_from_activities() {
+        for api in 29..=36 {
+            assert_eq!(controller_occluded(&fixture(&format!("activities-api{api}.txt")), 0), Some(false), "api {api}");
+        }
+        let occluded = "   KeyguardShowing=true AodShowing=false  Occluded=true DismissingKeyguardActivity=null at display=0\n";
+        assert_eq!(controller_occluded(occluded, 0), Some(true));
+        assert_eq!(controller_occluded(occluded, 1), None);
+        assert_eq!(controller_occluded("    mKeyguardOccluded=true at display=0\n", 0), None);
+        // The policy says showing and not occluded, the controller says occluded: not locked.
+        let out = format!(
+            "{occluded}{MARK}policy\n    KeyguardServiceDelegate\n      showing=true\n      occluded=false\n{MARK}power\n{MARK}displays\n{MARK}end\n"
+        );
+        let f = android(&out);
+        assert_eq!((f.keyguard_showing, f.locked), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn dumpsys_sections_have_their_own_timeout() {
+        assert_eq!(ANDROID_COMMAND.matches("dumpsys -t 3 ").count(), 4);
+        assert_eq!(ANDROID_COMMAND.matches("dumpsys ").count(), 4);
     }
 
     #[test]
@@ -440,6 +606,145 @@ mod tests {
         let o = observation(vec![springboard(node(None, (1179, 2556), vec![]))]);
         let f = ios(Some(1), Some(1), None, Some(&o));
         assert_eq!((f.bundle_id.as_deref(), f.pid, f.locked, f.screen_on), (Some(SPRINGBOARD), Some(40), Some(true), Some(false)));
+        assert_eq!(f.keyguard_showing, Some(true));
         assert_eq!(ios(None, None, None, None), Foreground::default());
+    }
+
+    /// The home screen: RunningBoard makes the widget renderer focal and the helper sees its
+    /// window as an app's, but SpringBoard is what is in front.
+    #[test]
+    fn ios_home_screen_widgets_are_springboard() {
+        let widgets = window(76417, "com.apple.chrono.WidgetRenderer-Default", WindowKind::Application, node(None, (1206, 2622), vec![]));
+        let springboard = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![]));
+        let f = ios(Some(0), Some(0), None, Some(&observation(vec![widgets, springboard])));
+        assert_eq!((f.bundle_id.as_deref(), f.pid), (Some(SPRINGBOARD), Some(40)));
+    }
+
+    /// An app over the lock screen (Camera): the keyguard shows, but the lock screen isn't in front.
+    #[test]
+    fn ios_an_app_over_the_lock_screen_is_not_locked() {
+        let camera = window(900, "com.apple.camera", WindowKind::Application, node(None, (1206, 2622), vec![]));
+        let f = ios(Some(1), Some(0), None, Some(&observation(vec![camera])));
+        assert_eq!(
+            (f.bundle_id.as_deref(), f.keyguard_showing, f.locked, f.screen_on),
+            (Some("com.apple.camera"), Some(true), Some(false), Some(true))
+        );
+        // Stock: Camera focal while lockstate is 1.
+        let apps = LaunchdApps { apps: vec![(900, "com.apple.camera".into())], springboard: Some(40) };
+        let states = [(IOS_LOCKSTATE.to_owned(), 1), (IOS_BLANKED.to_owned(), 0)];
+        let f = ios_stock(Some(&states), Some(&apps), Some(&[(900, FOCAL_PRIORITY)]));
+        assert_eq!((f.bundle_id.as_deref(), f.keyguard_showing, f.locked), (Some("com.apple.camera"), Some(true), Some(false)));
+    }
+
+    /// Verbatim `launchctl list`, `ps -o pid=,pri=` and `notifyutil -g` from an iOS 27.2 iPhone 17
+    /// Pro with Messages in front of Calendar, Spotlight, Family and the home screen's widgets.
+    #[test]
+    fn ios_stock_reads_the_focal_app_from_launchd_and_ps() {
+        let apps = launchd_apps(&fixture("launchctl-list-ios27.2.txt"));
+        assert_eq!(apps.springboard, Some(43675));
+        let bundles: Vec<&str> = apps.apps.iter().map(|(_, b)| b.as_str()).collect();
+        assert_eq!(
+            bundles,
+            [
+                "com.apple.chrono.WidgetRenderer-Default",
+                "com.apple.mobilecal",
+                "com.apple.Spotlight",
+                "com.apple.family",
+                "com.apple.MobileSMS"
+            ],
+            "running UIKitApplication jobs only (UIKit's own services and jobs with no pid are left out)"
+        );
+        let pri = ps_priorities(&fixture("ps-pri-messages-ios27.2.txt"));
+        assert_eq!(pri.len(), 5);
+        assert!(pri.contains(&(48089, 47)) && pri.contains(&(76620, 31)));
+        let states = notify_states(&fixture("notifyutil-unlocked-ios27.2.txt"));
+        assert_eq!(states, [(IOS_LOCKSTATE.to_owned(), 0), (IOS_BLANKED.to_owned(), 0)]);
+        let f = ios_stock(Some(&states), Some(&apps), Some(&pri));
+        assert_eq!(
+            f,
+            Foreground {
+                bundle_id: Some("com.apple.MobileSMS".into()),
+                pid: Some(48089),
+                screen_on: Some(true),
+                locked: Some(false),
+                keyguard_showing: Some(false),
+                ..Foreground::default()
+            }
+        );
+    }
+
+    /// Home and the lock screen: no app focal (the widget renderer doesn't count), so SpringBoard.
+    #[test]
+    fn ios_stock_springboard_lock_and_failed_reads() {
+        let apps = launchd_apps(
+            "PID\tStatus\tLabel\n40\t0\tcom.apple.SpringBoard\n76417\t0\tUIKitApplication:com.apple.chrono.WidgetRenderer-Default[4f44][rb-legacy]\n812\t0\tUIKitApplication:com.apple.Preferences[b184][rb-legacy]\n-\t0\tUIKitApplication:com.apple.Maps[1][rb-legacy]\n",
+        );
+        assert_eq!(apps.apps, [(76417, "com.apple.chrono.WidgetRenderer-Default".to_owned()), (812, "com.apple.Preferences".to_owned())]);
+        let home = [(76417, 47), (812, 4)];
+        let unlocked = [(IOS_LOCKSTATE.to_owned(), 0), (IOS_BLANKED.to_owned(), 0)];
+        let f = ios_stock(Some(&unlocked), Some(&apps), Some(&home));
+        assert_eq!((f.bundle_id.as_deref(), f.pid, f.locked), (Some(SPRINGBOARD), Some(40), Some(false)));
+        let locked = notify_states("com.apple.springboard.lockstate 1\ncom.apple.springboard.hasBlankedScreen 1\n");
+        let f = ios_stock(Some(&locked), Some(&apps), Some(&[(76417, 4), (812, 4)]));
+        assert_eq!(
+            (f.bundle_id.as_deref(), f.locked, f.keyguard_showing, f.screen_on),
+            (Some(SPRINGBOARD), Some(true), Some(true), Some(false))
+        );
+        // SpringBoard's own pid in the list doesn't make it an app; a failed read nulls only its own fields.
+        assert_eq!(ios_focal(&apps, &[(76417, 4), (812, 47), (40, 47)]).map(|(b, _)| b), Some("com.apple.Preferences".to_owned()));
+        let f = ios_stock(None, Some(&apps), Some(&[(812, 47)]));
+        assert_eq!((f.bundle_id.as_deref(), f.locked, f.screen_on), (Some("com.apple.Preferences"), None, None));
+        let f = ios_stock(Some(&locked), None, None);
+        assert_eq!((f.bundle_id, f.locked, f.keyguard_showing), (None, Some(true), Some(true)));
+        assert_eq!(notify_states("garbage\nnotify_get_state failed\n"), []);
+    }
+
+    fn three_apps() -> LaunchdApps {
+        LaunchdApps {
+            apps: vec![
+                (76417, "com.apple.chrono.WidgetRenderer-Default".into()),
+                (812, "com.apple.Preferences".into()),
+                (900, "com.apple.MobileSMS".into()),
+            ],
+            springboard: Some(40),
+        }
+    }
+
+    /// `ps -o pri` is the highest thread's current priority: a busy focal app's main thread decays
+    /// below 47, and a real-time thread lifts it above. Either way the one app above the default band
+    /// is in front, never SpringBoard.
+    #[test]
+    fn ios_focal_a_busy_app_and_a_real_time_thread() {
+        let apps = three_apps();
+        let settings = Some(("com.apple.Preferences".to_owned(), Some(812)));
+        for busy in [44, 45, 46] {
+            assert_eq!(ios_focal(&apps, &[(76417, 47), (812, busy), (900, 31)]), settings, "busy at {busy}");
+        }
+        for rt in [49, 55, MAX_USER_PRIORITY] {
+            assert_eq!(ios_focal(&apps, &[(76417, 4), (812, rt), (900, 4)]), settings, "a thread at {rt}");
+        }
+        // The focal app over a visible one (iPad side by side): 47 or a real-time 49 over 46.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 46)]), settings);
+        assert_eq!(ios_focal(&apps, &[(812, 49), (900, 46)]), settings);
+        // Home: only the widget renderer (SpringBoard's) above the default band.
+        assert_eq!(ios_focal(&apps, &[(76417, 47), (812, 31), (900, 4)]), Some((SPRINGBOARD.to_owned(), Some(40))));
+    }
+
+    /// What can't be told apart is null, never a guess and never SpringBoard.
+    #[test]
+    fn ios_focal_ambiguous_is_null() {
+        let apps = three_apps();
+        // Two apps tied in the focal band.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 47)]), None);
+        // Both in the focal band, one with a real-time thread.
+        assert_eq!(ios_focal(&apps, &[(812, 49), (900, 47)]), None);
+        // A busy focal app (44) beside a visible one (46): the highest isn't the focal band.
+        assert_eq!(ios_focal(&apps, &[(812, 44), (900, 46)]), None);
+        assert_eq!(ios_focal(&apps, &[(812, 46), (900, 46)]), None);
+        // An audio IO thread (97) hides the band, also when the app is alone above 31.
+        assert_eq!(ios_focal(&apps, &[(812, 47), (900, 97)]), None);
+        assert_eq!(ios_focal(&apps, &[(812, 4), (900, 97)]), None);
+        let f = ios_stock(None, Some(&apps), Some(&[(812, 47), (900, 47)]));
+        assert_eq!((f.bundle_id, f.pid), (None, None));
     }
 }

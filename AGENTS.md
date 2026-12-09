@@ -159,7 +159,11 @@ name: describe a new module there, never here (`scripts/check-map.py` fails a mo
 baseline lists those that predate it and only shrinks). A new crate gets a `MAP.md` and a line here.
 
 - `crates/sim-core`: pure logic shared by every front end (device models, form factors, gestures, recordings, perf store, parsers), no FFI; modules in [crates/sim-core/MAP.md](crates/sim-core/MAP.md).
+- `crates/sim-trace`: trace and profile formats: Perfetto, ART, hprof, Android memory reports, AttributeGraph, xctrace, gfxinfo frames; below `sim-core`, which re-exports it; modules in [crates/sim-trace/MAP.md](crates/sim-trace/MAP.md).
+- `crates/sim-apple-tooling`: iOS tooling and Xcode host logic above sim-core: the Xcode in use, tooling inventory and check, setup, runtime staging, iOS cleanup and goldens; modules in [crates/sim-apple-tooling/MAP.md](crates/sim-apple-tooling/MAP.md).
 - `crates/sim-coresim`: the iOS service boundary: devices, display, HID (Objective-C FFI); modules in [crates/sim-coresim/MAP.md](crates/sim-coresim/MAP.md).
+- `crates/sim-body`: the 3D device bodies and scenes: body table and meshes, scene, hinges, finishes, environment, brand mark; above `sim-core`; modules in [crates/sim-body/MAP.md](crates/sim-body/MAP.md).
+- `crates/sim-recording`: recordings on disk and their playback: store, manifest, tracks, timeline, WebM and fragmented MP4; above `sim-core`; modules in [crates/sim-recording/MAP.md](crates/sim-recording/MAP.md).
 - `crates/sim-debug`: host-side introspection: process tree, sockets, traffic, containers, crash reports (no FFI); modules in [crates/sim-debug/MAP.md](crates/sim-debug/MAP.md).
 - `crates/sim-netshape`: no-root network shaping: the injected shaper, proxies, mock rules and breakpoints; modules in [crates/sim-netshape/MAP.md](crates/sim-netshape/MAP.md).
 - `crates/sim-audio`: driverless per-device audio capture, mute, route and volume; modules in [crates/sim-audio/MAP.md](crates/sim-audio/MAP.md).
@@ -177,6 +181,9 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-sdk`: Java-free SDK provisioning: manifests, verified downloads, staging and rollback; modules in [crates/emu-sdk/MAP.md](crates/emu-sdk/MAP.md).
 - `crates/sim-host`: host health for simulator farms: load, memory pressure, an admit/hold/backoff verdict; modules in [crates/sim-host/MAP.md](crates/sim-host/MAP.md).
 - `crates/sim-camera`: camera sources for devices: host cameras, virtual cameras, files, synthetic patterns; modules in [crates/sim-camera/MAP.md](crates/sim-camera/MAP.md).
+- `crates/sim-prototype`: prototype specs: the contract validator (limits, capability gates, JSON-path errors), the revision store, the patch protocol with conflict answers and per-prototype event buffers, a Rust port of AutoMobile's with its corpus (docs/prototype.md); pure, no FFI; modules in [crates/sim-prototype/MAP.md](crates/sim-prototype/MAP.md).
+- `crates/sim-a11y`: the accessibility tree: the observe wire format, Android and iOS readers, actions, watch triggers; below `sim-core`, which re-exports it; modules in [crates/sim-a11y/MAP.md](crates/sim-a11y/MAP.md).
+- `crates/emu-proto`: the emulator side's protocols and formats (vhal, gRPC, guest clock, frame trace, adb wire, memory); below `sim-core`, which re-exports them; modules in [crates/emu-proto/MAP.md](crates/emu-proto/MAP.md).
 - `crates/sim-hostclock`: `mono_ns()`, the host's raw monotonic clock; modules in [crates/sim-hostclock/MAP.md](crates/sim-hostclock/MAP.md).
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
@@ -187,7 +194,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
-- `ondevice`: what runs inside a device: the Android Gradle build and the iOS xcodegen project, MIT; modules in [ondevice/MAP.md](ondevice/MAP.md).
+- `ondevice`: what runs inside a device: the Android Gradle build (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).

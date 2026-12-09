@@ -161,6 +161,31 @@ pub(crate) fn remove(launchctl: &mut Launchctl<'_>, lib: Library<'_>, vars: &[&s
     Ok(changed)
 }
 
+/// Copies the built library `built` to `<data_dir>/simee/<prefix><hash>/<name>`, the path the device
+/// inserts: a rebuild or a cleared cache can't leave launchd inserting a library that is gone (dyld
+/// would then stop every process the device starts). `what` names it in errors.
+pub(crate) fn stage(data_dir: &Path, built: &Path, prefix: &str, name: &str, what: &str) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(built).map_err(|e| format!("reading {}: {e}", built.display()))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let dir = data_dir.join("simee").join(format!("{prefix}{:016x}", hasher.finish()));
+    let staged = dir.join(name);
+    let text = staged.display().to_string();
+    if text.contains([':', '\n', '\r', '\0']) {
+        return Err(format!("{what}'s path {text} has a character {VAR} can't hold"));
+    }
+    if std::fs::read(&staged).is_ok_and(|b| b == bytes) {
+        return Ok(staged);
+    }
+    let fail = |e: std::io::Error| format!("staging {what} in {}: {e}", dir.display());
+    std::fs::create_dir_all(&dir).map_err(fail)?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(fail)?;
+    std::fs::rename(&tmp, &staged).map_err(fail)?;
+    Ok(staged)
+}
+
 /// Removes the staged builds under `<data_dir>/simee/` whose directory name starts with `prefix`,
 /// other than `keep`'s directory and any the device's launchd still inserts a library from. The
 /// caller holds the device's lock ([`hold`]), once `keep` is inserted. It reads

@@ -1,5 +1,5 @@
 //! QEMU's `hda-duplex` codec, the one stock's `-soundhw hda` puts behind its Intel HDA controller
-//! on API 29 and 30 (docs/reference/stock-board.md "Intel HDA"): one stereo output converter (node
+//! on API 29 to 31 (docs/reference/stock-board.md "Intel HDA"): one stereo output converter (node
 //! 2) to a line-out pin (3), one stereo input converter (4) from a line-in pin (5), 16-bit PCM at
 //! 8 to 96 kHz. The node IDs, widget capabilities, amp capabilities and pin defaults are what a
 //! stock guest's `/proc/asound/card0/codec#0` reports.

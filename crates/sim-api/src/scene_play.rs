@@ -1,4 +1,4 @@
-//! `scene_play` (#254): a scripted run of the 3D scene. The plan is `sim_core::scene::timeline`'s,
+//! `scene_play` (#254): a scripted run of the 3D scene. The plan is `sim_body::scene::timeline`'s,
 //! a function of the script alone; this runs it: each planned call is a `scene_set` made at its
 //! time on one clock started at the first call, so a script plays the same way twice and a slow
 //! call doesn't push the ones after it. The desktop follows the scene and eases each change over
@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::scene::timeline::{self, Plan, Script};
+use sim_body::scene::timeline::{self, Plan, Script};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, str_param};

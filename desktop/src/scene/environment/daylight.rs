@@ -1,7 +1,7 @@
 //! Daylight (#1378) in the 3D view: the starter environment's `--scene`s. It packs nothing of its
 //! own: the glass's slots are the parent module's.
 
-use sim_core::environment::{Quality, Settings};
+use sim_body::environment::{Quality, Settings};
 use std::time::Instant;
 
 use super::scene_with;
@@ -35,7 +35,7 @@ pub fn coated_scene(s: &mut State) {
             name: "daylight".into(),
             time_of_day: Some(16.2),
             heading: Some(31.0),
-            coating: Some(sim_core::environment::Coating::AntiReflective),
+            coating: Some(sim_body::environment::Coating::AntiReflective),
             quality: Some(Quality::High),
             ..Settings::default()
         },
@@ -48,7 +48,7 @@ pub fn rain_scene(s: &mut State) {
         s,
         Settings {
             name: "daylight".into(),
-            weather: Some(sim_core::environment::Weather::Rain),
+            weather: Some(sim_body::environment::Weather::Rain),
             quality: Some(Quality::High),
             ..Settings::default()
         },

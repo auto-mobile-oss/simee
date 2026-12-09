@@ -1,8 +1,8 @@
 # Record and playback spike: VideoToolbox VP9 decode, seek, and ffmpeg per host (#1063)
 
-Findings for the record/playback design ([#1031](https://github.com/kaeawc/simee/issues/1031),
+Findings for the record/playback design ([#1031](https://github.com/auto-mobile-oss/simee/issues/1031),
 `docs/design/record-playback.md` sections 5 "Tool"/"License" and 7 "The player"/"Decode", in
-[#1029](https://github.com/kaeawc/simee/pull/1029)). This file is the design's "Findings" section
+[#1029](https://github.com/auto-mobile-oss/simee/pull/1029)). This file is the design's "Findings" section
 until that PR lands; merge it in there then. The numbers are inputs to the benchmarks issue, not
 published rows.
 
@@ -23,9 +23,9 @@ published rows.
   player should keep the pipe's process and the decoded GOP warm, or full-size recordings will feel
   slow to scrub.
 - **ffmpeg: simee uses the host's own, optional** (owner decision, 2026-11-30; `docs/design/record-playback.md`,
-  `sim_core::ffmpeg`, [#1047](https://github.com/kaeawc/simee/issues/1047)). It neither downloads nor ships one, so the
+  `sim_core::ffmpeg`, [#1047](https://github.com/auto-mobile-oss/simee/issues/1047)). It neither downloads nor ships one, so the
   mirroring and pinning plan this spike first proposed (CI-built LGPL macOS build,
-  [#1076](https://github.com/kaeawc/simee/issues/1076), mirrored Linux assets) is not taken; the survey below is kept as
+  [#1076](https://github.com/auto-mobile-oss/simee/issues/1076), mirrored Linux assets) is not taken; the survey below is kept as
   the record of what was checked.
 
 ## Seek and throughput (VideoToolbox)
@@ -99,7 +99,7 @@ cargo run -p simee-coresim --release --example vt_seek -- bench v.ivf 200 1   # 
 
 The example reads VP9 from IVF (the WebM's frames, remuxed unchanged) with a hand-written `vpcC`
 (profile 0, 8-bit 4:2:0, BT.709) in the format description, and H.264 from Annex B split on access
-unit delimiters, so it needs no demuxer. The product will read the WebM itself (`sim_core::webm`, #1046) and
+unit delimiters, so it needs no demuxer. The product will read the WebM itself (`sim_recording::webm`, #1046) and
 builds `vpcC` from its `CodecPrivate` and the stream.
 
 ## Not measured
@@ -124,7 +124,7 @@ Checked 2026-11-30 from each project's build scripts and release pages; nothing 
 | --- | --- | --- | --- | --- |
 | Linux x86_64 | [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (formerly BtbN), `ffmpeg-n9.1-…-linux64-lgpl-9.1.tar.xz` | LGPLv3: `variants/defaults-lgpl.sh` is `--enable-version3`, no gpl/nonfree; `50-libvpx.sh`, `50-libopus.sh` add libvpx and libopus; x264 is skipped for lgpl; ships `COPYING.LGPLv3` | 58.7 MB (n9.1, 2026-11-30); n9.0.2 was 136 MB | Yes, with care: `autobuild-YYYY-MM-DD-HH-MM` assets carry a GitHub sha256 digest and `checksums.sha256`, but daily tags are deleted after 14 days and month-end tags after 2 years; never `latest`. Mirror the asset to a simee release and pin that |
 | Linux arm64 | Same, `…-linuxarm64-lgpl-9.1.tar.xz` | LGPLv3 (same) | 50.4 MB | Same |
-| macOS arm64 | **None to download.** Build from `https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz` (+ `.asc`) in CI ([#1076](https://github.com/kaeawc/simee/issues/1076)). conda-forge's `osx-arm64/ffmpeg-9.1.0-lgpl_*.conda` is LGPL-2.1+ (`--disable-gpl`, libvpx, libopus) and immutable with a sha256 in repodata, but is a shared build with ~43 dependency packages, not one binary | Our build: LGPL (v3 with `--enable-version3`) | Unmeasured (conda package 11.5 MB plus dependencies) | Yes for our release asset |
+| macOS arm64 | **None to download.** Build from `https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz` (+ `.asc`) in CI ([#1076](https://github.com/auto-mobile-oss/simee/issues/1076)). conda-forge's `osx-arm64/ffmpeg-9.1.0-lgpl_*.conda` is LGPL-2.1+ (`--disable-gpl`, libvpx, libopus) and immutable with a sha256 in repodata, but is a shared build with ~43 dependency packages, not one binary | Our build: LGPL (v3 with `--enable-version3`) | Unmeasured (conda package 11.5 MB plus dependencies) | Yes for our release asset |
 | macOS x86_64 | Same as macOS arm64 (conda `osx-64/…lgpl_*.conda`, 12.4 MB) | Same | Same | Same |
 
 Rejected: Homebrew `ffmpeg` (GPL-3.0-or-later, x264/x265; the local one shows `--enable-gpl`),

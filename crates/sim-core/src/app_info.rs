@@ -315,7 +315,7 @@ pub fn ios_json(info: &Value, sig: Option<&crate::codesign::Signature>, installe
         "minimum_os": text("MinimumOSVersion"),
         "sdk": text("DTSDKName"),
         "debuggable": entitlements["get-task-allow"].as_bool().unwrap_or(false),
-        "install_time": installed_ms.map(crate::recording::har::iso8601),
+        "install_time": installed_ms.map(crate::clock::iso8601),
         "signing": signing,
         "entitlements": entitlements,
         "url_schemes": schemes,

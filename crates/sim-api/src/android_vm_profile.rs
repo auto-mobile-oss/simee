@@ -1,7 +1,7 @@
 //! `profile_vm` on Android (#186): a whole-system profile sampled from the hypervisor. emu kicks
 //! every vCPU out of the guest at the rate asked for, walks each one's frame-pointer chain
 //! through the guest's page tables while it is stopped, and writes the raw stacks to the AVD's
-//! state directory (`sim_android::vm_profile`, `sim_core::profile::raw`). This symbolizes them
+//! state directory (`sim_android::vm_profile`, `sim_trace::profile::raw`). This symbolizes them
 //! with the guest kernel's kallsyms (read over adb as root) and writes the folded stacks (a
 //! flame graph's input) and a Perfetto trace beside them. Nothing runs in the guest while it
 //! samples. Design: docs/research/vm-profiler.md.
@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::profile::folded::{Shares, folded};
-use sim_core::profile::kallsyms::Kallsyms;
-use sim_core::profile::raw::{self, Stats};
-use sim_core::profile::symbolize::{Kind, Symbolizer};
-use sim_core::profile::{Mode, Sample, trace};
+use sim_trace::profile::folded::{Shares, folded};
+use sim_trace::profile::kallsyms::Kallsyms;
+use sim_trace::profile::raw::{self, Stats};
+use sim_trace::profile::symbolize::{Kind, Symbolizer};
+use sim_trace::profile::{Mode, Sample, trace};
 
 /// The window and rate when not given, and their bounds (emu's console's own).
 const DEFAULT_SECONDS: u64 = 10;
@@ -162,7 +162,7 @@ pub(crate) fn report(
 
 #[cfg(test)]
 mod tests {
-    use sim_core::profile::Stop;
+    use sim_trace::profile::Stop;
 
     use super::*;
 

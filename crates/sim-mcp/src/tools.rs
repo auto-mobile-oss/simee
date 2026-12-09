@@ -30,11 +30,26 @@ pub const LONG_RUNNING: &[&str] = &[
     "profile_vm",
     "boot",
     "boot_many",
+    // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
+    "fault",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
+    // Wakes, dismisses and waits for the keyguard to clear: about 1 to 5 s, up to timeout_s (20) (#2450).
+    "wake_and_unlock",
+    // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
+    "keyboard",
+    "ime_action",
+    // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
+    // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
+    "app_state",
+    "wait_for_app_state",
+    "background_app",
+    "crash_app",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // iOS `icon_drags`: the first call restarts SpringBoard, about 13 s, up to 33 s (#2814).
+    "drag_and_drop",
     // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
     "repair_input",
     // iOS: 0.3 s for the bridge to reread, the switch, then 3 s for apps to follow: about 3.5 s, about 7 s
@@ -368,7 +383,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         .flatten()
         .any(|(_, p)| p["description"].as_str().is_some_and(|d| d.contains("device pixels")));
     if pixels {
-        text.push_str(" Coordinates are upright device pixels (not points): iOS, as `screenshot` and `screen` give them; Android, on the display `screen` reports.");
+        text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
         text.push_str(" Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.");
@@ -451,7 +466,7 @@ pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
     let known = schema["properties"].as_object()?;
     fields
         .keys()
-        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | sim_api::PASSIVE))
+        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE))
         .cloned()
 }
 

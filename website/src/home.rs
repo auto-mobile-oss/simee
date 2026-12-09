@@ -33,7 +33,7 @@ fn title_block(angle: f32, width: f32, bp: Bp) -> El {
         .pt(if bp.phone() { 28.0 } else { 44.0 })
         .child(centered("title", "simee", bp.display(), fg()).role("heading").level(1))
         .child(centered("subtitle", SUBTITLE, bp.title(), fg2()).mt(4.0))
-        .child(link_text("byline", "github.com/kaeawc/simee", REPO, SMALL).mt(10.0))
+        .child(link_text("byline", "github.com/auto-mobile-oss/simee", REPO, SMALL).mt(10.0))
         .child(
             col()
                 .key("fig1")
@@ -92,7 +92,7 @@ fn further(bp: Bp) -> El {
         ("Limitations: what doesn't work yet", "/limitations/"),
         ("Device concepts: every form factor on both platforms", "/devices/"),
         ("Documentation", "/docs/"),
-        ("Source code (MIT)", REPO),
+        ("Source code (Apache-2.0)", REPO),
     ];
     let mut list = col().key("refs-list").role("list").w_full().gap(4.0);
     for (i, (label, href)) in refs.iter().enumerate() {

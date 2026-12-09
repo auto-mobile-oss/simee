@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use sim_core::adb_wire::ShellOutput;
+use emu_proto::adb_wire::ShellOutput;
 
 /// `Mode::pin`'s mode: 0 is none.
 static PINNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

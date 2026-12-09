@@ -1,6 +1,6 @@
 # Record and play back a device
 
-Epic [#1031](https://github.com/kaeawc/simee/issues/1031). Research:
+Epic [#1031](https://github.com/auto-mobile-oss/simee/issues/1031). Research:
 [research/record-playback.md](../research/record-playback.md) (what simee captures today, prior
 art, the open questions). This is the design that research leads to. Nothing here is built.
 
@@ -300,7 +300,7 @@ last is `span - offset_ns` within one frame interval**, failing the commit other
 seconds before the span ends; #1792) is held: when the last sample is more than a frame before
 `span - offset_ns`, the transcode clones it once (`tpad=stop_mode=clone:stop=1`) and `setpts` shows
 the clone at `span - offset_ns`, in every pass. Everything
-that reads video (`recording_frame`, the player, export) adds `offset_ns` once, in `sim_core::webm`'s
+that reads video (`recording_frame`, the player, export) adds `offset_ns` once, in `sim_recording::webm`'s
 `time_of(t_ns)`; nothing else does the arithmetic. Audio segments are placed in the WebM by the
 same offset.
 
@@ -370,7 +370,7 @@ same frames. So the loop moves behind a per-device **encoder hub** (`sim_encode:
   1 s over 2 s IDRs *(inferred)*; the benchmark checks it.
 - **Segment 2 s** (two GOPs), cut at an IDR. It bounds file count (30 for a 60 s ring, 1800 an hour
   for a long take), keeps the per-segment `moof` overhead low, and bounds what a crash can lose
-  (the open segment, at most 2 s). Segment length is a constant in `sim_core::recording`, not a
+  (the open segment, at most 2 s). Segment length is a constant in `sim_recording::recording`, not a
   parameter.
 - **Container: fragmented MP4 (`init.mp4` + `.m4s`)**, written by a small pure muxer in
   `sim-core` (`fmp4.rs`: `ftyp`, `moov` with its video track, `mvex` and `avcC`, `moof` with `traf` and `tfdt`, the sample run box, `mdat`)
@@ -414,7 +414,7 @@ the window exceeds the ring's seconds plus one segment, or the bytes exceed the 
 48 MiB per device, video plus tracks; `record_ring {bytes}` overrides). It never evicts the segment holding the
 oldest retained IDR's start, so the window always begins at a keyframe.
 
-**One sink for disk and ring.** A take and a ring write the same lines. `sim_core::recording::TrackSink`
+**One sink for disk and ring.** A take and a ring write the same lines. `sim_recording::recording::TrackSink`
 (`append(line)`, `flush()`, `mark(t)`) has two implementations: `DiskSink` (the `TrackWriter` with its
 `.idx`) and `RingSink` (a time-trimmed deque). Taps (events, logs, flows, samples) are written
 against the trait once, and a ring save replays a `RingSink`'s deque into `DiskSink`s.
@@ -536,7 +536,7 @@ and simee doesn't check its license (owner decision, 2026-11-30: no LGPL enforce
 `-crf` and the keyframe interval are the first things the size benchmark tunes; the values above
 are starting points *(unmeasured)*. The video keeps its variable frame rate, on a millisecond encoder time base: ffmpeg's default is one over the input's average frame rate, a few frames a second for a mostly still iOS take, and that grid moved frames, the held last frame too, by up to hundreds of milliseconds (#1875). The WebM's timestamps are the recording clock **minus
 `video.offset_ns`** (section 2, "Video time"): a `t` from the track files is the WebM presentation
-time plus that one offset, applied in `sim_core::webm::time_of` and nowhere else.
+time plus that one offset, applied in `sim_recording::webm::time_of` and nowhere else.
 
 **Low priority.** The worker starts ffmpeg with `nice -n 19` and, on macOS, under `taskpolicy -b`
 (background QoS: low CPU, I/O and timer priority); on Linux `ionice -c3` when present. It runs one
@@ -546,7 +546,7 @@ devices is not slowed by a transcode. The benchmark above measures the pacing of
 during a transcode.
 
 **Atomic and recoverable.** ffmpeg writes `video.webm.part`; on exit 0 the file is checked (a
-`ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, first presentation time 0 within 1 ms and last `span - video.offset_ns` within one frame interval, the
+`ffprobe`-free check: EBML header and Cues parse in `sim_recording::webm`, first presentation time 0 within 1 ms and last `span - video.offset_ns` within one frame interval, the
 same check as section 2), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
 `video/` and `audio/` removed. On failure the segments stay and `warnings` gets
 `transcode_failed:<reason>`. ffmpeg runs in its own process group, so a Ctrl-C at the terminal
@@ -677,12 +677,12 @@ canvas into **playback mode**:
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
   software path) is the first thing the decoder issue checks; its fallback is a persistent ffmpeg
   decode pipe (the same host tool), and a libvpx FFI crate only with the owner's approval of
-  a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/kaeawc/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
+  a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/auto-mobile-oss/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
   within it is a copy, and steps forward decode only the next frame.
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
   previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
   shared cursor below.
-- **Built so far** (#1054's first slice, `desktop/src/player.rs` over `sim_core::playback`): the
+- **Built so far** (#1054's first slice, `desktop/src/player.rs` over `sim_recording::playback`): the
   session per open recording, the transport (the keys above, plus `[` / `]` for the speed ladder
   0.25, 0.5, 1, 1.5, 2, 4×, I / O for the range's start and end, L to loop it (the whole recording when
   none is selected), Home / End, Esc back to the live device) and a scrubber; the frame index read
@@ -692,7 +692,7 @@ canvas into **playback mode**:
 - **The persistent decoder** (#1054's second slice, `sim_api::RecordingDecoder`, `crates/sim-api/src/record/decoder.rs`):
   the thread's source keeps one decoder open for the whole session and feeds it the recording's
   frames one at a time: a segment's H.264 samples as Annex B (the SPS and PPS before a keyframe),
-  the WebM's VP9 blocks as they are (`sim_core::webm::video_blocks`). A step forward feeds one
+  the WebM's VP9 blocks as they are (`sim_recording::webm::video_blocks`). A step forward feeds one
   frame; a seek into another GOP feeds from its keyframe; a failure makes the next call start at
   the keyframe. The decoder is the host's ffmpeg kept running, reading IVF on stdin
   (`sim_core::ivf`) and writing RGBA: IVF frames each unit, so ffmpeg decodes it as it arrives,
@@ -711,7 +711,7 @@ canvas into **playback mode**:
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
-  **Built** (#1066, `desktop/src/timeline.rs` over `sim_core::timeline::lanes`): under the
+  **Built** (#1066, `desktop/src/timeline.rs` over `sim_recording::timeline::lanes`): under the
   transport, the session holding it beside its cursor. A drag on a lane selects a range and a drag
   on the ruler moves the cursor (a click anywhere moves it); the wheel zooms about the pointer and
   pans sideways. The filmstrip is a placeholder band until the player makes thumbnails. The lanes
@@ -719,7 +719,7 @@ canvas into **playback mode**:
 
 ### One shared cursor
 
-The pure model lives in `sim_core::timeline` (tested without a window): a `Cursor { t_ns, anchor: Option<(Track, line)>,
+The pure model lives in `sim_recording::timeline` (tested without a window): a `Cursor { t_ns, anchor: Option<(Track, line)>,
 playing, speed, range }`, the track registry, and the queries every pane needs: `row_at(track, t)`
 (the last row at or before `t`), `t_of(track, row)`, `window(track, t, n)` (rows around the playhead).
 There is **one `Cursor` per open recording** (a `PlaybackSession` keyed by recording id in `main.rs`'
@@ -761,7 +761,7 @@ selected as the other panes follow.
 | --- | --- |
 | `desktop/src/record.rs` (new) | record button, elapsed time, ring indicator, save; state from `record_status`; actions |
 | `desktop/src/player.rs` (new) | playback mode: transport, decoder thread, frame handoff to the surface |
-| `desktop/src/timeline.rs` (new) | the track lanes, hover, range select, zoom, markers; draws from `sim_core::timeline` |
+| `desktop/src/timeline.rs` (new) | the track lanes, hover, range select, zoom, markers; draws from `sim_recording::timeline` |
 | `desktop/src/recordings.rs` (new) | the Recordings pane: list, open (emits `Action::OpenRecording`; until the player exists it only selects), keep, rename (`recording {id, label}`) and delete (asks first); its calls go through the debug panel's API worker and name no device. Export and attach follow |
 | `desktop/src/events.rs` (new) | the Events pane, live and recorded |
 | `desktop/src/main.rs` | one `PlaybackSession` (with its `Cursor`) per open recording, recording-mode state, actions, poll, tests (headless `--snap` scenes `record`, `playback`) |
@@ -826,40 +826,40 @@ merge in; an issue lists what it needs.
 
 | # | Issue | Labels | Needs |
 | --- | --- | --- | --- |
-| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
-| 1 | [#1034](https://github.com/kaeawc/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
-| 2 | [#1035](https://github.com/kaeawc/simee/issues/1035) record: recording manifest and directory store (sim_core::recording) | cloud-ready | #1034 |
-| 3 | [#1036](https://github.com/kaeawc/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |
-| 4 | [#1037](https://github.com/kaeawc/simee/issues/1037) record: fragmented-MP4 muxer for live H.264 segments (sim_core::fmp4) | cloud-ready | - |
-| 5 | [#1038](https://github.com/kaeawc/simee/issues/1038) record: move the audit redactor to sim_core::redact and add row redaction | cloud-ready | - |
-| 6 | [#1039](https://github.com/kaeawc/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | needs-local:device | - |
-| 7 | [#1040](https://github.com/kaeawc/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) (serialized) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
-| 8 | [#1064](https://github.com/kaeawc/simee/issues/1064) record: the owner process: owner.lock, owner.sock, record_feed, transcode lock and startup scan, quota (serialized) | cloud-ready | #1040 |
-| 9 | [#1041](https://github.com/kaeawc/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input (serialized) | cloud-ready | #1040 |
-| 10 | [#1042](https://github.com/kaeawc/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
-| 11 | [#1043](https://github.com/kaeawc/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
-| 12 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
-| 13 | [#1045](https://github.com/kaeawc/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
-| 14 | [#1046](https://github.com/kaeawc/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
-| 15 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: find and probe the host's ffmpeg, optional (was: provision a pinned one) | cloud-ready | #1063 |
-| 16 | [#1048](https://github.com/kaeawc/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic (serialized) | cloud-ready | #1047, #1046, #1040 |
-| 17 | [#1049](https://github.com/kaeawc/simee/issues/1049) record: the always-on ring: record_ring, record_save, memory budget, admission (serialized) | cloud-ready | #1040, #1041, #1042, #1044, #1045, #1036, #1064 |
-| 18 | [#1050](https://github.com/kaeawc/simee/issues/1050) record: recording_events and recording_frame (serialized) | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
-| 19 | [#1051](https://github.com/kaeawc/simee/issues/1051) record: recording_export: the method, the bundle format and redaction (formats are separate issues) (serialized) | cloud-ready | #1038, #1050, #1045 |
-| 20 | [#1067](https://github.com/kaeawc/simee/issues/1067) record: recording_export format webm (trim, keyframe-aligned copy) | cloud-ready | #1051, #1046 |
-| 21 | [#1068](https://github.com/kaeawc/simee/issues/1068) record: recording_export format perfetto | cloud-ready | #1051, #1045 |
-| 22 | [#1069](https://github.com/kaeawc/simee/issues/1069) record: recording_export format har | cloud-ready | #1051, #1044 |
-| 23 | [#1070](https://github.com/kaeawc/simee/issues/1070) record: recording_export format automobile_plan | cloud-ready | #1051, #1041 |
-| 24 | [#1052](https://github.com/kaeawc/simee/issues/1052) record: the shared-cursor model (sim_core::timeline) | cloud-ready | - |
-| 25 | [#1053](https://github.com/kaeawc/simee/issues/1053) desktop: the record button, ring indicator and per-device ring setting | cloud-ready | #1040, #1049, #1041, #1064 |
-| 26 | [#1065](https://github.com/kaeawc/simee/issues/1065) desktop: the Recordings pane (list, open, rename, keep, delete) | cloud-ready | #1040, #1035 |
-| 27 | [#1054](https://github.com/kaeawc/simee/issues/1054) desktop: playback mode, transport and the decoder | cloud-ready | #1040, #1050, #1052, #1048, #1065 |
-| 28 | [#1066](https://github.com/kaeawc/simee/issues/1066) desktop: the timeline: lanes, hover, range select, zoom | cloud-ready | #1050, #1052 |
-| 29 | [#1055](https://github.com/kaeawc/simee/issues/1055) desktop: VideoToolbox decode for the player (H.264 and VP9) and the VP9 availability check | needs-local:device | #1063, #1054 |
-| 30 | [#1056](https://github.com/kaeawc/simee/issues/1056) desktop: Events pane and Logs/Network panes that follow and move the shared cursor | cloud-ready | #1054, #1050, #1052 |
-| 31 | [#1057](https://github.com/kaeawc/simee/issues/1057) record: iOS device audio track (host-timestamped tap, PCM segments) | needs-local:device | #1040, #1048 |
-| 32 | [#1058](https://github.com/kaeawc/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
-| 33 | [#1059](https://github.com/kaeawc/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055, #1063 |
+| 0 | [#1063](https://github.com/auto-mobile-oss/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
+| 1 | [#1034](https://github.com/auto-mobile-oss/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
+| 2 | [#1035](https://github.com/auto-mobile-oss/simee/issues/1035) record: recording manifest and directory store (sim_recording::recording) | cloud-ready | #1034 |
+| 3 | [#1036](https://github.com/auto-mobile-oss/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |
+| 4 | [#1037](https://github.com/auto-mobile-oss/simee/issues/1037) record: fragmented-MP4 muxer for live H.264 segments (sim_recording::fmp4) | cloud-ready | - |
+| 5 | [#1038](https://github.com/auto-mobile-oss/simee/issues/1038) record: move the audit redactor to sim_core::redact and add row redaction | cloud-ready | - |
+| 6 | [#1039](https://github.com/auto-mobile-oss/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | needs-local:device | - |
+| 7 | [#1040](https://github.com/auto-mobile-oss/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) (serialized) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
+| 8 | [#1064](https://github.com/auto-mobile-oss/simee/issues/1064) record: the owner process: owner.lock, owner.sock, record_feed, transcode lock and startup scan, quota (serialized) | cloud-ready | #1040 |
+| 9 | [#1041](https://github.com/auto-mobile-oss/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input (serialized) | cloud-ready | #1040 |
+| 10 | [#1042](https://github.com/auto-mobile-oss/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
+| 11 | [#1043](https://github.com/auto-mobile-oss/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
+| 12 | [#1044](https://github.com/auto-mobile-oss/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
+| 13 | [#1045](https://github.com/auto-mobile-oss/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
+| 14 | [#1046](https://github.com/auto-mobile-oss/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
+| 15 | [#1047](https://github.com/auto-mobile-oss/simee/issues/1047) record: find and probe the host's ffmpeg, optional (was: provision a pinned one) | cloud-ready | #1063 |
+| 16 | [#1048](https://github.com/auto-mobile-oss/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic (serialized) | cloud-ready | #1047, #1046, #1040 |
+| 17 | [#1049](https://github.com/auto-mobile-oss/simee/issues/1049) record: the always-on ring: record_ring, record_save, memory budget, admission (serialized) | cloud-ready | #1040, #1041, #1042, #1044, #1045, #1036, #1064 |
+| 18 | [#1050](https://github.com/auto-mobile-oss/simee/issues/1050) record: recording_events and recording_frame (serialized) | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
+| 19 | [#1051](https://github.com/auto-mobile-oss/simee/issues/1051) record: recording_export: the method, the bundle format and redaction (formats are separate issues) (serialized) | cloud-ready | #1038, #1050, #1045 |
+| 20 | [#1067](https://github.com/auto-mobile-oss/simee/issues/1067) record: recording_export format webm (trim, keyframe-aligned copy) | cloud-ready | #1051, #1046 |
+| 21 | [#1068](https://github.com/auto-mobile-oss/simee/issues/1068) record: recording_export format perfetto | cloud-ready | #1051, #1045 |
+| 22 | [#1069](https://github.com/auto-mobile-oss/simee/issues/1069) record: recording_export format har | cloud-ready | #1051, #1044 |
+| 23 | [#1070](https://github.com/auto-mobile-oss/simee/issues/1070) record: recording_export format automobile_plan | cloud-ready | #1051, #1041 |
+| 24 | [#1052](https://github.com/auto-mobile-oss/simee/issues/1052) record: the shared-cursor model (sim_recording::timeline) | cloud-ready | - |
+| 25 | [#1053](https://github.com/auto-mobile-oss/simee/issues/1053) desktop: the record button, ring indicator and per-device ring setting | cloud-ready | #1040, #1049, #1041, #1064 |
+| 26 | [#1065](https://github.com/auto-mobile-oss/simee/issues/1065) desktop: the Recordings pane (list, open, rename, keep, delete) | cloud-ready | #1040, #1035 |
+| 27 | [#1054](https://github.com/auto-mobile-oss/simee/issues/1054) desktop: playback mode, transport and the decoder | cloud-ready | #1040, #1050, #1052, #1048, #1065 |
+| 28 | [#1066](https://github.com/auto-mobile-oss/simee/issues/1066) desktop: the timeline: lanes, hover, range select, zoom | cloud-ready | #1050, #1052 |
+| 29 | [#1055](https://github.com/auto-mobile-oss/simee/issues/1055) desktop: VideoToolbox decode for the player (H.264 and VP9) and the VP9 availability check | needs-local:device | #1063, #1054 |
+| 30 | [#1056](https://github.com/auto-mobile-oss/simee/issues/1056) desktop: Events pane and Logs/Network panes that follow and move the shared cursor | cloud-ready | #1054, #1050, #1052 |
+| 31 | [#1057](https://github.com/auto-mobile-oss/simee/issues/1057) record: iOS device audio track (host-timestamped tap, PCM segments) | needs-local:device | #1040, #1048 |
+| 32 | [#1058](https://github.com/auto-mobile-oss/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
+| 33 | [#1059](https://github.com/auto-mobile-oss/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055, #1063 |
 
 The ring's default stays off until the benchmarks issue's rows exist and the owner decides. Everything else merges in the order above, each on its own. The nine issues marked *serialized* edit `crates/sim-api/src/record/`, `catalog.rs`, `schema.rs` and the `docs/api.md` / `docs/mcp.md` tables together: they merge one at a time, each rebased on the last, with the tables and snapshots regenerated, never hand-merged.
 

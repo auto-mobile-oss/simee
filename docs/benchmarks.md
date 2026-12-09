@@ -281,7 +281,7 @@ emu's about 530; emu with the guest on stock's GLES driver (`EMU_GUEST_EGL=emula
 
 #### Frame-path priority role
 
-[#1641](https://github.com/kaeawc/simee/issues/1641): emu gives itself the foreground application
+[#1641](https://github.com/auto-mobile-oss/simee/issues/1641): emu gives itself the foreground application
 role at startup so the vCPU and frame-path threads keep their UserInteractive and UserInitiated
 priority when started from a shell (`SIMEE_EMU_ROLE=0` turns it off). The same phone AVD and
 swipes as above, the two arms differing only in that variable, 5 rounds of 3 runs, order
@@ -311,7 +311,7 @@ Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, chosen automa
 `ubuntu-latest` runner: a VM with 4 vCPUs of a Xeon Platinum 8573C and 15.6 GB, Ubuntu 26.04
 (kernel 7.0, Azure), 2026-11-27, simee 4605415. API 36 `default` x86_64 image, 720x1280@320, 4
 vCPUs and 2 GB per AVD, a new AVD each round (`-no-golden`), the arms' order alternating, medians
-of 3 rounds ([run 46070750188](https://github.com/kaeawc/simee/actions/runs/46070750188), the
+of 3 rounds ([run 46070750188](https://github.com/auto-mobile-oss/simee/actions/runs/46070750188), the
 `Software mode` workflow's kvm leg; a manual or main run repeats it):
 
 ```bash
@@ -342,7 +342,7 @@ VM, so absolute times move between runs; the comparison is within one run.
 ## Android: software mode (Linux without KVM)
 
 The CPU decision for hosts with no hardware virtualization
-([#55](https://github.com/kaeawc/simee/issues/55)), measured on its motivating host: a
+([#55](https://github.com/auto-mobile-oss/simee/issues/55)), measured on its motivating host: a
 Firecracker x86_64 guest (Ubuntu 22.04, 4 vCPUs of a Xeon at 2.2 GHz with AVX-512, 3.8 GiB RAM,
 no `/dev/kvm`, no GPU), 2026-11-26. One API 36 `default` image of each architecture (r2; the
 google_apis x86_64 image's 4.2 GB `system.img` didn't fit this host's 10 GB disk beside the
@@ -672,7 +672,7 @@ The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both
 `/dev/kvm` and no GPU, so Android runs in software mode (QEMU's TCG with emu's devices,
 `-accel off`). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
 one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
-fingerprint and its numbers ([#454](https://github.com/kaeawc/simee/issues/454)):
+fingerprint and its numbers ([#454](https://github.com/auto-mobile-oss/simee/issues/454)):
 
 ```bash
 scripts/bench/cloud-host.sh            # host-profile.sh, soft-host.sh --build-qemu, encode-linux.sh; summary.md
@@ -736,11 +736,11 @@ their commands: [farm-android.md](farm-android.md).
 | 8 | 266 s | 0 | 2.8 GB |
 
 Most of the settle time is the guest's telephony retrying mobile data, since emu has no network
-device yet ([#29](https://github.com/kaeawc/simee/issues/29)).
+device yet ([#29](https://github.com/auto-mobile-oss/simee/issues/29)).
 
 ## Android: device bundles
 
-`simee export` / `simee import` ([#170](https://github.com/kaeawc/simee/issues/170)) on an API 36
+`simee export` / `simee import` ([#170](https://github.com/auto-mobile-oss/simee/issues/170)) on an API 36
 `google_apis` arm64 AVD (revision 7, 4 GB data partition) after its first boot under emu, 100 s of
 uptime and a file written to `/data/local/tmp`; M3 Max, macOS 26.6.2, 2026-11-27, host load 5–50.
 Chunks are LZ4 (`lz4_flex`, pure Rust). The zstd column is the same recipe on another fresh AVD
@@ -775,7 +775,7 @@ image) dominates both directions, so the codec doesn't move the times. The bundl
 of non-zero user data for 861 MB of files, which suggests freed blocks that were never discarded
 still hold ciphertext. Between clones of one golden, a boot dirties about 200 MiB of chunks.
 Shrinking bundles (deltas against the golden, discarding freed blocks before export) is
-[#171](https://github.com/kaeawc/simee/issues/171). An import leaves zero ranges as holes, but
+[#171](https://github.com/auto-mobile-oss/simee/issues/171). An import leaves zero ranges as holes, but
 APFS fills a hole shorter than ~16 MiB between written blocks with zeros (measured), so an
 imported userdata takes ~4% more host space than its source (1260 MB against 1228 MB).
 
@@ -900,7 +900,7 @@ is an iPhone19,4-only build that `simctl create` refuses for an iPhone 17), then
 
 ### HTTPS inspection, per request
 
-What inspecting HTTPS adds per request ([#712](https://github.com/kaeawc/simee/issues/712)), on
+What inspecting HTTPS adds per request ([#712](https://github.com/auto-mobile-oss/simee/issues/712)), on
 loopback in one process (no device): a TLS origin with its own CA, the shaping proxy (default
 profile, no limits) and a client, reached direct, through the proxy as a CONNECT tunnel
 (inspection off) and with inspection on (the proxy ends the client's TLS with a leaf from the
@@ -924,7 +924,7 @@ inspection adds.
 
 The 1 KiB response time equals the first-byte time in every row (the response fits one segment).
 Reproduce: `scripts/bench/proxy-tls.sh --rounds 5`, then `python3 -I scripts/bench/summarize.py check
-<result.json>` (publishable). This is not the MCP server's TLS cost ([#338](https://github.com/kaeawc/simee/issues/338)),
+<result.json>` (publishable). This is not the MCP server's TLS cost ([#338](https://github.com/auto-mobile-oss/simee/issues/338)),
 which is `docs/mcp.md`'s "TLS cost" test and has no quiet-gate result file yet.
 
 ## Emulator internals
@@ -1590,18 +1590,18 @@ time goes, §2 reproduces it) and [research/netshape-overhead.md](research/netsh
 Measured in a pull request and not carried into the docs; none is quoted anywhere. Each is the
 PR's own before/after, with no script unless named:
 
-- [#1689](https://github.com/kaeawc/simee/pull/1689): an iOS kept log stream's 16 MiB ring full of
+- [#1689](https://github.com/auto-mobile-oss/simee/pull/1689): an iOS kept log stream's 16 MiB ring full of
   120-byte lines held 31.5 MB of heap (1.88x its budget) before and 16.4 MB (0.98x) after, counted
   by `allocation-counter` on a Linux VM (2026-12-02). `cargo test -p simee-core --lib log_stream
   -- --nocapture a_full_ring` prints the after.
-- [#143](https://github.com/kaeawc/simee/pull/143): a screenshot through the socket as base64,
+- [#143](https://github.com/auto-mobile-oss/simee/pull/143): a screenshot through the socket as base64,
   binary and a `path` the server writes (8.8, 3.9, 1.5 ms). `scripts/ios-step-bench.py` times the
   base64 and `path` forms.
-- [#138](https://github.com/kaeawc/simee/pull/138): `logs` with `stream: true`, 1.3 ms after the
+- [#138](https://github.com/auto-mobile-oss/simee/pull/138): `logs` with `stream: true`, 1.3 ms after the
   first call against ~760 ms.
-- [#134](https://github.com/kaeawc/simee/pull/134): an in-process `simee tap` / `key` (307.5 /
+- [#134](https://github.com/auto-mobile-oss/simee/pull/134): an in-process `simee tap` / `key` (307.5 /
   291.6 to 199.6 / 190.4 ms). `scripts/bench/ios-command.sh` times the in-process tap.
-- [#132](https://github.com/kaeawc/simee/pull/132): `encode_png` before and after (6.26 to 2.91 ms
+- [#132](https://github.com/auto-mobile-oss/simee/pull/132): `encode_png` before and after (6.26 to 2.91 ms
   at 2480x1740). `scripts/bench/host-paths.sh --only frame` prints both encoders.
 - The first performance rounds, #9 to #16 and #26 to #28 (2026-11-23 and 24): superseded by the
   tables above where they overlap.

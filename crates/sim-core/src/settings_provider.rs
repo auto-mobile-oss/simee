@@ -13,6 +13,9 @@
 //! - A bad namespace or user prints `Invalid namespace '<ns>'` or `Invalid user: <id>` and exits 255.
 //!
 //! A value of `null` can't be told from no row by `get` or `list`, so both read it as JSON null.
+//!
+//! The native path (#2603) is simee's settings agent in the guest: its wire is the `agent_*`
+//! items here (one JSON request line, one reply line, the provider's own `key=value` list rows).
 
 use std::collections::BTreeMap;
 
@@ -208,7 +211,7 @@ fn check_key(key: &str) -> Result<(), String> {
 /// The guest shell line that runs `settings` with exactly `args`.
 pub fn command_line(args: &[String]) -> String {
     let mut words = vec!["settings".to_owned()];
-    words.extend(args.iter().map(|a| crate::apple_setup::quote(a)));
+    words.extend(args.iter().map(|a| crate::shell::quote(a)));
     words.join(" ")
 }
 
@@ -256,6 +259,113 @@ pub fn parse_list(out: &str) -> BTreeMap<String, Option<String>> {
 /// `delete`'s count of rows removed (`Deleted 1 rows`), when it printed one.
 pub fn parse_deleted(out: &str) -> Option<u64> {
     out.lines().find_map(|l| l.trim().strip_prefix("Deleted ")?.strip_suffix(" rows")?.parse().ok())
+}
+
+// ---- The settings agent (#2603) ---------------------------------------------------------------
+
+/// The abstract socket simee's settings agent (`sim-android`'s `native/SimeeSettings.java`)
+/// serves: one request line of JSON per connection, one reply line.
+pub const AGENT_SOCKET: &str = "simee-settings";
+
+/// The `_user` the provider takes: the id, `-2` (`UserHandle.USER_CURRENT`) for the user in the
+/// foreground, and the system user (0) when none was given, as the `settings` command defaults.
+pub fn agent_user(user: Option<&User>) -> i64 {
+    match user {
+        None => 0,
+        Some(User::Id(n)) => i64::from(*n),
+        Some(User::Current) => -2,
+    }
+}
+
+/// The agent's request line for one provider call: `op` (get, put, delete or list) on `ns` for
+/// `user`, with the agent `version` it is meant for (an agent of another version refuses it before
+/// acting).
+pub fn agent_request(op: &str, ns: Namespace, user: Option<&User>, key: Option<&str>, value: Option<&str>, version: &str) -> String {
+    let mut o = serde_json::json!({"v": version, "op": op, "ns": ns.as_str(), "user": agent_user(user)});
+    if let Some(k) = key {
+        o["key"] = serde_json::json!(k);
+    }
+    if let Some(v) = value {
+        o["value"] = serde_json::json!(v);
+    }
+    format!("{o}\n")
+}
+
+/// Why the agent didn't answer a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentError {
+    /// It is another version and acted on nothing: start this one and send the request again.
+    Version(String),
+    /// It refused or the provider failed: its words.
+    Refused(String),
+    /// Its reply wasn't one line of the agent's JSON.
+    Malformed(String),
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AgentError::Version(m) => write!(f, "the settings agent is another version: {m}"),
+            AgentError::Refused(m) => write!(f, "the settings agent: {m}"),
+            AgentError::Malformed(m) => write!(f, "the settings agent's reply isn't its JSON: {m}"),
+        }
+    }
+}
+
+/// The agent's reply, checked: its fields on `"ok": true`, else why not.
+pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
+    let line = text.trim_end_matches(['\n', '\r']);
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| AgentError::Malformed(format!("{e}: {}", clip(line))))?;
+    match v.get("ok").and_then(serde_json::Value::as_bool) {
+        Some(true) => Ok(v),
+        Some(false) => {
+            let why = v.get("error").and_then(serde_json::Value::as_str).unwrap_or("(no reason)").to_owned();
+            Err(if v.get("code").and_then(serde_json::Value::as_str) == Some("version") {
+                AgentError::Version(why)
+            } else {
+                AgentError::Refused(why)
+            })
+        }
+        None => Err(AgentError::Malformed(format!("no `ok`: {}", clip(line)))),
+    }
+}
+
+fn clip(s: &str) -> String {
+    let mut out: String = s.chars().take(120).collect();
+    if out.len() < s.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// A get's `value`: a string, or null for no row. Like `get` over adb, the text `null` is no row.
+pub fn agent_value(reply: &serde_json::Value) -> Result<Option<String>, AgentError> {
+    match reply.get("value") {
+        Some(serde_json::Value::String(s)) => Ok((s != "null").then(|| s.clone())),
+        Some(serde_json::Value::Null) => Ok(None),
+        _ => Err(AgentError::Malformed("a get's reply has no string or null `value`".into())),
+    }
+}
+
+/// A delete's count of rows removed, when the provider gave one.
+pub fn agent_deleted(reply: &serde_json::Value) -> Option<u64> {
+    reply.get("deleted").and_then(serde_json::Value::as_u64)
+}
+
+/// A list's rows by key, from the provider's `key=value` strings (one per row, so a value with a
+/// newline in it stays whole); a `null` value is `None`, as `list` over adb reads it.
+pub fn agent_rows(reply: &serde_json::Value) -> Result<BTreeMap<String, Option<String>>, AgentError> {
+    let rows = reply
+        .get("rows")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| AgentError::Malformed("a list's reply has no `rows`".into()))?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let row = row.as_str().ok_or_else(|| AgentError::Malformed(format!("a row that isn't a string: {row}")))?;
+        let (key, value) = row.split_once('=').ok_or_else(|| AgentError::Malformed(format!("a row with no `=`: {}", clip(row))))?;
+        out.insert(key.to_owned(), (value != "null").then(|| value.to_owned()));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -376,5 +486,49 @@ mod tests {
         assert_eq!(rows["alpha"].as_deref(), Some("1\nsecond line\nthird: x"));
         assert_eq!(rows["beta"], None);
         assert!(parse_list("").is_empty() && parse_list("\n").is_empty());
+    }
+
+    #[test]
+    fn agent_requests_carry_the_version_and_the_providers_user() {
+        let line = agent_request("put", Namespace::Secure, Some(&User::Current), Some("k"), Some("a\nb"), "v1");
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "one line: {line:?}");
+        let v: serde_json::Value = serde_json::from_str(line.trim_end()).expect("json");
+        assert_eq!(v, json!({"v": "v1", "op": "put", "ns": "secure", "user": -2, "key": "k", "value": "a\nb"}));
+        let list = agent_request("list", Namespace::Global, None, None, None, "v1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(list.trim_end()).expect("json"),
+            json!({"v": "v1", "op": "list", "ns": "global", "user": 0})
+        );
+        assert_eq!(agent_user(Some(&User::Id(10))), 10);
+    }
+
+    #[test]
+    fn agent_replies_are_read_or_say_why_not() {
+        let get = agent_reply("{\"ok\":true,\"value\":\"1.0\"}\n").expect("ok");
+        assert_eq!(agent_value(&get), Ok(Some("1.0".into())));
+        assert_eq!(agent_value(&json!({"ok": true, "value": null})), Ok(None));
+        assert_eq!(agent_value(&json!({"ok": true, "value": "null"})), Ok(None), "as get over adb reads it");
+        assert!(matches!(agent_value(&json!({"ok": true})), Err(AgentError::Malformed(_))));
+        assert_eq!(agent_deleted(&json!({"ok": true, "deleted": 1})), Some(1));
+        assert_eq!(agent_deleted(&json!({"ok": true, "deleted": null})), None);
+        let old = agent_reply(r#"{"ok":false,"code":"version","error":"this agent is version a"}"#);
+        assert_eq!(old, Err(AgentError::Version("this agent is version a".into())));
+        let refused = agent_reply(r#"{"ok":false,"code":"failed","error":"SecurityException: no"}"#).expect_err("refused");
+        assert_eq!(refused.to_string(), "the settings agent: SecurityException: no");
+        assert!(matches!(agent_reply(""), Err(AgentError::Malformed(_))));
+        assert!(matches!(agent_reply("{}"), Err(AgentError::Malformed(_))));
+    }
+
+    #[test]
+    fn agent_rows_split_at_the_first_equals_and_keep_newlines() {
+        let reply = json!({"ok": true, "rows": ["a=1", "b=x=y", "c=null", "d=line1\nline2=z", "e="]});
+        let rows = agent_rows(&reply).expect("rows");
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows["b"].as_deref(), Some("x=y"));
+        assert_eq!(rows["c"], None);
+        assert_eq!(rows["d"].as_deref(), Some("line1\nline2=z"), "a multi-line value stays one row");
+        assert_eq!(rows["e"].as_deref(), Some(""));
+        assert!(agent_rows(&json!({"ok": true, "rows": ["noequals"]})).is_err());
+        assert!(agent_rows(&json!({"ok": true})).is_err());
     }
 }

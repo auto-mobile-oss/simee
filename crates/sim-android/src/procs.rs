@@ -149,7 +149,30 @@ impl Adb {
     /// program stopped if it still runs (`truncated`). Stopping it stops its group, so what it
     /// started too, and only once the guest confirms its pid is still the program's.
     pub fn exec(&self, program: &str, args: &[String], env: &[(String, String)], limits: ExecLimits) -> Result<Executed, String> {
-        let line = exec_line(program, args, env)?;
+        self.exec_as(program, args, env, limits, None)
+    }
+
+    /// [`Adb::exec`] as root (#2474): found out first ([`Adb::root_access`]), so a device with no
+    /// root refuses before anything runs and the program is never run as the shell user instead.
+    /// The line and the line that stops it run through the same root.
+    pub fn exec_root(&self, program: &str, args: &[String], env: &[(String, String)], limits: ExecLimits) -> Result<Executed, String> {
+        let access = self.root_access()?;
+        self.exec_as(program, args, env, limits, Some(access))
+    }
+
+    fn exec_as(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        limits: ExecLimits,
+        root: Option<sim_core::root_access::Access>,
+    ) -> Result<Executed, String> {
+        let wrap = |line: String| match root {
+            Some(access) => sim_core::root_access::wrap(access, &line),
+            None => line,
+        };
+        let line = wrap(exec_line(program, args, env)?);
         let what = format!("adb -s {} shell {program}", self.serial);
         let mut command = std::process::Command::new(self.binary()?);
         command.args(["-s", &self.serial, "shell", &line]);
@@ -174,7 +197,7 @@ impl Adb {
         };
         if ran.stopped {
             // adb is stopped; the program, and what it started, may still run in the guest.
-            let _ = self.run(&["shell", &stop_line(pid, &start)], self.deadlines.query);
+            let _ = self.run(&["shell", &wrap(stop_line(pid, &start))], self.deadlines.query);
         }
         if ran.timed_out {
             return Err(format!("`{program}` timed out after {:?}; stopped it", limits.timeout));

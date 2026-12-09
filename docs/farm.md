@@ -144,7 +144,13 @@ worker starts: K workers building it at once would race on the same cache files.
 `clone` (CoreSimulator's `-[SimDeviceSet cloneDevice:name:error:]`, what `simctl clone` does)
 copies a shut-down device: its data, settings and apps, as APFS clones. 4 s per clone; `du` says
 2.2 GB per device but the volume's used space grows ~10-30 MB per clone. A clone of a template
-that has done its first boot skips the data migration and indexing storm.
+that has done its first boot skips the data migration and indexing storm. Where the 4 s goes
+(`sample` of CoreSimulatorService during one clone, 2026-12-08, #2733): 97 % of the clone's
+queue time is `-[SimDevice _onBootstrapQueue_eraseContentsAndSettingsUsingInitialDataPath:...]`
+copying the golden's data with Foundation's `copyItem(atPath:toPath:)`, a walk of ~20,000 files
+that clones each one (`clonefileat`) and copies its directory's metadata (`mkdir`, `open`,
+`fchmod`, `fchown`, `fsetattrlist`, xattrs) one at a time, on one serial queue per device. Each
+clone has its own queue, so the service runs clones side by side (4 at once: ~4.7 s each).
 
 ### Goldens
 
@@ -159,7 +165,11 @@ useful once its first boot finished. One build runs at a time on a host.
 
 `boot_many {clone_from, count}` (`simee boot-many --clone-from G --count N`) makes N clones of
 the golden, named `<golden> clone <n>`, and boots them as `boot_many` boots any devices (`cloned`
-lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. A
+lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. Each
+boot slot makes its clone just before it boots it (#2733), so clone N+1 overlaps the boot of
+clone N and the first device waits for one clone, not N: the simulator service runs clones in
+parallel (four at once cost about 1.4x one). The golden's naming lock is held until every clone
+of the call has been made, so a second `clone_from` call on the same golden waits until then. A
 golden is never booted: `boot_many` refuses one named in `devices`, `devices` labels it (`golden`),
 `tooling_inventory` lists it as `ios_golden` (in use while it is booted or being cloned), and
 `tooling_cleanup` never offers it or its caches. `simee golden list` shows the recorded goldens
@@ -175,7 +185,7 @@ suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud 
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji and Apple Intelligence's model catalog.
 The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
-and `KEPT` in `crates/sim-core/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
+and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
 | per device | fresh | clone | slim clone |
 | --- | --- | --- | --- |
@@ -345,6 +355,29 @@ AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressBut
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
 
+### Leftover temp and log directories
+
+CoreSimulator leaves `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/` (rotated
+`launchd.log` files, up to about 22 MB each) and `~/Library/Logs/CoreSimulator/<UDID>/` behind when a
+device is deleted by `simctl`, Xcode, a crashed run or an older build. A farm that creates and deletes
+devices all day grows them without bound (#2748). `simee storage` lists both as `cache` items
+(`coresim_tmp`, `coresim_log`) with their bytes, and `simee reclaim --orphaned` removes the ones whose
+device is gone: the plan is a dry run first, and the run takes its `plan_token`, as for any rule.
+
+A directory is removed only when all of these hold, checked again right before it is deleted:
+
+- its UDID is in no known device set: the default set, the process's, Xcode's test and preview sets,
+  simee's registered sets, and the same under every other visible home directory in `/Users` (CI runners; a set simee can't read under another user's home, such as a private `~/Library`, is skipped and `notes` says so), and `XCPGDevices` (Xcode Previews) beside the others;
+- no `launchd_sim` runs for that UDID;
+- its newest file, at any depth, is older than a day.
+
+A device that is shut down and sits in a set simee doesn't know about (an unreadable home's, or a
+set no tool registered) is not seen, so its directories are treated as a gone device's once a day old.
+A directory whose device exists, or runs, is listed as in use and never selected, however old. If a
+device set or the process list can't be read, every directory is listed as unknown and kept, and
+`notes` says why. Directories of another user's devices that you can't delete fail with the error and
+are left. Only macOS lists them.
+
 ### Parking spares
 
 A booted spare that waits for a lease still costs the host: a settled iPhone 17 on iOS 27.2 idled
@@ -352,7 +385,7 @@ at about 1.25 % of a core (45 CPU-s an hour) and ran deferred bursts. `simee par
 processes with SIGSTOP, so it costs about nothing. `simee unpark` continued them in 70-90 ms, and
 an app launch completed about 5 s later, far less than a boot and settle (20-50 s for a slim clone,
 105 s for a fresh device).
-The measurements are in [#474's research](https://github.com/kaeawc/simee/issues/474) (a loaded host, so noisy:
+The measurements are in [#474's research](https://github.com/auto-mobile-oss/simee/issues/474) (a loaded host, so noisy:
 none of them is in [benchmarks.md](benchmarks.md) yet); the API's rules are in
 [api.md](api.md#parking-park-unpark).
 

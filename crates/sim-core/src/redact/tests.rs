@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 4);
+    assert_eq!(RULES, 6);
 }
 
 #[test]
@@ -110,4 +110,27 @@ fn an_acts_set_text_leaves_the_audit_row_and_the_export_without_its_text() {
     assert_eq!((&out["action"], &out["key"], &out["window"]), (&json!("set_text"), &json!("k"), &json!(3)), "where it went stays");
     let row = redact_event_row(&json!({"t": 1, "track": "input", "type": "act", "args": args}));
     assert!(!row.to_string().contains("s3cr3t") && !row.to_string().contains("old-otp"), "{row}");
+}
+
+#[test]
+fn a_screen_lock_credential_and_the_old_one_leave_as_a_size() {
+    let args = json!({"device": "pixel", "pin": "4821", "old": "hunter22"});
+    let out = redact("screen_lock", &args);
+    assert_eq!(out["pin"], "[redacted] (4 bytes)");
+    assert_eq!(out["old"], "[redacted] (8 bytes)");
+    assert_eq!(out["device"], "pixel");
+    let pw = redact("screen_lock", &json!({"password": "s3cretpw"}));
+    assert_eq!(pw["password"], "[redacted]");
+    let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "screen_lock", "args": args}));
+    assert!(!row.to_string().contains("4821") && !row.to_string().contains("hunter22"), "screen_lock row kept a credential");
+}
+
+#[test]
+fn a_wake_and_unlock_pin_leaves_as_a_size() {
+    let args = json!({"device": "pixel", "pin": "4821"});
+    let out = redact("wake_and_unlock", &args);
+    assert_eq!(out["pin"], "[redacted] (4 bytes)");
+    assert_eq!(out["device"], "pixel");
+    let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "wake_and_unlock", "args": args}));
+    assert!(!row.to_string().contains("4821"), "the wake_and_unlock row kept the PIN: {row}");
 }

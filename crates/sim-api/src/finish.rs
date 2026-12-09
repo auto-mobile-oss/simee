@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sim_core::body::{self, Body};
+use sim_body::body::{self, Body};
+use sim_body::finish::{Choice, swatches};
 use sim_core::device::DeviceInfo;
-use sim_core::finish::{Choice, swatches};
 use sim_core::hostfs::OpenOptionsExt as _;
 use sim_core::platform::Platform;
 
@@ -125,7 +125,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
-/// The 3D body the desktop draws for the device (`sim_core::body::for_listed`, the one rule both
+/// The 3D body the desktop draws for the device (`sim_body::body::for_listed`, the one rule both
 /// use, #1515): an Android device that runs tells its own screen and hinge. Ok(None) for a device
 /// with no body; an error when the device can't be read, so its colors can't be checked.
 pub(crate) fn device_body(s: &mut Session, platform: Platform, device: &str, p: &Value) -> Result<Option<Arc<Body>>, String> {
@@ -167,7 +167,7 @@ pub(crate) fn run(
                         n.id, b.id
                     ));
                 }
-                sim_core::finish::resolve(&b, &c)?;
+                sim_body::finish::resolve(&b, &c)?;
                 checked = Some(b);
             }
             store.write(device, &c)?;
@@ -253,10 +253,8 @@ mod tests {
         Err("its config or system image can't be read".into())
     }
 
-    fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("simee-finish-api-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::at(dir)
+    fn temp(name: &str) -> crate::TestStore<Store> {
+        crate::TestStore::new(&format!("finish-api-{name}"), Store::at)
     }
 
     #[test]
@@ -491,7 +489,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-finish-forget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (fs, es) = (Store::at(dir.join("finish")), crate::EnvironmentStore::at(dir.join("environment")));
-        let env = sim_core::environment::Settings { name: "daylight".into(), ..Default::default() };
+        let env = sim_body::environment::Settings { name: "daylight".into(), ..Default::default() };
         for d in ["A1", "B2"] {
             fs.write(d, &Choice::Custom([1, 2, 3])).expect("finish");
             es.write(d, &env).expect("environment");

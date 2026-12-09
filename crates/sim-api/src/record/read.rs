@@ -13,9 +13,9 @@
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::recording::Manifest;
-use sim_core::recording::track::{Cursor, TrackReader};
 use sim_core::redact;
+use sim_recording::recording::Manifest;
+use sim_recording::recording::track::{Cursor, TrackReader};
 
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool, str_param};
@@ -180,7 +180,7 @@ impl Recorders {
         'pages: loop {
             let io = |e: std::io::Error| format!("{}: {e}", path.display());
             let page = if reverse { reader.range_rev(from, to, BATCH, at) } else { reader.range(from, to, BATCH, at) }.map_err(io)?;
-            let ordered: Box<dyn Iterator<Item = &sim_core::recording::track::Row>> =
+            let ordered: Box<dyn Iterator<Item = &sim_recording::recording::track::Row>> =
                 if reverse { Box::new(page.rows.iter().rev()) } else { Box::new(page.rows.iter()) };
             for row in ordered {
                 if scanned == MAX_SCAN {

@@ -17,7 +17,7 @@
 //! framework restarted: every app restarts, so the caller does it, not simee).
 
 use crate::apps::{Adb, Launched, failure, package_name};
-use sim_core::androidmem::malloc_debug::{WRAP_VALUE, pids_with_malloc_debug, wrap_refusal};
+use sim_trace::androidmem::malloc_debug::{WRAP_VALUE, pids_with_malloc_debug, wrap_refusal};
 
 /// What `launch` started and whether malloc_debug came up in it.
 #[derive(Clone, Debug, PartialEq, Eq)]

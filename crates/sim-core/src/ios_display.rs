@@ -16,9 +16,9 @@
 //! and the body table places an iPhone's Dynamic Island with them, so the 3D view's island is the
 //! one the system keeps out.
 
-use crate::body::CutoutKind;
 use crate::overlay::{Insets, Rect};
 use crate::rotation::Rotation;
+use crate::screen_spec::CutoutKind;
 
 /// The source of every row.
 pub const SOURCE: &str = concat!(
@@ -270,7 +270,7 @@ impl IosDisplay {
     /// The cutout on a body's screen of `ppi`: its center relative to the screen's center (y up)
     /// and its size, mm.
     pub fn cutout_mm(&self, ppi: f32) -> Option<(CutoutKind, [f32; 2], [f32; 2])> {
-        let mm = self.scale * crate::body::MM_PER_INCH / ppi.max(f32::EPSILON);
+        let mm = self.scale * crate::screen_spec::MM_PER_INCH / ppi.max(f32::EPSILON);
         let (w, h) = self.points;
         self.cutout.map(|(kind, [x, y, cw, ch])| {
             let center = [(x + cw / 2.0 - w / 2.0) * mm, (h / 2.0 - (y + ch / 2.0)) * mm];
@@ -350,26 +350,6 @@ mod tests {
             assert_eq!(d.safe_area_px((1206, 2622), turn), Insets { top: 0.0, right: 186.0, bottom: 60.0, left: 186.0 });
         }
         assert_ne!(d.safe_area_pt(Rotation::Deg90), d.portrait.turned(Rotation::Deg90));
-    }
-
-    #[test]
-    fn every_iphone_and_ipad_in_the_body_table_has_a_measured_display() {
-        use crate::form_factor::FormFactor;
-        use crate::platform::Platform;
-        for b in crate::body::all().iter().filter(|b| b.platform == Platform::Ios) {
-            if !matches!(b.form_factor, FormFactor::Phone | FormFactor::Tablet) {
-                continue;
-            }
-            let d = get(&b.id).unwrap_or_else(|| panic!("{} has no measured display", b.id));
-            let s = &b.screens[0];
-            assert_eq!(s.px, ((d.points.0 * d.scale) as u32, (d.points.1 * d.scale) as u32), "{}: the body's screen is iOS's", b.id);
-            // The body's island is the one iOS keeps out, to the pixel.
-            if let (Some(c), Some((CutoutKind::Island, r))) = (s.cutout, d.cutout_px(s.px)) {
-                let per_px = crate::body::MM_PER_INCH / s.ppi;
-                let top = (s.size()[1] / 2.0 - c.center[1] - c.size[1] / 2.0) / per_px;
-                assert!((top - r[1]).abs() < 0.05 && (c.size[0] / per_px - r[2]).abs() < 0.05, "{}: {top} vs {r:?}", b.id);
-            }
-        }
     }
 
     #[test]
@@ -455,7 +435,7 @@ mod tests {
     fn the_island_in_millimeters_lands_back_on_its_pixels() {
         let d = get("iPhone-17").expect("row");
         let (_, center, size) = d.cutout_mm(460.0).expect("island");
-        let px = |mm: f32| mm * 460.0 / crate::body::MM_PER_INCH;
+        let px = |mm: f32| mm * 460.0 / crate::screen_spec::MM_PER_INCH;
         // 14 + 36.67 / 2 = 32.33 pt from the top: 437 - 32.33 = 404.67 pt above the middle.
         // Its center is 200.83 pt across the 402 pt screen, as iOS reports it: 0.5 px left.
         assert!(close(px(center[1]), 404.667 * 3.0) && close(px(center[0]), -0.5), "{center:?}");

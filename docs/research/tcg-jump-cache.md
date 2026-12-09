@@ -1,6 +1,6 @@
 # A patched QEMU for software mode: PCID soft TLB banks and a lazily flushed jump cache
 
-Research for [#1654](https://github.com/kaeawc/simee/issues/1654), which revisits two ideas
+Research for [#1654](https://github.com/auto-mobile-oss/simee/issues/1654), which revisits two ideas
 [tcg-context-switch.md](tcg-context-switch.md) (#227) and [software-mode-profile.md](software-mode-profile.md) stopped:
 a QEMU that keeps a guest's soft TLB across CR3 writes, and a 16× larger jump cache. All numbers are from one host
 on 2026-12-02. They are from a small Linux guest, not the Android image (see "What this doesn't cover").

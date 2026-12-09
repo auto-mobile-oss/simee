@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Tests for scripts/ci/cache-mtimes.sh in a scratch git repository, with a fake `cargo` that
+# names two packages and logs its `clean` calls:
+#
+#   bash scripts/ci/test-cache-mtimes.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-cache-mtimes.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+fails=0
+pass() { echo "ok   $1"; }
+fail() {
+  echo "FAIL $1 (exit $rc): $out"
+  fails=$((fails + 1))
+}
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
+cat >"$work/cargo" <<'CARGO'
+#!/usr/bin/env bash
+case "$1" in
+  metadata) echo '{"packages":[{"name":"simee-a"},{"name":"simee-b"}]}' ;;
+  clean)
+    echo "clean $*" >>"$CARGO_LOG"
+    [ -z "${CLEAN_FAILS:-}" ] || exit 101
+    ;;
+  *) exit 3 ;;
+esac
+CARGO
+chmod +x "$work/cargo"
+export CARGO="$work/cargo" CARGO_LOG="$work/cargo.log"
+
+repo="$work/repo"
+git init -q "$repo"
+git -C "$repo" config user.email t@example.com
+git -C "$repo" config user.name t
+commit() { git -C "$repo" add -A && git -C "$repo" commit -q -m "$1"; }
+mkdir -p "$repo/crates/a/src" "$repo/crates/a/tests" "$repo/crates/b/src" "$repo/desktop" "$repo/target/ci"
+printf '[package]\nname = "simee-a"\n' >"$repo/crates/a/Cargo.toml"
+echo 'pub fn a() {}' >"$repo/crates/a/src/lib.rs"
+echo 'pub fn util() {}' >"$repo/crates/a/src/util.rs"
+echo '#[test] fn t() {}' >"$repo/crates/a/tests/t.rs"
+echo 'pub fn b() {}' >"$repo/crates/b/src/lib.rs"
+echo '[package]' >"$repo/desktop/Cargo.toml"
+echo /target >"$repo/.gitignore"
+commit base
+base=$(git -C "$repo" rev-parse HEAD)
+stamp="$work/stamp"
+
+# Runs the script in the repository; the outcome is in $rc, $out and the cargo log.
+run() {
+  rm -f "$CARGO_LOG"
+  touch "$CARGO_LOG"
+  out=$(cd "$repo" && bash "$here/cache-mtimes.sh" "$@" 2>&1)
+  rc=$?
+}
+purged() { grep -q -- "clean --profile ci --target-dir target -p simee-a -p simee-b" "$CARGO_LOG"; }
+stamp_at() {
+  mkdir -p "$stamp"
+  echo "$1" >"$stamp/sha"
+}
+# Commits one change on a branch from base, runs the script with the stamp at base, and resets.
+with_change() { # description, expect purge (1/0), change command
+  git -C "$repo" checkout -q -B t "$base"
+  (cd "$repo" && eval "$3")
+  commit "$1"
+  stamp_at "$base"
+  run --stamp "$stamp" target
+  if [ "$rc" = 0 ] && { [ "$2" = 1 ] && purged || { [ "$2" = 0 ] && ! purged; }; }; then pass "$1"; else fail "$1"; fi
+}
+
+run --stamp "$stamp"
+if [ "$rc" = 2 ]; then pass "no target dir is a usage error"; else fail "no target dir is a usage error"; fi
+run --stamp "$stamp" --save-if yes target
+if [ "$rc" = 2 ]; then pass "--save-if takes only true or false"; else fail "--save-if takes only true or false"; fi
+
+rm -rf "$stamp"
+run --stamp "$stamp" target
+if [ "$rc" = 0 ] && purged && [[ $out == *"no cached commit"* ]]; then pass "no stamp purges"; else fail "no stamp purges"; fi
+
+stamp_at "not a sha"
+run --stamp "$stamp" target
+if [ "$rc" = 0 ] && purged; then pass "a malformed stamp purges"; else fail "a malformed stamp purges"; fi
+
+stamp_at 0123456789abcdef0123456789abcdef01234567
+run --stamp "$stamp" target
+if [ "$rc" = 0 ] && purged && [[ $out == *"could not be fetched"* ]]; then pass "an unfetchable commit purges"; else fail "an unfetchable commit purges"; fi
+
+rm -rf "$stamp"
+run --stamp "$stamp" --save-if true target missing-dir
+if [ "$rc" = 0 ] && purged && [ "$(cat "$stamp/sha")" = "$base" ] && ! grep -q missing-dir "$CARGO_LOG"; then
+  pass "--save-if true purges the existing target dirs and records HEAD"
+else
+  fail "--save-if true purges the existing target dirs and records HEAD"
+fi
+# The saving run dates tracked files as a restore does, so a package whose build script prints no
+# rerun-if line (cargo records its newest mtime) matches the next run.
+old2000=$(TZ=UTC date -j -f %Y%m%d%H%M%S 20000101000000 +%s 2>/dev/null || date -u -d 2000-01-01 +%s)
+if [ "$(mtime "$repo/crates/b/src/lib.rs")" = "$old2000" ]; then
+  pass "--save-if true dates tracked files 2000-01-01"
+else
+  fail "--save-if true dates tracked files 2000-01-01"
+fi
+
+# cargo clean failing (a changed Cargo.lock naming crates the registry lacks): the profile goes.
+rm -rf "$stamp"
+mkdir -p "$repo/target/ci/deps"
+CLEAN_FAILS=1 run --stamp "$stamp" --save-if true target
+if [ "$rc" = 0 ] && purged && [ ! -e "$repo/target/ci" ] && [[ $out == *"cargo clean failed"* ]]; then
+  pass "a failing cargo clean removes the profile dir"
+else
+  fail "a failing cargo clean removes the profile dir"
+fi
+mkdir -p "$repo/target/ci"
+
+# A change to one source file: only it is new, every other tracked file is dated 2000.
+git -C "$repo" checkout -q -B t "$base"
+echo 'pub fn a() { let _ = 1; }' >"$repo/crates/a/src/lib.rs"
+commit "change a"
+stamp_at "$base"
+touch "$repo/target/ci/marker"
+untracked=$(mtime "$repo/target/ci/marker")
+before=$(date +%s)
+run --stamp "$stamp" --save-if false target
+a=$(mtime "$repo/crates/a/src/lib.rs")
+b=$(mtime "$repo/crates/b/src/lib.rs")
+lock=$(mtime "$repo/crates/a/Cargo.toml")
+if [ "$rc" = 0 ] && ! purged && [ "$a" -ge "$before" ] && [ "$b" = 946684800 ] && [ "$lock" = 946684800 ]; then
+  pass "a changed file is new and the rest are dated 2000-01-01"
+else
+  fail "a changed file is new and the rest are dated 2000-01-01 (a=$a b=$b manifest=$lock)"
+fi
+# Untracked files (the target dir) keep their mtimes.
+if [ "$(mtime "$repo/target/ci/marker")" = "$untracked" ]; then
+  pass "untracked files are left alone"
+else
+  fail "untracked files are left alone"
+fi
+
+stamp_at "$(git -C "$repo" rev-parse HEAD)"
+run --stamp "$stamp" target
+if [ "$rc" = 0 ] && ! purged && [ "$(mtime "$repo/crates/a/src/lib.rs")" = 946684800 ] && [[ $out == *"0 files changed"* ]]; then
+  pass "a stamp at HEAD dates every file 2000-01-01"
+else
+  fail "a stamp at HEAD dates every file 2000-01-01"
+fi
+
+with_change "a manifest change purges" 1 'echo "version = \"1.0.0\"" >>crates/a/Cargo.toml'
+with_change "a lockfile change purges" 1 'echo "# lock" >Cargo.lock'
+with_change "a .cargo change purges" 1 'mkdir -p .cargo && echo "[build]" >.cargo/config.toml'
+with_change "a removed test target purges" 1 'git rm -q crates/a/tests/t.rs'
+with_change "a renamed test target purges" 1 'git mv crates/a/tests/t.rs crates/a/tests/u.rs'
+with_change "a removed module does not purge" 0 'git rm -q crates/a/src/util.rs'
+with_change "the desktop's manifest does not purge" 0 'echo "# d" >>desktop/Cargo.toml'
+with_change "an added file does not purge" 0 'echo x >crates/b/src/new.rs'
+
+[ "$fails" = 0 ] || exit 1
+echo "all cache-mtimes.sh tests passed"

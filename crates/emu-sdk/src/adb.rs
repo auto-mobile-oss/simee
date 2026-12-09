@@ -13,7 +13,7 @@ use crate::{Download, Error, Host, Manifest, Result, Revision, Sdk, install_dir,
 /// The repository package this build stands in for.
 pub const PACKAGE: &str = "platform-tools";
 /// Where simee's releases are served from.
-pub const RELEASES_URL: &str = "https://github.com/kaeawc/simee/releases/download/";
+pub const RELEASES_URL: &str = "https://github.com/auto-mobile-oss/simee/releases/download/";
 
 /// The text of `adb-pin.txt`.
 const PIN: &str = include_str!("../adb-pin.txt");
@@ -133,6 +133,9 @@ impl Sdk {
         // The package lock covers the fetch too: two runs resuming into one `.part` would corrupt
         // it and fail the SHA-256 check.
         let _lock = self.lock_package(&d.path)?;
+        if only_new && self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
         self.fetch_archive(d, &part)?;
         let got = std::fs::metadata(&part).map_err(io(&part))?.len();
         if got != pin.size {

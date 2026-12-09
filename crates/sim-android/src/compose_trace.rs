@@ -1,5 +1,5 @@
 //! A window of a running Compose app's own trace sections, captured with the device's `perfetto`
-//! and summarized by `sim_core::compose_trace`: recomposition passes, per-frame work and, when the
+//! and summarized by `sim_trace::compose_trace`: recomposition passes, per-frame work and, when the
 //! app bundles `runtime-tracing`, per-composable counts. Nothing is installed in the app or on the
 //! device (docs/research/compose-trace.md).
 //!
@@ -17,9 +17,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sim_core::compose_trace::{self as sections, SdkHandshake, Summary};
 use sim_core::perf::store::wall_ms;
-use sim_core::perfetto;
+use sim_trace::compose_trace::{self as sections, SdkHandshake, Summary};
+use sim_trace::perfetto;
 
 use crate::apps::{Adb, capture, failure, package_name, shell_quote};
 

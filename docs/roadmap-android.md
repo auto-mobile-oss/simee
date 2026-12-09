@@ -57,6 +57,11 @@ gfxstream finds no Vulkan ICD ("Failed to create Vulkan instance", Vulkan disabl
 renderer location; `moltenvk` and `lavapipe` initialize cleanly, while `swiftshader` aborts
 during init (both 37.2.13 and 37.3.10).
 
+The guest renderer stays gfxstream on a host Vulkan driver (MoltenVK or KosmicKrisp). wgpu and
+Rune's Metal backend implement WebGPU, not the Vulkan 1.3 the guest needs, and Venus needs Linux
+host extensions macOS lacks: [why not wgpu, naga or
+Venus](research/renderers.md#why-not-wgpu-naga-or-venus-as-the-guest-renderer).
+
 Then the display path: scanout frames to the Rune window, zero-copy via IOSurface/Metal where
 possible, plus input. virtio-input (touch, keyboard, rotary) and the PL061 power key go in the
 same milestone. Done when `sys.boot_completed=1` and `pm list packages` answers, which is

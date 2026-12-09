@@ -1,7 +1,11 @@
 //! Android app links (#2440): `app_links {bundle_id, action: get|set|verify|reset, domains?, state?}`
 //! as `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and
-//! `reset-app-links` (API 31+) commands, and the reading of `get-app-links`'s report. Pure:
-//! running them is `sim_api`'s, over adb.
+//! `reset-app-links` (API 31+) commands, and the reading of `get-app-links`'s report. The native
+//! path (#2617) asks simee's guest agent, which calls `DomainVerificationManager`, and reads its
+//! reply into the same [`Report`] ([`Report::from_agent`]): get, and set for the one verification
+//! state the API lets a caller set (verified). A user's selection (the API needs a permission
+//! shell doesn't hold), verify, reset and the other states are `pm`'s alone
+//! ([`Call::agent_request`] says so). Pure: running either is `sim_api`'s.
 
 use serde_json::{Value, json};
 
@@ -185,7 +189,9 @@ pub fn parse_report(out: &str) -> Result<Report, String> {
         if line.is_empty() {
             continue;
         }
-        if let Some(name) = line.strip_suffix(':').filter(|_| !raw.starts_with(' ') && !raw.starts_with('\t')) {
+        // The package's line is the least indented (pm indents it two spaces; sections four or more).
+        let indent = raw.len() - raw.trim_start().len();
+        if let Some(name) = line.strip_suffix(':').filter(|n| indent <= 2 && !n.contains(' ')) {
             r.package = name.to_owned();
             sec = Sec::None;
         } else if let Some(id) = line.strip_prefix("ID:") {
@@ -254,6 +260,135 @@ pub fn pm_error(out: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+// ---- The native path (#2617) ------------------------------------------------------------------
+
+impl Call {
+    /// The agent's request for this call (`{"op": "links", ..}`, without the agent version), or
+    /// why it has no native path: `DomainVerificationManager` reads, and sets a verification
+    /// state only to verified (`STATE_SUCCESS`); its user-selection call needs
+    /// `UPDATE_DOMAIN_VERIFICATION_USER_SELECTION`, which the shell user the agent runs as doesn't
+    /// hold (API 36 refuses it), and verifying again, resetting and the other states are the
+    /// package manager's internal calls, which only `pm` reaches.
+    pub fn agent_request(&self) -> Result<Value, String> {
+        let base = |call: &str| json!({"op": "links", "call": call, "package": self.package, "user": self.user});
+        Ok(match &self.request {
+            Request::Get => base("get"),
+            Request::Set { what: Set::Selection(_), .. } => {
+                return Err("a user's selection needs android.permission.UPDATE_DOMAIN_VERIFICATION_USER_SELECTION, which shell \
+                     lacks: `pm set-app-links-user-selection` only"
+                    .into());
+            }
+            Request::Set { what: Set::Verification(1), domains } => {
+                let mut r = base("status");
+                r["domains"] = json!(domains);
+                r["state"] = json!(1);
+                r
+            }
+            Request::Set { what: Set::Verification(code), .. } => {
+                let name = STATES.iter().find(|(_, c)| c == code).map_or("?", |(n, _)| n);
+                return Err(format!(
+                    "DomainVerificationManager sets a domain's state only to verified; {name} ({code}) is `pm set-app-links`' alone"
+                ));
+            }
+            Request::Verify { .. } => {
+                return Err("verifying again is the package manager's internal call: `pm verify-app-links` only".into());
+            }
+            Request::Reset => return Err("resetting is the package manager's internal call: `pm reset-app-links` only".into()),
+        })
+    }
+
+    /// What the native path reports as its `commands`: the calls it made, in order.
+    pub fn agent_calls(&self) -> Vec<String> {
+        let mut calls = Vec::new();
+        if let Request::Set { .. } = &self.request {
+            calls.push("DomainVerificationManager.setDomainVerificationStatus");
+        }
+        calls.extend(["DomainVerificationManager.getDomainVerificationInfo", "DomainVerificationManager.getDomainVerificationUserState"]);
+        calls.into_iter().map(str::to_owned).collect()
+    }
+}
+
+/// `DomainVerificationInfo`'s states (the public API's, coarser than `pm`'s).
+const INFO_NO_RESPONSE: i64 = 0;
+const INFO_SUCCESS: i64 = 1;
+const INFO_UNMODIFIABLE: i64 = 2;
+const INFO_MODIFIABLE_UNVERIFIED: i64 = 3;
+const INFO_MODIFIABLE_VERIFIED: i64 = 4;
+/// `DomainVerificationUserState`'s per-host states.
+const USER_SELECTED: i64 = 1;
+const USER_VERIFIED: i64 = 2;
+
+/// `[[host, state], ..]` from the agent, in its order.
+fn host_states(v: &Value) -> Vec<(String, i64)> {
+    v.as_array().into_iter().flatten().filter_map(|pair| Some((pair.get(0)?.as_str()?.to_owned(), pair.get(1)?.as_i64()?))).collect()
+}
+
+/// A domain's state named as `pm get-app-links` names it, from the public API's coarser state.
+/// Exact for none, verified, denied, legacy_failure (the one modifiable state that isn't
+/// verified, past none) and verifier codes; `unmodifiable` and verified is approved, or
+/// system_configured for a system app (the API doesn't say which); the API merges migrated and
+/// restored (`modifiable_verified`), which keep the API's name.
+fn domain_state(info: i64, user_verified: bool, system: bool) -> String {
+    match info {
+        INFO_NO_RESPONSE => "none".into(),
+        INFO_SUCCESS => "verified".into(),
+        INFO_UNMODIFIABLE if !user_verified => "denied".into(),
+        INFO_UNMODIFIABLE if system => "system_configured".into(),
+        INFO_UNMODIFIABLE => "approved".into(),
+        INFO_MODIFIABLE_UNVERIFIED => "legacy_failure".into(),
+        INFO_MODIFIABLE_VERIFIED => "modifiable_verified".into(),
+        code => code.to_string(),
+    }
+}
+
+/// Why a `setDomainVerification*` call refused (`IDomainVerificationManager`'s `ERROR_*`).
+fn set_error(code: i64, package: &str) -> Option<String> {
+    match code {
+        0 => None,
+        1 => Some(format!("Error: the domain set id of {package} changed while it was set")),
+        2 => Some(format!("Error: {package} doesn't declare one of those domains")),
+        3 => Some(format!("Error: another app owns one of those domains: {package} can't be approved for it")),
+        other => Some(format!("Error: DomainVerificationManager refused with code {other}")),
+    }
+}
+
+impl Report {
+    /// The agent's reply for `call`, read into the report `pm get-app-links` would have printed:
+    /// the users section only when `call` names a user (as `pm` prints it only for `--user`),
+    /// and an error when the package has no web domains at all (`pm` prints nothing for it).
+    /// A set the API refused is an error naming why.
+    pub fn from_agent(call: &Call, reply: &Value) -> Result<Report, String> {
+        if let Some(why) = reply.get("set").and_then(Value::as_i64).and_then(|c| set_error(c, &call.package)) {
+            return Err(why);
+        }
+        let info = host_states(&reply["info"]);
+        let user = &reply["user"];
+        let hosts = host_states(&user["hosts"]);
+        if reply["info"].is_null() && hosts.is_empty() {
+            return Err(format!("{} declares no web domains: it has no app links", call.package));
+        }
+        let system = reply["system"].as_bool().unwrap_or(false);
+        let verified = |d: &str| hosts.iter().any(|(h, s)| h == d && *s == USER_VERIFIED);
+        let mut r = Report {
+            package: call.package.clone(),
+            id: reply["id"].as_str().map(str::to_owned),
+            signatures: reply["signatures"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect(),
+            domains: info.iter().map(|(d, s)| Domain { domain: d.clone(), state: domain_state(*s, verified(d), system) }).collect(),
+            users: Vec::new(),
+        };
+        if call.user.is_some() && user["asked"].as_bool() == Some(true) {
+            let (enabled, disabled) = hosts.iter().partition::<Vec<_>, _>(|(_, s)| *s == USER_SELECTED);
+            r.users.push(UserState {
+                user: user["user"].as_u64().and_then(|u| u32::try_from(u).ok()).unwrap_or(0),
+                link_handling_allowed: user["allowed"].as_bool(),
+                enabled: enabled.into_iter().map(|(d, _)| d.clone()).collect(),
+                disabled: disabled.into_iter().map(|(d, _)| d.clone()).collect(),
+            });
+        }
+        Ok(r)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +413,16 @@ com.example.app:
       Verification link handling allowed: false
       Selection state:
 ";
+
+    /// As a device prints it (API 36): the package's line indented two spaces.
+    #[test]
+    fn a_devices_indented_report_reads_too() {
+        let out = "  com.google.android.apps.messaging:\n    ID: e4bea0b3\n    Signatures: [E8:D0]\n    Domain verification state:\n      messages.google.com: verified\n    User 0:\n      Verification link handling allowed: true\n      Selection state:\n        Disabled:\n          messages.google.com\n";
+        let r = parse_report(out).expect("parses");
+        assert_eq!((r.package.as_str(), r.id.as_deref()), ("com.google.android.apps.messaging", Some("e4bea0b3")));
+        assert_eq!(r.state_of("messages.google.com"), Some("verified"));
+        assert_eq!(r.users[0].disabled, ["messages.google.com"]);
+    }
 
     #[test]
     fn the_report_reads_domains_users_and_selections() {
@@ -367,5 +512,72 @@ com.example.app:
         );
         assert!(e(json!({"bundle_id": "com.a", "action": "get", "domains": ["a.com"]})).contains("go with `set`"));
         assert!(e(json!({"bundle_id": "com.a", "action": "get", "user": "me"})).contains("user id"));
+    }
+
+    #[test]
+    fn the_native_path_takes_get_and_verified_and_says_why_not_the_rest() {
+        let call = |p: Value| Call::parse(&p).expect("parses");
+        let get = call(json!({"bundle_id": "com.a", "action": "get"})).agent_request().expect("get");
+        assert_eq!(get, json!({"op": "links", "call": "get", "package": "com.a", "user": null}));
+        let ok = call(json!({"bundle_id": "com.a", "action": "set", "domains": ["a.com", "all"], "state": "verified", "user": 10}));
+        let status = ok.agent_request().expect("verified");
+        assert_eq!(
+            (&status["call"], &status["state"], &status["user"], &status["domains"]),
+            (&json!("status"), &json!(1), &json!(10), &json!(["a.com", "all"]))
+        );
+        assert_eq!(ok.agent_calls()[0], "DomainVerificationManager.setDomainVerificationStatus");
+        for (p, why) in [
+            (json!({"bundle_id": "com.a", "action": "set", "domains": ["a.com"], "state": "approved"}), "approved (2)"),
+            (
+                json!({"bundle_id": "com.a", "action": "set", "domains": ["a.com"], "state": "selected"}),
+                "UPDATE_DOMAIN_VERIFICATION_USER_SELECTION",
+            ),
+            (json!({"bundle_id": "com.a", "action": "verify"}), "pm verify-app-links"),
+            (json!({"bundle_id": "com.a", "action": "reset"}), "pm reset-app-links"),
+        ] {
+            let e = call(p).agent_request().expect_err("stock only");
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_agents_reply_reads_as_pms_report() {
+        let c = |user: Option<u32>| Call { package: "com.example.app".into(), request: Request::Get, user };
+        let reply = json!({
+            "id": "0123", "signatures": ["1A:2B"], "system": false,
+            "info": [["example.com", 1], ["sub.example.com", 1024], ["other.org", 0], ["ok.org", 2], ["no.org", 2], ["old.org", 4], ["fail.org", 3]],
+            "user": {"user": 0, "asked": true, "allowed": true,
+                "hosts": [["example.com", 2], ["sub.example.com", 0], ["other.org", 1], ["ok.org", 2], ["no.org", 0], ["old.org", 2], ["x.org", 0]]}
+        });
+        let r = Report::from_agent(&c(Some(0)), &reply).expect("reads");
+        let states: Vec<(&str, &str)> = r.domains.iter().map(|d| (d.domain.as_str(), d.state.as_str())).collect();
+        assert_eq!(
+            states,
+            [
+                ("example.com", "verified"),
+                ("sub.example.com", "1024"),
+                ("other.org", "none"),
+                ("ok.org", "approved"),
+                ("no.org", "denied"),
+                ("old.org", "modifiable_verified"),
+                ("fail.org", "legacy_failure")
+            ]
+        );
+        assert_eq!((r.id.as_deref(), r.signatures.as_slice()), (Some("0123"), &["1A:2B".to_owned()][..]));
+        assert_eq!(r.users.len(), 1);
+        assert_eq!((r.users[0].enabled.as_slice(), r.users[0].link_handling_allowed), (&["other.org".to_owned()][..], Some(true)));
+        assert_eq!(
+            r.users[0].disabled,
+            ["example.com", "sub.example.com", "ok.org", "no.org", "old.org", "x.org"],
+            "verified reads disabled, as pm lists it"
+        );
+        let mut system = reply.clone();
+        system["system"] = json!(true);
+        assert_eq!(Report::from_agent(&c(None), &system).expect("reads").state_of("ok.org"), Some("system_configured"));
+        assert!(Report::from_agent(&c(None), &reply).expect("reads").users.is_empty(), "users only for a named user, as pm prints them");
+        let none = json!({"id": "1", "info": null, "user": {"user": 0, "asked": false, "allowed": true, "hosts": []}, "signatures": []});
+        assert!(Report::from_agent(&c(None), &none).expect_err("no domains").contains("no app links"));
+        let refused = json!({"set": 2, "info": null, "user": {"hosts": [["a.com", 0]]}});
+        assert!(Report::from_agent(&c(None), &refused).expect_err("unknown domain").contains("doesn't declare"));
     }
 }

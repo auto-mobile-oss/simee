@@ -1,0 +1,22 @@
+complexity:
+  active: true
+  LongMethod:
+    # Generated ejected-sample output compiled by the Playground embedding demo.
+    excludes: ["**/prototype-embedding/**"]
+coroutines:
+  active: true
+empty-blocks:
+  active: true
+exceptions:
+  active: true
+naming:
+  active: false
+performance:
+  active: false
+style:
+  active: false
+
+# Start with the built-in correctness rules. Additional rule sets can be enabled
+# after their existing findings have been deliberately baselined or fixed.
+potential-bugs:
+  active: true

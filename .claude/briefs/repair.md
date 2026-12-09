@@ -1,5 +1,5 @@
 <!-- waaagh-brief repair v8. Installed by waaagh's cloud-dispatch.sh briefs install; change it only by PR. -->
-# Cloud lane: repair one pull request in kaeawc/simee
+# Cloud lane: repair one pull request in auto-mobile-oss/simee
 
 The one-line prompt that sent you here names the PR (#P), its issue (#N) and its branch
 (`work/N-auto`). Below, P, N and BRANCH mean those values. One pass: you cannot message the

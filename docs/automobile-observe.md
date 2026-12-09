@@ -107,6 +107,14 @@ found:
 SpringBoard arrives through `watch` like any other window, so AutoMobile no longer needs to treat a
 cached SpringBoard capture as always stale.
 
+**Automation mode (#2228).** AutoMobile passes nothing: on iOS, `observe` and `watch` turn the
+device's automation mode on, since without it the helper reads no windows. The setting is
+device-wide, so XCUITest and other accessibility clients see it while the reader runs. simee puts
+it back as it was when the reader stops: at `observe_stop`, at the end of a one-shot CLI call, or
+when the serving process shuts down. Each frame's `automation` says whether it was on. Passing
+`automation: "off"` keeps simee from setting it, and then the frames may hold no windows. See
+[observe.md "Automation mode"](observe.md#automation-mode-ios).
+
 **What the runner keeps.** The runner stays for what simee doesn't do yet:
 
 - requests that go through XCUITest or the app's process: `request_sdk_*` (the iOS SDK channel),

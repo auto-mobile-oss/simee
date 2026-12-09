@@ -8,7 +8,7 @@
 //! One operation is one stream on one connection. A connection that ends its stream cleanly is
 //! kept for the next operation on the same port (a handshake costs an RSA signature and two round
 //! trips); one that fails or runs out of time is dropped. Everything the wire carries is
-//! `sim_core::adb_wire`'s; this file is the sockets and the deadlines.
+//! `emu_proto::adb_wire`'s; this file is the sockets and the deadlines.
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sim_core::adb_wire::{
+use emu_proto::adb_wire::{
     self as wire, Decoder, Device, Event, Handshake, Message, ShellOutput, ShellPacket, ShellReader, Step, Stream, sync,
 };
 
@@ -29,6 +29,8 @@ use super::{AdbOps, OpError, Ran};
 const HANDSHAKE: Duration = Duration::from_secs(3);
 /// Idle connections kept per port.
 const POOLED: usize = 4;
+/// How an open's error ends when adbd refused the service (for a socket: nothing listens on it).
+const REFUSED: &str = "adbd refused the service";
 
 /// adb over a direct connection to one device's adbd.
 #[derive(Clone, Debug)]
@@ -297,7 +299,7 @@ impl NativeAdb {
                 Ok(true) => return Ok(Chan { conn, stream, deadline, early: Vec::new() }),
                 Ok(false) => {
                     self.give_back(conn);
-                    return Err(OpError::NotRun(format!("`{what}`: adbd refused the service")));
+                    return Err(OpError::NotRun(format!("`{what}`: {REFUSED}")));
                 }
                 Err(IoStop::Io(_)) if pooled && !fresh => {
                     // The retry is on a new connection, never on another kept one.
@@ -369,15 +371,23 @@ impl NativeAdb {
         Ok(out)
     }
 
-    /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs).
-    pub fn exec_out(&self, command: &str, limit: Duration) -> Result<Vec<u8>, OpError> {
+    /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs). Past
+    /// `cap` bytes the stream is dropped and the call fails, so a command that prints more than
+    /// was asked for never fills the host's memory.
+    pub fn exec_out(&self, command: &str, cap: usize, limit: Duration) -> Result<Vec<u8>, OpError> {
         let what = self.what(&format!("exec-out {command}"));
         let deadline = Instant::now() + limit;
         let mut chan = self.open(&|_: &Device| format!("exec:{command}"), deadline, &what)?;
         let mut out = Vec::new();
         loop {
             match chan.read() {
-                Ok(Some(bytes)) => out.extend_from_slice(&bytes),
+                Ok(Some(bytes)) => {
+                    out.extend_from_slice(&bytes);
+                    if out.len() > cap {
+                        let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                        return Err(OpError::Failed(format!("`{what}` printed more than the {cap} bytes it was to read; stopped it")));
+                    }
+                }
                 Ok(None) => break,
                 Err(e) => {
                     let _ = chan.conn.tcp.shutdown(Shutdown::Both);
@@ -387,6 +397,33 @@ impl NativeAdb {
         }
         self.finish(chan);
         Ok(out)
+    }
+
+    /// One exchange with a guest socket (a `localabstract:<name>` service): `request` written,
+    /// then everything the guest sends until it closes the stream. `None` when adbd refused the
+    /// service: nothing listens on that socket (no request reached the guest).
+    pub fn exchange(&self, service: &str, request: &[u8], limit: Duration) -> Result<Option<Vec<u8>>, OpError> {
+        let what = self.what(&format!("connect {service}"));
+        let deadline = Instant::now() + limit;
+        let mut chan = match self.open(&|_: &Device| service.to_owned(), deadline, &what) {
+            Ok(chan) => chan,
+            Err(OpError::NotRun(m)) if m.ends_with(REFUSED) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        let ran = (|| -> Result<(), IoStop> {
+            chan.write(request)?;
+            while let Some(bytes) = chan.read()? {
+                out.extend_from_slice(&bytes);
+            }
+            Ok(())
+        })();
+        if let Err(e) = ran {
+            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+            return Err(self.failed(&what, limit, e));
+        }
+        self.finish(chan);
+        Ok(Some(out))
     }
 
     /// Opens `sync:`.

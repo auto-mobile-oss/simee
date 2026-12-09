@@ -1,0 +1,26 @@
+[package]
+name = "simee-apple-tooling"
+description = "simee's Apple tooling and Xcode host logic: the Xcode in use, the tooling inventory and check, guided setup, runtime staging, iOS cleanup and goldens."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "xcode", "simulator", "tooling"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# `apple_setup`: a plan's consent token.
+sha2.workspace = true
+sim-core.workspace = true
+
+[lints]
+workspace = true

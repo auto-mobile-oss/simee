@@ -2,9 +2,9 @@
 
 What "a headset and a phone" means on visionOS and on Android XR, which of those flows the
 simulators and emulators can carry, what simee would add, and the follow-up work. Issue
-[#426](https://github.com/kaeawc/simee/issues/426), part of the device pairing epic
-[#429](https://github.com/kaeawc/simee/issues/429); the link model it feeds is
-[#427](https://github.com/kaeawc/simee/issues/427)
+[#426](https://github.com/auto-mobile-oss/simee/issues/426), part of the device pairing epic
+[#429](https://github.com/auto-mobile-oss/simee/issues/429); the link model it feeds is
+[#427](https://github.com/auto-mobile-oss/simee/issues/427)
 ([design/device-links.md](../design/device-links.md)).
 
 - Written 2026-11-28 from Apple's and Google's documentation, Apple's developer forums and this

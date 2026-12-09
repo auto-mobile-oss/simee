@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use sim_core::a11y::{self, A11yNode};
+use sim_a11y::{self as a11y, A11yNode};
 
 use crate::params::{need_f64, opt_bool, opt_u64, str_param};
 
@@ -144,12 +144,12 @@ pub fn select_app(tree: &mut A11yNode, app: Option<&str>) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use sim_core::a11y::{ax, uiautomator};
+    use sim_a11y::{ax, uiautomator};
 
     use super::*;
 
-    const FORM_ANDROID: &str = include_str!("../../sim-core/testdata/a11y-uiautomator-api36-form.xml");
-    const FORM_IOS: &str = include_str!("../../sim-core/testdata/a11y-ax-form-ios27.2.json");
+    const FORM_ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-uiautomator-api36-form.xml");
+    const FORM_IOS: &str = include_str!("../../sim-a11y/testdata/a11y-ax-form-ios27.2.json");
 
     /// A device that answers with a fixed tree, and counts its reads.
     struct Fake {

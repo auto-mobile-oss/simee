@@ -9,15 +9,15 @@
 //! device uses and no installed Xcode's SDK is paired with, deleted with `simctl runtime delete`.
 //! Never offered: a device, a golden (`ios_golden`, #1100) or its caches, an app's own data,
 //! anything the Apple inventory can't settle. What
-//! counts as unused is `sim_core::apple_cleanup`; the files are touched here.
+//! counts as unused is `sim_apple_tooling::apple_cleanup`; the files are touched here.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
-use sim_core::apple_cleanup::{self as rules_of, CLEARED, CONTAINER_ROOTS, Context};
-use sim_core::tooling_apply::{self, Gate};
+use sim_apple_tooling::apple_cleanup::{self as rules_of, CLEARED, CONTAINER_ROOTS, Context};
+use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_cleanup::{self as plan, Candidate, Step};
 use sim_core::tooling_policy::{Action, Class};
 

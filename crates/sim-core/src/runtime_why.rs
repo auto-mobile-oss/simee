@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::apple_tooling::Runtime as Image;
+use crate::apple_runtime::Runtime as Image;
 use crate::boot_watch::RESTART_SERVICE;
 use crate::device::RuntimeInfo;
 
@@ -239,6 +239,9 @@ mod tests {
             deletable: true,
             bytes: None,
             last_used_unix: None,
+            supported_architectures: vec![],
+            mount_path: None,
+            parent_mount_path: None,
         }
     }
 

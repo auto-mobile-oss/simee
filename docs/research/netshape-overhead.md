@@ -155,25 +155,73 @@ cc -std=gnu11 -O2 -pthread -o /tmp/netshape_test crates/sim-netshape/native/nets
   `guarded_close_np`, `sendmsg_x` and `connectx`. Only the Network, SystemConfiguration and
   libdns_services symbols are left for the real build's frameworks and `.tbd`.
 
-### On a Mac (not verified here)
+### On a Mac (verified 2026-12-08, iOS 27.2 and iOS 26.5)
 
-1. `cargo nextest run -p simee-netshape`, which runs the C tests with Apple clang, then the benchmark
-   above, both on the host.
-2. Build and boot-inject: `simee serve &`, then
-   `simee call network_shape '{"device":"<udid>","inject":"boot","preset":"none"}'`. This builds the
-   dylib with the iOS-simulator SDK (a link failure would name the symbol; `close$NOCANCEL` and
-   `guarded_close_np` are new). The device reboots because SpringBoard maps the old build.
-   `simee call network_state '{"device":"<udid>"}'` should show `"boot_injected": true`.
-3. SpringBoard stability: use the device for a few minutes (home screen, Safari, Settings), then
-   check that SpringBoard's PID hasn't changed (`simee call processes '{"device":"<udid>"}'`) and
-   that there are no new `SpringBoard*.ips` crash reports.
-4. Shaping unchanged: run `docs/research/network-shaping-matrix.py` with the `boot` mode as in
-   [network-shaping.md](network-shaping.md) (probe `network-shaping-bench.m`, servers
-   `network-shaping-servers.py`). Compare against that doc's `boot` column: offline errors,
-   +500 ms per round trip, 1 Mbps, loss, and both rule rows.
-5. Overhead: with `preset: none`, `raw TCP (BSD)` `echo256k` throughput and `avg_rtt`, and `raw UDP`
-   `avg_rtt`, should match an uninjected run within noise. With `latency_ms: 500` the TCP numbers
-   should still read about 508 ms. `sample <pid> 5` of a busy shaped app should show no time in
-   `getsockopt` or `pthread_mutex_lock` under `my_send`/`my_recv`.
-6. Kernel cross-check (needs sudo): `scripts/pf-shape.sh apply --ports 41000:41999 --latency-ms 200`
+Run on an M3 Max (Mac15,9, 128 GB, macOS 26.6.2) with Xcode 27.2 and Apple clang 21, on two
+throwaway iPhone 17 devices: iOS 27.2 (24B8117) and iOS 26.5 (23F77). The host was shared with
+other lanes' devices and builds (1-minute load 20 to 140), so every timing below is a smoke number:
+it shows the shape, not a publishable value (see [benchmarks-pending.md](../benchmarks-pending.md)).
+
+1. **C tests and bench with Apple clang: pass.** `cargo test -p simee-netshape` passes (the C core
+   in `tests/native.rs` included), and `cc -std=gnu11 -O2 -Wall -Wextra -pthread netshape_test.c`
+   builds with no warnings. Three bench runs at load 19-21, ns per call: unshaped socket send gate
+   + pace 2.5-2.6; `effective(rule)` 19-93; shaped TCP send gate + `pace` send + `pace` receive
+   47-132; UDP `sendto` gate under 8 rules (cached) 41-89; `match_rule` uncached 157-229;
+   `getsockopt(SO_TYPE)` 243-835. The send+recv and write+read "overhead" rows are differences of
+   two noisy syscall timings and swung from -182 to 1302 ns on this host, so they are not read.
+2. **Boot-injected build: works on both runtimes.** `network_shape {inject:"boot",preset:"none"}`
+   rebooted each device with `netshape-<hash>.dylib`, which imports `close$NOCANCEL` and
+   `guarded_close_np`, with no link error (4.9 s on 27.2, 15 s on
+   26.5 at higher load). `network_state` says `boot_injected: true`, and `vmmap` shows the dylib
+   mapped in SpringBoard and in `distnoted`.
+3. **SpringBoard stability: no crash, no PID change.** About 9 minutes on 27.2 and 6.5 minutes on
+   26.5 of home, Safari (`open-url`), Settings with a swipe, Messages (6 rounds each), the overhead
+   runs and the whole matrix. SpringBoard kept its PID (27.2: 44359; 26.5: 32639), as did
+   `distnoted`, and no new crash report names either device or the shaper. On 26.5
+   `distnoted` (#1908) started once at boot and stayed up: the `g_ready` gate and the noinline
+   `depth()` accessor (#1912, #2100) hold.
+4. **Shaping unchanged: the `boot` column matches** on both runtimes (7 profiles x 10 probes,
+   `docs/research/network-shaping-matrix.py` with the echo servers on other ports). Offline: the
+   same errors (`connect` `errno=51`, `send_errors=10`, URLSession -1003/-1004, Network.framework
+   not ready). 500 ms: raw TCP `avg_rtt` 502 / 504 ms (27.2 / 26.5; doc 509), UDP 506 / 508 (510),
+   ws 506 / 509 (508), NW TCP 510 / 508 (509). 1 Mbps: raw TCP `echo256k` 477 / 481 kbps (472).
+   30 % loss: raw UDP 7/10 replies on both (doc 5/10; random). Both rule rows match (the LAN host
+   offline, `example.com` +1500 ms making the h2 request 10.7 s on both, doc 14.5 s). The only
+   wording difference: an offline DNS lookup reports `nodename nor servname provided, or not known`
+   where the doc's table says `NXDOMAIN`.
+5. **Overhead with `preset: none` matches an uninjected run.** Same device, 5 runs each of 20000
+   64-byte TCP echoes and 3000 UDP datagrams (`network-shaping-bench.m`'s `avg_rtt_us`), medians:
+   27.2 uninjected TCP 22.2 us, UDP 90.2 us; injected TCP 15.7 us, UDP 75.3 us. 26.5 uninjected
+   TCP 30.1 us, UDP 102.9 us; injected TCP 19.1 us, UDP 82.3 us. Injected is no slower; the
+   differences are the host's load, which fell during each pair. Within the first minute after the
+   injected reboot the same loop read 101-455 us per TCP echo while the device was still settling,
+   which is likely what made an earlier unpaired run look about 20 % slower. With `latency_ms: 500`
+   raw TCP reads `avg_rtt` 507 / 505 ms and UDP 513 / 508 ms. `sample` of the probe in a 600000-echo
+   loop on the shaped 27.2 device (4 s, 3110 samples): 2953 in `__recvfrom` under `my_recv`, 148 in
+   `__sendto` under `my_send`, 9 in the shaper's own code (all `reload`'s `clock_gettime`, which
+   goes through `_mach_boottime_usec` and `gettimeofday`), and none in `getsockopt` or
+   `pthread_mutex_lock`.
+6. **Kernel cross-check: not run.** `scripts/pf-shape.sh` needs root and this host has no
+   passwordless `sudo`; it is left for the owner.
+
+Still open: a quiet-host run of the C bench for a `benchmarks.md` row, and the reload check's
+clock (step 5's `sample`: `CLOCK_UPTIME_RAW` would skip the `gettimeofday` path).
+
+Reproduce steps 2-5 (paths are examples):
+
+1. `simee serve &`, then
+   `simee call network_shape '{"device":"<udid>","inject":"boot","preset":"none"}'` and
+   `simee call network_state '{"device":"<udid>"}'` (`"boot_injected": true`).
+2. Use the device for a few minutes (home screen, Safari, Settings), then check that SpringBoard's
+   PID hasn't changed (`simee call processes '{"device":"<udid>"}'`) and that there are no new
+   `SpringBoard*.ips` or `distnoted*.ips` crash reports.
+3. Build the probe with `xcrun -sdk iphonesimulator clang -arch arm64 -fobjc-arc -framework
+   Foundation -framework Network docs/research/network-shaping-bench.m`, start
+   `network-shaping-servers.py <lan-ip>`, and run
+   `network-shaping-matrix.py <simee> <udid> <probe> <lan-ip> boot`; compare with
+   [network-shaping.md](network-shaping.md)'s `boot` column.
+4. Overhead: `simee exec <udid> <probe> tcp <lan-ip> 18083 20000` and `... udp <lan-ip> 18084 3000`
+   on the same device uninjected and boot-injected with `preset: none`, waiting a minute or two
+   after each boot; `sample <probe pid> 4` during a long run.
+5. Kernel cross-check (needs sudo): `scripts/pf-shape.sh apply --ports 41000:41999 --latency-ms 200`
    with `port_base: 41000` in the profile. Shaped sockets still bind into the range.

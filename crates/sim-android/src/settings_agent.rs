@@ -1,0 +1,400 @@
+//! The settings agent (#2603): `settings`' native path on Android. `native/SimeeSettings.java`
+//! calls the settings provider directly as the shell user (the provider's `call`, as the stock
+//! `settings` command does), so a get, put, delete or list is one exchange on a guest socket, with
+//! no `adb shell` per call. It never takes UiAutomation, so it runs beside `observe`'s server
+//! ([`crate::ui`]), uiautomator and instrumentation tests.
+//!
+//! It is built, pushed and run like the UI server: compiled with `javac` and `d8` once per source
+//! version and cached by source hash ([`dex`]), pushed to `/data/local/tmp`, run detached as shell
+//! (`CLASSPATH=<dex> setsid app_process /system/bin SimeeSettings <version>`). One runs per device,
+//! started by the first call that finds none and reused by every later one; [`Adb::settings_agent_stop`]
+//! stops it. Each call is one connection to `localabstract:simee-settings`: over simee's own adb
+//! client ([`crate::adb::native::NativeAdb::exchange`]) where the device has it, else through an
+//! `adb forward`. The wire is `sim_core::settings_provider`'s `agent_*`.
+//!
+//! The same agent carries `intent` and `app_links`' native path (#2617): a typed intent sent
+//! through the binder calls `am` makes, and `DomainVerificationManager`, as shell, with no second
+//! process on the device ([`Adb::agent_request`]; the requests are `sim_core::intent`'s and
+//! `sim_core::app_links`').
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sim_core::settings_provider::{self as provider, AGENT_SOCKET, AgentError, Namespace, User};
+
+use crate::Android;
+use crate::adb::OpError;
+use crate::apps::{Adb, failure};
+use crate::compose_inspector::fnv1a;
+use crate::ui::{self, Program};
+
+/// The agent's Java source, compiled on demand.
+pub const SOURCE: &str = include_str!("../native/SimeeSettings.java");
+const CLASS: &str = "SimeeSettings";
+const DEVICE_TMP: &str = "/data/local/tmp";
+/// Written by the agent once it serves: `<pid> <version>`.
+const PID_FILE: &str = "/data/local/tmp/simee-settings.pid";
+/// The running agent's log: each start writes its own and the one that serves is moved here.
+const LOG: &str = "/data/local/tmp/simee-settings.log";
+/// How long the agent gets to start: a JVM on a loaded guest.
+const START_LIMIT: Duration = Duration::from_secs(20);
+/// How long a stopped agent gets to exit.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(50);
+/// The lowest API the agent runs on: the provider's DELETE_ and LIST_ calls are Android 11's.
+pub const MIN_API: u32 = 30;
+
+/// The agent's version: its source's hash, in its dex's name, on its command line and in every
+/// request, so a device never answers from a stale build.
+pub fn version() -> String {
+    format!("{:016x}", fnv1a(SOURCE))
+}
+
+/// The dex's file name, on the host and on the device.
+pub fn dex_name() -> String {
+    format!("simee-settings-{}.dex", version())
+}
+
+fn program() -> Program {
+    Program { class: CLASS, source: SOURCE, dex: dex_name() }
+}
+
+/// Builds (or reuses) the agent's dex and returns its path on the host (beside the UI server's).
+pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
+    ui::dex_of(&program(), &ui::cache_dir(), sdk_root)
+}
+
+/// The dex `android` pushes: its [`Android::settings_agent_dex`], else this host's build.
+pub fn local_dex(android: &Android) -> Result<PathBuf, String> {
+    match &android.settings_agent_dex {
+        Some(dex) => Ok(dex.clone()),
+        None => dex(android.env.sdk_root.as_deref()),
+    }
+}
+
+/// Whether this host can supply the agent: its dex is given or cached, or the toolchain that
+/// builds it is here. Touches no device, so `backend: auto` can fall back to stock when it can't.
+pub fn available(android: &Android) -> Result<(), String> {
+    if let Some(dex) = &android.settings_agent_dex {
+        return if dex.is_file() { Ok(()) } else { Err(format!("the settings agent's dex {} isn't a file", dex.display())) };
+    }
+    if ui::cache_dir().join(dex_name()).is_file() {
+        return Ok(());
+    }
+    ui::Toolchain::find(android.env.sdk_root.as_deref()).map(|_| ()).map_err(|e| e.replace("the UI server", "the settings agent"))
+}
+
+/// One provider call: what the agent's reply carries.
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'a> {
+    pub op: &'a str,
+    pub namespace: Namespace,
+    pub user: Option<&'a User>,
+    pub key: Option<&'a str>,
+    pub value: Option<&'a str>,
+}
+
+/// The probe's shell line: the API level, whether this version's dex is on the device, and the
+/// pid file's pid when that process is an agent.
+fn probe_script() -> String {
+    format!(
+        "echo api $(getprop ro.build.version.sdk); [ -f {DEVICE_TMP}/{dex} ] && echo pushed; \
+         if [ -f {PID_FILE} ]; then read p v < {PID_FILE}; \
+         tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q {CLASS} && echo pid $p; fi; true",
+        dex = dex_name()
+    )
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Probe {
+    api: u32,
+    pushed: bool,
+    pid: Option<u32>,
+}
+
+fn parse_probe(out: &str) -> Probe {
+    let mut probe = Probe::default();
+    for line in out.lines() {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("api") => probe.api = words.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            Some("pushed") => probe.pushed = true,
+            Some("pid") => probe.pid = words.next().and_then(|v| v.parse().ok()),
+            _ => {}
+        }
+    }
+    probe
+}
+
+/// What a start's log says: `None` while it says nothing yet, else the pid or why not.
+fn parse_start(log: &str) -> Option<Result<u32, String>> {
+    for line in log.lines() {
+        if let Some(rest) = line.strip_prefix("simee-settings ready ") {
+            let pid = rest.split_whitespace().find_map(|w| w.strip_prefix("pid=")?.parse().ok());
+            return Some(pid.ok_or_else(|| format!("the settings agent's ready line is malformed: {line}")));
+        }
+        if let Some(rest) = line.strip_prefix("simee-settings error ") {
+            return Some(Err(rest.to_owned()));
+        }
+    }
+    None
+}
+
+/// A name no other start uses: `<pid>-<ns>`.
+fn unique() -> String {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    format!("{}-{ns}", std::process::id())
+}
+
+/// Moves a pushed dex into place in one rename, then removes other versions' dexes.
+fn install_dex_script(pushed: &str) -> String {
+    let name = dex_name();
+    format!(
+        "mv -f {pushed} {DEVICE_TMP}/{name} && {{ cd {DEVICE_TMP} && for f in simee-settings-*.dex; do [ \"$f\" = {name} ] || rm -f \"$f\"; done; true; }}"
+    )
+}
+
+impl Adb {
+    /// One exchange with the guest socket `name`: `request` written, the reply read until the
+    /// guest closes. `None` when nothing listens there (nothing reached the guest). Over simee's
+    /// own adb client where the device has one, else through an `adb forward` removed after.
+    pub fn abstract_exchange(&self, name: &str, request: &[u8], limit: Duration) -> Result<Option<Vec<u8>>, String> {
+        if let Some(native) = &self.native {
+            match native.exchange(&format!("localabstract:{name}"), request, limit) {
+                Ok(reply) => return Ok(reply),
+                Err(OpError::NotRun(_)) if native.fallback => {}
+                Err(e) => return Err(e.message()),
+            }
+        }
+        let port = self.forward_abstract(name)?;
+        let ran = (|| -> std::io::Result<Vec<u8>> {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+            stream.set_write_timeout(Some(limit))?;
+            stream.set_read_timeout(Some(limit))?;
+            stream.write_all(request)?;
+            let mut out = Vec::new();
+            stream.read_to_end(&mut out)?;
+            Ok(out)
+        })();
+        let _ = self.remove_forward(port);
+        // adb's forward accepts the connection and closes it when nothing listens on the device.
+        ran.map(|out| (!out.is_empty()).then_some(out)).map_err(|e| format!("the guest socket @{name} through adb's port {port}: {e}"))
+    }
+
+    /// One provider call through the settings agent, starting it first when none serves, or
+    /// restarting it when the one that serves is another version: its reply's fields.
+    pub fn settings_agent_call(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, call: &Call<'_>) -> Result<Value, String> {
+        let line = provider::agent_request(call.op, call.namespace, call.user, call.key, call.value, &version());
+        self.agent_line(local_dex, &line, self.deadlines.query)
+    }
+
+    /// Any other request of the agent (`intent` and `app_links`' `{"op": "intent"|"links", ..}`,
+    /// #2617): `request` (an object, without `v`) sent to this version of the agent, started or
+    /// replaced first as [`Adb::settings_agent_call`] does, with `limit` for its answer.
+    pub fn agent_request(
+        &self,
+        local_dex: &dyn Fn() -> Result<PathBuf, String>,
+        request: &Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let mut request = request.clone();
+        let fields = request.as_object_mut().ok_or("an agent request is an object")?;
+        fields.insert("v".into(), json!(version()));
+        self.agent_line(local_dex, &format!("{request}\n"), limit)
+    }
+
+    fn agent_line(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, line: &str, limit: Duration) -> Result<Value, String> {
+        let mut started = false;
+        loop {
+            let reply = self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit)?;
+            let Some(reply) = reply else {
+                if started {
+                    return Err("the settings agent started but nothing serves its socket".into());
+                }
+                self.settings_agent_start(local_dex)?;
+                started = true;
+                continue;
+            };
+            match provider::agent_reply(&String::from_utf8_lossy(&reply)) {
+                Ok(v) => return Ok(v),
+                // Another version acted on nothing: replace it once.
+                Err(AgentError::Version(_)) if !started => {
+                    self.settings_agent_stop()?;
+                    self.settings_agent_start(local_dex)?;
+                    started = true;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    /// Starts this version of the agent: pushes its dex (from `local_dex`, asked only when the
+    /// device lacks it) and launches it, and waits for it to serve: its pid. Another start that
+    /// won the socket is left to serve (the next call checks its version).
+    pub fn settings_agent_start(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>) -> Result<u32, String> {
+        let query = self.deadlines.query;
+        let probe = parse_probe(&self.shell(&probe_script(), query)?);
+        if probe.api != 0 && probe.api < MIN_API {
+            return Err(format!("the settings agent needs API {MIN_API} or later; this device is API {}", probe.api));
+        }
+        if !probe.pushed {
+            let local = local_dex()?;
+            let pushed = format!("{DEVICE_TMP}/.{}.{}", dex_name(), unique());
+            let (ok, text) = self.run(&["push", &local.to_string_lossy(), &pushed], self.deadlines.start)?;
+            if !ok {
+                let _ = self.shell(&format!("rm -f {pushed}"), query);
+                return Err(failure("adb push", &text));
+            }
+            self.shell(&install_dex_script(&pushed), query)?;
+        }
+        let log = format!("{DEVICE_TMP}/simee-settings-start-{}.log", unique());
+        let start = format!(
+            "find {DEVICE_TMP} -maxdepth 1 \\( -name 'simee-settings-start-*.log' -o -name '.simee-settings-*.dex.*' \\) -cmin +1 -delete >/dev/null 2>&1; \
+             CLASSPATH={DEVICE_TMP}/{dex} setsid app_process /system/bin {CLASS} {version} </dev/null >{log} 2>&1 &",
+            dex = dex_name(),
+            version = version()
+        );
+        self.shell(&start, query)?;
+        let deadline = Instant::now() + START_LIMIT;
+        loop {
+            let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
+            match parse_start(&text) {
+                Some(Ok(pid)) => {
+                    let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
+                    return Ok(pid);
+                }
+                // Another start's agent holds the socket: it serves.
+                Some(Err(why)) if why.starts_with("socket") => {
+                    let _ = self.shell(&format!("rm -f {log}"), query);
+                    return Ok(parse_probe(&self.shell(&probe_script(), query)?).pid.unwrap_or(0));
+                }
+                Some(Err(why)) => {
+                    let _ = self.shell(&format!("rm -f {log}"), query);
+                    return Err(format!("the settings agent couldn't start: {why}"));
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = self.shell(&format!("rm -f {log}"), query);
+                    let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+                    return Err(format!(
+                        "the settings agent didn't start within {START_LIMIT:?}; its log: {}",
+                        if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
+                    ));
+                }
+                None => std::thread::sleep(POLL),
+            }
+        }
+    }
+
+    /// Stops the settings agent if one runs: asks it to quit, kills it when it doesn't answer (only
+    /// the process its pid file names, and only if it is the agent), and waits for it to exit.
+    /// `true` when one was running.
+    pub fn settings_agent_stop(&self) -> Result<bool, String> {
+        let query = self.deadlines.query;
+        let quit = format!("{}\n", json!({"op": "quit"}));
+        let answered = self.abstract_exchange(AGENT_SOCKET, quit.as_bytes(), query);
+        let pid = match &answered {
+            Ok(Some(reply)) => provider::agent_reply(&String::from_utf8_lossy(reply)).ok().and_then(|v| v["pid"].as_u64()),
+            _ => None,
+        };
+        let pid = match pid {
+            Some(pid) => u32::try_from(pid).ok(),
+            None => {
+                let probe = parse_probe(&self.shell(&probe_script(), query)?);
+                if let Some(pid) = probe.pid {
+                    self.shell(&format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q {CLASS} && kill {pid}; true"), query)?;
+                }
+                probe.pid
+            }
+        };
+        let Some(pid) = pid else {
+            let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
+            return Ok(matches!(answered, Ok(Some(_))));
+        };
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            let alive = self
+                .shell(&format!("[ -d /proc/{pid} ] && tr '\\0' ' ' < /proc/{pid}/cmdline | grep -q {CLASS} && echo alive; true"), query)?;
+            if !alive.contains("alive") {
+                let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
+                return Ok(true);
+            }
+            std::thread::sleep(POLL);
+        }
+        Err(format!("the settings agent (pid {pid}) didn't exit within {STOP_LIMIT:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_names_the_dex_and_follows_the_source() {
+        assert_eq!(version().len(), 16);
+        assert_eq!(dex_name(), format!("simee-settings-{}.dex", version()));
+        assert_ne!(version(), crate::ui::version(), "its own build, not the UI server's");
+        assert!(SOURCE.contains("public final class SimeeSettings"), "the class app_process runs");
+        assert!(!SOURCE.contains("UiAutomation;") && !SOURCE.contains("import android.app.UiAutomation"), "it never takes UiAutomation");
+        assert!(SOURCE.contains(&format!("\"{AGENT_SOCKET}\"")), "it serves the socket the host connects to");
+    }
+
+    #[test]
+    fn probes_and_start_logs_are_read() {
+        assert_eq!(parse_probe("api 36\npushed\npid 4242\n"), Probe { api: 36, pushed: true, pid: Some(4242) });
+        assert_eq!(parse_probe("api 29\n"), Probe { api: 29, pushed: false, pid: None });
+        assert_eq!(parse_start(""), None);
+        assert_eq!(parse_start("simee-settings ready pid=77 api=36 version=abc\n"), Some(Ok(77)));
+        assert_eq!(parse_start("x\nsimee-settings error socket: taken\n"), Some(Err("socket: taken".into())));
+        assert!(parse_start("simee-settings ready api=36\n").is_some_and(|r| r.is_err()));
+    }
+
+    #[test]
+    fn the_install_keeps_only_this_versions_dex() {
+        let s = install_dex_script("/data/local/tmp/.x");
+        assert!(s.starts_with(&format!("mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
+        assert!(s.contains("simee-settings-*.dex"), "{s}");
+    }
+
+    /// Builds the agent with this host's JDK and SDK when it has them (as `ui_tests` builds the UI
+    /// server): the source compiles against a current `android.jar` and dexes for API 30.
+    #[test]
+    fn the_agent_builds_with_this_hosts_toolchain() {
+        let sdk = std::env::var_os("ANDROID_HOME").map(PathBuf::from);
+        let Ok(tools) = ui::Toolchain::find(sdk.as_deref()) else {
+            eprintln!("skipped: no javac, d8 or android.jar on this host");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("simee-settings-build-{}", std::process::id()));
+        let dex = ui::build_program(&program(), &dir, &tools).expect("build");
+        assert!(std::fs::metadata(&dex).is_ok_and(|m| m.len() > 0), "{}", dex.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Against a running emulator over simee's own adb client only (no adb binary): the agent
+    /// starts on first use, answers, stops cleanly, and starts again on the next call.
+    /// `SIMEE_E2E_ADB_PORT=5771 cargo test -p simee-android settings_agent -- --ignored`.
+    #[test]
+    #[ignore = "needs a running emulator"]
+    fn device_start_call_stop_and_restart() {
+        let port: u16 = std::env::var("SIMEE_E2E_ADB_PORT").expect("SIMEE_E2E_ADB_PORT").parse().expect("port");
+        let serial = format!("emulator-{}", port - 1);
+        let native = crate::adb::native::NativeAdb::new(port, &serial, false);
+        let adb = Adb { native: Some(native), ..Adb::bound(PathBuf::new(), serial) };
+        let sdk = std::env::var_os("ANDROID_HOME").map(PathBuf::from);
+        let local = || dex(sdk.as_deref());
+        let list = |adb: &Adb| {
+            let call = Call { op: "list", namespace: Namespace::Global, user: None, key: None, value: None };
+            adb.settings_agent_call(&local, &call)
+        };
+        let rows = provider::agent_rows(&list(&adb).expect("list")).expect("rows");
+        assert!(rows.contains_key("airplane_mode_on"), "{rows:?}");
+        assert_eq!(adb.settings_agent_stop(), Ok(true), "it ran");
+        assert_eq!(adb.abstract_exchange(AGENT_SOCKET, b"{}\n", Duration::from_secs(5)), Ok(None), "nothing listens once stopped");
+        assert_eq!(adb.settings_agent_stop(), Ok(false), "nothing to stop");
+        assert!(list(&adb).is_ok(), "the next call starts it again");
+        assert_eq!(adb.settings_agent_stop(), Ok(true));
+    }
+}

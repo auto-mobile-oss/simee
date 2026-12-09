@@ -26,12 +26,12 @@
 
 use serde_json::{Value, json};
 
-use crate::body::{Face, Screen};
 use crate::device::DeviceInfo;
 use crate::form_factor::Density;
 use crate::ios_display::IosDisplay;
 use crate::overlay::{Insets, Keepout, Rect, turn_rect};
 use crate::rotation::Rotation;
+use crate::screen_spec::{Face, Screen};
 
 /// Where a [`SafeArea`] came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,15 +173,14 @@ impl SafeArea {
     }
 }
 
-/// simee's screen model for device `info` ([`Keepout::of`] on its body's front screen whose shape
-/// is the panel's), on a `panel` (the frame's size, as the panel lies) shown turned by `turn`;
+/// simee's screen model for device `info` ([`Keepout::of`] on the one of its body's `screens` on
+/// the front whose shape is the panel's; `body::safe_area_model` finds them), on a `panel` (the frame's size, as the panel lies) shown turned by `turn`;
 /// `None` for a device with no screen model. Its scale is `density` (an AVD's own) when known,
 /// else the device kind's reference density.
-pub fn model(info: &DeviceInfo, panel: (u32, u32), turn: Rotation, density: Option<Density>) -> Option<SafeArea> {
-    let body = crate::body::for_device(info, None)?;
+pub fn model(info: &DeviceInfo, screens: &[Screen], panel: (u32, u32), turn: Rotation, density: Option<Density>) -> Option<SafeArea> {
     let aspect = panel.0 as f32 / panel.1.max(1) as f32;
     let shape = |sc: &Screen| (sc.px.0 as f32 / sc.px.1.max(1) as f32 - aspect).abs();
-    let screen = body.screens.iter().filter(|sc| sc.face == Face::Front).min_by(|a, b| shape(a).total_cmp(&shape(b)))?;
+    let screen = screens.iter().filter(|sc| sc.face == Face::Front).min_by(|a, b| shape(a).total_cmp(&shape(b)))?;
     let scale = density.or_else(|| info.kind().map(|k| k.profile().density)).map(crate::overlay::px_per_pt);
     Some(SafeArea::from_keepout(&Keepout::of(screen, panel, turn), Source::Model, turn, scale))
 }
@@ -632,36 +631,5 @@ mod tests {
         // The island turns with the screen: on the right of a screen turned clockwise.
         let r = side.cutout().expect("island");
         assert!(r[0] > 2400.0 && r[2] < r[3], "{r:?}");
-    }
-
-    #[test]
-    fn the_model_answers_where_no_report_can_be_read() {
-        use crate::form_factor::FormFactor;
-        use crate::platform::{AppleOs, Platform, SubPlatform};
-        let info = DeviceInfo {
-            udid: "U".into(),
-            name: "n".into(),
-            state: crate::device::DeviceState::Booted,
-            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
-            device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".into(),
-            available: true,
-            platform: Platform::Ios,
-            form_factor: Some(FormFactor::Phone),
-            sub_platform: Some(SubPlatform::Apple(AppleOs::Ios)),
-            runner: None,
-        };
-        let m = model(&info, (1206, 2622), Rotation::Deg0, None).expect("a body");
-        assert_eq!((m.source, m.size, m.rotation), (Source::Model, (1206, 2622), Rotation::Deg0));
-        assert!(m.insets.top > 0.0 && m.insets.left == 0.0 && m.cutouts.len() == 1, "{m:?}");
-        let side = model(&info, (1206, 2622), Rotation::Deg90, None).expect("a body");
-        assert_eq!(m.scale, Some(3.0), "the kind's reference density");
-        let own = model(&info, (1206, 2622), Rotation::Deg0, Some(Density::Dpi(480))).expect("a body");
-        assert_eq!(own.scale, Some(3.0));
-        let avd = model(&info, (1206, 2622), Rotation::Deg0, Some(Density::Dpi(320))).expect("a body");
-        assert_eq!(avd.scale, Some(2.0), "the AVD's own density wins");
-        assert_eq!(side.size, (2622, 1206));
-        assert!(side.insets.right > 0.0 && side.insets.top == 0.0, "the island's side keeps out: {side:?}");
-        let unknown = DeviceInfo { device_type_id: "com.apple.CoreSimulator.SimDeviceType.Nothing".into(), form_factor: None, ..info };
-        assert!(model(&unknown, (100, 200), Rotation::Deg0, None).is_none_or(|m| m.source == Source::Model));
     }
 }

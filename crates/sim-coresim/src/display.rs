@@ -134,6 +134,20 @@ impl Display {
         Orientation::from_ui(value)
     }
 
+    /// The screen's own pixels per point (`screenProperties.currentMode.preferredUIScale`), where
+    /// the descriptor says one: what a scroll's touch slop is sized by on a screen other than the
+    /// main one (#2293). None where it doesn't, or says something not positive.
+    pub fn scale(&self) -> Option<f64> {
+        if !rt::responds(&self.descriptor, sel!(screenProperties)) {
+            return None;
+        }
+        let props = rt::object_prop(&self.descriptor, sel!(screenProperties)).ok()?;
+        let mode = rt::object_prop(&props, sel!(currentMode)).ok()?;
+        // SAFETY: `preferredUIScale` returns a double (`SimScreenMode`'s `d16@0:8`).
+        let scale: f64 = unsafe { rt::send_scalar(&mode, sel!(preferredUIScale)) }?;
+        (scale.is_finite() && scale > 0.0).then_some(scale)
+    }
+
     /// Whether the screen shows anything ([`sim_core::duo::lit`] on a sparse grid): a built-in
     /// screen not in use is exactly black. `false` without a surface.
     pub fn lit(&self) -> bool {

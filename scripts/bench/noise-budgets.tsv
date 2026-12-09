@@ -21,6 +21,8 @@ loopback *	0.25
 *call extra wall*	0.30
 *% of frames*	0.50
 *governor steps*	-
+# build-times.sh: how many crates a one-line change recompiled is a count.
+*crates compiled*	-
 # ui-observe.sh: counts whose target is 0 (an idle device pushes nothing, every input is seen).
 *per minute*	-
 *with no diff*	-

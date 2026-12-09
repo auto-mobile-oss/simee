@@ -349,13 +349,13 @@ fn target_mib(p: &Value) -> Result<Option<u64>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
             let mib = v.as_u64().ok_or("target_mib must be a whole number of MiB (0 lets the balloon go)")?;
-            sim_core::memory::target_pages(mib)?;
+            emu_proto::memory::target_pages(mib)?;
             Ok(Some(mib))
         }
     }
 }
 
-fn memory_json(r: &sim_core::memory::Report) -> Value {
+fn memory_json(r: &emu_proto::memory::Report) -> Value {
     json!({
         "host_rss_bytes": r.host_rss_bytes,
         "guest_ram_resident_bytes": r.guest_ram_resident_bytes,

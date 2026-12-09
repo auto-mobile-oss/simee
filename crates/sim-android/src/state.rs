@@ -165,13 +165,13 @@ impl Adb {
     /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
     /// app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
     /// stats (`dumpsys gfxinfo <package> reset`); the report returned is the one read before it.
-    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_core::frames::AppFrameStats, String> {
+    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_trace::frames::AppFrameStats, String> {
         let package = match package {
             Some(p) => package_name(p)?.to_owned(),
             None => self.foreground_package()?,
         };
         let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
-        let stats = sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+        let stats = sim_trace::frames::AppFrameStats::parse_gfxinfo(&package, &out)
             .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))?;
         if reset {
             self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query)?;
@@ -198,7 +198,7 @@ impl Adb {
     pub fn frames_rendered(&self, package: &str) -> Result<Option<u64>, String> {
         let package = package_name(package)?;
         let out = self.shell(&format!("dumpsys gfxinfo {package} | grep -F 'Total frames rendered:'; true"), self.deadlines.query)?;
-        Ok(sim_core::frames::frames_rendered(&out))
+        Ok(sim_trace::frames::frames_rendered(&out))
     }
 }
 

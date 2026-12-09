@@ -1,7 +1,9 @@
 //! Android intents (#2440): the request `intent {kind, action, data, type, categories, component,
 //! extras, flags, user}` reads, the `am start|broadcast|startservice` command line it builds
 //! (every extra by its `am` flag, every argument quoted for the guest's shell) and the reading of
-//! what `am` printed. Pure: running the command is `sim_android`'s.
+//! what `am` printed. The native path (#2617) sends the same intent as typed fields to simee's
+//! guest agent ([`Intent::agent_request`]) and reads its reply into the same [`Outcome`], with
+//! `am`'s own words for each result ([`agent_outcome`]). Pure: running either is `sim_android`'s.
 
 use serde_json::{Map, Value, json};
 
@@ -584,6 +586,157 @@ impl Outcome {
     }
 }
 
+// ---- The native path (#2617) ------------------------------------------------------------------
+
+impl User {
+    /// The user id the system services take: `current` is `UserHandle.USER_CURRENT` (-2), `all`
+    /// `USER_ALL` (-1).
+    pub fn id(&self) -> i64 {
+        match self {
+            User::Current => -2,
+            User::All => -1,
+            User::Id(n) => i64::from(*n),
+        }
+    }
+}
+
+impl Extra {
+    /// The agent's `{type, value}` for this extra: the type names `parse_extra` reads.
+    fn agent(&self) -> (&'static str, Value) {
+        match self {
+            Extra::Str(s) => ("string", json!(s)),
+            Extra::Null => ("null", Value::Null),
+            Extra::Bool(b) => ("bool", json!(b)),
+            Extra::Int(n) => ("int", json!(n)),
+            Extra::Long(n) => ("long", json!(n)),
+            Extra::Float(f) => ("float", json!(f)),
+            Extra::Uri(s) => ("uri", json!(s)),
+            Extra::Component(s) => ("component", json!(s)),
+            Extra::IntArray(a) => ("int_array", json!(a)),
+            Extra::LongArray(a) => ("long_array", json!(a)),
+            Extra::FloatArray(a) => ("float_array", json!(a)),
+            Extra::StrArray(a) => ("string_array", json!(a)),
+            Extra::IntList(a) => ("int_list", json!(a)),
+            Extra::LongList(a) => ("long_list", json!(a)),
+            Extra::FloatList(a) => ("float_list", json!(a)),
+            Extra::StrList(a) => ("string_list", json!(a)),
+        }
+    }
+}
+
+impl Intent {
+    /// The agent's request for this intent (`{"op": "intent", ..}`, without the agent version):
+    /// every field typed, nothing quoted, the user as the system services number it (`am`'s
+    /// default, the current user, when none is given).
+    pub fn agent_request(&self) -> Value {
+        let extras: Vec<Value> = self
+            .extras
+            .iter()
+            .map(|(key, e)| {
+                let (ty, value) = e.agent();
+                json!({"key": key, "type": ty, "value": value})
+            })
+            .collect();
+        json!({
+            "op": "intent",
+            "kind": self.kind.name(),
+            "action": self.action,
+            "data": self.data,
+            "type": self.mime,
+            "categories": self.categories,
+            "component": self.component,
+            "package": self.package,
+            "extras": extras,
+            "flags": self.flags as i32,
+            "user": self.user.as_ref().map_or(-2, User::id),
+            "wait": self.wait,
+        })
+    }
+
+    /// What the native path reports as its `command`: the call it made, in place of `am`'s line.
+    pub fn agent_call(&self) -> &'static str {
+        match (self.kind, self.wait) {
+            (Kind::Start, false) => "IActivityTaskManager.startActivityAsUser",
+            (Kind::Start, true) => "IActivityTaskManager.startActivityAndWait",
+            (Kind::Broadcast, _) => "IActivityManager.broadcastIntent",
+            (Kind::Service, _) => "IActivityManager.startService",
+        }
+    }
+}
+
+/// `ActivityManager`'s `START_*` codes, with what `am start` prints for each: `Ok(None)` when it
+/// started, `Ok(Some(warning))` when it worked with a caveat, `Err` when it didn't start.
+/// `intent` is the intent as sent and `cmp` its component's short form (`{pkg/cls}`).
+fn start_result(code: i64, intent: &str, cmp: Option<&str>) -> Result<Option<String>, String> {
+    Ok(Some(
+        match code {
+            0 => return Ok(None),
+            1 => "Activity not started because intent should be handled by the caller",
+            2 => "Activity not started, its current task has been brought to the front",
+            3 => "Activity not started, intent has been delivered to currently running top-most instance.",
+            100 => "Activity not started because the  current activity is being kept for the user.",
+            -91 => return Err(format!("Error: Activity not started, unable to resolve {intent}")),
+            -92 => return Err(format!("Error: Activity class {} does not exist.", cmp.unwrap_or("{}"))),
+            -93 => return Err("Error: Activity not started, you requested to both forward and receive its result".into()),
+            -94 => return Err("Error: Activity not started, you do not have permission to access it.".into()),
+            -97 => return Err(format!("Error: Activity not started, voice control not allowed for: {intent}")),
+            -98 => {
+                return Err("Error: Not allowed to start background user activity that shouldn't be displayed for all users.".into());
+            }
+            other => return Err(format!("Error: Activity not started, unknown error code {other}")),
+        }
+        .to_owned(),
+    ))
+}
+
+/// `WaitResult.launchState` as `am start -W` prints it.
+fn launch_state(n: i64) -> String {
+    match n {
+        1 => "COLD".into(),
+        2 => "WARM".into(),
+        3 => "HOT".into(),
+        4 => "RELAUNCH".into(),
+        other => format!("UNKNOWN ({other})"),
+    }
+}
+
+/// The agent's reply to an intent, read as `am`'s output is read ([`parse_output`]): the same
+/// [`Outcome`], and the same errors (`am`'s words) where `am` would have printed one.
+pub fn agent_outcome(kind: Kind, reply: &Value) -> Result<Outcome, String> {
+    let text = |k: &str| reply.get(k).and_then(Value::as_str).map(str::to_owned);
+    let mut o = Outcome { intent: text("intent"), ..Outcome::default() };
+    match kind {
+        Kind::Start => {
+            let code = reply.get("code").and_then(Value::as_i64).ok_or("the agent's start reply has no `code`")?;
+            let sent = text("sent").or_else(|| o.intent.clone()).unwrap_or_default();
+            o.warning = start_result(code, &sent, reply.get("cmp").and_then(Value::as_str))?;
+            if let Some(w) = reply.get("wait").filter(|w| w.is_object()) {
+                if w["timeout"].as_bool() == Some(true) {
+                    return Err("am start -W: Status: timeout".into());
+                }
+                o.status = Some("ok".into());
+                o.launch_state = Some(launch_state(w["launch_state"].as_i64().unwrap_or(0)));
+                o.activity = w["activity"].as_str().map(str::to_owned);
+                o.total_time_ms = w["total_time"].as_i64().and_then(|n| u64::try_from(n).ok());
+            }
+        }
+        Kind::Broadcast => {
+            let result = reply.get("result").and_then(Value::as_i64).ok_or("the agent's broadcast reply has no `result`")?;
+            o.result = Some(i32::try_from(result).map_err(|_| format!("a broadcast result {result} past 32 bits"))?);
+        }
+        Kind::Service => match reply.get("component").and_then(Value::as_array).map(Vec::as_slice) {
+            None => return Err("Error: Not found; no service started.".into()),
+            Some([pkg, cls]) => match (pkg.as_str(), cls.as_str().unwrap_or_default()) {
+                (Some("!"), why) => return Err(format!("Error: Requires permission {why}")),
+                (Some("!!" | "?"), why) => return Err(format!("Error: {why}")),
+                _ => {}
+            },
+            Some(other) => return Err(format!("the agent's service reply names no component: {other:?}")),
+        },
+    }
+    Ok(o)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +937,83 @@ mod tests {
         assert!(parse_output(Kind::Broadcast, "").expect_err("nothing").contains("no result"));
         let s = parse_output(Kind::Service, "Starting service: Intent { cmp=a.b/.S }\n").expect("ok");
         assert_eq!(s.intent.as_deref(), Some("Intent { cmp=a.b/.S }"));
+    }
+
+    #[test]
+    fn the_agent_request_carries_every_field_typed_and_unquoted() {
+        let i = Intent::parse(&json!({"kind": "broadcast", "action": "a.B", "bundle_id": "com.x", "categories": ["c.D"],
+            "extras": {"s": "it's -x", "n": null, "l": 5000000000i64, "u": {"type": "uri", "value": "content://x/1"},
+                "sl": {"type": "string_list", "value": ["a,b"]}},
+            "flags": ["ACTIVITY_NEW_TASK", "0x1"], "user": "all"}))
+        .expect("ok");
+        let r = i.agent_request();
+        assert_eq!(
+            (&r["op"], &r["kind"], &r["action"], &r["package"]),
+            (&json!("intent"), &json!("broadcast"), &json!("a.B"), &json!("com.x"))
+        );
+        assert_eq!((&r["flags"], &r["user"], &r["wait"], &r["component"]), (&json!(0x10000001), &json!(-1), &json!(false), &Value::Null));
+        let extras = r["extras"].as_array().expect("extras");
+        let find = |k: &str| extras.iter().find(|e| e["key"] == k).cloned().expect(k);
+        assert_eq!(find("s"), json!({"key": "s", "type": "string", "value": "it's -x"}), "a value is never quoted");
+        assert_eq!(find("n"), json!({"key": "n", "type": "null", "value": null}));
+        assert_eq!(find("l")["type"], "long");
+        assert_eq!(find("u"), json!({"key": "u", "type": "uri", "value": "content://x/1"}));
+        assert_eq!(find("sl")["value"], json!(["a,b"]), "a comma stays in its element");
+        let start = Intent::parse(&json!({"component": "a.b/.M"})).expect("ok").agent_request();
+        assert_eq!((&start["user"], &start["kind"]), (&json!(-2), &json!("start")), "the current user, as am's default");
+        let flags = Intent::parse(&json!({"action": "a", "flags": "0x80000000"})).expect("ok").agent_request();
+        assert_eq!(flags["flags"], json!(i32::MIN), "Intent's flags are a Java int");
+    }
+
+    #[test]
+    fn agent_replies_read_as_ams_output_does() {
+        let ok =
+            agent_outcome(Kind::Start, &json!({"intent": "Intent { cmp=a/.M }", "sent": "Intent { flg=0x10000000 cmp=a/.M }", "code": 0}))
+                .expect("started");
+        assert_eq!((ok.intent.as_deref(), ok.warning.as_deref()), (Some("Intent { cmp=a/.M }"), None));
+        let top = agent_outcome(Kind::Start, &json!({"intent": "Intent { cmp=a/.M }", "code": 3})).expect("delivered");
+        assert!(top.warning.as_deref().is_some_and(|w| w.starts_with("Activity not started, intent has been delivered")), "{top:?}");
+        let gone =
+            agent_outcome(Kind::Start, &json!({"intent": "Intent { cmp=a/.G }", "cmp": "{a/a.G}", "code": -92})).expect_err("no class");
+        assert_eq!(gone, "Error: Activity class {a/a.G} does not exist.");
+        let unresolved =
+            agent_outcome(Kind::Start, &json!({"intent": "Intent { act=x }", "sent": "Intent { act=x flg=0x10000000 }", "code": -91}))
+                .expect_err("unresolved");
+        assert_eq!(unresolved, "Error: Activity not started, unable to resolve Intent { act=x flg=0x10000000 }");
+        let wait = agent_outcome(
+            Kind::Start,
+            &json!({"intent": "Intent { cmp=a/.M }", "code": 0, "wait": {"timeout": false, "activity": "a/.Home", "total_time": 412, "launch_state": 1}}),
+        )
+        .expect("waited");
+        assert_eq!(
+            (wait.status.as_deref(), wait.activity.as_deref(), wait.launch_state.as_deref(), wait.total_time_ms),
+            (Some("ok"), Some("a/.Home"), Some("COLD"), Some(412))
+        );
+        let unknown = agent_outcome(
+            Kind::Start,
+            &json!({"code": 0, "wait": {"timeout": false, "activity": null, "total_time": -1, "launch_state": 0}}),
+        )
+        .expect("waited");
+        assert_eq!((unknown.launch_state.as_deref(), unknown.total_time_ms), (Some("UNKNOWN (0)"), None));
+        let timeout = agent_outcome(Kind::Start, &json!({"code": 0, "wait": {"timeout": true}})).expect_err("timeout");
+        assert!(timeout.contains("Status: timeout"));
+        let b = agent_outcome(Kind::Broadcast, &json!({"intent": "Intent { act=a flg=0x400000 }", "result": -1})).expect("broadcast");
+        assert_eq!((b.result, b.intent.as_deref()), (Some(-1), Some("Intent { act=a flg=0x400000 }")));
+        let svc = agent_outcome(Kind::Service, &json!({"intent": "Intent { cmp=a/.S }", "component": ["a", "a.S"]})).expect("service");
+        assert_eq!(svc.intent.as_deref(), Some("Intent { cmp=a/.S }"));
+        assert_eq!(agent_outcome(Kind::Service, &json!({"component": null})).expect_err("none"), "Error: Not found; no service started.");
+        assert_eq!(
+            agent_outcome(Kind::Service, &json!({"component": ["!", "a.PERM"]})).expect_err("permission"),
+            "Error: Requires permission a.PERM"
+        );
+        assert_eq!(agent_outcome(Kind::Service, &json!({"component": ["!!", "not allowed"]})).expect_err("refused"), "Error: not allowed");
+        let same = |kind: Kind, reply: Value| agent_outcome(kind, &reply).expect("ok").to_json(kind, "x");
+        assert_eq!(
+            same(Kind::Broadcast, json!({"intent": "Intent { act=a.B flg=0x400000 }", "result": 0})),
+            parse_output(Kind::Broadcast, "Broadcasting: Intent { act=a.B flg=0x400000 }\nBroadcast completed: result=0\n")
+                .expect("am")
+                .to_json(Kind::Broadcast, "x"),
+            "the same outcome as am's for the same broadcast"
+        );
     }
 }

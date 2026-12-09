@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude cloud environment setup for kaeawc/simee (Ubuntu 24.04 container, x86_64 or arm64).
+# Claude cloud environment setup for auto-mobile-oss/simee (Ubuntu 24.04 container, x86_64 or arm64).
 # Paste into the environment's setup script. Idempotent: safe to re-run; every step warns and goes
 # on rather than failing the whole setup, so a session still starts if one optional tool is missing.
 #

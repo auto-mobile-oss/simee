@@ -304,9 +304,9 @@ fn with_streams<T>(f: impl FnOnce(&mut Streams) -> T) -> T {
     f(guard.get_or_insert_with(|| Streams::new(RING_BYTES, IDLE, Arc::new(Instant::now))))
 }
 
-/// Ends every stream of this process, so a test leaves no `adb logcat` behind.
-#[cfg(all(test, unix))]
-pub(crate) fn end_all() {
+/// Ends every stream of this process: its `adb logcat` killed and reaped. A front end calls it
+/// as it quits (#2844), so no `adb logcat` outlives it; a test calls it to leave none behind.
+pub fn end_all() {
     with_streams(|streams| streams.kept.values().for_each(|k| lock(&k.tail).end()));
 }
 

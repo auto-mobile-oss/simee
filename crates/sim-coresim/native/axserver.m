@@ -15,11 +15,30 @@
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
 //                      "prior_app_accessibility":bool,"turned_off":bool} (Automation mode, below)
+//   {"op":"act","ax":<identity>,"action":<n>[,"value":v][,"custom":<name>]}
+//                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
+//                     (Acting, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     frames until the client closes the connection (Watching, below)
+//   {"op":"defaults","argv":[<defaults' arguments>]} -> {"t":"defaults","out":..,"err":..} or
+//                     {"t":"defaults","stock":true,"why":..} (Preferences, below)
 // Anything else answers {"t":"error","code":"bad_request","message":...}. Each connection is
-// served on its own thread; requests run one at a time.
+// served on its own thread; requests run one at a time (a `defaults` doesn't wait for them).
+//
+// Preferences (#2744). `defaults` answers what the device's own `defaults` prints for the forms
+// simee's locale, accessibility, keyboard_layout and defaults_read/defaults_write run, through
+// CFPreferences (public API) in the current user's domain on any host, as `defaults` reads and
+// writes: `read <domain>`, `read <domain> <key>`, `write <domain> <key> -string|-int|-integer|-float|
+// -bool|-boolean|-array <value...>` and `delete <domain> <key>`, the domain a name or -g /
+// NSGlobalDomain. A read synchronizes the domain first, so it sees another process's write. A
+// string reads as itself, anything else as its description (a boolean as 1 or 0, an array as its
+// old-style plist); a missing key's stderr is iOS 26's words (internal: see noKey). Every other
+// form, a value that doesn't parse or that stock parses differently (an -array element that opens
+// like a plist, a -bool of 1 or 0), and a domain with nothing in it answer "stock": the host runs
+// the device's `defaults` for it, so its words are the stock tool's. A write or delete cfprefsd
+// doesn't take puts the prior value back and answers an error, never "stock" (changed, below).
+// The host asks on a connection of its own, so a preference never waits behind an observation.
 //
 // An observation reads one tree per process (one call each; pid 0, the system-wide element, gives
 // nothing): SpringBoard (its pid comes from the host, which knows the device's process tree), then
@@ -84,6 +103,19 @@
 // --switches` alone only prints them.
 // Every observe answer says whether automation mode was on ("automation").
 //
+// Acting (#2429; sim_a11y::ios_act). `act` performs one accessibility action on an element the last
+// `observe` read, named by its identity ("ax", as that read gave it): AXUIElementPerformAction, or
+// AXUIElementPerformActionWithValue with "value". The elements of the last read are kept (only
+// until the next one), so the element is the one the host located in that read: an identity the
+// last read didn't hold answers {"t":"error","code":"stale"}. The action numbers are UIKit's
+// (UIAccessibility's _iosAccessibilityPerformAction:withValue:fencePort:, iOS 26.5 and 27.2):
+// 2003 scroll to visible, 2004/2005 increment/decrement, 2006-2009 a page down/up/right/left,
+// 2010 activate, 2013 escape, 2021 a custom action by its identifier, 2044 native focus. With
+// "custom", the element's custom actions (attribute 2036) are read and the one whose name is
+// "custom" is performed by its identifier (2021); "offered" says whether there was one, and
+// "custom_actions" lists their names. "accepted" is whether the action's AX error was 0
+// ("ax_error"); it is the app's answer to the action, not proof the screen changed.
+//
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
@@ -91,6 +123,7 @@
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
+//          "remote_frame":[x,y,w,h] (a read remote element's own frame in its own process's space),
 //          "remote_error","children":[node]}
 //   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
 //   frame that isn't finite does.
@@ -122,6 +155,12 @@ static int (*ObserverAdd)(AXObserverRef, AXUIElementRef, int, void *);
 static CFRunLoopSourceRef (*ObserverSource)(AXObserverRef);
 static AXUIElementRef (*SystemWide)(void);
 static int (*PerformAction)(AXUIElementRef, int);
+// Acting's: optional, so a runtime without them still observes (`act` answers unavailable).
+static int (*PerformActionWithValue)(AXUIElementRef, int, CFTypeRef);
+static int (*CopyAttributeValue)(AXUIElementRef, int, CFTypeRef *);
+// The elements the last observe read, by identity (only `observe` and `act` touch it, under
+// gRequestLock).
+static NSMutableDictionary<NSString *, id> *gElements;
 static Boolean (*AutomationEnabled)(void);
 static void (*SetAutomationEnabled)(Boolean);
 static id gFramework;
@@ -186,6 +225,8 @@ static NSString *load(void) {
     ObserverSource = dlsym(RTLD_DEFAULT, "AXObserverGetRunLoopSource");
     SystemWide = dlsym(RTLD_DEFAULT, "AXUIElementCreateSystemWide");
     PerformAction = dlsym(RTLD_DEFAULT, "AXUIElementPerformAction");
+    PerformActionWithValue = dlsym(RTLD_DEFAULT, "AXUIElementPerformActionWithValue");
+    CopyAttributeValue = dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
     AutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSAutomationEnabled");
     SetAutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSSetAutomationEnabled");
     if (!CreateAppElement) return @"_AXUIElementCreateAppElementWithPid";
@@ -319,6 +360,11 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
         return;
     }
     // The remote root is the element itself, seen from its own process: its children hang here.
+    // Its frame there is in that process's space (a share sheet's view service has its own origin,
+    // #2838): the host maps the subtree by where the element is here (sim_core's ios_ax).
+    id subAttrs = sub[@"UIAccessibilitySnapshotKeyAttributes"];
+    NSArray *own = [subAttrs isKindOfClass:NSDictionary.class] ? frame(attr(subAttrs, A_FRAME)) : nil;
+    if (own) node[@"remote_frame"] = own;
     NSMutableArray *kids = node[@"children"];
     id children = sub[@"UIAccessibilitySnapshotKeyChildren"];
     if ([children isKindOfClass:NSArray.class])
@@ -336,7 +382,9 @@ static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NS
     pid_t pid = 0;
     if (el) {
         PidOf(el, &pid);
-        node[@"ax"] = identity(el);
+        NSString *ax = identity(el);
+        node[@"ax"] = ax;
+        if (gElements && !gElements[ax]) gElements[ax] = (__bridge id)el;
     }
     node[@"pid"] = @(pid ? pid : owner);
     NSDictionary *attrs = snap[@"UIAccessibilitySnapshotKeyAttributes"];
@@ -466,6 +514,7 @@ static NSDictionary *observe(NSDictionary *req) {
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
     reassert();
     BOOL enabledNow = ensureEnabled();
+    gElements = [NSMutableDictionary dictionary];
     NSMutableArray *processes = [NSMutableArray array];
     NSMutableSet *done = [NSMutableSet set];
     NSNumber *sb = number(req[@"springboard"]);
@@ -481,6 +530,55 @@ static NSDictionary *observe(NSDictionary *req) {
     }
     return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
+}
+
+// ---- Acting --------------------------------------------------------------------------------
+
+static const int ACTION_CUSTOM = 2021, ATTRIBUTE_CUSTOM_ACTIONS = 2036;
+
+// The action numbers this helper performs (sim_a11y::ios_act::ax, checked on iOS 26.5 and 27.2):
+// scroll to visible through page left (2003-2010), escape (2013) and native focus (2044); custom
+// actions go by name through 2021. Any other number is refused for every client: some abort the
+// app that receives them (2014, scroll to a point, aborts SpringBoard without a point).
+static BOOL allowedAction(int n) {
+    return (n >= 2003 && n <= 2010) || n == 2013 || n == 2044;
+}
+
+static NSDictionary *act(NSDictionary *req) {
+    if (!PerformAction || !PerformActionWithValue || !CopyAttributeValue)
+        return @{@"t": @"error", @"code": @"unavailable", @"message": @"AXUIElementPerformActionWithValue"};
+    NSString *ax = [req[@"ax"] isKindOfClass:NSString.class] ? req[@"ax"] : nil;
+    NSNumber *action = number(req[@"action"]);
+    NSString *custom = [req[@"custom"] isKindOfClass:NSString.class] ? req[@"custom"] : nil;
+    if (!ax || (!action && !custom)) return @{@"t": @"error", @"code": @"bad_request", @"message": @"act needs ax and action or custom"};
+    if (!custom && !allowedAction(action.intValue))
+        return @{@"t": @"error", @"code": @"bad_request", @"message": [NSString stringWithFormat:@"action %d isn't one this helper performs", action.intValue]};
+    id el = gElements[ax];
+    if (!el) return @{@"t": @"error", @"code": @"stale", @"message": @"the last read holds no such element: observe again"};
+    AXUIElementRef ref = (__bridge AXUIElementRef)el;
+    if (custom) {
+        CFTypeRef v = NULL;
+        NSMutableArray *names = [NSMutableArray array];
+        id identifier = nil;
+        if (CopyAttributeValue(ref, ATTRIBUTE_CUSTOM_ACTIONS, &v) == 0 && v) {
+            id list = CFBridgingRelease(v);
+            for (id a in [list isKindOfClass:NSArray.class] ? list : @[]) {
+                if (![a isKindOfClass:NSDictionary.class]) continue;
+                NSString *name = text(a[@"CustomActionName"]);
+                if (!name) continue;
+                [names addObject:name];
+                if (!identifier && [name isEqualToString:custom]) identifier = a[@"CustomActionIdentifier"];
+            }
+        }
+        if (!identifier)
+            return @{@"t": @"acted", @"accepted": @NO, @"ax_error": @0, @"offered": @NO, @"custom_actions": names};
+        int rc = PerformActionWithValue(ref, ACTION_CUSTOM, (__bridge CFTypeRef)identifier);
+        return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc), @"offered": @YES, @"custom_actions": names};
+    }
+    id value = req[@"value"];
+    int rc = value && value != NSNull.null ? PerformActionWithValue(ref, action.intValue, (__bridge CFTypeRef)value)
+                                           : PerformAction(ref, action.intValue);
+    return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc)};
 }
 
 // ---- Watching ------------------------------------------------------------------------------
@@ -794,6 +892,143 @@ static NSDictionary *settle(NSDictionary *req) {
              @"ms": @(now_ms() - t0)};
 }
 
+// ---- Preferences ----------------------------------------------------------------------------
+
+static NSDictionary *stock(NSString *why) {
+    return @{@"t": @"defaults", @"stock": @YES, @"why": why};
+}
+
+static NSDictionary *printedAs(NSString *out, NSString *err) {
+    return @{@"t": @"defaults", @"out": out, @"err": err};
+}
+
+// The CFPreferences application id `defaults` means by `d`; nil for a form left to it (a path, a
+// flag such as -currentHost).
+static NSString *prefsDomain(NSString *d) {
+    if ([d isEqual:@"-g"] || [d isEqual:@"-globalDomain"] || [d isEqual:@"NSGlobalDomain"]) {
+        return (__bridge NSString *)kCFPreferencesAnyApplication;
+    }
+    if (!d.length || [d hasPrefix:@"-"] || [d hasPrefix:@"/"] || [d hasPrefix:@"~"]) return nil;
+    return d;
+}
+
+static NSString *printed(id v) {
+    return [v isKindOfClass:NSString.class] ? v : [v description];
+}
+
+// A whole-string number, or nil.
+static NSNumber *parsedNumber(NSString *s, BOOL real) {
+    NSScanner *scan = [NSScanner scannerWithString:s];
+    scan.charactersToBeSkipped = nil;
+    if (real) {
+        double d;
+        return [scan scanDouble:&d] && scan.isAtEnd && isfinite(d) ? @((float)d) : nil;
+    }
+    long long n;
+    return [scan scanLongLong:&n] && scan.isAtEnd ? @(n) : nil;
+}
+
+// Whether stock `defaults write -array` stores `e` as the string it is. Stock parses each element
+// as a plist value (`(a)` an array, `{x=1;}` a dictionary, `<integer>1</integer>` a number, `"en"`
+// the string en, leading whitespace skipped) and keeps the text only when that fails: an element
+// that opens like a plist or whose parse isn't itself is left to stock, and one starting with `-`
+// reads as a flag. The host checks the opening characters too (`ios_ax::plain_array_element`).
+static BOOL plainElement(NSString *e) {
+    if (!e.length) return YES;
+    unichar c = [e characterAtIndex:0];
+    if (c == '-' || c == '(' || c == '{' || c == '<' || c == '"' ||
+        [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:c]) {
+        return NO;
+    }
+    NSData *data = [e dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable
+                                                                  format:NULL error:NULL] : nil;
+    return !parsed || [parsed isEqual:e];
+}
+
+// The value `defaults write` stores for `type` and `values`; nil for one left to it.
+static id typedValue(NSString *type, NSArray<NSString *> *values) {
+    if ([type isEqual:@"-array"]) {
+        for (NSString *v in values) {
+            if (!plainElement(v)) return nil;
+        }
+        return values;
+    }
+    if (values.count != 1) return nil;
+    NSString *v = values[0];
+    if ([type isEqual:@"-string"]) return v;
+    if ([type isEqual:@"-int"] || [type isEqual:@"-integer"]) return parsedNumber(v, NO);
+    if ([type isEqual:@"-float"]) return parsedNumber(v, YES);
+    if ([type isEqual:@"-bool"] || [type isEqual:@"-boolean"]) {
+        // Stock takes these four in any case and refuses the rest (1 and 0 too) with its usage.
+        NSString *l = v.lowercaseString;
+        if ([l isEqual:@"yes"] || [l isEqual:@"true"]) return @YES;
+        if ([l isEqual:@"no"] || [l isEqual:@"false"]) return @NO;
+    }
+    return nil;
+}
+
+// A missing key's stderr, in macOS's and iOS 26's words with the domain as given. iOS 27's stock
+// says "Could not find key 'k' in domain 'd'" and macOS names kCFPreferencesAnyApplication for the
+// global domain: this text is internal, read only by the host's `locale::key_absent` (which knows
+// every runtime's words) and as "not 1" by accessibility. A caller that shows `defaults`' stderr to
+// a user must run the stock tool instead.
+static NSString *noKey(NSString *domain, NSString *key) {
+    return [NSString stringWithFormat:@"\nThe domain/default pair of (%@, %@) does not exist\n", domain, key];
+}
+
+// Sets `key` to `value` (NULL deletes it) and synchronizes. When cfprefsd doesn't take it, `prior`
+// goes back and the answer is an error, never "stock": the change could still be pending in this
+// process's cache, and a later synchronize (the next read here) would push it over what the stock
+// tool wrote.
+static NSDictionary *changed(CFStringRef key, CFPropertyListRef value, id prior, CFStringRef d, NSString *given) {
+    CFStringRef user = kCFPreferencesCurrentUser, host = kCFPreferencesAnyHost;
+    CFPreferencesSetValue(key, value, d, user, host);
+    if (CFPreferencesSynchronize(d, user, host)) return printedAs(@"", @"");
+    CFPreferencesSetValue(key, (__bridge CFPropertyListRef)prior, d, user, host);
+    CFPreferencesSynchronize(d, user, host);
+    return printedAs(@"", [NSString stringWithFormat:@"Error: cfprefsd didn't take the change to (%@, %@); its prior value "
+                                                      @"is back\n", given, (__bridge NSString *)key]);
+}
+
+static NSDictionary *preferences(NSDictionary *req) {
+    NSArray *argv = req[@"argv"];
+    if (![argv isKindOfClass:NSArray.class] || argv.count < 2) return stock(@"not a form the helper answers");
+    for (id a in argv) {
+        if (![a isKindOfClass:NSString.class]) return stock(@"an argument isn't a string");
+    }
+    NSString *verb = argv[0], *given = argv[1];
+    NSString *domain = prefsDomain(given);
+    if (!domain) return stock(@"a domain the helper doesn't name");
+    CFStringRef d = (__bridge CFStringRef)domain, user = kCFPreferencesCurrentUser, host = kCFPreferencesAnyHost;
+    if ([verb isEqual:@"read"] && argv.count <= 3) {
+        CFPreferencesSynchronize(d, user, host);
+        if (argv.count == 2) {
+            NSDictionary *all = CFBridgingRelease(CFPreferencesCopyMultiple(NULL, d, user, host));
+            if (!all.count) return stock(@"an empty domain");
+            return printedAs([printed(all) stringByAppendingString:@"\n"], @"");
+        }
+        id v = CFBridgingRelease(CFPreferencesCopyValue((__bridge CFStringRef)argv[2], d, user, host));
+        return v ? printedAs([printed(v) stringByAppendingString:@"\n"], @"") : printedAs(@"", noKey(given, argv[2]));
+    }
+    if ([verb isEqual:@"delete"] && argv.count == 3) {
+        CFStringRef key = (__bridge CFStringRef)argv[2];
+        CFPreferencesSynchronize(d, user, host);
+        id v = CFBridgingRelease(CFPreferencesCopyValue(key, d, user, host));
+        if (!v) return printedAs(@"", noKey(given, argv[2]));
+        return changed(key, NULL, v, d, given);
+    }
+    if ([verb isEqual:@"write"] && argv.count >= 5) {
+        id value = typedValue(argv[3], [argv subarrayWithRange:NSMakeRange(4, argv.count - 4)]);
+        if (!value) return stock(@"a type or value the helper leaves to defaults");
+        CFStringRef key = (__bridge CFStringRef)argv[2];
+        CFPreferencesSynchronize(d, user, host);
+        id prior = CFBridgingRelease(CFPreferencesCopyValue(key, d, user, host));
+        return changed(key, (__bridge CFPropertyListRef)value, prior, d, given);
+    }
+    return stock(@"not a form the helper answers");
+}
+
 // ---- Transport -----------------------------------------------------------------------------
 
 static BOOL readAll(int fd, void *buf, size_t n) {
@@ -849,12 +1084,18 @@ static void serve(int fd) {
                 watchOn(fd);
                 return;
             }
+            // CFPreferences is thread safe: a preference doesn't wait behind an observation.
+            if ([op isEqual:@"defaults"]) {
+                if (!answer(fd, preferences(req))) return;
+                continue;
+            }
             NSDictionary *msg;
             pthread_mutex_lock(&gRequestLock);
             if ([op isEqual:@"ping"]) msg = @{@"t": @"pong"};
             else if ([op isEqual:@"observe"]) msg = observe(req);
             else if ([op isEqual:@"settle"]) msg = settle(req);
             else if ([op isEqual:@"automation"]) msg = automation(req);
+            else if ([op isEqual:@"act"]) msg = act(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;

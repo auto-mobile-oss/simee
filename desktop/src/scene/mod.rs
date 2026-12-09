@@ -1,4 +1,4 @@
-//! The 3D device view (#151, #152): the selected device's body (`sim_core::body`) drawn in
+//! The 3D device view (#151, #152): the selected device's body (`sim_body::body`) drawn in
 //! perspective with depth and 4x MSAA, shaded as the glass and metal it is made of under a soft
 //! studio with a contact shadow beneath it (#590), with the live screen on its screen face. ⌘3 toggles it; `SIMEE_VIEW=3d` starts with it on.
 //!
@@ -44,8 +44,8 @@ pub mod pane_env;
 mod pick;
 pub mod script;
 
-pub use sim_core::hinge;
-pub use sim_core::screen_hold;
+pub use sim_body::hinge;
+pub use sim_body::screen_hold;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -55,8 +55,8 @@ use rune::{
     Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
     row, text,
 };
-use sim_core::body::{self, Body, Detail, Display};
-use sim_core::environment::Quality;
+use sim_body::body::{self, Body, Detail, Display};
+use sim_body::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::rotation::Rotation;
 
@@ -71,11 +71,11 @@ use pick::{Pick, Surface};
 // The body's placement, the stage's margins and the screen's roll are the API's too (#156): one
 // rule for the window and for `scene_describe`/`scene_render`.
 #[cfg(test)]
-pub use sim_core::scene::frame::fixed_panel;
-pub use sim_core::scene::frame::{Placement, fit, margin, place};
+pub use sim_body::scene::frame::fixed_panel;
+pub use sim_body::scene::frame::{Placement, fit, margin, place};
 // The roll the shader and the picker apply; the window's own code reaches it through `pick`.
 #[cfg(test)]
-pub use sim_core::scene::frame::frame_uv;
+pub use sim_body::scene::frame::frame_uv;
 
 use crate::{Input, State};
 
@@ -101,7 +101,7 @@ pub fn on() -> String {
 #[cfg(test)]
 pub const ON: &str = "3D view on: drag beside the device to orbit, ⇧-drag to pan, scroll or pinch to zoom; ⌘0 face on, \
                       ⌘1 ⌘2 ⌘4 ⌘5 3/4, front, side, back, ⌘F flip, ⌘[ ⌘] turn; touches on its screen reach the device, ⌥-drag there to orbit";
-/// The body row of an iPhone's CarPlay display (a car head unit, `sim_core::body`'s car rows):
+/// The body row of an iPhone's CarPlay display (a car head unit, `sim_body::body`'s car rows):
 /// drawn while the display shows ([`body_for`]). Without that row the view stays flat.
 pub const CARPLAY_BODY: &str = "CarPlay-800x480";
 /// The id of the head unit that stands beside an iPhone in the `carplay-pair` scene (#506): the
@@ -1508,7 +1508,7 @@ pub fn hinge_controls(s: &State) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::body::Face;
+    use sim_core::screen_spec::Face;
 
     /// #1515: the window draws a device's body by the rule `device_finish` checks its colors by.
     /// A `pixel_9` AVD at a custom resolution that the window holds (it is selected) but that
@@ -1535,7 +1535,7 @@ mod tests {
 
         let row = body_with(&off, Some(&held)).expect("a body");
         assert_eq!(row.id, "pixel_9", "not running: the row, though the window holds its AVD");
-        assert!(sim_core::finish::resolve(&row, &sim_core::finish::Choice::Named("peony".into())).is_ok());
+        assert!(sim_body::finish::resolve(&row, &sim_body::finish::Choice::Named("peony".into())).is_ok());
         let own = body_with(&on, Some(&held)).expect("a body");
         assert_ne!(own.id, "pixel_9", "running: its own 777x1500 screen");
         assert_eq!(body_with(&on, None).expect("a body").id, "pixel_9", "running, its AVD not read");
@@ -1697,7 +1697,7 @@ mod tests {
         let (w, h) = b.screen(Display::Inner).unwrap().px;
         let p = place(&b, (h, w), Rotation::Deg0).unwrap();
         assert_eq!((p.display, p.quarters), (Display::Inner, 3));
-        // sim_core::body::Screen: a face UV (u, v) samples the frame at (v, 1 - u); the frame's
+        // sim_core::screen_spec::Screen: a face UV (u, v) samples the frame at (v, 1 - u); the frame's
         // top-left corner is the face's top-right.
         assert_eq!(frame_uv([0.25, 0.5], p.quarters), [0.5, 0.75]);
         assert_eq!(frame_uv([1.0, 0.0], p.quarters), [0.0, 0.0]);

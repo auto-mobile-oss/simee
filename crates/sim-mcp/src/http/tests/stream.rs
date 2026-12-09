@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 
 use sim_api::video::{AccessUnit, Next};
-use sim_core::avcc_stream::{Envelope, Reader};
+use sim_recording::avcc_stream::{Envelope, Reader};
 
 use super::*;
 use crate::backend::Video;
@@ -124,7 +124,7 @@ fn a_ticket_streams_its_device_to_any_origin_config_and_idr_first_in_order() {
     // No bearer token, and the sandboxed frame's own origin: the ticket is the credential.
     let (mut stream, status, headers) = get(rig.running.addr(), path_of(&url), "Origin: https://sandbox.example\r\n");
     assert_eq!(status, 200, "{headers:?}");
-    assert_eq!(header(&headers, "content-type"), Some(sim_core::avcc_stream::CONTENT_TYPE));
+    assert_eq!(header(&headers, "content-type"), Some(sim_recording::avcc_stream::CONTENT_TYPE));
     assert_eq!(header(&headers, "access-control-allow-origin"), Some("*"));
     assert_eq!(header(&headers, "cache-control"), Some("no-store"));
     let mut reader = Reader::new();

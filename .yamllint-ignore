@@ -1,0 +1,3 @@
+# Plans the JUnit runner's tests parse and redact as written, line by line (#2454): reformatting
+# them changes what the tests check.
+ondevice/android/junit-runner/src/test/resources/test-plans/

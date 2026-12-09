@@ -39,6 +39,8 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use sim_core::hostfs::CommandExt;
+
 use crate::apps::Adb;
 use crate::{Android, Device};
 
@@ -685,6 +687,38 @@ fn start_time(pid: u32) -> Option<u64> {
     crate::host::Native.start(pid as i32)
 }
 
+/// Asks the process group `pid` leads to end (`force`: makes it): every process the head unit
+/// started goes with it. The caller has checked that `pid` is the recorded head unit (by start time)
+/// while it still ran. Where there are no groups (Windows) it is `signal`.
+fn signal_group(force: bool, pid: u32) {
+    #[cfg(unix)]
+    {
+        let signal = if force { rustix::process::Signal::KILL } else { rustix::process::Signal::TERM };
+        if let Some(group) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, signal);
+        }
+    }
+    #[cfg(not(unix))]
+    signal(force, pid);
+}
+
+/// Whether any process is left in the group `pid` led. A group's id can't be reused while it has a
+/// member, so a yes names the head unit's own leftovers; signal 0 harms nobody either way.
+pub(crate) fn group_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|g| rustix::process::test_kill_process_group(g).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Asks process `pid` to end (`force`: makes it): `kill -TERM|-KILL`, `taskkill [/F]` on Windows.
 fn signal(force: bool, pid: u32) {
     let (program, args) = sim_core::exe::terminate_command(sim_core::exe::Os::HOST, pid, force);
@@ -1020,6 +1054,7 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         Err(e) => {
             // No record, so nothing could stop it later: stop it now.
             if let Some(mut child) = children(|c| c.remove(&p.pid)) {
+                signal_group(true, p.pid);
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -1059,7 +1094,9 @@ fn spawn(program: &Path, dir: &Path, port: u16, options: &Options, xvfb: Option<
     if let Some(parent) = program.parent().filter(|p| !p.as_os_str().is_empty()) {
         command.current_dir(parent);
     }
+    // A group of its own (the head unit leads it), so stopping it reaches what it started.
     command
+        .process_group(0)
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err))
@@ -1079,21 +1116,24 @@ pub fn stop(dir: &Path, adb: Option<&Adb>, grace: Duration) -> Result<Stopped, S
     let p = Projection::parse(&text).ok_or_else(|| format!("{} is unreadable; delete it", state_path(dir).display()))?;
     let was_running = alive(&p);
     if was_running {
-        signal(false, p.pid);
+        // The group, not just the leader: a shell's `cat` outlives the shell. The leader was
+        // checked above, and a group with members can't have its id reused.
+        let left = || alive(&p) || group_alive(p.pid);
+        signal_group(false, p.pid);
         let deadline = Instant::now() + grace;
-        while alive(&p) && Instant::now() < deadline {
+        while left() && Instant::now() < deadline {
             sleep(Duration::from_millis(25));
         }
-        if alive(&p) {
-            signal(true, p.pid);
+        if left() {
+            signal_group(true, p.pid);
             let deadline = Instant::now() + Duration::from_secs(2);
-            while alive(&p) && Instant::now() < deadline {
+            while left() && Instant::now() < deadline {
                 sleep(Duration::from_millis(25));
             }
         }
         // `alive` reaps a child of ours once it exits; one that survived SIGKILL stays in the
         // map (never waited on under its lock), and so does its record.
-        if alive(&p) {
+        if left() {
             return Err(format!("the Desktop Head Unit (PID {}) is still running after SIGKILL", p.pid));
         }
     }
@@ -1664,7 +1704,9 @@ while :; do sleep 1; done
             start(&program, &adb, &dir, &quick()).expect("start");
             let err = screenshot_to(&dir, &root.join("x.png"), Duration::from_millis(200)).expect_err("none");
             assert!(err.contains("wrote no screenshot") && err.contains("dhu.log"), "{err}");
+            let pid = running(&dir).expect("running").pid;
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert!(!group_alive(pid), "the shell's `cat` went with it: group {pid} still has members");
             std::fs::remove_dir_all(root).ok();
         }
 

@@ -33,7 +33,7 @@
 //      meters run (wrapped); 1: xy the world's shift behind the screen, zw the streak a frame's
 //      exposure leaves of it (both in heights of the backdrop)
 
-// The sun's disk as a Gaussian's sigma, radians (sim_core::environment::SUN_SIGMA).
+// The sun's disk as a Gaussian's sigma, radians (sim_body::environment::SUN_SIGMA).
 const SUN_SIGMA: f32 = 0.0023;
 // The share of the world the viewer's own body hides from a face-on glass.
 const VIEWER_BLOCK: f32 = 0.92;

@@ -23,10 +23,10 @@ use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, Tx, Waker, col, 
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::logview::Level;
-use sim_core::recording::Manifest;
-use sim_core::recording::events::{Event, Flow};
-use sim_core::timeline::lanes::{self, Tone};
-use sim_core::timeline::{Cursor, Dir, Follow, Track};
+use sim_recording::recording::Manifest;
+use sim_recording::recording::events::{Event, Flow};
+use sim_recording::timeline::lanes::{self, Tone};
+use sim_recording::timeline::{Cursor, Dir, Follow, Track};
 
 use crate::State;
 use crate::timeline::{Call, pages, tone_color};

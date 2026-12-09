@@ -1110,8 +1110,8 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
     fn plans_made_at_once_never_share_a_slash_30() {
         // Ports that collide modulo a /16's 16384 blocks, planned from many threads at the same
         // time: each plan holds its block, so all the subnets differ.
-        let dir = std::env::temp_dir().join(format!("simee-resv-race-{}", std::process::id()));
-        let r = Reservations::new(&dir);
+        let dir = crate::image::fixture::tmp("resv-race");
+        let r = Reservations::new(dir.path());
         let plans: Vec<NetPlan> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..32u16)
                 .map(|i| {
@@ -1172,9 +1172,22 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
         TcpListener::bind(listen).expect("the forwarder's port is free once it is dropped");
     }
 
-    fn scratch_reservations() -> Reservations {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        Reservations::new(std::env::temp_dir().join(format!("simee-resv-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))))
+    /// Reservations in a directory of their own, removed with this.
+    struct Scratch {
+        r: Reservations,
+        _dir: crate::image::fixture::Tmp,
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Reservations;
+        fn deref(&self) -> &Reservations {
+            &self.r
+        }
+    }
+
+    fn scratch_reservations() -> Scratch {
+        let dir = crate::image::fixture::tmp("resv");
+        Scratch { r: Reservations::new(dir.path()), _dir: dir }
     }
 
     fn sh(script: &str) -> Child {

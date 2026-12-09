@@ -10,7 +10,7 @@ use std::path::Path;
 
 use emu_sdk::{Download, Host, Sdk};
 use serde_json::{Value, json};
-use sim_core::tooling_apply::{self, Gate};
+use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_policy::{Action, Class};
 
 use super::change::{Rules, ask_fields, result};
@@ -227,10 +227,7 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     let installed = match &how {
         How::Package => sdk.install_new(&d),
         How::Adb(pin) => sdk.install_adb_new(&d, pin),
-        How::Renderer => match (h.have)(item, o) {
-            Some(_) => Ok(None),
-            None => sdk.install_renderer(&d).map(|i| Some(i.dir)),
-        },
+        How::Renderer => sdk.install_renderer_new(&d, || (h.have)(item, o).is_some()).map(|i| i.map(|i| i.dir)),
     };
     match installed {
         Ok(None) => have(item, (h.have)(item, o).unwrap_or_else(|| d.path.clone())),
@@ -256,7 +253,7 @@ pub fn host_have(sdk: &Sdk, item: &str, o: &InstallOptions) -> Option<String> {
             sdk.is_installed(&emu_sdk::install_dir(&image)).then_some(image)
         }
         PLATFORM_TOOLS => sdk.is_installed(&emu_sdk::install_dir(PLATFORM_TOOLS)).then(|| "platform-tools".to_owned()),
-        _ => emu_sdk::renderer::choose_from_env(root).map(|c| c.lib64.display().to_string()),
+        _ => emu_sdk::renderer::choose_lenient(root).map(|c| c.lib64.display().to_string()),
     }
 }
 
