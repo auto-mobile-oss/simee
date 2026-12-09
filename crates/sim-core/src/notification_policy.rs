@@ -124,7 +124,7 @@ pub fn app_importance(dump: &str, package: &str) -> Option<String> {
 }
 
 /// `package`'s channels in `dumpsys notification`: the `NotificationChannel{mId='…', mName=…,
-/// mImportance=N …}` lines under the app's own record (see [`is_record`]), up to the next line
+/// mImportance=N …}` lines under the app's own record (see `is_record`), up to the next line
 /// indented no deeper than that record.
 pub fn parse_channels(dump: &str, package: &str) -> Vec<Channel> {
     let mut out = Vec::new();
