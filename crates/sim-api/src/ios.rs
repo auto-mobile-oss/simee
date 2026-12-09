@@ -42,12 +42,14 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 mod golden;
 mod park;
 mod paste;
+mod text;
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
 pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
+pub(crate) use text::act_text;
 
 // Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
 // inspection proxies.
@@ -2545,6 +2547,20 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     result.map_err(|e| as_typed(e, p))
 }
 
+/// Presses `keys` on the device's input worker, [`KEY_GAP`] apart: `act`'s text edits' chords
+/// (#2434), which no public input method sends.
+fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), String> {
+    let (set, open) = (s.set()?, s.opener());
+    let udid = udid.to_owned();
+    let extra = KEY_GAP.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX));
+    INPUT.run_within(&udid.clone(), extra, move |input| {
+        input.on_set(set, open);
+        input.repair = false;
+        input.affected = sim_core::dtuhidd::affects("key");
+        sim_coresim::autoreleasepool(|| input.run(&udid, false, |hid, _| send_keys(hid, &keys)))
+    })?
+}
+
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
 /// parameter (`hold_ms`, `duration_ms`, ...) it names, and a pause per character of `text`.
 /// `hold_ms` and `duration_ms` have no upper bound, so the wait follows them. `type` waits
@@ -2583,8 +2599,14 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     match method {
         // Points are upright pixels, as a screenshot shows them, or the panel's with `panel`
         // (`swipe` and `touch`; #943).
-        "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
-        "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
+        "tap" => {
+            crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
+            play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None)
+        }
+        "swipe" => {
+            crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
+            play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?)
+        }
         "scroll" => scroll_on(input, udid, p),
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
@@ -2614,6 +2636,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             null(input.run(udid, false, |hid, _| paced(&samples, |s| hid.remote_touch(s.point, s.phase).map_err(err))))
         }
         "button" => {
+            crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
             null(input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
@@ -5378,6 +5401,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
         }
         "exec" => {
+            sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
             Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
         }

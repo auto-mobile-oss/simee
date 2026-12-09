@@ -367,13 +367,26 @@ impl Adb {
     /// root`. Err says why not, as the end of a sentence, offering `root: true` only to a caller
     /// that takes it ([`Allow::offer_adb_root`]).
     pub(crate) fn root(&self, allow: Allow) -> Result<Access, String> {
+        self.probe_root(allow)?
+    }
+
+    /// [`Adb::root`] with the two kinds of failure apart: the outer `Err` is adb failing (a device
+    /// that is offline, a timeout), the inner one a device that answered and has no root.
+    pub(crate) fn probe_root(&self, allow: Allow) -> Result<Result<Access, String>, String> {
         let q = self.deadlines.query;
-        let uid = |command: &str| self.run(&["shell", command], q).map(|(ok, text)| ok && text.trim() == "0");
+        // A nonzero exit is a device without `su` unless adb itself said it couldn't reach the device.
+        let uid = |command: &str| {
+            let (ok, text) = self.run(&["shell", command], q)?;
+            if !ok && sim_core::root_access::is_adb_failure(&text) {
+                return Err(last_line(&text).to_owned());
+            }
+            Ok(ok && text.trim() == "0")
+        };
         if uid("id -u")? {
-            return Ok(Access::Root);
+            return Ok(Ok(Access::Root));
         }
         if uid("su 0 id -u")? {
-            return Ok(Access::Su);
+            return Ok(Ok(Access::Su));
         }
         if !allow.adb_root {
             let mut why = String::from("adbd isn't root and `su 0` isn't there");
@@ -383,21 +396,21 @@ impl Adb {
                      and open shells) and works on userdebug and eng images only",
                 );
             }
-            return Err(why);
+            return Ok(Err(why));
         }
         let (ok, text) = self.run(&["root"], q)?;
         if !ok || text.contains("cannot run as root") {
-            return Err(format!("the device has no root (adb root: {})", last_line(&text)));
+            return Ok(Err(format!("the device has no root (adb root: {})", last_line(&text))));
         }
         // adbd restarts: wait for it to come back as root.
         let deadline = Instant::now() + self.deadlines.start;
         loop {
             self.run(&["wait-for-device"], self.deadlines.start)?;
             if uid("id -u").unwrap_or(false) {
-                return Ok(Access::Root);
+                return Ok(Ok(Access::Root));
             }
             if Instant::now() >= deadline {
-                return Err(format!("adb root said `{}` but adbd isn't root", last_line(&text)));
+                return Ok(Err(format!("adb root said `{}` but adbd isn't root", last_line(&text))));
             }
             sleep(Duration::from_millis(200));
         }

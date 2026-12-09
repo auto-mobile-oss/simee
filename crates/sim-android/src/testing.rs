@@ -862,6 +862,12 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
     }
 
+    /// Makes adb itself fail every call with `message` (exit 1, on stderr), as for a device that
+    /// is offline, not found or unauthorized.
+    pub fn adb_error(&self, message: &str) {
+        std::fs::write(self.log.with_file_name("adb_error"), format!("{message}\n")).expect("adb_error");
+    }
+
     /// Makes the guest have no root shell (`su`), as a google_play image.
     pub fn no_root(&self) {
         self.image("noroot");
@@ -995,6 +1001,8 @@ ca_pem() {
 }
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
+# `adb_error` beside the script: adb itself fails, as for an offline or unauthorized device.
+if [ -s "$(dirname "$0")/adb_error" ]; then cat "$(dirname "$0")/adb_error" >&2; exit 1; fi
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
 ps_rows() {
   printf '%s\n' \
@@ -1884,6 +1892,9 @@ shell)
     "input keyevent "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
+    # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
+    # (`input` prints its failures and still exits 0).
+    "input touchscreen "*) [ -e "$here/input.error" ] && cat "$here/input.error"; true;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)

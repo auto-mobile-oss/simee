@@ -39,6 +39,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
     ("key", Platform::Android, Support::Since(34), Support::All),
+    // `tap`, `swipe` and `button` (#2452). Native: emu's display socket (touch) and console
+    // (buttons). Stock: `adb shell input touchscreen tap|swipe` and `input keyevent`. A stock
+    // emulator has no display socket, so `auto` falls back to stock for touch there.
+    ("tap", Platform::Android, Support::All, Support::All),
+    ("swipe", Platform::Android, Support::All, Support::All),
+    ("button", Platform::Android, Support::All, Support::All),
     // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
     // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
     // states through CoreSimulator; stock is `simctl spawn`'s `notifyutil -g` and `launchctl
@@ -98,6 +104,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // tools have no input (`simctl` sends no button or touch), so stock is missing.
     ("wake_and_unlock", Platform::Android, Support::All, Support::All),
     ("wake_and_unlock", Platform::Ios, Support::All, Support::Missing),
+    // `act`'s text edits on iOS (#2434). Native: a tap, key chords and typing through simee's HID,
+    // read back through observe's accessibility helper. Stock: none; simctl can't edit a node.
+    ("act", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -232,7 +241,7 @@ mod tests {
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
-                Platform::Ios => include_str!("ios.rs"),
+                Platform::Ios => concat!(include_str!("ios.rs"), include_str!("ios/text.rs")),
                 Platform::Android => {
                     concat!(
                         include_str!("android.rs"),
@@ -272,7 +281,7 @@ mod tests {
             refuse_on_bypass("screenshot", &json!({"backend": "stock"}), "on display car").expect_err("refused").contains("display car")
         );
         assert_eq!(refuse_on_bypass("screenshot", &json!({}), "on display car"), Ok(()));
-        assert_eq!(refuse_on_bypass("tap", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
+        assert_eq!(refuse_on_bypass("scroll", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
     }
 
     #[test]
@@ -281,17 +290,17 @@ mod tests {
             help("screenshot"),
             Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
         );
-        assert_eq!(help("tap"), None, "one path: no backends");
+        assert_eq!(help("scroll"), None, "one path: no backends");
     }
 
     #[test]
     fn the_parameter_is_checked_before_the_call() {
         assert_eq!(check_param("screenshot", &json!({"backend": "stock"})), Ok(()));
-        assert_eq!(check_param("tap", &json!({})), Ok(()));
+        assert_eq!(check_param("scroll", &json!({})), Ok(()));
         assert!(check_param("screenshot", &json!({"backend": "adb"})).expect_err("bad").contains("auto|native|stock"));
         assert!(check_param("screenshot", &json!({"backend": 1})).is_err());
-        let e = check_param("tap", &json!({"backend": "native"})).expect_err("one path");
-        assert!(e.contains("`tap` has one path"), "{e}");
+        let e = check_param("scroll", &json!({"backend": "native"})).expect_err("one path");
+        assert!(e.contains("`scroll` has one path"), "{e}");
     }
 
     #[test]
@@ -311,7 +320,7 @@ mod tests {
         assert_eq!(both(&json!({"backend": "native"})), Err("no console".into()));
         assert_eq!(both(&json!({"backend": "stock"})), Ok(json!({"width": 1, "backend_used": "stock"})));
         let ok = || (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(Value::Null));
-        let undeclared = run("tap", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
+        let undeclared = run("scroll", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
         assert!(undeclared.expect_err("no stock").contains("no stock path"));
     }
 }

@@ -31,7 +31,8 @@ pub enum Kind {
     Snapshot,
     /// A device recording (`record_start`).
     Recording,
-    /// What simee or the SDK rebuild or fetch again: renderer revisions, `.downloads`.
+    /// What simee or the SDK rebuild or fetch again: renderer revisions, `.downloads`, and
+    /// CoreSimulator's per-device temp and log directories (#2748).
     Cache,
 }
 
@@ -370,6 +371,11 @@ pub fn matches(item: &Item, rule: &Rule, now_unix: u64) -> bool {
         let orphan = match item.kind {
             Some(Kind::Image | Kind::Runtime) => item.used_by.is_empty(),
             Some(Kind::Device | Kind::Snapshot) => item.depends_on_installed == Some(false),
+            // A per-device temp or log directory (#2748): its device is in no set, nothing runs it
+            // (`in_use` false: sim-api read both) and its newest file is a day old.
+            Some(Kind::Cache) if crate::coresim_leftovers::Place::from_source(&item.source).is_some() => {
+                item.in_use == Some(false) && item.last_used_unix.is_some_and(|t| crate::coresim_leftovers::is_old(t, now_unix))
+            }
             _ => false,
         };
         if !orphan {
@@ -422,6 +428,9 @@ pub enum Action {
     RemoveStub,
     /// `recording_delete`.
     RecordingDelete,
+    /// Removing a CoreSimulator per-device temp or log directory whose device is gone, after
+    /// checking again that it is one (#2748).
+    RemoveLeftover,
     /// `tooling_cleanup`'s plan, limited to this item (images, runtimes, goldens, caches): its own
     /// checks (pins, the lock file, Xcode's pairings) still apply.
     ToolingCleanup,
@@ -432,6 +441,7 @@ pub fn action(item: &Item) -> Action {
         _ if item.broken.is_some() => Action::RemoveStub,
         "avd" | "sim_device" => Action::Delete,
         "recording" => Action::RecordingDelete,
+        "coresim_tmp" | "coresim_log" => Action::RemoveLeftover,
         _ => Action::ToolingCleanup,
     }
 }
@@ -496,6 +506,10 @@ pub fn suggestions(items: &[Item], now_unix: u64) -> Vec<Suggestion> {
         ("devices not used in 2 weeks", Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() }),
         ("images and runtimes no device uses", Rule { orphaned: true, kinds: vec![Kind::Image, Kind::Runtime], ..Rule::default() }),
         ("devices whose runtime or image is gone", Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() }),
+        (
+            "CoreSimulator temp and log directories of devices that are gone",
+            Rule { orphaned: true, kinds: vec![Kind::Cache], platform: Some(Platform::Ios), ..Rule::default() },
+        ),
     ];
     candidates
         .into_iter()
@@ -1051,6 +1065,38 @@ mod tests {
     fn orphaned_devices_are_those_whose_image_is_known_missing() {
         let (selected, _) = picked(Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() });
         assert_eq!(selected, vec!["old-image"], "not ext-image (boots from outside the SDK), not unknown-image (can't be told)");
+    }
+
+    fn leftover(id: &str, in_use: Option<bool>, age_days: u64) -> Item {
+        Item {
+            platform: Some(Platform::Ios),
+            kind: Some(Kind::Cache),
+            source: "coresim_tmp".into(),
+            id: id.into(),
+            in_use,
+            last_used_unix: Some(NOW - age_days * DAY),
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn orphaned_covers_an_idle_coresim_directory_a_day_old_and_never_a_live_one() {
+        let items = vec![
+            leftover("gone-old", Some(false), 2),
+            leftover("gone-new", Some(false), 0),
+            leftover("live-old", Some(true), 90),
+            leftover("unknown-old", None, 90),
+        ];
+        let rule = Rule { orphaned: true, ..Rule::default() };
+        let s = select(&items, &rule, NOW);
+        assert_eq!(s.selected.iter().map(|&i| items[i].id.as_str()).collect::<Vec<_>>(), ["gone-old"]);
+        assert!(s.kept.is_empty(), "a live or unknown one isn't even matched, and would be protected if it were");
+        assert!(protection(&items[2]).is_some() && protection(&items[3]).is_some());
+        assert_eq!(action(&items[0]), Action::RemoveLeftover);
+        // Other caches are not orphans of anything.
+        let mut renderer = leftover("r", Some(false), 90);
+        renderer.source = "renderer".into();
+        assert!(!matches(&renderer, &rule, NOW));
     }
 
     fn entries(list: &[(&str, AvdEntry)]) -> AvdDirFacts {
