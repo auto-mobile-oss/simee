@@ -895,10 +895,10 @@ pub(crate) mod tests {
 
     static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-    /// The CA directory tests use: one per test process, under the system's temp directory.
+    /// The CA directory tests use: one per test process, inside the tests' private state directory (removed with it).
     pub(crate) fn ca_dir() -> Option<PathBuf> {
         let mut d = DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(d.get_or_insert_with(|| std::env::temp_dir().join(format!("sa-inspect-ca-{}", std::process::id()))).clone())
+        Some(d.get_or_insert_with(|| crate::isolate_for_tests().join("inspect-ca")).clone())
     }
 
     #[test]

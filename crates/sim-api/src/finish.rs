@@ -253,10 +253,8 @@ mod tests {
         Err("its config or system image can't be read".into())
     }
 
-    fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("simee-finish-api-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::at(dir)
+    fn temp(name: &str) -> crate::TestStore<Store> {
+        crate::TestStore::new(&format!("finish-api-{name}"), Store::at)
     }
 
     #[test]
