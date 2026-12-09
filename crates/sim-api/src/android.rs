@@ -1116,6 +1116,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "fault_state" => crate::android_fault::call(&android, &d, method, p),
         m if crate::android_transfer::METHODS.contains(&m) => crate::android_transfer::call(&android, &d, m, p),
         m if crate::android_display_profile::METHODS.contains(&m) => crate::android_display_profile::call(&android, &d, p),
+        // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.
+        m if crate::android_wake_unlock::METHODS.contains(&m) => crate::android_wake_unlock::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
         "app_compat" => crate::backend::run(
             "app_compat",
@@ -1423,7 +1425,7 @@ mod tests {
             "tasks" | "users" | "getprop" => json!({}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
-            "connectivity" | "display_profile" => json!({}),
+            "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -1464,9 +1466,10 @@ mod tests {
             // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
             // for: `connectivity_answers_by_either_backend` and
             // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
-            // `android_display_profile.rs`.
+            // `android_display_profile.rs`; `wake_and_unlock` reads the keyguard with dumpsys, which the
+            // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`.
             if *platform != sim_core::platform::Platform::Android
-                || matches!(*method, "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file")
+                || matches!(*method, "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file" | "wake_and_unlock")
             {
                 continue;
             }

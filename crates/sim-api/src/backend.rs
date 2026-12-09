@@ -88,6 +88,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
+    // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
+    // KEYCODE_WAKEUP`, `wm dismiss-keyguard` and `input text`. iOS: native is the HID (Home, a
+    // swipe up from the bottom edge) with SpringBoard's lock state through CoreSimulator; the stock
+    // tools have no input (`simctl` sends no button or touch), so stock is missing.
+    ("wake_and_unlock", Platform::Android, Support::All, Support::All),
+    ("wake_and_unlock", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -228,7 +235,8 @@ mod tests {
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
-                        include_str!("android_transfer.rs")
+                        include_str!("android_transfer.rs"),
+                        include_str!("android_wake_unlock.rs")
                     )
                 }
             };

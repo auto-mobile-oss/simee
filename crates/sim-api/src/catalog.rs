@@ -228,6 +228,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
         "display_profile" => Set,
+        // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
+        "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
@@ -491,6 +493,8 @@ pub fn group(method: &str) -> Option<Group> {
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
+        // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
+        "wake_and_unlock" => Input,
         "act" | "global_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,

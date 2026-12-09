@@ -232,6 +232,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
+        // wake_and_unlock (#2450): the PIN, digits as a string (a leading 0 is kept).
+        "pin" if method == "wake_and_unlock" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -994,6 +996,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
             (_, "wait_idle") => text(crate::idle::options(p)),
+            (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history") => text(Ok(crate::ios::mem_deadline(p))),
             _ => None,
