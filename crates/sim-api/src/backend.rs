@@ -46,6 +46,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
     // get_app_container`. Both read the same bundle.
     ("app_info", Platform::Ios, Support::All, Support::All),
+    // `tasks` and `window_mode` (#2483). Stock: `dumpsys activity activities`, `am start
+    // --windowingMode`, `am task resize` and the WM Shell. Native, ActivityTaskManager's calls
+    // from an app_process server, is missing.
+    ("tasks", Platform::Android, Support::Missing, Support::All),
+    ("window_mode", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
@@ -57,6 +62,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
+    // Native, the same over the guest channel, is missing.
+    ("display_profile", Platform::Android, Support::Missing, Support::All),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -200,7 +208,9 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
-                Platform::Android => concat!(include_str!("android.rs"), include_str!("android_connectivity.rs")),
+                Platform::Android => {
+                    concat!(include_str!("android.rs"), include_str!("android_connectivity.rs"), include_str!("android_display_profile.rs"))
+                }
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");

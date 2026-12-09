@@ -1097,6 +1097,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its \
          device type's",
     ),
+    // Android's tasks and their windowing modes (#2483).
+    (
+        "tasks",
+        "device, backend?(auto|native|stock)",
+        "Android's tasks, topmost first, from `dumpsys activity activities`: {count, resumed_task, tasks: [{id, user, package, \
+         affinity, root_activity, top_activity, mode, bounds: {left, top, right, bottom}|null, resumed, activities: [{component, \
+         index}]}]}. A task's activities run from its root (index 0) to its top. mode is the windowing mode as Android prints \
+         it (fullscreen, freeform, pinned for picture in picture, multi-window for split screen from API 32, \
+         split-screen-primary and -secondary below, undefined); API 24-27 print none, so mode is null there. bounds is the \
+         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (ActivityTaskManager's \
+         calls) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
+        "window_mode",
+        "device, task|bundle_id, mode(fullscreen|freeform|pip|split), bounds?, side?(top|left|bottom|right), backend?(auto|native|stock)",
+        "Moves an Android task (`task`, an id from `tasks`, or `bundle_id`'s resumed or topmost task) to a windowing mode and \
+         reads the dump back: fullscreen; freeform (turns on enable_freeform_support and force_resizable_activities when they \
+         aren't 1 and returns their earlier values as settings_before and, as restore, the `settings` calls that put them back (it doesn't make them); bounds {left, top, right, bottom} resize \
+         it, and bounds the system clamps are an error); split (the WM Shell's moveToSideStage, API 32+; side picks the stage, \
+         bottom or right by default; a freeform task is made fullscreen first); pip (brings the task forward and presses Home: \
+         an app enters picture in picture only if it declares support and does so when the user leaves it). Each mode tries \
+         its candidate commands in order and stops at the first the dump shows took effect; a mode the task is already in \
+         changes nothing. Returns {task, package, mode, previous_mode, windowing_mode, bounds, changed, method, attempts: \
+         [{command, outcome(ok|failed|not_reached), detail?}]}; none reaching the mode is an error listing the attempts. \
+         backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
+         modes\". Not on iOS",
+    ),
     // Android's settings provider (#2444).
     (
         "settings",
@@ -1144,6 +1171,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
          asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
+    ),
+    (
+        "display_profile",
+        "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
+        "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
+         puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM \
+         persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, \
+         huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's \
+         three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and \
+         nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: \
+         {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the \
+         image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is \
+         `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
         "clipboard_get",
@@ -2081,9 +2121,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "rotate",
-        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
+        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
         "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds)",
+         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
     ),
     (
         "fold",
@@ -2475,7 +2515,11 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // Tasks and their windowing modes (#2483).
+    "tasks",
+    "window_mode",
     "connectivity",
+    "display_profile",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
@@ -6912,6 +6956,10 @@ pub(crate) mod tests {
         (
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
+        (
+            "display_profile",
+            "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",
         ),
         (
             "crash_reports",

@@ -430,6 +430,35 @@ error gives why each way failed (`run-as: package not debuggable`, no root) and 
 debuggable build of the app, or a userdebug or eng system image (`google_apis`, not
 `google_apis_playstore`).
 
+## Window modes (#2483)
+
+`tasks` lists the device's tasks (id, package, windowing mode, bounds, the activity stack from root
+to top, which task is resumed) and `window_mode` moves one between fullscreen, freeform, split
+screen and picture in picture. Both run over adb; their native path (ActivityTaskManager from an
+`app_process` server) isn't built. The parser reads `dumpsys activity activities` in each layout of
+API 24-36: the task header's `mode=` (API 30+), else the enclosing `Stack #N:` or `RootTask #N:`
+header's (API 28-31), else the top activity's `mWindowingMode`; bounds from the resolved
+`bounds=[l,t][r,b]` (API 30+), the task's `mBounds=Rect(...)`, its root task's, or the top
+activity's (an empty `Rect(0, 0 - 0, 0)` means "inherit"). API 24-27 print no mode.
+
+`window_mode` doesn't trust any one command. Each mode has an ordered list, and the dump is read
+back after each for up to 3 s (every 250 ms); the first that shows the mode wins, a command a
+release lacks is a `failed` or `not_reached` attempt in the result, and none winning is an error
+that lists them:
+
+| Mode | Commands |
+| --- | --- |
+| `fullscreen` | from split on API 32+: the WM Shell's `exitSplitScreen <task>`; then `am start ... -n <root component> -f 0x10200000 --windowingMode 1` (the launcher icon's flags, so the running task comes forward) |
+| `freeform` | `enable_freeform_support` and `force_resizable_activities` set to 1 when they aren't (their earlier values come back as `settings_before`, and `restore` lists the `settings` calls that put them back; the call doesn't make them), then the same start with `--windowingMode 5`; `bounds` then `am task resize <task> <l> <t> <r> <b>`, which only a freeform or multi-window task takes. Phone images whose `config_freeformWindowManagement` is false can refuse freeform with both settings on |
+| `split` | API 32+: `dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage <task> <0 top/left \| 1 bottom/right>`, then the same without `splitscreen` (12L and 13 register it bare; 14+ with the module name). A freeform task is made fullscreen first, which the shell can't split. No ratio is set |
+| `pip` | no shell command puts an arbitrary app there: the task is brought forward (fullscreen start) unless it already is, then `input keyevent KEYCODE_HOME`. The app has to declare `supportsPictureInPicture` and enter it when the user leaves (`setAutoEnterEnabled(true)` on API 31+, else `onUserLeaveHint`); otherwise the mode isn't reached and the call errors |
+
+The system may clamp freeform bounds to the display or the app's minimum size: that is an error
+naming the bounds it read back, not a success. Element coordinates need no mapping in a window:
+`observe` and `tap` use absolute display pixels. Not verified on a device yet: the commands come
+from the AOSP sources and AutoMobile's notes on them; the fixtures in `sim-core` are
+reconstructed, so a local lane should run the device checks in the pull request for #2483.
+
 ## Benchmarks
 
 `scripts/android-bench.sh` boots an AVD the same way under either emulator and measures it. The

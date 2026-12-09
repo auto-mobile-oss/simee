@@ -1939,12 +1939,16 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "lock": {
+            "description": "Android only",
+            "type": "boolean"
           },
           "orientation": {
             "description": "iOS",
@@ -1966,6 +1970,12 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "user_rotation": {
+            "description": "Android only",
+            "maximum": 3,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -1976,6 +1986,12 @@
       "name": "rotate",
       "outputSchema": {
         "properties": {
+          "locked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "note": {
             "type": "string"
           },
@@ -1983,6 +1999,12 @@
             "type": "string"
           },
           "rotation": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_rotation": {
             "type": [
               "number",
               "null"
