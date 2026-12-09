@@ -234,6 +234,11 @@ impl HostLook {
         if !self.windows() {
             return tok::accent(0, true);
         }
+        self.windows_accent()
+    }
+
+    /// Windows' accent whatever the look: the user's, else Windows 11's default.
+    fn windows_accent(&self) -> Color {
         self.system_accent.unwrap_or_else(|| rune::color::hex(if self.dark { ACCENT_DARK } else { ACCENT_LIGHT }).unwrap_or(Color::WHITE))
     }
 
@@ -306,6 +311,19 @@ pub fn on_accent() -> Color {
 /// default button, and focus shows as Windows' focus rectangle.
 pub fn windows_controls() -> bool {
     current().windows() || crate::window_frame::host() == crate::host_terms::Host::Windows
+}
+
+/// A dialog's primary button fill: Windows' accent under the Windows controls, the same switch as
+/// the dialog's layer, order and corners ([`windows_controls`], #2401), so a Windows frame drawn in
+/// the macOS look still gets a whole Windows dialog; `mac` (macOS's blue as that dialog draws it)
+/// otherwise. A contrast theme's highlight wins, as it does for [`accent`].
+pub fn dialog_accent(mac: Color) -> Color {
+    let h = current();
+    match &h.contrast {
+        Some(c) => c.highlight,
+        None if windows_controls() => h.windows_accent(),
+        None => mac,
+    }
 }
 
 /// A control's corner radius: Windows' 4 pt under the Windows controls (#2021,

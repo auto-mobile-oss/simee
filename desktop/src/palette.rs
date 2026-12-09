@@ -1091,21 +1091,27 @@ mod tests {
             }
         }
 
-        /// A dialog's primary button is in the look's accent: Windows' under the Windows look,
-        /// macOS's blue under macOS's, as before.
+        /// A dialog's primary button takes Windows' accent on the same switch as its layer and
+        /// corners (`windows_controls`, #2401): the Windows host or the Windows look, so a
+        /// Windows frame in the macOS look is a whole Windows dialog. macOS's blue otherwise. Each
+        /// case names its host, so the result doesn't depend on the machine running it.
         #[test]
-        fn the_primary_button_is_in_the_looks_accent() {
-            for windows in [true, false] {
-                let look = if windows { crate::host_look::Look::Windows } else { crate::host_look::Look::Host };
+        fn the_primary_button_follows_the_windows_controls() {
+            use crate::host_look::{HostLook, Look};
+            for (host, look) in
+                [(Host::Windows, Look::Host), (Host::Windows, Look::Windows), (Host::Macos, Look::Windows), (Host::Macos, Look::Host)]
+            {
+                let _host = as_host(host);
+                let windows = host == Host::Windows || look == Look::Windows || crate::host_terms::HOST == Host::Windows;
                 for (scene, button) in
                     [(crate::admission::many_scene as fn(&mut State), "admission-boot-some"), (crate::record::quit_scene, "quit-save-yes")]
                 {
                     let mut rt = root(scene);
                     rt.update(move |s, _| s.settings_ui.look = look);
                     crate::registry::testing::settle(&mut rt);
-                    let dark = rt.state.dark;
+                    let dark = crate::host_look::current().dark;
                     let want = if windows {
-                        crate::host_look::current().accent()
+                        HostLook::new(Look::Windows, dark).accent()
                     } else if button == "quit-save-yes" {
                         tok::accent(0, dark)
                     } else {
@@ -1113,8 +1119,99 @@ mod tests {
                     };
                     if windows {
                         assert_ne!(want, tok::accent(0, true), "the Windows accent differs from macOS's");
+                        assert_eq!(info(&rt, button).expect(button).radius, 4.0, "{host:?} {look:?} {button}: Windows corners too");
                     }
-                    assert_eq!(info(&rt, button).expect(button).fill, want, "{look:?} {button}");
+                    assert_eq!(info(&rt, button).expect(button).fill, want, "{host:?} {look:?} {button}");
+                }
+            }
+        }
+
+        /// The dialogs drawn in the window's root, with their keys.
+        const DIALOGS: [(fn(&mut State), &str); 4] = [
+            (confirm_scene, "tool-confirm"),
+            (crate::device_menu::confirm_scene, "confirm"),
+            (crate::admission::many_scene, "admission"),
+            (crate::record::quit_scene, "quit-save"),
+        ];
+
+        /// `scene`'s dialog with nothing queued drained: what a key or press asks for stays in
+        /// `actions`.
+        fn quiet(scene: fn(&mut State)) -> rune::Runtime<State> {
+            let mut rt = root(scene);
+            rt.poll = None;
+            rt.state.actions.clear();
+            rt
+        }
+
+        /// Nothing answered: no action queued, the device kept, no quit.
+        fn nothing_done(rt: &rune::Runtime<State>, key: &str) {
+            assert!(rt.state.actions.is_empty(), "{key}: {:?}", rt.state.actions);
+            assert!(rt.state.palette.pending.is_none() && rt.state.device_menu.confirm.is_none(), "{key}: closed");
+            assert!(rt.state.status.is_none(), "{key}: no job: {:?}", rt.state.status);
+            assert!(info(rt, &format!("{key}-sheet")).is_none() && info(rt, &format!("{key}-scrim")).is_none(), "{key}: gone");
+        }
+
+        /// A press on Windows' smoke layer, outside the card, still reaches the dialog's dismiss
+        /// (the smoke is the scrim's child, #2401): every dialog closes, answering nothing.
+        #[test]
+        fn a_press_on_the_smoke_dismisses_every_dialog() {
+            let _host = as_host(Host::Windows);
+            for (scene, key) in DIALOGS {
+                let mut rt = quiet(scene);
+                let smoke = rect(&rt, &format!("{key}-smoke"));
+                let card = rect(&rt, &format!("{key}-sheet"));
+                let (x, y) = (smoke[0] + 12.0, smoke[1] + 12.0);
+                assert!(x < card[0] && y < card[1], "{key}: the point is on the smoke, not the card");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                crate::registry::testing::settle(&mut rt);
+                nothing_done(&rt, key);
+                assert!(!rt.state.record.quit.asking(), "{key}: not quitting");
+            }
+        }
+
+        /// A press on the card itself doesn't dismiss: the smoke's dismiss is outside it only.
+        #[test]
+        fn a_press_on_the_card_keeps_the_dialog() {
+            let _host = as_host(Host::Windows);
+            for (scene, key) in DIALOGS {
+                let mut rt = quiet(scene);
+                let title = rect(&rt, &format!("{key}-sheet"));
+                let (x, y) = (title[0] + 4.0, title[1] + 4.0);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                crate::registry::testing::settle(&mut rt);
+                assert!(info(&rt, &format!("{key}-sheet")).is_some(), "{key}: still up");
+            }
+        }
+
+        /// Under the Windows host, Escape cancels every dialog, answering nothing.
+        #[test]
+        fn escape_cancels_every_dialog_on_windows() {
+            let _host = as_host(Host::Windows);
+            for (scene, key) in DIALOGS {
+                let mut rt = quiet(scene);
+                crate::registry::testing::key(&mut rt, Key::Escape);
+                nothing_done(&rt, key);
+                assert!(!rt.state.record.quit.asking(), "{key}: not quitting");
+            }
+        }
+
+        /// Under the Windows host, Return presses each dialog's default button: Cancel where the
+        /// dialog destroys something (the tool's, the device's, the quit's), Boot N where the
+        /// host admits some.
+        #[test]
+        fn return_presses_every_dialogs_default_on_windows() {
+            let _host = as_host(Host::Windows);
+            for (scene, key) in DIALOGS {
+                let mut rt = quiet(scene);
+                crate::registry::testing::key(&mut rt, Key::Enter);
+                if key == "admission" {
+                    assert_eq!(rt.state.actions, [crate::Action::BootNow(vec!["pixel_9".into()])], "Boot 1 booted the first");
+                    assert!(info(&rt, "admission-sheet").is_none(), "answered");
+                } else {
+                    nothing_done(&rt, key);
+                    assert!(!rt.state.record.quit.asking(), "{key}: not quitting");
                 }
             }
         }
