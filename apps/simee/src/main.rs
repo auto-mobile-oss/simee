@@ -874,7 +874,7 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run <id>
+    /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
     /// (and --bundle-id), start that job now.
     Jobs {
         device: String,
