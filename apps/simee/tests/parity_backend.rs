@@ -85,6 +85,28 @@ fn screenshot_native_and_stock_agree_on_ios() {
     screenshot_parity(&udid);
 }
 
+/// `settle {ready: "ui"}` both ways on a booted simulator (#2485): SpringBoard's screen is
+/// readable by either path (native: a labeled SpringBoard button through the accessibility
+/// helper; stock: `simctl bootstatus -b` and a `simctl io screenshot`), each answers `ui_s` within
+/// its settle time, and the results agree but for the timings; auto prefers native.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn settle_ready_ui_native_and_stock_agree_on_ios() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let params = json!({"device": udid, "ready": "ui", "window_s": 3, "timeout_s": 120});
+    let run = parity("settle", &params);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    for r in [&run.native, &run.stock] {
+        let (ui, settled) = (r["ui_s"].as_f64().expect("ui_s"), r["settle_s"].as_f64().expect("settle_s"));
+        assert!(ui <= settled, "the UI wait comes first: {r}");
+    }
+    eprintln!("settle ready ui parity on {udid}: native {} / stock {}", run.native, run.stock);
+    let auto = sim_api::call_method(&mut sim_api::Session::default(), "settle", &params).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers native: {auto}");
+}
+
 /// `app_info` both ways on an iOS simulator (#2443): the bundle native finds on the host and the
 /// one `simctl get_app_container` names answer alike. The app is `SIMEE_E2E_APP`, else the first
 /// installed app that isn't Apple's (system apps have no bundle container: native can't read

@@ -106,6 +106,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("ime_action", Platform::Android, Support::Since(30), Support::All),
     ("ime_action", Platform::Ios, Support::All, Support::Missing),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
+    // (the quiet wait has one path). Native: reads through observe's accessibility helper until
+    // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
+    // core tool takes no `backend`, for the core tools/list's size budget).
+    ("settle", Platform::Ios, Support::All, Support::All),
     // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
     // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
     // KEYCODE_WAKEUP`, `wm dismiss-keyguard` and `input text`. iOS: native is the HID (Home, a
@@ -239,6 +245,10 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "app_links" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
+        // Timings and how many reads each took (#2485).
+        "settle" => {
+            &["settle_s", "ui_s", "cpu_pct", "foreground_cpu_pct", "background_cpu_pct", "cpu_s", "background_cpu_s", "procs", "trace"]
+        }
         // dumpsys names no keyboard window and no key label; each path says what it sent.
         "keyboard" => &["window", "return_label"],
         "ime_action" => &["via"],
@@ -283,7 +293,7 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => {
-                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("observe.rs"))
+                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("ios/ready.rs"), include_str!("observe.rs"))
                 }
                 Platform::Android => {
                     concat!(
@@ -307,23 +317,16 @@ mod tests {
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
                 continue;
             }
-            // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
+            // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
+            // wait after the pick; `boot`'s `ready: "ui"` runs after the boot).
             let arm = format!("\"{m}\" => crate::backend::run(\n");
-            let call = format!("crate::backend::run(\n                \"{m}\",\n");
-            let module = format!("crate::backend::run(\n        \"{m}\",");
-            // `observe`'s arm runs it inside a block (its stock refusal comes first).
-            let block = format!("crate::backend::run(\n                \"{m}\",");
-            let nested = format!("crate::backend::run(\n            \"{m}\",");
+            let named = format!("\"{m}\",");
+            let call = source.split("crate::backend::run(\n").skip(1).any(|rest| rest.trim_start().starts_with(&named));
             // `keyboard.rs` serves its methods through one call per platform, given the method's name.
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
             assert!(
-                source.contains(&arm)
-                    || source.contains(&call)
-                    || source.contains(&module)
-                    || source.contains(&nested)
-                    || source.contains(&block)
-                    || keyboard,
+                source.contains(&arm) || call || keyboard,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

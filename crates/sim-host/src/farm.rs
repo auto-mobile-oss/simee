@@ -483,7 +483,11 @@ mod tests {
     }
 
     fn admission(n: usize) -> Admission {
-        let items = vec![Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone) }; n];
+        let items =
+            vec![
+                Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: crate::admission::Profile::Default };
+                n
+            ];
         admit(&calm(), &items, 1, seed, &Limits::default())
     }
 

@@ -94,6 +94,24 @@ fn foreground_names_the_front_app() {
     assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
 
+/// `settle --ready ui` (#2485): SpringBoard's screen reads on a booted device by either path, the
+/// UI wait before the quiet one, and `auto` reads it natively.
+#[test]
+fn settle_ready_ui_reads_springboard_both_ways() {
+    let Some(udid) = udid() else { return };
+    let words = |line: &str| -> std::collections::HashMap<String, String> {
+        line.split_whitespace().filter_map(|w| w.split_once('=')).map(|(k, v)| (k.to_owned(), v.trim_matches('"').to_owned())).collect()
+    };
+    for backend in ["auto", "stock"] {
+        let w = words(&ok(&["settle", &udid, "--timeout", "120", "--ready", "ui", "--backend", backend]));
+        let ui: f64 = w.get("ui_s").expect("ui_s").parse().expect("number");
+        let settled: f64 = w.get("settle_s").expect("settle_s").parse().expect("number");
+        assert!(ui <= settled, "{backend}: {w:?}");
+        let want = if backend == "auto" { "native" } else { "stock" };
+        assert_eq!(w.get("backend_used").map(String::as_str), Some(want), "{w:?}");
+    }
+}
+
 /// The window id and key of the first node an observe frame of `udid` shows that `matches`.
 fn node_key(udid: &str, matches: impl Fn(&serde_json::Value) -> bool) -> Option<(i64, String, serde_json::Value)> {
     fn find<'a>(n: &'a serde_json::Value, matches: &dyn Fn(&serde_json::Value) -> bool) -> Option<&'a serde_json::Value> {

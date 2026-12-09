@@ -90,6 +90,22 @@ fn reject_ios_boot_params(method: &str, p: &Value) -> Result<(), String> {
     reject_ios_params(method, p, IOS_BOOT_PARAMS)
 }
 
+/// `ready: "ui"` and its `backend` (#2485), which `boot` and `settle` take for iOS devices only:
+/// SpringBoard's screen read through the accessibility helper or `simctl`. `ready: "booted"` asks
+/// for what an Android boot does anyway.
+fn reject_ios_ready(method: &str, p: &Value) -> Result<(), String> {
+    match sim_core::boot_ready::Ready::parse(p.get("ready"))? {
+        sim_core::boot_ready::Ready::Ui => Err(format!(
+            "`{method}` takes `ready: \"ui\"` for iOS devices only (SpringBoard's screen); an Android boot waits for \
+             sys.boot_completed, and `settle` for system_server"
+        )),
+        sim_core::boot_ready::Ready::Booted if p.get("backend").is_some_and(|v| !v.is_null()) => {
+            Err(format!("`{method}` takes `backend` for iOS devices only (it picks how `ready: \"ui\"` waits)"))
+        }
+        sim_core::boot_ready::Ready::Booted => Ok(()),
+    }
+}
+
 /// [`reject_ios_boot_params`] for any table of iOS-only parameters.
 fn reject_ios_params(method: &str, p: &Value, params: &[(&str, &str)]) -> Result<(), String> {
     for (key, why) in params {
@@ -574,6 +590,7 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    reject_ios_ready("settle", p)?;
     let (rule, timeout) = crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
@@ -762,6 +779,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "delete" => null(android.delete(&d)),
         "boot" => {
             reject_ios_boot_params(method, p)?;
+            reject_ios_ready(method, p)?;
             let (timeout, audio) = boot_options(p)?;
             // An emulator already running is waited on; only a launch needs a guest this host runs.
             if let Some(why) = d.boot_blocker().filter(|_| d.running.is_none() && s.checks_guest()) {
@@ -3346,6 +3364,17 @@ mod tests {
         let (mut s, root, adb, emulator) = session("settleparams");
         assert_eq!(run(&mut s, "settle", json!({"cpu_pct": -1})), Err("cpu_pct must be a number of % of a core, not -1".into()));
         assert_eq!(run(&mut s, "settle", json!({"window_s": 1.5})), Err("window_s must be whole seconds, not 1.5".into()));
+        // `ready: "ui"` and its `backend` are iOS's (#2485), refused before anything runs.
+        for method in ["settle", "boot"] {
+            let ui = run(&mut s, method, json!({"ready": "ui"})).expect_err("ui");
+            assert!(ui.contains("iOS devices only"), "{method}: {ui}");
+            // `settle`'s `backend` is iOS's; `boot` takes none on any platform (its core tool's
+            // schema has no room), refused by the method table before the Android check.
+            let backend = run(&mut s, method, json!({"backend": "stock"})).expect_err("backend");
+            let why = if method == "boot" { "takes no `backend`" } else { "`backend` for iOS devices only" };
+            assert!(backend.contains(why), "{method}: {backend}");
+            assert!(run(&mut s, method, json!({"ready": "frame"})).expect_err("bad").contains("booted|ui"), "{method}");
+        }
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());
         // No longer advertised: the device is shut down.
         drop(emulator);

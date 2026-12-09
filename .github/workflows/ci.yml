@@ -596,6 +596,52 @@ jobs:
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
   # service's cold start) are skipped.
+  # The macOS code type-checked and documented from Linux (docs/development.md "Linting macOS code
+  # from Linux"), so a macOS compile error or a broken rustdoc link shows in minutes with no macOS
+  # queue, and `lint-test` runs no rustdoc on a pull request. `--cfg simee_no_apple_sdk` swaps out
+  # the two dependencies that call Apple's tools (blake3's C, str0m's CryptoKit shim) and
+  # `--no-default-features` leaves out aws-lc's C: `lint-test`'s native clippy still covers those
+  # (three files combine `tls`/`inspect` with a macOS cfg), and the Mac runs the tests. The desktop
+  # workspace needs clang to assemble psm's `.s` file. Pushes to main run it too, with
+  # the one entry `mac-cross` that only main saves (a pull request restores it, or runs cold):
+  # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
+  mac-cross-lint:
+    needs: changes
+    if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            desktop -> target
+          shared-key: mac-cross
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: needs.changes.outputs.lint == 'true'
+        run: >-
+          cargo clippy --locked --target aarch64-apple-darwin --no-default-features
+          --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --all-targets --profile ci -- -D warnings
+      # The macOS-only crates' docs aren't built by `linux` (#637, #1386); the same flags as the clippy above.
+      - if: needs.changes.outputs.lint == 'true'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc --locked --target aarch64-apple-darwin --no-default-features
+          --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --workspace --no-deps --profile ci
+      - if: needs.changes.outputs.desktop == 'true'
+        run: >-
+          cd desktop && cargo clippy --locked --target aarch64-apple-darwin
+          --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
+          --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --profile ci -- -D warnings
+
   lint-test:
     needs: [changes, mac-route]
     if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true' || needs.changes.outputs.ondevice == 'true')
@@ -683,12 +729,11 @@ jobs:
           name: whep-macos
           path: ${{ runner.temp }}/whep
           if-no-files-found: warn
-      # The lints and the feature builds (the `macos-lint` action), about three minutes. They run
-      # even when a test above failed, so one run shows both.
+      # The native lints (the `macos-lint` action), about a minute: they run even when a test above
+      # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
+      # pull request's runs in `mac-cross-lint` on Linux.
       - if: ${{ !cancelled() && needs.changes.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
-        with:
-          tests: ${{ needs.changes.outputs.tests }}
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The Linux and Windows desktop jobs build the rest of its platforms.
       - if: ${{ !cancelled() && needs.changes.outputs.desktop == 'true' && runner.environment != 'self-hosted' }}
@@ -739,7 +784,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       - run: cargo build --locked --profile ci -p simee -p simee-emu
-      # The same tests `lint-test` runs (the macos-lint action's list): none needs Apple silicon,
+      # The same tests `lint-test` runs (the test step's list, with the features simee's defaults turn on): none needs Apple silicon,
       # a device or the hypervisor, so they run here as they are (#240). Not a new macOS job.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -930,7 +975,7 @@ jobs:
   # cache-prune.yml does the same after the other workflows that save. `actions: write` is this
   # job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, desktop-linux, desktop-windows]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, mac-cross-lint, desktop-linux, desktop-windows]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -955,7 +1000,7 @@ jobs:
   # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

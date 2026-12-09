@@ -58,6 +58,16 @@ cd desktop && cargo clippy --target aarch64-apple-darwin \
 `scripts/check.sh` and `cargo xtask check` run both from Linux (the desktop's when it changed)
 and print a `skipped:` line saying what to install when the target or clang is missing.
 
+CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenever `lint` or
+`desktop` is in scope: the workspace clippy above, `cargo doc` with the same flags and
+`RUSTDOCFLAGS='-D warnings'`, and the desktop's clippy. A macOS compile error or a broken
+rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
+(main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
+`ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
+(three files combine them with a macOS cfg: sim-api's `inspect.rs` and `record/mod.rs`,
+sim-netshape's `mock.rs`), so `lint-test`'s native clippy stays. Its rust-cache entry is
+`mac-cross`, saved only by main.
+
 These lint the code but don't run it. The desktop builds the menu bar's items as data on every host
 (`panes::MenuEntry`, the pop-out's menu), and the watch bodies' pins hash their fields on the
 shared fingerprint's grid, so those tests run on Linux too (#1557). What still runs only on a Mac,
@@ -767,6 +777,8 @@ Linux build can compile, what that code names or includes, the scripts `ci.yml` 
 lockfile and `.config/`). Docs, other workflows, `.github/` files other than `ci.yml` and the
 actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
 `fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
+"Linting macOS code from Linux") runs when `lint` or `desktop` does.
 `fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
 `ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
