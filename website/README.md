@@ -8,13 +8,17 @@ JavaScript get. It is its own Cargo workspace, like `desktop/`, pinned to the sa
 
 ## What it shows
 
-Set as a paper (CMU Serif, numbered sections, captioned tables, booktabs rules; design rules from
-impeccable.style), with no copy that repeats the README or a doc. Paragraphs stop at the text
+Set in CMU Serif with captioned tables and booktabs rules (design rules from impeccable.style).
+The home page sells; the other pages read as a paper, with numbered sections, and carry no copy
+that repeats the README or a doc. Paragraphs stop at the text
 column (680 pt); tables and figures use half again that width where the browser has it.
 
-- `/`: title, Figure 1 (the mark, a gem Rune draws and turns, `src/gem.rs`), the abstract (the
-  README's first paragraph), §1 Performance (the README's one table, iOS and Android), §2 Quick
-  start (the README's, without its support table) and further reading.
+- `/`: the landing page. A hero (the headline, the README's first paragraph, the install line,
+  a link to the quick start and the source, and the desktop window's screenshot), four headline
+  measurements read from the README's Performance table at build time (`STATS` in `src/home.rs`;
+  a test fails when a row they name changes), six cards on what simee does with a link each, then
+  the README's Performance table and Quick start (without its support table) and further
+  reading.
 - `/benchmarks/`: the README's comparison with the stock tools, a table per platform.
 - `/debugging/`: `docs/debugging.md`'s iOS debug surface.
 - `/limitations/`: the README's "Not yet".
