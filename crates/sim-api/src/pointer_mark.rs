@@ -18,11 +18,31 @@ use std::time::{Duration, Instant};
 use sim_core::pointer::{self, Held, Mover, Press};
 use sim_core::reuse::BootKey;
 
+/// The open `pointer-mark.lock`, locked by this process: unlocked when dropped, not only closed
+/// (#2849). A flock belongs to the open file description, which a child spawned meanwhile on
+/// another thread shares until it execs; closing this fd alone would leave the lock held by that
+/// copy, and another process would be turned away as if a button were still held.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Nothing to do on failure: closing the fd still lets go once the child's copy goes.
+        let _ = self.0.unlock();
+    }
+}
+
+impl std::ops::Deref for Lock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
 /// A device's pointer mark, locked by this process for one call. Released on drop, or kept by
 /// [`PointerMark::finish`] while the call leaves a button held.
 pub(crate) struct PointerMark {
     /// The open `pointer-mark.lock`, locked.
-    lock: File,
+    lock: Lock,
     /// The open mark file, written only while `lock` is held.
     text: File,
     path: PathBuf,
@@ -37,7 +57,7 @@ pub(crate) struct PointerMark {
 /// The mark's lock, kept by the input worker between calls while a button is held: for the boot
 /// it was taken in, and only while the mark file is the one it locked.
 pub(crate) struct Kept {
-    lock: File,
+    lock: Lock,
     text: File,
     path: PathBuf,
     boot: Option<BootKey>,
@@ -131,13 +151,14 @@ impl PointerMark {
                 Err(TryLockError::Error(e)) => return Err(fail(e)),
             }
         }
+        let lock = Lock(lock);
         // Opened once the lock is held, so a removed mark file is made again under it.
         let text = open(path)?;
         Ok(Some(Self::read(lock, text, path, boot)))
     }
 
     /// The mark file `text` under the held `lock`, with the mark it holds read from its start.
-    fn read(lock: File, mut text: File, path: &Path, boot: Option<BootKey>) -> Self {
+    fn read(lock: Lock, mut text: File, path: &Path, boot: Option<BootKey>) -> Self {
         let mut s = String::new();
         let last = text.rewind().and_then(|()| text.read_to_string(&mut s)).ok().and_then(|_| Mover::parse(&s));
         Self { lock, text, path: path.to_owned(), boot, last, mine: None }
@@ -281,6 +302,44 @@ mod tests {
         assert!(mark.finish(Held::Lost).is_none(), "a lost button doesn't keep the lock");
         let next = take(&path, DESKTOP, boot(1), &mut None).unwrap().expect("not refused");
         assert!(next.last().is_some_and(Mover::left_down), "the next process lets go first");
+    }
+
+    /// A child another thread spawns holds a copy of every open fd until it execs, the lock's
+    /// included (#2849): a call that lets go unlocks, so that copy doesn't keep the lock and the
+    /// next process isn't turned away as if a button were held. The copy is made here with `dup`,
+    /// which shares the open file description as a fork does. (Unix: flock's description.)
+    #[cfg(unix)]
+    #[test]
+    fn a_forked_copy_of_the_lock_does_not_outlive_letting_go() {
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-8");
+        let path = dir.path().join("pointer-mark");
+        // Lost: the mark says held, so a lock still held reads as held elsewhere.
+        let mut mark = take(&path, SERVER, boot(1), &mut None).unwrap().unwrap();
+        let child = mark.lock.try_clone().unwrap();
+        mark.claim(SERVER, Press::during(Held::Nothing, true));
+        assert!(mark.finish(Held::Lost).is_none());
+        let next = take_held(&path, DESKTOP, boot(1), &mut None).unwrap().expect("a lost call let go");
+        drop((next, child));
+        // A kept lock let go: released at a new boot, or dropped by an idle worker.
+        let mut mark = take(&path, SERVER, boot(1), &mut None).unwrap().unwrap();
+        let child = mark.lock.try_clone().unwrap();
+        mark.claim(SERVER, Press::Pressing);
+        mark.finish(down()).unwrap().release();
+        let next = take_held(&path, DESKTOP, boot(1), &mut None).unwrap().expect("a released lock let go");
+        drop((next, child));
+        let mut mark = take(&path, SERVER, boot(1), &mut None).unwrap().unwrap();
+        let child = mark.lock.try_clone().unwrap();
+        mark.claim(SERVER, Press::Pressing);
+        drop(mark.finish(down()));
+        let next = take_held(&path, DESKTOP, boot(1), &mut None).unwrap().expect("a dropped kept lock let go");
+        drop((next, child));
+        // A call that ends with nothing held, or is dropped mid-call.
+        let mut mark = take(&path, SERVER, boot(1), &mut None).unwrap().unwrap();
+        let child = mark.lock.try_clone().unwrap();
+        mark.claim(SERVER, Press::Pressing);
+        drop(mark);
+        assert!(take_held(&path, DESKTOP, boot(1), &mut None).unwrap().is_some(), "a dropped call let go");
+        drop(child);
     }
 
     /// A holder that exits (or crashes mid-click, or whose idle worker drops its lock) frees the
