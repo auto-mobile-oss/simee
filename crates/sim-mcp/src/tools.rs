@@ -453,7 +453,7 @@ pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
     let known = schema["properties"].as_object()?;
     fields
         .keys()
-        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | sim_api::PASSIVE))
+        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE))
         .cloned()
 }
 

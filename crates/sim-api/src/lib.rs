@@ -64,6 +64,7 @@ mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+mod device_queue;
 mod farm;
 mod finish;
 mod forward;
@@ -77,6 +78,7 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod lease;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -518,6 +520,8 @@ const IO_BUFFER: usize = 64 * 1024;
 
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
     let mut session = make();
+    // A socket connection is a lease holder of its own; its close ends the leases it holds.
+    session.lease.bind();
     serve_stream(stream, |m, p| methods::call(&mut session, m, p));
 }
 

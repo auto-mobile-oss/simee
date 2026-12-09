@@ -453,6 +453,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns ceiling",
     ),
     (
+        "device_lease",
+        "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?; iOS: set?",
+        "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it \
+         is held, another client's mutating call on the device (any method that isn't read-only) is refused with \
+         `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease \
+         refuses nobody. A call acts as the holder by passing `owner` (every method takes it), and a socket connection that took the \
+         lease is the holder for its own calls. `acquire` takes it (the holder asking again renews), `renew` extends it from now, \
+         `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches \
+         the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. \
+         A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of \
+         its own (the CLI, MCP) holds by `owner` only, so its lease persists. Mutating calls on one device also run one at a time, in \
+         arrival order (a wait over 10 minutes fails with `device_busy`). State lives in the server process: a restart clears it. \
+         Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
+         Pure in-process state: no stock tool does this, so `backend` does not apply",
+    ),
+    (
         "settle",
         "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
@@ -2306,6 +2322,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 /// Per-connection state: each backend's service connection, created on first use.
 #[derive(Default)]
 pub struct Session {
+    /// This session's identity in the device lease table (`lease.rs`).
+    pub(crate) lease: crate::lease::Conn,
     pub(crate) ios: crate::ios::Session,
     pub(crate) android: crate::android::Session,
     pub(crate) prefs: crate::prefs::Session,
@@ -2383,6 +2401,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "admission_check",
     "farm_status",
     "farm_ceiling",
+    // Who may change a device, and in what order (#2461): the process's lease table, no device call.
+    "device_lease",
     "scene_get",
     "scene_set",
     // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
@@ -2759,6 +2779,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
     crate::backend::check_param(method, p)?;
+    // A mutating call on a device another owner has leased is refused; the rest take their turn, one
+    // at a time per device (#2461). Held until the call ends.
+    let _turn = crate::lease::admit(s, method, p)?;
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
     let searched = set.clone().ok().flatten();
@@ -4162,6 +4185,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Resolves `device` itself: the kept file, and a capture only of a running device.
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
             // A hinge is checked against the device's body first, and the device then folds to
