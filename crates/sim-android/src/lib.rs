@@ -1473,7 +1473,7 @@ impl Device {
     /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
     /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
     /// adb and nothing in the guest. The stock emulator keeps no such counters.
-    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_core::frames::Rollup, String> {
+    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_trace::frames::Rollup, String> {
         let port = self.running_simee("the frame monitor")?.console_port;
         let lines = console::send(port, &[format!("frames stats {window_s}")])?;
         let line = lines.first().ok_or("emu's `frames stats` answered nothing")?;
@@ -1481,7 +1481,7 @@ impl Device {
         if line.trim().parse::<u64>().is_ok() {
             return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
         }
-        sim_core::frames::Rollup::parse_line(line)
+        sim_trace::frames::Rollup::parse_line(line)
     }
 
     /// The device's memory as emu sees it (#776): the emu process's resident memory and, when

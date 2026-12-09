@@ -1766,7 +1766,7 @@ alone.
   malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
   stacks (`record_allocs`). The call fails with that reason (#699).
 - **On a device** (#698, API 36 `google_apis` and `google_apis_playstore`, 2026-12-03): the parsers
-  are tested on what those images printed (sim-core's `testdata/androidmem/README.md`), and the
+  are tested on what those images printed (sim-trace's `testdata/androidmem/README.md`), and the
   refusals above are the ones they gave; the research's "What needs a device" has each check.
 - **Cost: not yet measured** under the quiet-host protocol (docs/benchmarks.md "Not yet
   measured"). `python3 -I scripts/bench/android-mem.py` measures each call's wall time, output size

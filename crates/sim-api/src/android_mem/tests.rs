@@ -637,7 +637,7 @@ fn a_dump_still_being_written_is_waited_for_and_kept_whole() {
 fn results_fit_their_output_schemas() {
     let (mut s, root, adb, _emulator) = session("schemas");
     adb.put("hprof.sample", &hprof());
-    adb.put("nativeheap.sample", include_bytes!("../../../sim-core/testdata/androidmem/native-heap-api35.txt"));
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
     let mut results = Vec::new();
     for (method, p) in [
         ("mem_vmmap", json!({"pid": 4321})),
@@ -772,7 +772,7 @@ fn save_keeps_a_tools_report_as_a_memory_artifact() {
 #[test]
 fn mem_alloc_sites_answers_stacks_with_counts_and_decoded_frames() {
     let (mut s, root, adb, _emulator) = session("allocsites");
-    adb.put("nativeheap.sample", include_bytes!("../../../sim-core/testdata/androidmem/native-heap-api35.txt"));
+    adb.put("nativeheap.sample", include_bytes!("../../../sim-trace/testdata/androidmem/native-heap-api35.txt"));
     let r = run(&mut s, "mem_alloc_sites", json!({"bundle_id": "com.example.app", "raw": true})).expect("sites");
     assert_eq!((r["record_count"].as_u64(), r["site_count"].as_u64(), r["live_bytes"].as_u64()), (Some(6), Some(4), Some(488_064)));
     let sites = r["sites"].as_array().expect("sites");

@@ -774,8 +774,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
         "instruments" => {
             let tool = crate::xctrace::Xctrace::default();
-            let runtime = sim_core::xctrace::runtime_version(&info.runtime_id);
-            if let Some(why) = sim_core::xctrace::refusal(tool.version(), runtime, default_set) {
+            let runtime = sim_trace::xctrace::runtime_version(&info.runtime_id);
+            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set) {
                 return Err(why);
             }
             let seconds = window.as_secs_f64().ceil() as u64;
@@ -2231,7 +2231,7 @@ pub(crate) fn record_frames(
     unix_ms: u64,
     window_s: f64,
     only: Option<&[String]>,
-    sink: &dyn sim_core::frames::SeriesSink,
+    sink: &dyn sim_trace::frames::SeriesSink,
 ) -> usize {
     let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
     let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
@@ -3536,7 +3536,7 @@ struct BootPlan {
 pub struct Profile {
     pub name: &'static str,
     /// launchd labels (in the device's `system` domain) disabled and stopped: the labels of the
-    /// profile's table in `sim_core::launchd_profiles`, in order.
+    /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
 }
 
@@ -3558,7 +3558,7 @@ pub struct Profile {
 /// The profile disables nanoregistrylaunchd itself, and the ones that run once enabled.
 ///
 /// What each profile turns off, why, what it was measured to save and what breaks without it, and
-/// what is kept on purpose, is data: `sim_core::launchd_profiles` (docs/ios.md, "Launchd job
+/// what is kept on purpose, is data: `sim_trace::launchd_profiles` (docs/ios.md, "Launchd job
 /// profiles").
 ///
 /// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
@@ -3567,11 +3567,11 @@ pub struct Profile {
 pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
 
 /// The `slim` profile's labels, from its table.
-const SLIM: [&str; sim_core::launchd_profiles::SLIM.len()] = sim_core::launchd_profiles::labels(sim_core::launchd_profiles::SLIM);
+const SLIM: [&str; sim_trace::launchd_profiles::SLIM.len()] = sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM);
 
 /// The `automobile` profile's labels, from its table.
-const AUTOMOBILE: [&str; sim_core::launchd_profiles::AUTOMOBILE.len()] =
-    sim_core::launchd_profiles::labels(sim_core::launchd_profiles::AUTOMOBILE);
+const AUTOMOBILE: [&str; sim_trace::launchd_profiles::AUTOMOBILE.len()] =
+    sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::AUTOMOBILE);
 
 /// `profile` of `create` and `boot`: absent or null for none, else a profile's name (anything
 /// else is refused, as Android refuses any value).
@@ -4840,7 +4840,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             sim_core::platform::Platform::Ios,
             p,
             s,
-            |s| s.device(p).ok().and_then(|d| sim_core::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
+            |s| s.device(p).ok().and_then(|d| sim_trace::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
             (|_: &mut Session| Ok(()), |s: &mut Session, ()| screenshot(s, p)),
             (|s: &mut Session| screenshot_stock_check(s, p), |_: &mut Session, d: Device| screenshot_stock(&d, p)),
         ),
@@ -7069,12 +7069,12 @@ mod tests {
     #[test]
     fn the_table_drives_the_slim_profile() {
         let slim = profile("slim").expect("slim");
-        let table: Vec<&str> = sim_core::launchd_profiles::SLIM.iter().map(|j| j.label).collect();
+        let table: Vec<&str> = sim_trace::launchd_profiles::SLIM.iter().map(|j| j.label).collect();
         assert_eq!(slim.disabled, table, "the table's labels, in its order");
         // Every job a simee method reaches is on the keep list the table is checked against.
         for (method, jobs) in NEEDED_BY_METHODS {
             for job in *jobs {
-                assert!(sim_core::launchd_profiles::KEPT.iter().any(|k| k.label == *job), "`{method}` needs {job}: kept");
+                assert!(sim_trace::launchd_profiles::KEPT.iter().any(|k| k.label == *job), "`{method}` needs {job}: kept");
             }
         }
     }
@@ -7400,7 +7400,7 @@ mod tests {
     #[test]
     fn the_ios_profile_names_are_the_ones_android_knows_of() {
         let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
-        assert_eq!(names, sim_core::launchd_profiles::IOS_PROFILES);
+        assert_eq!(names, sim_trace::launchd_profiles::IOS_PROFILES);
     }
 
     #[test]

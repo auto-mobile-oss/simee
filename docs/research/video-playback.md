@@ -135,7 +135,7 @@ Host side (`docs/android.md` "Vulkan-only renderer"; `docs/research/input-latenc
 6. `display_server.rs` stamps each frame at the host with `now_ns()` (the `FrameMonitor`
    timestamps the notice, not the guest's present), and the desktop reads the ring
    (`desktop/src/android.rs`) and draws it. The HUD's fps and jank come from those stamps
-   (`crates/sim-core/src/frames.rs`).
+   (`crates/sim-trace/src/frames.rs`).
 
 Consequences for video:
 
@@ -169,7 +169,7 @@ Each: expected effect, risk, files, what to measure.
   halved frame rate) would look like a cadence, so the rule has to be tied to what the guest
   presents, e.g. a video layer present. Better still, expose a guest signal and use it only to
   explain (below).
-- **Files:** `crates/sim-core/src/frames.rs` (unit tests there: add the 24 fps 2:3 cadence,
+- **Files:** `crates/sim-trace/src/frames.rs` (unit tests there: add the 24 fps 2:3 cadence,
   a dropped frame inside it, a 30 fps cadence, scrolling), `desktop/src/hud.rs` (readout text),
   `docs/research/` follow-up and `docs/benchmarks.md` if a published row changes (none does now).
 - **Measure on the Mac:** the real gaps without the HUD's definition. On the host:

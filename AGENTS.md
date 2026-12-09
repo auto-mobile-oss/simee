@@ -159,6 +159,7 @@ name: describe a new module there, never here (`scripts/check-map.py` fails a mo
 baseline lists those that predate it and only shrinks). A new crate gets a `MAP.md` and a line here.
 
 - `crates/sim-core`: pure logic shared by every front end (device models, form factors, gestures, recordings, perf store, parsers), no FFI; modules in [crates/sim-core/MAP.md](crates/sim-core/MAP.md).
+- `crates/sim-trace`: trace and profile formats: Perfetto, ART, hprof, Android memory reports, AttributeGraph, xctrace, gfxinfo frames; below `sim-core`, which re-exports it; modules in [crates/sim-trace/MAP.md](crates/sim-trace/MAP.md).
 - `crates/sim-apple-tooling`: iOS tooling and Xcode host logic above sim-core: the Xcode in use, tooling inventory and check, setup, runtime staging, iOS cleanup and goldens; modules in [crates/sim-apple-tooling/MAP.md](crates/sim-apple-tooling/MAP.md).
 - `crates/sim-coresim`: the iOS service boundary: devices, display, HID (Objective-C FFI); modules in [crates/sim-coresim/MAP.md](crates/sim-coresim/MAP.md).
 - `crates/sim-recording`: recordings on disk and their playback: store, manifest, tracks, timeline, WebM and fragmented MP4; above `sim-core`; modules in [crates/sim-recording/MAP.md](crates/sim-recording/MAP.md).

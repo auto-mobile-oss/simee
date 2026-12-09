@@ -52,7 +52,7 @@ Guest memory (`crates/emu-vmm/src/profile/`, no hypervisor):
   (rounds, a sample cap, and a budget: past 5% of the vCPUs' time since the rate last changed, the
   rate halves, down to 10 Hz).
 
-No guest memory (`crates/sim-core/src/profile/`):
+No guest memory (`crates/sim-trace/src/profile/`):
 
 - `kallsyms.rs`: `/proc/kallsyms` or `System.map` text symbols (`t`, `T`, `w`, `W`). A function
   runs to the next symbol of its own image, the core kernel's last to `_etext` and a module's last

@@ -51,6 +51,7 @@ on:
       - "crates/sim-netshape/**"
       - "crates/sim-recording/**"
       - "crates/sim-rtc/**"
+      - "crates/sim-trace/**"
       - "Cargo.lock"
       - "Cargo.toml"
       - ".cargo/**"

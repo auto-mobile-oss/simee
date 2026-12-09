@@ -2,14 +2,14 @@
 //! (`mem_meminfo`), its `--unreachable` scan (`mem_leaks`) and an `am dumpheap` hprof pulled to the
 //! host (`mem_heap`, `heap_dump`). What each needs is in docs/research/android-memory-tools.md;
 //! where the image or the app refuses, the error says which image or manifest flag would allow it.
-//! The reports are parsed by `sim_core::androidmem` and `sim_core::hprof`.
+//! The reports are parsed by `sim_trace::androidmem` and `sim_trace::hprof`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use sim_core::androidmem::smaps_access::{self, AfterRoot, Image, RunAsFailure};
+use sim_trace::androidmem::smaps_access::{self, AfterRoot, Image, RunAsFailure};
 
 use crate::apps::{Adb, failure};
 
@@ -27,7 +27,7 @@ pub struct Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dumped {
     pub bytes: u64,
-    pub header: sim_core::hprof::Header,
+    pub header: sim_trace::hprof::Header,
     /// What `am dumpheap` printed.
     pub said: String,
 }
@@ -62,7 +62,7 @@ impl Adb {
     /// files are its own uid's, and the shell may not read them): directly when adbd is root, else
     /// through `su 0`. When that is refused and the process is `package`'s, it is read as the app's
     /// own uid through `run-as <package>`, which a user (google_apis_playstore) image allows for a
-    /// debuggable app (#1815). The shell lines and the refusal are `sim_core::androidmem::smaps_access`.
+    /// debuggable app (#1815). The shell lines and the refusal are `sim_trace::androidmem::smaps_access`.
     pub fn smaps(&self, pid: i32, package: Option<&str>, limit: Duration) -> Result<(String, Option<String>), String> {
         let (ok, text) = self.run(&["shell", &smaps_access::root_command(pid)], limit)?;
         if ok {
@@ -123,7 +123,7 @@ impl Adb {
     /// `am dumpheap -n <pid> <file>`: malloc_debug's native heap dump (`backtrace`, so an app launched
     /// with `malloc_stack_logging`), read back as text and removed from the device. Older releases
     /// return before the dump is written, so the file is read until it ends with `END`, stops changing or `limit`
-    /// runs out. The text is parsed by `sim_core::androidmem::native_heap`; a process without
+    /// runs out. The text is parsed by `sim_trace::androidmem::native_heap`; a process without
     /// malloc_debug leaves an empty file, which that parser explains.
     pub fn native_heap(&self, pid: i32, limit: Duration) -> Result<String, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -223,14 +223,14 @@ impl Adb {
             if bytes != size {
                 return Err(format!("pulled {bytes} of the dump's {size} bytes"));
             }
-            if !sim_core::hprof::ends_complete(&file).map_err(|e| e.to_string())? {
+            if !sim_trace::hprof::ends_complete(&file).map_err(|e| e.to_string())? {
                 return Err(format!(
                     "the dump is truncated: its {bytes} bytes don't end with a HEAP DUMP END record (the app may have died while ART wrote it)"
                 ));
             }
             let mut file = file;
             std::io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
-            let header = sim_core::hprof::header(std::io::BufReader::new(file)).map_err(|e| format!("am dumpheap wrote no hprof: {e}"))?;
+            let header = sim_trace::hprof::header(std::io::BufReader::new(file)).map_err(|e| format!("am dumpheap wrote no hprof: {e}"))?;
             (header, bytes)
         };
         std::fs::rename(&partial.0, to).map_err(|e| format!("{}: {e}", to.display()))?;
