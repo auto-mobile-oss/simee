@@ -1290,6 +1290,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
+        "jobs",
+        "device, bundle_id?, run?, force?, backend?(auto|native|stock)",
+        "Android's scheduled jobs (#2513), from `dumpsys jobscheduler`: each job's id, user, package, service, whether WorkManager \
+         schedules it (the worker class isn't in the dump), periodic interval and flex, required and unsatisfied constraints, \
+         network type, and the time until it may first run and its deadline in ms (negative: already eligible or overdue), and \
+         whether it is pending or running. `bundle_id` limits the list to one app. With `run` (a job id; needs `bundle_id`) it \
+         starts that job now with `cmd jobscheduler run` and returns once it started, not finished; `cmd` exits 0 when it refuses, \
+         so the output is read: a job whose constraints aren't met is an error that names `force: true`, which runs it anyway \
+         (`-f`). Listing reads the dump the guest prints from API 29 on; older images may not parse. adb only so far (`backend: \
+         native`, the app_process server's JobScheduler reads, is refused). Not on iOS",
+    ),
+    (
+        "alarms",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "Android's pending alarms (#2513), from `dumpsys alarm`: each one's package, type (RTC_WAKEUP, RTC, ELAPSED_WAKEUP, \
+         ELAPSED) and whether it wakes the device, tag, the time until it is due in ms (negative: overdue), window, repeat interval, \
+         flags and the PendingIntent or listener that fires. `bundle_id` limits the list to one app (the dump has no filter, so \
+         simee applies it). Android has no shell command that fires a pending alarm, so there is no `fire`: `jobs` with `run` \
+         starts a job now. adb only so far (`backend: native` is refused). Not on iOS",
+    ),
+    (
         "push_file",
         "device, host_path, device_path, backend?(auto|native|stock)",
         "Copy a host file to a path on an Android device (#2475): anywhere the shell can write (/sdcard, /data/local/tmp), \
@@ -2804,6 +2825,8 @@ const ANDROID_ONLY: &[&str] = &[
     // Intents and app links over adb (`android_intent.rs`, #2440).
     "intent",
     "app_links",
+    "jobs",
+    "alarms",
     "phone_call",
     "sms",
     "sensor",

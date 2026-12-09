@@ -78,6 +78,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `jobs` and `alarms` (#2513). Stock: `dumpsys jobscheduler`, `dumpsys alarm` and `cmd
+    // jobscheduler run` over adb. Native, the app_process server's JobScheduler and AlarmManager
+    // reads, is missing.
+    ("jobs", Platform::Android, Support::Missing, Support::All),
+    ("alarms", Platform::Android, Support::Missing, Support::All),
     // `install` options (#2441). Native: the files pushed over simee's own adb client and one `pm`
     // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
@@ -311,6 +316,7 @@ mod tests {
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
                         include_str!("android_app_ops.rs"),
+                        include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs")

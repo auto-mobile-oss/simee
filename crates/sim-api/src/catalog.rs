@@ -256,6 +256,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "ime" => Set,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
+        // Scheduled work (#2513): `jobs` lists, or with `run` starts one job now (`call_effect` reads the list); `alarms` lists.
+        "jobs" => Act,
+        "alarms" => Read,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
         "clipboard_get" => Read,
         "clipboard_set" => Set,
@@ -357,6 +360,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // to another assert and is put back when the reader stops: a read, which Android's is.
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
+    }
+    // `jobs` runs a job only with `run` (#2513).
+    if method == "jobs" && params.get("run").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
     }
     // `keyboard` hides the keyboard only with `hide: true` (#2436).
     if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -566,6 +573,7 @@ pub fn group(method: &str) -> Option<Group> {
         "settings" | "system" | "clock" | "ime" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
+        "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
         // Beside `type`, which pastes through the same clipboard.
