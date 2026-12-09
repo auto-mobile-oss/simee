@@ -70,7 +70,7 @@ fn raise_nofile() -> u64 {
     }
 }
 
-/// How often a running instance tells the adb server about itself again.
+/// How often a running instance no adb server lists tells the server about itself again.
 #[cfg(boots)]
 const ADB_REANNOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -658,12 +658,14 @@ fn boot(
         // An adb server finds emulators by scanning adb ports 5555..5585 (16 instances, unless
         // started with ADB_LOCAL_TRANSPORT_MAX_PORT), or by being told (`host:emulator:<port>`,
         // sent at boot). A server started later (adb kill-server, a reboot of adb) never hears
-        // of an instance above 5585, so it's told again every few seconds: for a device it
-        // already has, the server ignores it (one loopback connect and write).
-        let adb_port = inst.console_port + 1;
+        // of an instance above 5585, so it's told again: while a server lists this instance, the
+        // thread follows its device list and sleeps with no timer (#2722); once the server goes
+        // away or drops it, it re-announces every few seconds until one lists it again.
+        let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
         let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
             emu_hvf::host::set_qos(emu_hvf::host::Qos::Utility);
             loop {
+                emu_vmm::pipe::adb::AdbService::follow_listing(console_port);
                 std::thread::sleep(ADB_REANNOUNCE);
                 emu_vmm::pipe::adb::AdbService::announce_port(adb_port);
             }
