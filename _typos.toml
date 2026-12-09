@@ -20,6 +20,10 @@ extend-exclude = [
   "crates/sim-a11y/testdata/a11y-axserver-*.json",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and
+  # name misspelled keys on purpose): both projects must run the same bytes.
+  "crates/sim-prototype/contract/",
+  "crates/sim-prototype/testdata/prototype-spec/",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]
