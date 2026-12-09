@@ -910,6 +910,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_on: boolean|null, locked: boolean|null, keyguard_showing: boolean|null, secure: boolean|null,
             rotation: number|null, orientation: string|null, app_switcher: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
+    (
+        "wake_and_unlock",
+        r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (
         "db_tables",

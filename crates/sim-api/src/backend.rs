@@ -112,6 +112,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
     // core tool takes no `backend`, for the core tools/list's size budget).
     ("settle", Platform::Ios, Support::All, Support::All),
+    // `wake_and_unlock` (#2450). Android: native over simee's own adb client (no `adb` binary or
+    // server; devices simee's emu runs), stock through the `adb` binary; both run `input keyevent
+    // KEYCODE_WAKEUP`, `wm dismiss-keyguard` and `input text`. iOS: native is the HID (Home, a
+    // swipe up from the bottom edge) with SpringBoard's lock state through CoreSimulator; the stock
+    // tools have no input (`simctl` sends no button or touch), so stock is missing.
+    ("wake_and_unlock", Platform::Android, Support::All, Support::All),
+    ("wake_and_unlock", Platform::Ios, Support::All, Support::Missing),
     // `app_ops` and `notification_policy` (#2472). Stock: `appops`, `cmd notification` and
     // `settings` over adb. Native, the app_process server's AppOpsManager and NotificationManager,
     // is missing (the native path and its parity check stay open on #2472).
@@ -296,7 +303,8 @@ mod tests {
                         include_str!("android_display_profile.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_screen_lock.rs"),
-                        include_str!("android_transfer.rs")
+                        include_str!("android_transfer.rs"),
+                        include_str!("android_wake_unlock.rs")
                     )
                 }
             };

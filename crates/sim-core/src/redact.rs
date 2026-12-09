@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 6;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -57,6 +57,8 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
         "screen_lock" => &["pin", "password", "old"],
+        // The screen lock PIN wake_and_unlock types (#2450).
+        "wake_and_unlock" => &["pin"],
         _ => &[],
     }
 }

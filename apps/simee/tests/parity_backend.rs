@@ -263,6 +263,53 @@ fn foreground_native_and_stock_agree_on_ios() {
     assert!(run.stock["bundle_id"].is_string(), "stock names the front app: {}", run.stock);
 }
 
+/// `wake_and_unlock` both ways from a locked, asleep screen (#2450): `KEYCODE_SLEEP` locks the
+/// AVD before each run, each path wakes and dismisses its swipe lock, and the two results agree
+/// (the same steps, and the same launcher in front after). A third, already unlocked, does nothing.
+#[test]
+#[ignore = "needs a booted AVD with no secure lock in SIMEE_E2E_AVD"]
+fn wake_and_unlock_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut locked_run = |backend: &str| {
+        sim_api::call_method(&mut session, "key", &json!({"device": avd, "android_keycode": "SLEEP", "backend": "stock"})).expect("sleep");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let r = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": avd, "backend": backend}))
+            .unwrap_or_else(|e| panic!("{backend}: {e}"));
+        assert_eq!(r["backend_used"], backend, "{r}");
+        assert_eq!(r["unlocked"], true, "{r}");
+        assert_eq!(r["was_locked"], true, "{r}");
+        r
+    };
+    let (native, stock) = (locked_run("native"), locked_run("stock"));
+    let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored("wake_and_unlock"));
+    assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}\nnative {native}\nstock {stock}");
+    let again = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": avd})).expect("again");
+    assert_eq!(again["steps"], json!([]), "an unlocked device is left alone: {again}");
+}
+
+/// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
+/// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn wake_and_unlock_unlocks_a_simulator() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "button", &json!({"device": udid, "button": "lock"})).expect("lock");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let r = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": udid})).expect("unlock");
+    eprintln!("wake_and_unlock on {udid}: {r}");
+    assert_eq!((r["unlocked"].clone(), r["was_locked"].clone(), r["backend_used"].clone()), (json!(true), json!(true), json!("native")));
+    assert_eq!(r["state"]["keyguard_showing"], false, "{r}");
+    let stock = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": udid, "backend": "stock"}));
+    assert!(stock.is_err(), "iOS has no stock path: {stock:?}");
+    assert!(sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": udid, "pin": "1234"})).is_err());
+}
+
 /// `keyboard` and `ime_action` both ways (#2436) on Google Messaging's new conversation, which a
 /// Google APIs image opens with its recipient field focused and Gboard up: the same `shown` and
 /// `return_key` (dumpsys names no window or label), the same refusal of an action the field's key

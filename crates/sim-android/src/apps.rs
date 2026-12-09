@@ -228,6 +228,31 @@ impl Adb {
         self.run(&["shell", command], limit)
     }
 
+    /// [`Adb::shell_output`] with `script` on no host process's command line, for a line that
+    /// holds a secret (a screen lock PIN): simee's own adb client sends it over its socket, and the
+    /// `adb` binary gets it on its input (`adb shell -T`, whose guest shell reads it from there and
+    /// exits with its status), so `ps` on the host never shows it. Errors never hold `script`.
+    pub fn shell_unlisted(&self, script: &str, limit: Duration) -> Result<(bool, String), String> {
+        use crate::adb::AdbOps;
+        if let Some(native) = &self.native {
+            match native.shell(script, limit) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                Ok(r) => return Ok((r.ok, r.text)),
+                Err(e) => return Err(e.message().replace(script, "***")),
+            }
+        }
+        let what = format!("adb -s {} shell -T (a line on its input)", self.serial);
+        let mut adb = Command::new(self.binary()?);
+        adb.args(["-s", &self.serial, "shell", "-T"]);
+        let ran = capture(&mut adb, Some(format!("{script}\n").into_bytes()), limit, [1 << 20; 2], &what)?;
+        if ran.timed_out {
+            return Err(format!("`{what}` timed out after {limit:?}; stopped it"));
+        }
+        let mut text = String::from_utf8_lossy(&ran.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&ran.stderr));
+        Ok((ran.code == Some(0), text))
+    }
+
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
     /// `.aab` through `bundletool` when the host has it.
     pub fn install(&self, path: &Path) -> Result<(), String> {
@@ -800,6 +825,21 @@ mod tests {
             calls.lines().collect::<Vec<_>>(),
             ["-s emulator-5554 exec-out screencap -p", "-s emulator-5554 exec-out screencap -p -d 4619827259835644672"]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unlisted_shell_line_goes_on_adbs_input_never_its_arguments() {
+        let dir = std::env::temp_dir().join(format!("sa-unlisted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // Records its arguments, then runs its input as the guest's shell would, exiting with its status.
+        crate::testing::write_script(&dir.join("adb"), "d=\"$(dirname \"$0\")\"\necho \"$*\" >> \"$d/calls\"\nexec sh\n");
+        let adb = Adb::bound(dir.join("adb"), "emulator-5554".into());
+        assert_eq!(adb.shell_unlisted("echo 4821", Duration::from_secs(10)), Ok((true, "4821\n".into())));
+        assert_eq!(adb.shell_unlisted("echo 4821 >&2; exit 3", Duration::from_secs(10)), Ok((false, "4821\n".into())));
+        let calls = std::fs::read_to_string(dir.join("calls")).expect("calls");
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-s emulator-5554 shell -T"; 2]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -248,8 +248,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
-        // screen_lock (#2473): the credentials are strings; `none` clears the lock.
-        "pin" | "password" | "old" if method == "screen_lock" => Str,
+        // wake_and_unlock (#2450) and screen_lock (#2473): the PIN, digits as a string (a leading 0 is kept); screen_lock's
+        // `password` and `old` are strings too, and `none` clears the lock.
+        "pin" if matches!(method, "wake_and_unlock" | "screen_lock") => Str,
+        "password" | "old" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
@@ -1015,6 +1017,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
             (_, "wait_idle") => text(crate::idle::options(p)),
+            (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();
                 p["bundle_id"] = json!("com.example.app");
