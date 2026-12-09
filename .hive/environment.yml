@@ -1,10 +1,13 @@
 # Hive repository environment (https://hive.codes/docs/configure/repository-setup).
-# Hive runs `setup` once on a fresh worker VM, saves the machine as a Snapshot and starts later
-# simee workers from it. A Snapshot keeps /usr, /opt, /etc, /root, /home, /srv and /var/lib but
+# Hive's docs say it runs `setup` once on a fresh worker VM and saves the machine as a Snapshot, but
+# for simee it never has (docs/development.md "Hive environment"). The Snapshot is built by hand: a
+# worker launched on the plain base runs `setup`, hive_create_snapshot captures it, and the
+# repository's Snapshot setting starts every simee worker from it; scripts/hive-repair.sh puts back
+# what a restore drops. A Snapshot keeps /usr, /opt, /etc, /root, /home, /srv and /var/lib but
 # never the checkout, so the toolchain goes under /root (cloud-env-setup.sh would pick /workspaces)
 # and there is no warm build (its target/ would be thrown away and fill the 10 GB disk, #1769).
-# The crates are fetched into $CARGO_HOME, which the Snapshot keeps. Hive starts the setup with an
-# empty environment, so it sets HOME and a PATH that reaches the tools it installs.
+# The crates are fetched into $CARGO_HOME, which the Snapshot keeps. `setup` assumes an empty
+# environment, so it sets HOME and a PATH that reaches the tools it installs.
 version: 1
 timeout: 30m
 setup: |
