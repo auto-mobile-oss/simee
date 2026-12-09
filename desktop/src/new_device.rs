@@ -34,7 +34,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, Icon, Key, KeyEvent, LineCap, Shape as Drawing, TextEdit, Tx, canvas, col, el, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
-use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
+use sim_core::device::{DeviceTypeInfo, RuntimeInfo, runtime_runs};
 use sim_core::device_icons::{self, BOX};
 use sim_core::form_factor::{
     Density, FormFactor, InputMethod, Kind, Profile, Shape, Unsupported, host_abi, runtime_fits_profile, runtime_order,
@@ -167,7 +167,7 @@ impl Form {
             return true;
         }
         let of = || self.types.iter().filter(|t| t.form_factor == Some(FormFactor::Foldable));
-        of().any(|t| self.runtimes.iter().any(|r| runtime_fits_profile(self.platform, FormFactor::Foldable, &t.identifier, &r.identifier)))
+        of().any(|t| self.runtimes.iter().any(|r| runs(self.platform, FormFactor::Foldable, t, r)))
     }
 
     /// The chosen kind, if its tile is enabled.
@@ -187,12 +187,17 @@ impl Form {
     }
 
     /// The runtimes the chosen device type (and, on Android, hardware profile) can run: none if
-    /// none fits. A type that names no form factor takes every runtime.
+    /// none fits. A type that names no form factor takes every runtime that runs it; a runtime
+    /// that lists the types it runs (the device-specific `iOS-27-2-iPhone19-4`) takes only those
+    /// (#2893).
     pub fn fitting(&self) -> Vec<&RuntimeInfo> {
         let Some(t) = self.chosen_type() else { return Vec::new() };
         self.runtimes
             .iter()
-            .filter(|r| t.form_factor.is_none_or(|f| runtime_fits_profile(self.platform, f, &t.identifier, &r.identifier)))
+            .filter(|r| {
+                t.form_factor.is_none_or(|f| runtime_fits_profile(self.platform, f, &t.identifier, &r.identifier))
+                    && runtime_runs(r, Some(&t.identifier))
+            })
             .collect()
     }
 
@@ -263,6 +268,12 @@ impl Form {
     fn runtime_word(&self) -> &'static str {
         if self.platform == Platform::Android { "system image" } else { "runtime" }
     }
+}
+
+/// Whether runtime `r` runs device type `t` of `form_factor`: the form factor's runtimes, and of
+/// those the ones that run the type when the runtime lists its types.
+fn runs(platform: Platform, form_factor: FormFactor, t: &DeviceTypeInfo, r: &RuntimeInfo) -> bool {
+    runtime_fits_profile(platform, form_factor, &t.identifier, &r.identifier) && runtime_runs(r, Some(&t.identifier))
 }
 
 /// Why the iOS Foldable tile is disabled when the host has the iPhone Duo but no runtime for it.
@@ -1489,6 +1500,50 @@ mod tests {
         press(&mut rt, "new-device-ff-foldable");
         assert_eq!(form(&rt).form_factor, FormFactor::Phone);
         assert_eq!(form(&rt).error.as_deref(), Some(why.as_str()));
+    }
+
+    /// The stand-in with Xcode 27.2's two iOS 27.2 runtimes: the general one, listing the types
+    /// it runs (not the Duo), and the device-specific `iOS-27-2-iPhone19-4`, which runs only the
+    /// Duo and sorts after the general one.
+    fn two_27_2(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        let mut v = fake_call(s, method, p)?;
+        if method == "runtimes" && p["platform"] == "ios" {
+            const T: &str = "com.apple.CoreSimulator.SimDeviceType.";
+            let list = v.as_array_mut().expect("a list");
+            let general = list.iter_mut().find(|r| r["identifier"] == "com.apple.CoreSimulator.SimRuntime.iOS-27-2").expect("27.2");
+            general["supported_device_types"] =
+                json!([format!("{T}iPhone-17"), format!("{T}iPhone-17-Pro-Max"), format!("{T}iPad-Pro-11-inch-M4")]);
+            list.push(
+                json!({"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4", "name": "iOS 27.2", "version": "27.2",
+                "build": "24B91016s", "available": true, "platform": "ios", "supported_device_types": [format!("{T}iPhone-Duo")]}),
+            );
+        }
+        Ok(v)
+    }
+
+    /// #2893: with both iOS 27.2 runtimes installed, iPhone 17 defaults to the general one and
+    /// isn't offered the Duo's; the iPhone Duo defaults to (and is offered only) its own.
+    #[test]
+    fn each_device_type_is_offered_the_runtimes_that_run_it() {
+        let (general, specific) = ("com.apple.CoreSimulator.SimRuntime.iOS-27-2", "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4");
+        let mut rt = runtime(two_27_2);
+        open_on(&mut rt, Platform::Ios);
+        press(&mut rt, "new-device-next");
+        assert_eq!(form(&rt).chosen_type().map(|t| t.name.as_str()), Some("iPhone 17"));
+        press(&mut rt, "new-device-next");
+        assert_eq!(form(&rt).runtime.as_deref(), Some(general), "iPhone 17 defaults to the general 27.2");
+        let ids: Vec<String> = form(&rt).fitting().iter().map(|r| r.identifier.clone()).collect();
+        assert!(!ids.iter().any(|id| id == specific), "the Duo's runtime isn't offered: {ids:?}");
+
+        let mut rt = runtime(two_27_2);
+        open_on(&mut rt, Platform::Ios);
+        assert!(form(&rt).tile(FormFactor::Foldable).is_ok());
+        press(&mut rt, "new-device-ff-foldable");
+        press(&mut rt, "new-device-next");
+        press(&mut rt, "new-device-next");
+        let ids: Vec<String> = form(&rt).fitting().iter().map(|r| r.identifier.clone()).collect();
+        assert_eq!(ids, [specific], "the general 27.2 doesn't run the Duo");
+        assert_eq!(form(&rt).runtime.as_deref(), Some(specific));
     }
 
     fn no_ios_runtimes(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {

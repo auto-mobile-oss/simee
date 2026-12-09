@@ -123,9 +123,11 @@ pub struct RuntimeInfo {
     pub availability_fix: Option<String>,
     /// The identifiers of the device types the runtime runs, when it lists them
     /// (`supportedDeviceTypes`); empty when it doesn't (then it runs every type of its OS). A
-    /// device-specific runtime (`iOS-27-2-iPhone19-4`) lists one. Not in `runtimes`' output: it
-    /// is for picking a runtime ([`resolve_runtime`], [`default_runtime`]).
-    #[serde(skip)]
+    /// device-specific runtime (`iOS-27-2-iPhone19-4`) lists one. For picking a runtime
+    /// ([`resolve_runtime`], [`default_runtime`], [`runtime_runs`]); in `runtimes`' output when
+    /// listed, so a front end's picker (the desktop's New Device sheet) offers a device type only
+    /// the runtimes that run it (#2893).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_device_types: Vec<String>,
 }
 
@@ -185,7 +187,7 @@ fn resolve_for<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str, d
         return Some(r);
     }
     // A name can be shared (`iOS 27.2`), so a name match is ranked like a version match.
-    if let Some(r) = usable().filter(|r| r.name.eq_ignore_ascii_case(query) && runs(r, device_type)).max_by_key(|r| rank(r)) {
+    if let Some(r) = usable().filter(|r| r.name.eq_ignore_ascii_case(query) && runtime_runs(r, device_type)).max_by_key(|r| rank(r)) {
         return Some(r);
     }
     let (os, want) = match bare_version(query) {
@@ -205,13 +207,13 @@ fn resolve_for<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str, d
             let have = runtime_version(r);
             have.len() >= want.len() && have[..want.len()] == want[..]
         })
-        .filter(|r| runs(r, device_type))
+        .filter(|r| runtime_runs(r, device_type))
         .max_by_key(|r| rank(r))
 }
 
 /// Whether runtime `r` runs device type `device_type` (an identifier): always when either is
 /// unknown, as a runtime that lists no types runs every type of its OS.
-fn runs(r: &RuntimeInfo, device_type: Option<&str>) -> bool {
+pub fn runtime_runs(r: &RuntimeInfo, device_type: Option<&str>) -> bool {
     match device_type {
         Some(t) if !r.supported_device_types.is_empty() => r.supported_device_types.iter().any(|s| s.eq_ignore_ascii_case(t)),
         _ => true,
@@ -243,7 +245,9 @@ pub fn default_runtime<'a>(
     let form_factor = form_factor.unwrap_or(crate::form_factor::FormFactor::Phone);
     let fitting =
         || runtimes.iter().filter(move |r| r.available && crate::form_factor::runtime_fits(Platform::Ios, form_factor, &r.identifier));
-    device_type.and_then(|t| fitting().filter(|r| runs(r, Some(t))).max_by_key(|r| rank(r))).or_else(|| fitting().max_by_key(|r| rank(r)))
+    device_type
+        .and_then(|t| fitting().filter(|r| runtime_runs(r, Some(t))).max_by_key(|r| rank(r)))
+        .or_else(|| fitting().max_by_key(|r| rank(r)))
 }
 
 /// The installed Android image `create` uses when the call names none: the newest one that fits
@@ -1097,6 +1101,28 @@ mod tests {
             Some("com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4")
         );
         assert_eq!(pick(Some("com.apple.CoreSimulator.SimDeviceType.iPhone-6")), general, "none runs it: the newest");
+    }
+
+    /// `runtimes` carries the device types a runtime lists, so the desktop's picker can match a
+    /// type to the runtimes that run it (#2893); a runtime that lists none leaves the key out.
+    #[test]
+    fn the_listed_device_types_round_trip_through_the_runtimes_output() {
+        let [older, general, specific] = ios_27_2_pair();
+        let v = serde_json::to_value(&specific).expect("json");
+        assert_eq!(v["supported_device_types"], serde_json::json!(["com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"]));
+        let back: RuntimeInfo = serde_json::from_value(v).expect("back");
+        assert_eq!(back.supported_device_types, specific.supported_device_types);
+        assert!(runtime_runs(&back, Some("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")));
+        assert!(!runtime_runs(&back, Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17")));
+        assert!(runtime_runs(&general, Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17")));
+        assert!(runtime_runs(&older, None), "no type: any runtime");
+        let bare = ios_rt("26.5");
+        let v = serde_json::to_value(&bare).expect("json");
+        assert!(v.get("supported_device_types").is_none(), "{v}");
+        assert!(
+            runtime_runs(&serde_json::from_value(v).expect("back"), Some("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")),
+            "lists none: runs all"
+        );
     }
 
     #[test]
