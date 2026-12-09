@@ -28,7 +28,7 @@ fly ips allocate-v4 -a simee-media          # dedicated IPv4: UDP needs it ($2/m
 fly secrets set -a simee-media \
   MTX_WEBRTCADDITIONALHOSTS=<that IPv4> \
   MTX_AUTHINTERNALUSERS_1_PASS=$(openssl rand -hex 24)   # keep it for the demo Mac
-fly tokens create deploy -a simee-media -x 8760h | gh secret set FLY_MEDIA_API_TOKEN --env website -R kaeawc/simee
+fly tokens create deploy -a simee-media -x 8760h | gh secret set FLY_MEDIA_API_TOKEN --env website -R auto-mobile-oss/simee
 fly deploy --remote-only
 ```
 

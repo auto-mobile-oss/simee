@@ -13,7 +13,7 @@ use crate::{Download, Error, Host, Manifest, Result, Revision, Sdk, install_dir,
 /// The repository package this build stands in for.
 pub const PACKAGE: &str = "platform-tools";
 /// Where simee's releases are served from.
-pub const RELEASES_URL: &str = "https://github.com/kaeawc/simee/releases/download/";
+pub const RELEASES_URL: &str = "https://github.com/auto-mobile-oss/simee/releases/download/";
 
 /// The text of `adb-pin.txt`.
 const PIN: &str = include_str!("../adb-pin.txt");

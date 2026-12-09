@@ -1,6 +1,6 @@
 # What QEMU TCG's flush on every guest context switch costs software mode
 
-Research for [#227](https://github.com/kaeawc/simee/issues/227) (refs [#55](https://github.com/kaeawc/simee/issues/55)),
+Research for [#227](https://github.com/auto-mobile-oss/simee/issues/227) (refs [#55](https://github.com/auto-mobile-oss/simee/issues/55)),
 the rank 2 item of [software-mode-profile.md](software-mode-profile.md): in software mode every guest CR3 write
 drops QEMU's soft TLB and jump cache, because TCG has no PCID. All numbers are from one host on 2026-11-27.
 
@@ -22,7 +22,7 @@ drops QEMU's soft TLB and jump cache, because TCG has no PCID. All numbers are f
   (section 5).
 - **Recommendation: stop.** Do not ship a patched QEMU through `EMU_QEMU` for this. Keep the patch as a record;
   an upstream RFC is optional and low value for simee (section 7). **Superseded** by
-  [#1654](https://github.com/kaeawc/simee/issues/1654): the patch is built by `scripts/qemu-build.sh` and used
+  [#1654](https://github.com/auto-mobile-oss/simee/issues/1654): the patch is built by `scripts/qemu-build.sh` and used
   through `EMU_QEMU`, as an opt-in; [tcg-jump-cache.md](tcg-jump-cache.md) has what it measured and a flaw this
   note's prototype had.
 
