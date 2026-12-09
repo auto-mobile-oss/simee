@@ -262,10 +262,19 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `content` | missing (the app_process server's `ContentResolver`, not built) | `adb shell content query\|insert\|update\|delete\|call` | n/a | n/a |
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `app_links` | simee's guest agent: `DomainVerificationManager` for get and set to verified (API 31+); the rest falls back to stock | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
+| `install` (Android) | files pushed over simee's own adb client, `pm install -r` with the flags (one file) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
 
 On Android, `tap`, `swipe` and `button` answer `{"backend_used": ...}` (an object, with `fallback_reason` after a fallback) where they answered `null` before; iOS still answers `null`. The paths differ in two small ways: native holds a tap (10 ms) and a button (10 ms by default) down for that long, while stock `input tap` and `input keyevent` press at once unless `hold_ms` is given; stock `swipe` refuses `settle`. A TV (`hw.screen=no-touch`) refuses `tap` and `swipe` on both paths.
 
 `key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
+
+Android `install` options (#2441): `downgrade` (`-d`), `grant_all` (`-g`), `test` (`-t`, a testOnly build), `user` (an id,
+`current` or `all`), `paths` (more APKs of one app: a base and its splits, `install-multiple`), and `existing` (a package name
+instead of `path`: `pm install-existing`, the package another user has, for `user`). An `.aab` goes through bundletool alone,
+without options. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
+build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
+simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why. Not run on a
+device yet: the native session against a real guest's `pm` (the unit tests drive it against a fake device).
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares

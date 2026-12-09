@@ -632,6 +632,20 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     assert_eq!(by("record_start")["destructiveHint"], false);
 }
 
+/// A bare "iOS only" / "Android only" note is dropped when the `Parameters:` line lists the
+/// parameter under that platform, and kept when it doesn't (or says more than the platform).
+#[test]
+fn a_platform_note_the_parameters_line_repeats_is_dropped() {
+    let install = input("install");
+    let props = &install["properties"];
+    assert!(props["set"].get("description").is_none() && props["downgrade"].get("description").is_none(), "{props}");
+    // `existing` and `path` keep what only the schema says.
+    assert!(props["path"]["description"].as_str().is_some_and(|d| d.contains("give one of")), "{props}");
+    // A note that adds to the platform stays.
+    let create = input("create");
+    assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
+}
+
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of
 /// the tools most agents see shows up here. `SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites it.
 #[test]
