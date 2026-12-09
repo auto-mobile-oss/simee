@@ -477,9 +477,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
          running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone. \
          iOS: ready ui first waits until SpringBoard's screen reads (native: as observe reads it, until SpringBoard shows a labeled button or an app is in front; \
-         stock: simctl bootstatus -b, then simctl io screenshot until it gives a PNG; auto prefers native), then the quiet wait in \
-         what is left of timeout_s; adds ui_s (from the call's start; in boot, after its settle wait), backend_used and \
-         fallback_reason after a fallback",
+         stock: simctl bootstatus -b, then simctl io screenshot until it gives a PNG, which confirms a frame only, not that taps land; \
+         auto prefers native and takes stock only when native can't read at all, never after a timeout; iPhone and iPad only), \
+         then the quiet wait in what is left of timeout_s (one deadline for both; a single read may run past it); adds ui_ready and ui_s \
+         (from the call's start; in boot, after its settle wait), backend_used and fallback_reason after a fallback. A UI not readable in time \
+         fails settle with the last read and leaves boot's result with ui_ready false and ui_error",
     ),
     (
         "profile",

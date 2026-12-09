@@ -250,7 +250,7 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => {
-                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("observe.rs"))
+                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("ios/ready.rs"), include_str!("observe.rs"))
                 }
                 Platform::Android => {
                     concat!(

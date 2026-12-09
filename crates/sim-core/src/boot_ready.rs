@@ -6,7 +6,7 @@
 //! screenshot`. This module holds the parameter, what a read must show, and the poll both paths
 //! share; the device calls are `sim-api`'s.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sim_a11y::ios_ax::{Observation, SPRINGBOARD, WindowKind};
@@ -64,7 +64,10 @@ pub struct UiSeen {
 /// didn't land while the first one after did (#2485). An app in front whose focused window holds
 /// a labeled element counts too: SpringBoard is past its start, and its home screen isn't in the
 /// tree while the app covers it. A window list with empty trees is a SpringBoard still starting.
-/// The error says what was missing.
+/// The error says what was missing. A locked device shows labeled buttons of its own (flashlight,
+/// camera) in SpringBoard's windows, so it reads as ready though home-screen taps won't land;
+/// simulators don't boot locked, and a lock is out of this check's reach. System windows of
+/// other processes that SpringBoard hosts (the widget renderer's) count as SpringBoard's.
 pub fn springboard_readable(o: &Observation) -> Result<UiSeen, String> {
     let springboard: Vec<_> =
         o.windows.iter().filter(|w| w.kind == WindowKind::System || w.bundle_id.as_deref() == Some(SPRINGBOARD)).collect();
@@ -72,7 +75,10 @@ pub fn springboard_readable(o: &Observation) -> Result<UiSeen, String> {
     if buttons > 0 {
         return Ok(UiSeen { windows: springboard.len(), buttons, app: None });
     }
-    let front = o.windows.iter().find(|w| w.kind == WindowKind::Application && w.focused && labeled(&w.root) > 0);
+    // The focused window of an app, its own alert included (an `UIAlertController` is an Alert
+    // window with the app's bundle id, and takes the focus from the app's other windows).
+    let front =
+        o.windows.iter().find(|w| matches!(w.kind, WindowKind::Application | WindowKind::Alert) && w.focused && labeled(&w.root) > 0);
     if let Some(w) = front {
         return Ok(UiSeen { windows: springboard.len(), buttons, app: Some(w.bundle_id.clone().unwrap_or_default()) });
     }
@@ -107,29 +113,63 @@ pub struct Polled<T> {
     pub reads: u32,
 }
 
-/// Reads `look` every `every` until it answers `Ok` or `timeout` has passed (at least one read,
-/// whatever the timeout). An error names how long it waited, how many reads, and the last read's
-/// reason.
-pub fn poll<T>(
-    timeout: Duration,
+/// What one read of a [`poll_until`] found when it isn't an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// Not yet: read again.
+    Again(String),
+    /// Reading can't work at all (the tool or helper is missing): stop now.
+    Stop(String),
+}
+
+/// How a [`poll_until`] ended without an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PollEnd {
+    /// The time ran out; the message is [`not_ready`]'s.
+    TimedOut(String),
+    /// A read said [`Miss::Stop`]; nothing was read, so the deadline wasn't the problem.
+    Stopped(String),
+}
+
+/// Reads `look` every `every` until it answers `Ok`, says [`Miss::Stop`], or `deadline` has
+/// passed (at least one read, whatever the time left). A timeout names how long it waited, how
+/// many reads, and the last read's reason. The deadline is checked between reads: one read can
+/// run past it (starting the in-device helper, a `simctl` screenshot).
+pub fn poll_until<T>(
+    deadline: Instant,
     every: Duration,
     clock: &mut impl Clock,
-    mut look: impl FnMut() -> Result<T, String>,
-) -> Result<Polled<T>, String> {
+    mut look: impl FnMut() -> Result<T, Miss>,
+) -> Result<Polled<T>, PollEnd> {
     let start = clock.now();
     let mut reads = 0u32;
     loop {
         reads += 1;
         let why = match look() {
             Ok(value) => return Ok(Polled { value, waited: clock.now().saturating_duration_since(start), reads }),
-            Err(why) => why,
+            Err(Miss::Stop(why)) => return Err(PollEnd::Stopped(why)),
+            Err(Miss::Again(why)) => why,
         };
-        let waited = clock.now().saturating_duration_since(start);
-        if waited >= timeout {
-            return Err(not_ready(waited, reads, &why));
+        let now = clock.now();
+        let waited = now.saturating_duration_since(start);
+        if now >= deadline {
+            return Err(PollEnd::TimedOut(not_ready(waited, reads, &why)));
         }
-        clock.sleep(every.min(timeout - waited));
+        clock.sleep(every.min(deadline - now));
     }
+}
+
+/// [`poll_until`] where every miss is "not yet", and `timeout` counts from now.
+pub fn poll<T>(
+    timeout: Duration,
+    every: Duration,
+    clock: &mut impl Clock,
+    mut look: impl FnMut() -> Result<T, String>,
+) -> Result<Polled<T>, String> {
+    let deadline = clock.now() + timeout;
+    poll_until(deadline, every, clock, || look().map_err(Miss::Again)).map_err(|end| match end {
+        PollEnd::TimedOut(m) | PollEnd::Stopped(m) => m,
+    })
 }
 
 /// The error of a poll that ran out of time.
@@ -142,7 +182,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sim_a11y::ios_ax::{Reply, Screen, parse};
-    use std::time::Instant;
 
     fn observed(answer: Value) -> Observation {
         let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
@@ -251,6 +290,41 @@ mod tests {
         assert_eq!(e, "the UI wasn't readable after 0.6 s (4 reads; last: no SpringBoard window yet)");
         // The last sleep is cut to the deadline, not a whole period past it.
         assert_eq!(clock.slept, [Duration::from_millis(250), Duration::from_millis(250), Duration::from_millis(100)]);
+    }
+
+    #[test]
+    fn poll_until_stops_at_once_on_a_stop_and_times_out_at_the_deadline_not_after() {
+        let mut clock = Fake { at: Instant::now(), slept: Vec::new() };
+        let deadline = clock.at + Duration::from_millis(600);
+        let mut n = 0;
+        let end = poll_until::<()>(deadline, Duration::from_millis(250), &mut clock, || {
+            n += 1;
+            Err(if n == 2 { Miss::Stop("no helper".into()) } else { Miss::Again("x".into()) })
+        });
+        assert_eq!(end, Err(PollEnd::Stopped("no helper".into())));
+        assert_eq!(n, 2);
+        let mut clock = Fake { at: Instant::now(), slept: Vec::new() };
+        let deadline = clock.at + Duration::from_millis(600);
+        let end = poll_until::<()>(deadline, Duration::from_millis(250), &mut clock, || Err(Miss::Again("x".into())));
+        assert!(matches!(end, Err(PollEnd::TimedOut(m)) if m.contains("0.6 s")));
+        assert_eq!(clock.at, deadline);
+    }
+
+    #[test]
+    fn an_apps_own_alert_and_a_widget_window_are_readable() {
+        // An app's `UIAlertController`: an Alert window of the app, focused, over a bare status bar.
+        let alert = json!({"t": "observe", "v": 1, "processes": [
+            {"pid": 77, "bundle": "com.apple.springboard", "role": "springboard",
+             "tree": {"children": [{"class": "UIStatusBarWindow", "children": [{"label": "11:29 PM", "type": 48}]}]}},
+            {"pid": 90, "bundle": "com.example.app", "role": "app",
+             "tree": {"children": [{"class": "_UIAlertControllerShimPresenterWindow", "children": [{"label": "OK", "type": 9}]}]}}]});
+        let seen = springboard_readable(&observed(alert)).expect("alert");
+        assert_eq!(seen.app, Some("com.example.app".into()));
+        // The widget renderer's windows are System kind: a labeled button counts as SpringBoard's.
+        let widget = json!({"t": "observe", "v": 1, "processes": [
+            {"pid": 80, "bundle": "com.apple.chrono.WidgetRenderer", "role": "app",
+             "tree": {"children": [{"class": "UIWindow", "children": [{"label": "Add", "type": 9}]}]}}]});
+        assert!(springboard_readable(&observed(widget)).is_ok());
     }
 
     #[test]

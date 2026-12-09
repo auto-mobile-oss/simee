@@ -4973,25 +4973,25 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let ready = ready::ready_param(p)?;
             boot_connect(&Budget::new(called, boot_timeout(p)))?;
             let d = s.device(p)?;
+            if ready == sim_core::boot_ready::Ready::Ui {
+                ready::supported(&d)?;
+            }
             let mut plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
             plan.charged = called.elapsed();
             let mut timed = boot_device(&d, &plan, &crate::progress::launching)?;
             // The device's saved camera links (#323): its feed and the device-wide injection.
             crate::camera::ios_booted(s, &d.info().udid);
-            // `ready: "ui"` (#2485): then SpringBoard's screen readable, in what is left of the
-            // boot's deadline (after the settle wait, when there is one): `settle {ready: "ui"}`'s
-            // wait, on `auto` (`boot` takes no `backend`).
+            // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
+            // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, on `auto`
+            // (`boot` takes no `backend`). A UI that isn't readable in time leaves the boot's
+            // result and adds `ui_ready: false`, `ui_error` (as `settle` answers `settled: false`).
             if ready == sim_core::boot_ready::Ready::Ui {
-                let left = boot_timeout(p).saturating_sub(called.elapsed());
+                let deadline = called + boot_timeout(p);
                 let (set, udid) = (s.set()?, d.info().udid);
-                let ui = crate::backend::run(
-                    "settle",
-                    sim_core::platform::Platform::Ios,
+                let ui = ready::run_ui(
                     p,
-                    &mut (),
-                    |_| None,
-                    (|_: &mut ()| ready::native_check(&d), |_: &mut (), ()| ready::native(set, &udid, left, called)),
-                    (|_: &mut ()| ready::stock_check(), |_: &mut (), ()| ready::stock(&d, left, called)),
+                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, called)),
+                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, called)),
                 )
                 .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
                 ready::merge(&mut timed, ui);
@@ -5018,15 +5018,17 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // what is left of `timeout_s`; both times count from the call's start.
             let ui = if ready == sim_core::boot_ready::Ready::Ui {
                 let (set, udid) = (s.set()?, d.info().udid);
-                Some(crate::backend::run(
-                    "settle",
-                    sim_core::platform::Platform::Ios,
+                let deadline = start + timeout;
+                let ui = ready::run_ui(
                     p,
-                    &mut (),
-                    |_| None,
-                    (|_: &mut ()| ready::native_check(&d), |_: &mut (), ()| ready::native(set, &udid, timeout, start)),
-                    (|_: &mut ()| ready::stock_check(), |_: &mut (), ()| ready::stock(&d, timeout, start)),
-                )?)
+                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, start)),
+                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, start)),
+                )?;
+                // The time is spent: the answer is the timeout, with what was last read.
+                if let Some(why) = ready::not_ready(&ui) {
+                    return Err(format!("{}: {why}", d.info().name));
+                }
+                Some(ui)
             } else {
                 None
             };

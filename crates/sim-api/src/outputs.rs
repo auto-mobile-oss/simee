@@ -193,7 +193,7 @@ const DEFS: &[(&str, &str)] = &[
     // schema for the core tools/list's size budget (its description says so).
     (
         "ui_ready",
-        r#"ui_s?: number, backend_used?: "native"|"stock", fallback_reason?: string"#,
+        r#"ui_ready?: boolean, ui_error?: string, ui_s?: number, backend_used?: "native"|"stock", fallback_reason?: string"#,
     ),
     ("reading", "{property: string, id: string, area_id: number, status: string, value: any}"),
     ("parked", "{...@parked_fields}"),
