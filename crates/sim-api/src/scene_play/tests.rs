@@ -2,7 +2,7 @@ use super::*;
 use crate::methods::dispatch;
 
 fn session() -> Session {
-    let root = std::env::temp_dir().join(format!("sa-play-{}", std::process::id()));
+    let root = sim_core::scratch::Scratch::new("sa-play");
     Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") }))
 }
 

@@ -16,9 +16,8 @@ const GONE: &str = "11111111-2222-4333-8444-555555555555";
 const FRESH: &str = "22222222-3333-4444-8555-666666666666";
 const DAY: u64 = 86_400;
 
-fn temp(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("simee-leftovers-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+fn temp(tag: &str) -> sim_core::scratch::Scratch {
+    let root = sim_core::scratch::Scratch::new(&format!("simee-leftovers-{tag}"));
     fs::create_dir_all(&root).expect("root");
     root
 }
@@ -38,7 +37,7 @@ fn aged(dir: &Path, age: u64) {
 }
 
 struct World {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     host: Host,
 }
 

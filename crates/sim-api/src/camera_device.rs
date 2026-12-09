@@ -511,7 +511,6 @@ mod ios {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -563,8 +562,7 @@ mod tests {
     #[test]
     fn a_real_avd_directory_is_opened_only_as_the_kind_the_link_says() {
         const UDID: &str = "0000AAAA-1111-4222-8333-444455556666";
-        let root = PathBuf::from("/tmp").join(format!("sa-camplan-{}", std::process::id()));
-        std::fs::remove_dir_all(&root).ok();
+        let root = sim_core::scratch::Scratch::short("sa-camplan");
         let home = root.join("avd");
         for name in [UDID, "Twin", "emulator-5554"] {
             let dir = home.join(format!("{name}.avd"));
@@ -588,7 +586,6 @@ mod tests {
         assert!(plan_of("Twin", true).is_err_and(|e| e.contains("device:android:Twin") && e.contains("device:ios:Twin")));
         assert_eq!(plan_of("android:Twin", true), Ok(DeviceKind::Android));
         assert_eq!(plan_of("Elsewhere", true), Ok(DeviceKind::Ios));
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// Where there is no simulator service, a link saved as a simulator says so, not that no AVD has
@@ -637,23 +634,16 @@ mod tests {
 
     /// An AVD directory with a fake display socket, under /tmp (a socket path must fit 104 bytes).
     struct FakeDisplay {
-        dir: PathBuf,
+        dir: sim_core::scratch::Scratch,
         listener: UnixListener,
     }
 
     impl FakeDisplay {
         fn new(tag: &str) -> FakeDisplay {
-            let dir = PathBuf::from("/tmp").join(format!("sa-camdev-{tag}-{}", std::process::id()));
-            std::fs::remove_dir_all(&dir).ok();
+            let dir = sim_core::scratch::Scratch::short(&format!("sa-camdev-{tag}"));
             std::fs::create_dir_all(dir.join("simee")).expect("state dir");
             let listener = UnixListener::bind(sim_android::display::socket(&dir)).expect("bind");
             FakeDisplay { dir, listener }
-        }
-    }
-
-    impl Drop for FakeDisplay {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.dir).ok();
         }
     }
 

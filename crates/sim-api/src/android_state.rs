@@ -122,9 +122,8 @@ mod tests {
 
     /// A session over AVD `phone` on an API 36 image, running (with the fake adb) unless
     /// `running` is false. Keep the emulator: it answers the console for as long as it lives.
-    fn session(tag: &str, running: bool) -> (Session, std::path::PathBuf, FakeAdb, Option<FakeEmulator>) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-state-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn session(tag: &str, running: bool) -> (Session, sim_core::scratch::Scratch, FakeAdb, Option<FakeEmulator>) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-state-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

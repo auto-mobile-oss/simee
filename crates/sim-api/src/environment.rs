@@ -299,8 +299,7 @@ mod tests {
 
     #[test]
     fn the_store_round_trips_and_keeps_ids_inside_its_directory() {
-        let dir = std::env::temp_dir().join(format!("simee-env-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-env");
         let store = Store::at(&dir);
         assert_eq!(store.read("A1-B2"), Ok(None));
         let s = Settings { name: "daylight".into(), time_of_day: Some(9.5), coating: Some(Coating::Matte), ..Settings::default() };
@@ -314,7 +313,6 @@ mod tests {
         }
         std::fs::write(dir.join("broken.json"), b"{").expect("write");
         assert!(store.read("broken").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

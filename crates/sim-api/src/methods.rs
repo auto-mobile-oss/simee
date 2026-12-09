@@ -4735,8 +4735,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_call_that_reaches_its_device_is_aboard_while_it_runs() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-aboard-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short("sa-aboard");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -4772,7 +4771,6 @@ pub(crate) mod tests {
         let _ = call(&mut s, "apps", &json!({"device": avd, "platform": "android"}));
         assert!(watcher.join().expect("watcher"), "aboard while it runs");
         assert!(!crate::park::BOARD.flying("apps", avd), "left once it ended");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4841,18 +4839,21 @@ pub(crate) mod tests {
     }
 
     /// An SDK with a mobile, a Wear OS and an Android XR image, and an empty AVD home.
-    fn android_session(tag: &str) -> (Session, std::path::PathBuf) {
-        android_session_in(&std::env::temp_dir(), tag)
+    fn android_session(tag: &str) -> (Session, sim_core::scratch::Scratch) {
+        let root = sim_core::scratch::Scratch::new(&format!("sim-api-android-{tag}"));
+        (android_session_at(&root), root)
     }
 
     /// [`android_session`] under `/tmp`, for a fake emulator: its display socket's path must fit
     /// a unix socket address (104 bytes on macOS).
-    pub(crate) fn short_android_session(tag: &str) -> (Session, std::path::PathBuf) {
-        android_session_in(std::path::Path::new("/tmp"), tag)
+    pub(crate) fn short_android_session(tag: &str) -> (Session, sim_core::scratch::Scratch) {
+        let root = sim_core::scratch::Scratch::short(&format!("sim-api-android-{tag}"));
+        (android_session_at(&root), root)
     }
 
-    fn android_session_in(base: &std::path::Path, tag: &str) -> (Session, std::path::PathBuf) {
-        let root = base.join(format!("sim-api-android-{tag}-{}", std::process::id()));
+    /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
+    /// share its files.
+    fn android_session_at(root: &std::path::Path) -> Session {
         let sdk = root.join("sdk");
         for (dir, image_tag) in [
             ("android-36/google_apis/arm64-v8a", "google_apis"),
@@ -4868,7 +4869,7 @@ pub(crate) mod tests {
         let env = emu_avd::Env { sdk_root: Some(sdk), avd_home: root.join("avd") };
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
-        (Session::with_android(android), root)
+        Session::with_android(android)
     }
 
     /// What `devices` costs in the server with each device's links (#427), over a home made by
@@ -5344,7 +5345,7 @@ pub(crate) mod tests {
         use sim_core::form_factor::FormFactor;
         // Under /tmp, not $TMPDIR: the fake display socket's path must fit a unix socket address
         // (104 bytes on macOS).
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-live-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-live");
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).expect("image dir");
         std::fs::write(sdk.join("system.img"), b"s").expect("system.img");
@@ -5405,13 +5406,12 @@ pub(crate) mod tests {
         assert!(err(&mut s, "fold", json!({"device": "fold", "folded": null})).starts_with("give `folded`"), "null is absent");
         assert_eq!(err(&mut s, "fold", json!({"device": "fold", "folded": "yes"})), "`folded` must be true or false, not \"yes\"");
         assert!(err(&mut s, "rotate", json!({"device": "fold", "orientation": "portrait"})).contains("iOS-only"));
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// One running Pixel Fold AVD named `fold` on a fake emulator (stock's or simee's), under /tmp
     /// (the fake display socket's path must fit a unix socket address).
-    fn running_foldable(tag: &str, stock: bool) -> (Session, sim_android::testing::FakeEmulator, std::path::PathBuf) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-{tag}-{}", std::process::id()));
+    fn running_foldable(tag: &str, stock: bool) -> (Session, sim_android::testing::FakeEmulator, sim_core::scratch::Scratch) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-{tag}"));
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).expect("image dir");
         std::fs::write(sdk.join("system.img"), b"s").expect("system.img");
@@ -5474,7 +5474,7 @@ pub(crate) mod tests {
     #[ignore = "benchmark"]
     fn api_call_latency() {
         use sim_android::testing::fake_emulator;
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-bench-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-bench");
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).expect("image dir");
         std::fs::write(sdk.join("system.img"), b"s").expect("system.img");
@@ -5497,7 +5497,6 @@ pub(crate) mod tests {
             }
             println!("api {method:<6}: {:.3} ms per call (20 AVDs)", start.elapsed().as_secs_f64() * 1000.0 / f64::from(n));
         }
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// An `adb` in the session's SDK that says every device has booted (no real adb runs).
@@ -5700,7 +5699,8 @@ pub(crate) mod tests {
     /// thermal state holds every boot: a `boot` with `admission: "wait"` waits until canceled
     /// (`shutdown`'s server child, which makes one per connection on the same files).
     pub(crate) fn held_android_session(dir: &std::path::Path) -> Session {
-        let (mut s, root) = android_session_in(dir, "held");
+        let root = dir.join("android-held");
+        let mut s = android_session_at(&root);
         fake_adb(&root);
         s.fake_host = Some(fake_host(64, SERIOUS));
         if !root.join("avd/pixel.ini").exists() {
@@ -5881,7 +5881,7 @@ pub(crate) mod tests {
         fake_adb(&root);
         let dir = farm_dir("group-ceiling");
         s.fake_host = Some(fake_host(64, None));
-        s.fake_farm_dir = Some(dir.clone());
+        s.fake_farm_dir = Some(dir.to_path_buf());
         s.fake_running = Some(Vec::new());
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
@@ -5922,7 +5922,7 @@ pub(crate) mod tests {
     }
 
     /// A phone `pixel` and the headset `other` linked to it, on a host that holds every boot.
-    fn held_headset_and_phone(tag: &str) -> (Session, std::path::PathBuf) {
+    fn held_headset_and_phone(tag: &str) -> (Session, sim_core::scratch::Scratch) {
         let (mut s, root) = short_android_session(tag);
         fake_adb(&root);
         s.fake_host = Some(fake_host(64, SERIOUS));
@@ -5957,7 +5957,7 @@ pub(crate) mod tests {
         let dir = farm_dir("comp-ceiling");
         // The host admits; only the farm's ceiling of one device limits the set of two.
         s.fake_host = Some(fake_host(64, None));
-        s.fake_farm_dir = Some(dir.clone());
+        s.fake_farm_dir = Some(dir.to_path_buf());
         s.fake_running = Some(Vec::new());
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
@@ -6240,10 +6240,8 @@ pub(crate) mod tests {
     }
 
     /// A farm directory of its own under /tmp, for one test.
-    fn farm_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::path::Path::new("/tmp").join(format!("sim-api-farm-{tag}-{}", std::process::id()));
-        std::fs::remove_dir_all(&d).ok();
-        d
+    fn farm_dir(tag: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::short(&format!("sim-api-farm-{tag}"))
     }
 
     fn running_rows(n: usize) -> Vec<Value> {
@@ -6255,7 +6253,7 @@ pub(crate) mod tests {
         let dir = farm_dir("ceiling");
         let client = || Session {
             fake_host: Some(fake_host(64, None)),
-            fake_farm_dir: Some(dir.clone()),
+            fake_farm_dir: Some(dir.to_path_buf()),
             fake_running: Some(running_rows(2)),
             ..Session::default()
         };
@@ -6301,7 +6299,7 @@ pub(crate) mod tests {
         fake_adb(&root);
         let dir = farm_dir("refuse");
         s.fake_host = Some(fake_host(64, None));
-        s.fake_farm_dir = Some(dir.clone());
+        s.fake_farm_dir = Some(dir.to_path_buf());
         s.fake_running = Some(running_rows(1));
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
@@ -6322,7 +6320,7 @@ pub(crate) mod tests {
         let dir = farm_dir("queue");
         // A host that admits: only the queue holds the boot.
         s.fake_host = Some(fake_host(64, None));
-        s.fake_farm_dir = Some(dir.clone());
+        s.fake_farm_dir = Some(dir.to_path_buf());
         s.fake_running = Some(Vec::new());
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
@@ -6352,10 +6350,9 @@ pub(crate) mod tests {
         // A boot that waits, seen from a second client while it waits: second in line.
         let (tx, rx) = std::sync::mpsc::channel();
         let waiter = {
-            let (root, dir) = (root.clone(), dir.clone());
+            let (root, dir) = (root.to_path_buf(), dir.to_path_buf());
             std::thread::spawn(move || {
-                let (mut w, _) = android_session_in(std::path::Path::new("/tmp"), "farm-queue");
-                let _ = root;
+                let mut w = android_session_at(&root);
                 w.fake_host = Some(fake_host(64, None));
                 w.fake_farm_dir = Some(dir);
                 w.fake_running = Some(Vec::new());
@@ -7445,7 +7442,7 @@ pub(crate) mod tests {
         // The tooling, perf, recording, environment and finish methods keep state: in this process's
         // own folders, never the user's, and with or without a `HOME` (#1580).
         crate::isolate_for_tests();
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-schema-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-schema");
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).expect("image dir");
         std::fs::write(sdk.join("system.img"), b"s").expect("system.img");
@@ -7570,7 +7567,6 @@ pub(crate) mod tests {
         assert!(ios_arm_reads(source, "launch").contains(&"bundle_id".to_owned()));
         assert!(ios_arm_reads(source, "defaults_write").contains(&"domain".to_owned()));
         assert!(scanned >= 20, "{scanned} methods with reads");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The memory tools (#183) take an app by bundle id or pid; `mem_leaks`, `mem_heap` and

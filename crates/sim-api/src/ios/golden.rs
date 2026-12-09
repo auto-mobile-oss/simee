@@ -446,8 +446,7 @@ mod tests {
 
     #[test]
     fn boot_many_with_an_unreadable_registry_names_the_file() {
-        let dir = std::env::temp_dir().join(format!("simee-golden-bm-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-golden-bm");
         std::fs::create_dir_all(&dir).expect("dir");
         let devices = [("A-1".to_owned(), "farm".to_owned())];
         assert!(refuse_goldens_in(Some(&dir), &devices).is_ok(), "no file: no goldens");
@@ -457,7 +456,6 @@ mod tests {
         assert!(e.contains(reg::FILE), "{e}");
         std::fs::write(reg::path(&dir), br#"{"schema_version": 9, "goldens": []}"#).expect("write");
         assert!(refuse_goldens_in(Some(&dir), &devices).expect_err("newer").contains(reg::FILE));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -315,7 +315,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stage_copies_to_a_stable_path_once() {
-        let dir = std::env::temp_dir().join(format!("simee-carplay-stage-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-carplay-stage");
         std::fs::create_dir_all(&dir).expect("dir");
         let built = dir.join("carplay_shim-0123.dylib");
         std::fs::write(&built, b"shim").expect("write");
@@ -332,13 +332,12 @@ mod tests {
         let mut d = Launchd::with_dyld(&rebuilt.display().to_string());
         prune(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), &dir, &rebuilt);
         assert!(rebuilt.is_file() && !staged.exists() && dir.join("simee/camera-1").is_dir());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
     #[test]
     fn prune_keeps_a_build_launchd_still_inserts() {
-        let dir = std::env::temp_dir().join(format!("simee-carplay-prune-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-carplay-prune");
         std::fs::create_dir_all(&dir).expect("dir");
         let built = dir.join("carplay_shim-0123.dylib");
         std::fs::write(&built, b"theirs").expect("write");
@@ -356,6 +355,5 @@ mod tests {
         std::fs::create_dir_all(&gone).expect("old build");
         prune(&mut |_: &[String], _: &[(String, String)]| Ok((String::new(), "boom".to_owned())), &dir, &ours);
         assert!(gone.is_dir());
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

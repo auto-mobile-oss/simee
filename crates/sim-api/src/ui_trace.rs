@@ -859,8 +859,7 @@ mod tests {
     /// device, the app, the platform, the source and the tool, and `record` is its id.
     #[test]
     fn a_window_is_kept_as_an_ios_record() {
-        let root = std::env::temp_dir().join(format!("simee-uitrace-perf-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("simee-uitrace-perf");
         let store = Store::new(&root);
         let summary = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
         let mut r = trace_result("dev.simee.research.updates", &summary, 3);
@@ -896,7 +895,6 @@ mod tests {
         assert!(
             r["limits"].as_array().expect("limits").last().and_then(Value::as_str).is_some_and(|l| l.ends_with("no performance store"))
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// A trace the library made in the sample app (`sim_trace::agtrace`'s window fixture).
@@ -969,10 +967,8 @@ mod tests {
         }
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-uitrace-test-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    fn temp(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-uitrace-test-{name}"))
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -1188,7 +1184,7 @@ mod tests {
         let held = relaunch_lock(&dir).expect("lock");
         let (tx, rx) = mpsc::channel();
         let waiter = std::thread::spawn({
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             move || {
                 let mut device = fake_device(&dir, 92, true);
                 device.running = Some(91);
