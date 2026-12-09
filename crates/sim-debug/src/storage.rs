@@ -94,28 +94,25 @@ pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
     if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Reads the bundle identifier of a container from its metadata plist.
-fn container_id(dir: &Path) -> Option<String> {
-    let meta = dir.join(".com.apple.mobile_container_manager.metadata.plist");
-    let out = crate::run("/usr/bin/plutil", &["-extract", "MCMMetadataIdentifier", "raw", "-o", "-", &meta.to_string_lossy()]).ok()?;
-    let id = out.trim();
-    (!id.is_empty()).then(|| id.to_owned())
-}
-
-fn containers(root: &Path, kind: &str) -> Vec<(String, PathBuf)> {
+fn containers(root: &Path, kind: &str, container_id: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, PathBuf)> {
     let base = root.join("Containers").join(kind).join("Application");
     fs::read_dir(base).map(|it| it.flatten().filter_map(|e| Some((container_id(&e.path())?, e.path()))).collect()).unwrap_or_default()
 }
 
 /// Every app with a container, with sizes when `sizes` is set (slow for large devices).
-pub fn apps(root: &Path, sizes: bool) -> Vec<App> {
-    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned();
+/// `container_id` names the app a container directory belongs to (the identifier in its
+/// `.com.apple.mobile_container_manager.metadata.plist`), or `None` to leave the directory out; the
+/// caller reads the metadata in process, so listing spawns nothing per container (#2743).
+pub fn apps(root: &Path, sizes: bool, container_id: impl Fn(&Path) -> Option<String>) -> Vec<App> {
+    // Container paths are data, reported with `/` on every host (Windows would print `\`).
+    let rel =
+        |p: &Path| p.strip_prefix(root).unwrap_or(p).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let mut apps: Vec<App> = Vec::new();
-    for (id, path) in containers(root, "Data") {
+    for (id, path) in containers(root, "Data", &container_id) {
         let data_bytes = if sizes { size(&path) } else { 0 };
         apps.push(App { bundle_id: id, data: Some(rel(&path)), data_bytes, ..App::default() });
     }
-    for (id, path) in containers(root, "Bundle") {
+    for (id, path) in containers(root, "Bundle", &container_id) {
         let bundle_bytes = if sizes { size(&path) } else { 0 };
         match apps.iter_mut().find(|a| a.bundle_id == id) {
             Some(app) => {
@@ -172,6 +169,31 @@ mod tests {
         assert!(remove(&root, "").is_err());
         remove(&root, "a").expect("remove");
         assert!(list(&root, "").expect("list").is_empty());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn apps_pairs_data_and_bundle_containers_by_the_callers_id() {
+        let root = std::env::temp_dir().join(format!("sim-debug-apps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (kind, dir, id) in
+            [("Data", "D1", "com.b"), ("Data", "D2", "com.a"), ("Bundle", "B1", "com.a"), ("Bundle", "B2", "com.c"), ("Data", "D3", "")]
+        {
+            write(&root, &format!("Containers/{kind}/Application/{dir}/id"), id.as_bytes()).expect("write");
+        }
+        let id = |dir: &Path| fs::read_to_string(dir.join("id")).ok().filter(|s| !s.is_empty());
+        let got = apps(&root, true, id);
+        let at = |k: &str, d: &str| Some(format!("Containers/{k}/Application/{d}"));
+        assert_eq!(
+            got,
+            vec![
+                App { bundle_id: "com.a".into(), data: at("Data", "D2"), bundle: at("Bundle", "B1"), data_bytes: 5, bundle_bytes: 5 },
+                App { bundle_id: "com.b".into(), data: at("Data", "D1"), data_bytes: 5, ..App::default() },
+                App { bundle_id: "com.c".into(), bundle: at("Bundle", "B2"), bundle_bytes: 5, ..App::default() },
+            ],
+            "a container whose id is None (D3) is left out"
+        );
+        assert!(apps(&root.join("missing"), false, id).is_empty());
         fs::remove_dir_all(root).ok();
     }
 }

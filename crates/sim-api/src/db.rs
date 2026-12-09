@@ -813,8 +813,8 @@ impl Target for AndroidGuest {
 /// A container's metadata file on iOS.
 const METADATA: &str = ".com.apple.mobile_container_manager.metadata.plist";
 
-/// The identifier a container's metadata names.
-fn container_id(dir: &Path) -> Option<String> {
+/// The identifier a container's metadata names, read in process (no `plutil`).
+pub(crate) fn container_id(dir: &Path) -> Option<String> {
     let bytes = std::fs::read(dir.join(METADATA)).ok()?;
     crate::prefs::plist::decode(&bytes).ok()?.get("MCMMetadataIdentifier")?.as_str().map(str::to_owned)
 }

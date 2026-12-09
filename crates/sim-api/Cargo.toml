@@ -67,6 +67,10 @@ signal-hook.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
 rustix.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The iOS trust store, read and written in process (`src/ios/trust_store.rs`, #2743).
+rusqlite.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
 sim-winpipe.workspace = true
