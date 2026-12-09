@@ -26,6 +26,13 @@ extend-exclude = [
   "crates/sim-prototype/testdata/prototype-spec/",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
+  # AutoMobile's Android sources and what they read, imported as they are (#2454): the wire and
+  # fixture names (`colour`, for one) are part of the protocol, and the comments stay diffable
+  # against upstream. Build files and the docs written here are still checked.
+  "ondevice/android/*/src/",
+  "ondevice/test/",
+  "ondevice/schemas/",
+  "ondevice/benchmark/",
 ]
 
 [default]
@@ -52,6 +59,9 @@ extend-ignore-re = [
 [default.extend-identifiers]
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
+# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
+POM_LICENCE_NAME = "POM_LICENCE_NAME"
+POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
 # The 16550 UART's registers: THR (transmit holding register) and LSR's THRE bit.

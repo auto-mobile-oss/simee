@@ -678,6 +678,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             fallback_reason?: string}"#,
     ),
     (
+        "screen_lock",
+        r#"{lock: "pin"|"password"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "push_file",
         r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
