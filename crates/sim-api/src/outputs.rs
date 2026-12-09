@@ -969,6 +969,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string]}"#),
     ("fault_state", "{...@fault_state_fields}"),
     (
+        "app_ops",
+        r#"{bundle_id: string, ops?: [{op: string, mode: string, scope: "uid"|"package"|null, detail: string|null}], op?: string, mode?: string, scope?: "uid"|"package"|null, previous_mode?: string, changed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "notification_policy",
+        r#"{listeners: [string], dnd_access: [string], changes: [{listener?: string, allowed?: boolean, dnd_access?: boolean, notifications_enabled?: boolean, bundle_id?: string}], bundle_id?: string, notifications_enabled?: boolean|null, notifications_error?: string, importance?: string|null, channels?: [{id: string, name: string|null, importance: number|null}]|null, channels_error?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "app_compat",
         "{bundle_id: string|null, count: number, changes: [{id: number, name: string|null, enable_since_target_sdk: number|null, disabled: boolean, \
          logging_only: boolean, overridable: boolean, override: boolean|null}]} | {action: string, bundle_id: string, \
