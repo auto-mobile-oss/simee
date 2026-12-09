@@ -289,9 +289,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to \
-         settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
-         companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless \
+        "Boot and wait for it. iOS: env (launchd's), shaped (network shaper), settle (wait for the CPU to \
+         settle), profile (daemons left off). Android: audio plays on the host; camera_back, camera_front link a camera. \
+         companions also boots linked devices, phone first. admission: refuse fails fast unless \
          admitted, wait waits",
     ),
     (
@@ -1002,9 +1002,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?",
-        "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground?",
+        "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false \
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; \
+         wait_foreground: 30 s at most",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     (
@@ -1124,6 +1125,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
          modes\". Not on iOS",
     ),
+    // Android's users and system properties (#2474).
+    (
+        "users",
+        "device, backend?(auto|native|stock)",
+        "Android's users from `pm list users` and `am get-current-user`: {count, current, users: [{id, name, kind(full|guest|\
+         profile|restricted|demo|system), flags, flag_names, running, current}]}. current is null when the release has no \
+         `am get-current-user`; a `pm` that prints no user is an error (it exits 0 on failure). backend: stock is adb; native \
+         (emu's guest channel) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
+        "getprop",
+        "device, keys?, backend?(auto|native|stock)",
+        "Android's system properties from one `getprop`: {count, properties: {key: value|null}, missing?: [key]}. With keys \
+         (names like ro.build.version.sdk) one entry per key, null and listed in missing for a property the device doesn't \
+         have (an empty one is \"\"); without, every property. backend: stock is adb; native (emu's guest channel) isn't built \
+         yet, so auto runs stock. Not on iOS",
+    ),
     // Android's settings provider (#2444).
     (
         "settings",
@@ -1138,6 +1156,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
          as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly; native keeps each row whole). Not on iOS",
+    ),
+    // A content provider's rows (#2476).
+    (
+        "content",
+        "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+        "Query, insert into, update, delete from or call a content provider through the guest's `content` command, for the default \
+         user or `user` (an id or current). uri is content://authority[/path]. query takes projection (a list of column names), \
+         where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: the command prints text, \
+         so every value is a string and NULL is null; give projection when a value may contain `, name=`, which \
+         without it reads as the next column. insert takes values (name to string, number, boolean or null; a whole number past \
+         32 bits is a long, a fraction a double, `{type: s|i|l|d|b, value}` forces a type); update takes values and where; delete takes \
+         where (none removes every row); each returns {output}. call takes method, arg and extras (typed as values, no null) and \
+         returns {result, bundle: {key: string|null}}, the printed Bundle's top-level entries (null for `Result: null`; a value that \
+         itself prints `, key=` outside brackets splits early: result keeps the whole text). The shell user can reach only exported \
+         or shell-granted providers (a refusal is an error), and `content` often exits 0 on failure, so its output is read for the \
+         error. API 24+. backend: stock is adb's shell; native (the app_process server) isn't built yet, so auto runs stock. \
+         Not on iOS",
     ),
     // Android's device-wide state (#2446).
     (
@@ -1182,6 +1217,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
          asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
+    ),
+    (
+        "push_file",
+        "device, host_path, device_path, backend?(auto|native|stock)",
+        "Copy a host file to a path on an Android device (#2475): anywhere the shell can write (/sdcard, /data/local/tmp), \
+         binary-safe, an existing file overwritten. host_path and device_path are absolute; device_path has no `..`, and \
+         an existing device directory takes the file under its own name. Returns {host_path, device_path (where the file \
+         landed), bytes, backend_used}. backend: native runs over simee's own adb client (no adb binary; devices simee's \
+         emu runs), stock is `adb push`. `push` is the FCM method; for an app's own container files use `write`. Not on iOS",
+    ),
+    (
+        "pull_file",
+        "device, device_path?, host_path, bundle_id?, apks?, backend?(auto|native|stock)",
+        "Copy a file from an Android device to the host (#2475): anywhere the shell can read, binary-safe, missing host \
+         directories made. host_path is absolute; the file arrives beside it as `<host_path>.simee-partial` and replaces \
+         an existing host file only once complete. With `bundle_id` and `apks: true`, host_path is a directory and \
+         every APK of the installed app (`pm path`: the base and its splits) is copied there. Returns {device_path, \
+         host_path, bytes, backend_used}, or {bundle_id, apks: [{device_path, host_path, bytes}], backend_used}. backend: \
+         native runs over simee's own adb client (no adb binary; devices simee's emu runs), stock is `adb pull`. Not on iOS",
     ),
     (
         "display_profile",
@@ -1366,11 +1420,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "exec",
-        "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?",
+        "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?, root?",
         "Run a program inside the device; returns stdout/stderr. Android: over adb as the shell user, the argv passed through \
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
-         and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too",
+         and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
+         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         fails before anything runs and never falls back to the shell user",
     ),
     (
         "logs",
@@ -2535,15 +2591,22 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // Users and system properties (#2474).
+    "users",
+    "getprop",
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",
     "connectivity",
     "display_profile",
     "screen_lock",
+    "push_file",
+    "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
+    // A content provider's rows and calls (#2476).
+    "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
     // Intents and app links over adb (`android_intent.rs`, #2440).
@@ -6879,6 +6942,8 @@ pub(crate) mod tests {
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
             "intent" => vec![("backend", json!("stock"))],
+            // A URI the dummy string isn't.
+            "content" => vec![("uri", json!("content://settings/system"))],
             _ => Vec::new(),
         }
     }
@@ -6980,6 +7045,8 @@ pub(crate) mod tests {
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
         ),
+        ("push_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
         (
             "screen_lock",
             "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",

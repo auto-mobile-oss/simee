@@ -29,6 +29,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-time` and `date`.
     ("system", Platform::Android, Support::Missing, Support::All),
     ("clock", Platform::Android, Support::Missing, Support::All),
+    // `content` (#2476). Native: the app_process server's `ContentResolver` (not built yet).
+    // Stock: `adb shell content query|insert|update|delete|call`.
+    ("content", Platform::Android, Support::Missing, Support::All),
     // `ime` (#2438). Native: the app_process server's `InputMethodManager` (not built yet).
     // Stock: adb's `ime` and `settings get secure default_input_method`.
     ("ime", Platform::Android, Support::Missing, Support::All),
@@ -54,6 +57,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // from an app_process server, is missing.
     ("tasks", Platform::Android, Support::Missing, Support::All),
     ("window_mode", Platform::Android, Support::Missing, Support::All),
+    // `users` and `getprop` (#2474). Stock: `pm list users`, `am get-current-user` and `getprop`
+    // over the `adb` binary. Native, emu's guest channel, is missing.
+    ("users", Platform::Android, Support::Missing, Support::All),
+    ("getprop", Platform::Android, Support::Missing, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
@@ -65,6 +72,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
+    // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
+    // push`, `adb pull` and `adb shell` through the binary.
+    ("push_file", Platform::Android, Support::All, Support::All),
+    ("pull_file", Platform::Android, Support::All, Support::All),
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
@@ -219,7 +231,8 @@ mod tests {
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
-                        include_str!("android_screen_lock.rs")
+                        include_str!("android_screen_lock.rs"),
+                        include_str!("android_transfer.rs")
                     )
                 }
             };
