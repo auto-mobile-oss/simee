@@ -1450,6 +1450,61 @@ shell)
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding
+    # its package mode, and `uidops.<OP>` per op set for its uid, printed first as AppOpsService's
+    # shell does on API 36 (`Uid mode: ` before the first only); `NOPE` is an op the device doesn't know (an error on a
+    # zero exit, as `appops` does it). `notification_policy`: `notif.listeners` and `notif.dnd`
+    # hold one entry a line, joined by the secure settings that read them; `notif.log` lists the
+    # commands run; `perm.post` is POST_NOTIFICATIONS' grant once `pm` set it (a revoke also sets
+    # the uid's op to ignore and the app's importance to NONE, as an API 36 device does);
+    # `notif.importance` overrides that importance; `notif.broken` fails the dump.
+    "appops get 'com.example.app'")
+      ls "$d" | grep -Eq '^(appops\.[A-Z]|uidops\.)' || { echo "No operations."; exit 0; }
+      pre="Uid mode: "; for f in "$d"/uidops.*; do [ -e "$f" ] && { echo "$pre${f##*uidops.}: $(cat "$f")"; pre=; }; done
+      for f in "$d"/appops.[A-Z]*; do [ -e "$f" ] && echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done; true;;
+    "appops get 'com.example.app' "*)
+      op=$(echo "${2##* }" | tr -d "'" | sed 's/^android://' | tr a-z A-Z)
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      [ -e "$d/uidops.$op" ] && echo "Uid mode: $op: $(cat "$d/uidops.$op")"
+      if [ -e "$d/appops.$op" ]; then echo "$op: $(cat "$d/appops.$op"); time=+1m ago"
+      elif [ ! -e "$d/uidops.$op" ]; then echo "No operations."; fi; true;;
+    "appops set 'com.example.app' "*)
+      rest=${2#appops set \'com.example.app\' }
+      op=$(echo "${rest%% *}" | tr -d "'" | sed 's/^android://' | tr a-z A-Z); mode=$(echo "${rest##* }" | tr -d "'")
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      if [ -e "$d/appops.stuck" ]; then exit 0; fi
+      echo "$2" >> "$d/appops.log"; echo "$mode" > "$d/appops.$op";;
+    "appops "*) printf 'Package com.missing.app not found\n';;
+    "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;
+    "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo false > "$d/perm.post"; echo ignore > "$d/uidops.POST_NOTIFICATION";;
+    "dumpsys package 'com.example.app'")
+      printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n'
+      [ -e "$d/perm.post" ] && printf '    User 0: ceDataInode=1 installed=true\n      runtime permissions:\n        android.permission.POST_NOTIFICATIONS: granted=%s, flags=[ USER_SET ]\n' "$(cat "$d/perm.post")"; true;;
+    "cmd notification allow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      case "$c" in *Gone*) printf 'java.lang.IllegalArgumentException: Unknown component\n'; exit 0;; esac
+      echo "$c" >> "$d/notif.listeners";;
+    "cmd notification disallow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.listeners" ] && { grep -vx "$c" "$d/notif.listeners" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.listeners"; }; true;;
+    "cmd notification allow_dnd "*) echo "$2" >> "$d/notif.log"; echo "${2##* }" | tr -d "'" >> "$d/notif.dnd";;
+    "cmd notification disallow_dnd "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.dnd" ] && { grep -vx "$c" "$d/notif.dnd" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.dnd"; }; true;;
+    "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
+    "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    "dumpsys notification --noredact")
+      [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
+      imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
+      [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' \
+        'Current Notification Manager state:' \
+        "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
+        "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
+        '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
+        "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
     # `users` and `getprop` (#2474): `users.list` beside the script is `pm list users`' answer (user 0 and
     # a work profile without it), `users.current` the current user (0), `users.broken` makes `pm` print
     # an error on a zero exit and `users.nocurrent` makes `am` print its usage; `getprop` lists a few

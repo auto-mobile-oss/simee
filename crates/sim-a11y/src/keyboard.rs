@@ -8,7 +8,9 @@
 //!   the window's box, since a hidden keyboard stays in the window, moved below the screen.
 //! - `type`: the layout. Android: the focused field's `native.input_type` (`InputType`'s class and
 //!   variation). iOS: the keys the keyboard shows (a text keyboard has a plane key, `more`; a
-//!   number or phone pad has none), since iOS doesn't expose a field's `keyboardType`.
+//!   number or phone pad has none), since iOS doesn't expose a field's `keyboardType` (the
+//!   helper's attributes, traits included, are the same for every type, #2821). Only a text
+//!   keyboard's letters plane tells `email` and `url` from `text`: its other planes read `text`.
 //! - `return_key`: the return key's kind (`return`, `go`, `search`, `send`, `done`, `next`...),
 //!   lowercased; `return_label` its label as the keyboard shows it. iOS: the key whose identifier is
 //!   one of `UIReturnKeyType`'s titles (the identifier is the same in every language; the label is
@@ -188,15 +190,20 @@ fn key_labels<'a>(nodes: &[&'a Map<String, Value>]) -> Vec<(&'a str, Option<&'a 
         .collect()
 }
 
-/// The layout the keys show: a plane key (`more`) is a text keyboard's, whose letters plane shows
-/// `@` for an email field and `/` for a URL's; without one it is a pad: `+`, `*` or `#` a phone
-/// pad's, a decimal separator a decimal pad's, digits alone a number pad's.
+/// The layout the keys show (the captures in `testdata/a11y-ios-keyboard-keys-*.json`, #2821).
+/// Letters are a text keyboard's letters plane, which shows `@` for an email field and `/` or `.com`
+/// for a URL's. A plane key (`more`) without letters is one of its other planes (numbers, symbols),
+/// the same for every text field, and for a numbers-and-punctuation field: `text`, whatever its `@`
+/// and `/`. Without either it is a pad: `+`, `*` or `#` (the phone pad's second plane) a phone pad's,
+/// a decimal separator a decimal pad's, and two keys besides the digits a phone pad's too (its plane
+/// key and delete: the number pad leaves the plane key's place blank); digits alone a number pad's.
 fn ios_layout(nodes: &[&Map<String, Value>]) -> Layout {
     let keys = key_labels(nodes);
     let has = |s: &str| keys.iter().any(|(label, _)| *label == s);
+    let digits = |label: &str| label.chars().all(|c| c.is_ascii_digit());
     let letters = keys.iter().any(|(label, _)| label.chars().count() == 1 && label.chars().all(char::is_alphabetic));
     let plane = keys.iter().any(|(_, id)| *id == Some("more"));
-    if plane || letters {
+    if letters {
         if has("@") {
             Layout::Email
         } else if has("/") || has(".com") {
@@ -204,11 +211,15 @@ fn ios_layout(nodes: &[&Map<String, Value>]) -> Layout {
         } else {
             Layout::Text
         }
-    } else if has("+") || has("*") || has("#") {
+    } else if plane {
+        Layout::Text
+    } else if has("+") || has("*") || has("#") || has("+*#") {
         Layout::Phone
     } else if has(".") || has(",") {
         Layout::Decimal
-    } else if keys.iter().any(|(label, _)| label.chars().all(|c| c.is_ascii_digit())) {
+    } else if keys.iter().filter(|(label, _)| !digits(label)).count() >= 2 {
+        Layout::Phone
+    } else if keys.iter().any(|(label, _)| digits(label)) {
         Layout::Number
     } else {
         Layout::Text

@@ -2027,6 +2027,35 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
+        "app_ops",
+        "device, bundle_id, op?, mode?(allow|ignore|deny|default|foreground), backend?(auto|native|stock)",
+        "Android app ops (`appops`): with no op, every op the app has set: {bundle_id, ops: [{op, mode, scope(uid|package|null), detail}]}; \
+         scope is null where the listing can't tell (`appops get` prints `Uid mode: ` before the first uid op only; read the op for its scope); with op \
+         (SCHEDULE_EXACT_ALARM, SYSTEM_ALERT_WINDOW, MANAGE_EXTERNAL_STORAGE, WRITE_SETTINGS, POST_NOTIFICATION (API 33+), or \
+         any op name `appops` knows, with or without the android: prefix), its effective mode ({bundle_id, op, mode, scope}: a uid \
+         mode other than default wins over the package's; an op the app never set is default); with mode too, sets the package's \
+         mode and reads it back ({bundle_id, op, mode, scope, previous_mode, changed}; \
+         a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way; \
+         when the uid-level mode overrides the package's the error says so: on API 33+ POST_NOTIFICATION's is kept by the runtime \
+         permission, so use notification_policy {enabled}). \
+         backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
+         stock. Not on iOS",
+    ),
+    (
+        "notification_policy",
+        "device, bundle_id?, enabled?, dnd_access?, listener?, listener_access?, backend?(auto|native|stock)",
+        "Android's notification policy. Reads {listeners: [component], dnd_access: [package], changes: [], and, with bundle_id, \
+         notifications_enabled (the POST_NOTIFICATIONS permission, the POST_NOTIFICATION op's effective mode, API 33+, and the app's \
+         importance in `dumpsys notification`, where NONE is blocked; null with notifications_error when they can't be read, as before \
+         API 33), importance (the app's, as `dumpsys notification` prints it, or null), channels: [{id, name, importance}] from \
+         `dumpsys notification` (null with channels_error when it fails)}. Sets and reads back: listener (a package/class component) with listener_access true or false \
+         (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
+         enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
+         permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
+         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
+         (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "app_compat",
         "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
         "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
@@ -2697,6 +2726,9 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // App ops and the notification policy (#2472).
+    "app_ops",
+    "notification_policy",
     // Users and system properties (#2474).
     "users",
     "getprop",
