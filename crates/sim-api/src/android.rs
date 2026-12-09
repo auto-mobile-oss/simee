@@ -893,6 +893,27 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_ime::run_ime(&adb, &req),
             ),
         ),
+        // A content provider's rows and calls (#2476): the same two backends, native missing.
+        "content" => crate::backend::run(
+            "content",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| -> Result<(), String> { Err("no native content path yet".into()) },
+                |_: &mut (), ()| -> Result<Value, String> { Err("no native content path yet".into()) },
+            ),
+            (
+                |_: &mut ()| {
+                    let req = sim_core::content_provider::Request::parse(p)?;
+                    let adb = d.adb(&android)?;
+                    adb.binary()?;
+                    Ok((req, adb))
+                },
+                |_: &mut (), (req, adb)| crate::android_content::run(&adb, &req),
+            ),
+        ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -1361,6 +1382,7 @@ mod tests {
             "settings" => json!({"action": "list", "namespace": "system"}),
             "system" | "clock" => json!({}),
             "ime" => json!({"action": "current"}),
+            "content" => json!({"action": "query", "uri": "content://settings/system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),

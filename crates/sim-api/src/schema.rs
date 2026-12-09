@@ -203,7 +203,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" => Str,
+        "user" if method == "settings" || method == "content" => Str,
+        // content (#2476): the provider's URI, its query's columns, selection and order, a call's
+        // method and argument, and an insert or update's column values.
+        "uri" | "where" | "sort" | "method" | "arg" => Str,
+        "projection" => Strings,
+        "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,

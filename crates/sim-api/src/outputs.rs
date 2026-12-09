@@ -684,6 +684,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_timeout_ms: number|null, commands: [string]}"#,
     ),
     (
+        "content",
+        r#"{action: "query"|"insert"|"update"|"delete"|"call", uri: string, command: string, backend_used: "native"|"stock", fallback_reason?: string,
+            columns?: [string], count?: number, rows?: [{*: string|null}], output?: string,
+            result?: string|null, bundle?: {*: string|null}|null}"#,
+    ),
+    (
         "ime",
         r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
             installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,

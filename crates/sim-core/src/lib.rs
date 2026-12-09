@@ -41,6 +41,7 @@ pub mod compose_inspector;
 pub use sim_trace::compose_trace;
 pub mod connectivity;
 pub mod console;
+pub mod content_provider;
 pub mod contrast;
 pub mod db_stamp;
 pub mod debug;

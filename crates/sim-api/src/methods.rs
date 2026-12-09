@@ -1140,6 +1140,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly; native keeps each row whole). Not on iOS",
     ),
+    // A content provider's rows (#2476).
+    (
+        "content",
+        "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+        "Query, insert into, update, delete from or call a content provider through the guest's `content` command, for the default \
+         user or `user` (an id or current). uri is content://authority[/path]. query takes projection (a list of column names), \
+         where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: the command prints text, \
+         so every value is a string and NULL is null; give projection when a value may contain `, name=`, which \
+         without it reads as the next column. insert takes values (name to string, number, boolean or null; a whole number past \
+         32 bits is a long, a fraction a double, `{type: s|i|l|d|b, value}` forces a type); update takes values and where; delete takes \
+         where (none removes every row); each returns {output}. call takes method, arg and extras (typed as values, no null) and \
+         returns {result, bundle: {key: string|null}}, the printed Bundle's top-level entries (null for `Result: null`; a value that \
+         itself prints `, key=` outside brackets splits early: result keeps the whole text). The shell user can reach only exported \
+         or shell-granted providers (a refusal is an error), and `content` often exits 0 on failure, so its output is read for the \
+         error. API 24+. backend: stock is adb's shell; native (the app_process server) isn't built yet, so auto runs stock. \
+         Not on iOS",
+    ),
     // Android's device-wide state (#2446).
     (
         "system",
@@ -2556,6 +2573,8 @@ const ANDROID_ONLY: &[&str] = &[
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
+    // A content provider's rows and calls (#2476).
+    "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
     // Intents and app links over adb (`android_intent.rs`, #2440).
@@ -6891,6 +6910,8 @@ pub(crate) mod tests {
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
             "intent" => vec![("backend", json!("stock"))],
+            // A URI the dummy string isn't.
+            "content" => vec![("uri", json!("content://settings/system"))],
             _ => Vec::new(),
         }
     }
