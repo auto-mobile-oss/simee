@@ -16,20 +16,8 @@ pub enum Access {
     Su,
 }
 
-/// What `id -u` (the shell's) and `su 0 id -u` answered. `su` is `None` when `id -u` was already 0
-/// and `su` wasn't asked.
-pub fn decide(id: &str, su: Option<(bool, &str)>) -> Result<Access, String> {
-    if id.trim() == "0" {
-        return Ok(Access::Adbd);
-    }
-    match su {
-        Some((true, out)) if out.trim() == "0" => Ok(Access::Su),
-        Some((_, out)) => Err(format!("su answered: {}", out.trim().lines().next().unwrap_or("nothing"))),
-        None => Err("su wasn't tried".to_owned()),
-    }
-}
-
-/// The error for a device with no root: what is known about its build and what to do.
+/// The one refusal for a device with no root: what is known about its build, `why` (the probe's
+/// reason) and what to do.
 pub fn refusal(build_type: &str, debuggable: &str, why: &str) -> String {
     let build = match build_type.trim() {
         "" => "an unknown build type".to_owned(),
@@ -46,6 +34,18 @@ pub fn refusal(build_type: &str, debuggable: &str, why: &str) -> String {
     )
 }
 
+/// The refusal for `exec {root: true}` on an iOS simulator: it has no root to ask for, and the
+/// program must not run as the host user instead. `root: false` is fine.
+pub fn refuse_on_ios(root: bool) -> Result<(), String> {
+    if root {
+        return Err(
+            "exec root: root is Android only; an iOS simulator's programs run as the host user. Nothing ran. Call exec without root"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// `line` as a command that runs as root by `access`.
 pub fn wrap(access: Access, line: &str) -> String {
     match access {
@@ -59,26 +59,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adbd_root_needs_no_su() {
-        assert_eq!(decide("0\n", None), Ok(Access::Adbd));
-    }
-
-    #[test]
-    fn su_must_answer_zero() {
-        assert_eq!(decide("2000\n", Some((true, "0\n"))), Ok(Access::Su));
-        // Magisk-style prompts, a refusal on a zero exit, and a missing su are all no root.
-        for su in [(true, "uid=2000\n"), (false, "/system/bin/sh: su: inaccessible or not found\n"), (true, "")] {
-            assert!(decide("2000", Some(su)).is_err(), "{su:?}");
-        }
-        assert!(decide("2000", Some((false, "su: inaccessible or not found"))).expect_err("e").contains("inaccessible"));
-    }
-
-    #[test]
     fn the_refusal_says_nothing_ran_and_what_to_use() {
         let e = refusal("user", "0", "su answered: not found");
         assert!(e.contains("ro.build.type=user") && e.contains("user build") && e.contains("not run as the shell user"), "{e}");
         assert!(refusal("userdebug", "1", "x").contains("debuggable"));
         assert!(refusal("", "", "x").contains("unknown build type"));
+    }
+
+    #[test]
+    fn ios_refuses_root_and_runs_without_it() {
+        let e = refuse_on_ios(true).expect_err("root on iOS");
+        assert!(e.contains("root is Android only") && e.contains("Nothing ran"), "{e}");
+        assert_eq!(refuse_on_ios(false), Ok(()));
     }
 
     #[test]

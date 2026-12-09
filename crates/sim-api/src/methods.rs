@@ -1426,7 +1426,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
-         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         root is Android only (an iOS simulator refuses root: true before anything runs). On Android, root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
          fails before anything runs and never falls back to the shell user",
     ),
     (
