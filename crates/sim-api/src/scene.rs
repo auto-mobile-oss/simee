@@ -147,6 +147,9 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         pan_x: num(p, "pan_x")?,
         pan_y: num(p, "pan_y")?,
         one_to_one: num(p, "one_to_one")?,
+        lens_mm: num(p, "lens_mm")?,
+        focus: sim_body::scene::parse_focus(str_param(p, "focus"), num(p, "focus_mm")?.map(f64::from))?,
+        f_number: num(p, "f_number")?,
         device: None,
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
@@ -175,6 +178,28 @@ mod tests {
         // A reset leaves the revision counting, so a test compares against the one it started at.
         run("scene_set", &json!({"reset": true})).expect("reset");
         g
+    }
+
+    #[test]
+    fn the_lens_is_set_by_name_or_distance_and_refused_when_unclear() {
+        let _g = fresh();
+        let set = run("scene_set", &json!({"lens_mm": 85, "focus": "device", "f_number": 2})).expect("set");
+        assert_eq!(
+            (set["camera"]["lens_mm"].clone(), set["camera"]["focus"].clone(), set["camera"]["f_number"].clone()),
+            (json!(85.0), json!("device"), json!(2.0))
+        );
+        let set = run("scene_set", &json!({"focus_mm": 300, "f_number": 0})).expect("set");
+        assert_eq!((set["camera"]["focus"].clone(), set["camera"]["f_number"].clone()), (json!(300.0), Value::Null));
+        for (p, want) in [
+            (json!({"focus": "screen", "focus_mm": 10}), "not both"),
+            (json!({"focus": "sky"}), "unknown focus"),
+            (json!({"f_number": -2}), "pinhole"),
+            (json!({"lens_mm": "long"}), "number"),
+        ] {
+            let e = run("scene_set", &p).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        assert_eq!(snapshot().camera.focus, sim_body::scene::Focus::at_mm(300.0), "a refusal changes nothing");
     }
 
     #[test]

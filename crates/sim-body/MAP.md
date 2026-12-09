@@ -10,7 +10,7 @@
 - `headnav.rs` (moving a headset's head from a desktop pointer and keyboard, #1135: keys, drag turn and the steps that pile up while the device is busy)
 - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154)
 - `mark/` (the simee mark: the cut, its light, colors and motion states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`)
-- `scene/` (the 3D scene, #151: camera, picking, the rasterizer and its frame, descriptions of what is drawn; the files below add easing, motion, recording, the studio light and scripted runs)
+- `scene/` (the 3D scene, #151: camera and its lens (#2156: `lens_mm`, `focus`, `f_number`, and the draws across the pupil an open lens averages), picking, the rasterizer and its frame (depth of field by aperture accumulation), descriptions of what is drawn; the files below add easing, motion, recording, the studio light and scripted runs)
 - `scene/ease.rs` (the curves a scene change eases by, #2154: `linear`, `in_out_cubic`, `out_cubic`, `in_cubic`, by name; the desktop's motion and `Scene::at` share them)
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
 - `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time)

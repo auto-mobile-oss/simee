@@ -17,6 +17,10 @@
 //! - `wait_ms`: a step that changes nothing and only takes that long (a pause).
 //! - `device`: the device the step's `flip`, `spin` and `hinge` are for (else the script's, else
 //!   the call's), so several devices can take turns in one script.
+//! - `lens_mm`, `focus`, `focus_mm` and `f_number` (#2156): the camera's lens, part of the step's
+//!   `scene_set` call, easing with the camera: a step that moves `focus` (`screen`, `device`) or
+//!   `focus_mm` over its duration is a focus pull, and one that moves `lens_mm` at a fixed framing
+//!   a dolly zoom.
 //! - `studio` (#2157): `{key?, fill?, rim?, key_yaw?, key_pitch?}`, the studio light, part of the
 //!   step's `scene_set` call: it eases over the step like the camera.
 //! - `environment` and `finish`: the backdrop and the case color, the existing `environment` and
@@ -73,6 +77,10 @@ pub struct Step {
     pub pan_x: Option<f64>,
     pub pan_y: Option<f64>,
     pub one_to_one: Option<f64>,
+    pub lens_mm: Option<f64>,
+    pub focus: Option<String>,
+    pub focus_mm: Option<f64>,
+    pub f_number: Option<f64>,
     pub flip: Option<bool>,
     pub spin: Option<i64>,
     pub hinge: Option<f64>,
@@ -282,6 +290,9 @@ fn changes(s: &Step, default_device: Option<&str>) -> Result<Map<String, Value>,
         ("pan_y", s.pan_y),
         ("one_to_one", s.one_to_one),
         ("hinge", s.hinge),
+        ("lens_mm", s.lens_mm),
+        ("focus_mm", s.focus_mm),
+        ("f_number", s.f_number),
     ];
     for (k, v) in nums {
         let Some(v) = v else { continue };
@@ -294,6 +305,10 @@ fn changes(s: &Step, default_device: Option<&str>) -> Result<Map<String, Value>,
         && !(0.0..=f64::from(HINGE_LIMIT_DEG)).contains(&h)
     {
         return Err(format!("`hinge` {h} is outside 0 to {HINGE_LIMIT_DEG} degrees"));
+    }
+    super::parse_focus(s.focus.as_deref(), s.focus_mm)?;
+    if let Some(f) = &s.focus {
+        m.insert("focus".into(), json!(f));
     }
     if let Some(f) = s.flip {
         m.insert("flip".into(), json!(f));

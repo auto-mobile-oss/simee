@@ -249,12 +249,21 @@ pub struct Shot {
     /// bottom-left as the frame reads upright; slot units, y down) where it rests, when it faces
     /// the eye and lies in front of it; `None` when it is turned away.
     pub screen: Option<[[f32; 2]; 4]>,
+    /// Where the lens focuses, mm from the eye along the view.
+    pub focus_mm: f32,
+    /// The lens's pupil, mm wide: 0 for a pinhole.
+    pub pupil_mm: f32,
 }
 
 /// The camera and turn for `s` in a slot of `size` (any unit) whose flat screen is `flat` (its
 /// center off the slot's center, x right and y down, and its height, in the same unit): the
 /// desktop's `Job::solve_in` for a body alone.
 pub fn solve(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), flat: [f32; 3]) -> Shot {
+    solve_lens(s, camera, turn, size, flat, [0.0; 2])
+}
+
+/// [`solve`] seen from `sample` of the lens's pupil ([`Camera::solve_lens`]).
+pub fn solve_lens(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), flat: [f32; 3], sample: [f32; 2]) -> Shot {
     let back = s.back();
     let root = root(&s.placement, back);
     let (center, placed) = s.framed(&root);
@@ -263,7 +272,7 @@ pub fn solve(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), flat: [
     // The fit is the turned body's box: a spun phone lies across the slot and fits that way.
     let half = if turn == Turn::default() { placed } else { s.framed(&camera::mul(&turned, &root)).1 };
     let framing = Framing { center, half, screen: camera::apply(&turned, screen), screen_h: 2.0 * screen_half[1], flat };
-    let (view_proj, eye) = camera.solve_in(&framing, size, back);
+    let camera::Solution { view_proj, eye, focus_mm, pupil_mm } = camera.solve_lens(&framing, size, back, sample);
     let models = models(s.body, &root, s.hinge).map(|m| camera::mul(&turned, &m));
     // The screen's corners on its face's plane, and whether that face looks at the eye.
     let normal = camera::turn(&turned, [0.0, 0.0, if back { -1.0 } else { 1.0 }]);
@@ -276,13 +285,18 @@ pub fn solve(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), flat: [
     });
     let in_front = corners.iter().all(|c| (0.0..=1.0).contains(&c[2]));
     let screen = (facing && in_front).then(|| corners.map(|[x, y, _]| [(x + 1.0) / 2.0 * w, (1.0 - y) / 2.0 * h]));
-    Shot { view_proj, eye, models, framing, back, screen }
+    Shot { view_proj, eye, models, framing, back, screen, focus_mm, pupil_mm }
 }
 
 /// [`solve`] with the flat screen where [`stage`] lays it for a frame of `aspect`.
 pub fn solve_staged(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), aspect: f32) -> Shot {
+    solve_staged_lens(s, camera, turn, size, aspect, [0.0; 2])
+}
+
+/// [`solve_staged`] seen from `sample` of the lens's pupil.
+pub fn solve_staged_lens(s: &Subject, camera: &Camera, turn: Turn, size: (f32, f32), aspect: f32, sample: [f32; 2]) -> Shot {
     let [x, y, w, h] = stage(s, size, aspect);
-    solve(s, camera, turn, size, [x + w / 2.0 - size.0 / 2.0, y + h / 2.0 - size.1 / 2.0, h])
+    solve_lens(s, camera, turn, size, [x + w / 2.0 - size.0 / 2.0, y + h / 2.0 - size.1 / 2.0, h], sample)
 }
 
 #[cfg(test)]

@@ -136,6 +136,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // scene_get and scene_set (#156): the 3D view's camera in degrees and a device's turn in quarters
         "view" => Str,
         "zoom" | "pan_x" | "pan_y" | "one_to_one" => Num,
+        // ... and its lens (#2156): a focal length and focus distance in mm, a target by name, an f-number
+        "lens_mm" | "focus_mm" | "f_number" => Num,
+        "focus" if method == "scene_set" => Str,
         "flip" | "reset" => Bool,
         "spin" => Int,
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.

@@ -153,3 +153,26 @@ fn bad_light_and_look_steps_say_why() {
     assert!(err(json!({"device": "d", "finish": {}})).contains("names a finish"));
     assert!(err(json!({"wait_ms": 5, "studio": {"key": 1}})).contains("pause"));
 }
+
+#[test]
+fn a_step_carries_the_lens_and_a_focus_pull_is_a_step_over_its_duration() {
+    let p = plan(
+        &script(json!({"steps": [
+            {"view": "face", "lens_mm": 50, "focus": "screen", "f_number": 4, "duration_ms": 0},
+            {"focus_mm": 240, "f_number": 1.8, "duration_ms": 900, "ease": "out_cubic"},
+        ]})),
+        None,
+    )
+    .expect("plan");
+    assert_eq!(p.actions[0].params, json!({"view": "face", "lens_mm": 50.0, "focus": "screen", "f_number": 4.0, "duration_ms": 0}));
+    assert_eq!(p.actions[1].params, json!({"focus_mm": 240.0, "f_number": 1.8, "duration_ms": 900, "ease": "out_cubic"}));
+    assert_eq!(p.total_ms, 900);
+    for (bad, want) in [
+        (json!({"focus": "sky"}), "unknown focus"),
+        (json!({"focus": "screen", "focus_mm": 100}), "not both"),
+        (json!({"focus_mm": -1}), "more than 0"),
+    ] {
+        let e = plan(&script(json!({"steps": [bad]})), None).expect_err("refused");
+        assert!(e.contains(want), "{e}");
+    }
+}

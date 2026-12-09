@@ -272,7 +272,7 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
 | `output` (`fps`, `width`, `height`, `renderer`, `path`, `frames_dir`) | built, software path (#2155; `width` and `height` as `scene_render` takes them, `gpu` refused until phase 4) |
 | `source` (`synthetic`, `live`, `{"recording": "<id>"}`) | built (#2155); `{"recording": "perform"}` proposed (gap 3) |
 | `studio` | proposed (gap 1) |
-| step `lens_mm`, `focus`, `focus_mm`, `f_number` | proposed (gap 1) |
+| step `lens_mm`, `focus`, `focus_mm`, `f_number` | built in `scene_set`, steps, `scene_render` and `scene_record` (#2156; software depth of field by aperture accumulation); the window takes the lens but draws no depth of field yet |
 | step `ease` | proposed (gap 5) |
 | step `environment`, `finish` | proposed (gap 1); the methods exist |
 | step `do` (an allowlist: `tap`, `swipe`, `type`, `key`, `launch`), `until` (`idle`, `settle`, `watch`), `mark`, `at_mark` | proposed (gap 3) |
