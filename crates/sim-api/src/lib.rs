@@ -90,6 +90,7 @@ mod ios_logs;
 mod ios_hang;
 #[cfg(test)]
 mod ios_service;
+mod keyboard;
 mod launchd_env;
 mod links;
 mod mem_artifacts;
@@ -159,6 +160,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::{Listener, Stream};
 
+pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use camera_device::source_kind;
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};

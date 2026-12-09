@@ -1571,6 +1571,9 @@ mod tests {
                     *method,
                     "connectivity" | "app_info" | "display_profile" | "screen_lock" | "push_file" | "pull_file" | "observe"
                 )
+                // Their native path is the UI reader, which the fake emulator doesn't run:
+                // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
+                || matches!(*method, "keyboard" | "ime_action")
                 || crate::app_state::METHODS.contains(method)
             {
                 continue;
@@ -2677,6 +2680,41 @@ mod tests {
         let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
         assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
         crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A quitting front end calls `end_android_log_streams` (#2844): the `adb logcat` it started
+    /// is gone, killed and reaped, not left to outlive it.
+    #[test]
+    fn ending_the_log_streams_leaves_no_adb_logcat_running() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logsend");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        let pidfile = root.join("logcat.pid");
+        sim_android::testing::write_script(
+            &root.join("sdk/platform-tools/adb"),
+            &format!("echo $$ > {}\necho '11-29 10:00:00.000 1 1 I live: one'\nexec sleep 600\n", pidfile.display()),
+        );
+        run(&mut s, "logs", json!({"stream": true, "last": "1d"})).expect("logs");
+        let start = std::time::Instant::now();
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|p| p.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the fake adb logcat starts");
+            sleep(Duration::from_millis(10));
+        };
+        let alive = |pid: u32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(alive(pid), "streaming");
+        crate::end_android_log_streams();
+        assert!(!alive(pid), "`adb logcat` {pid} outlived the streams");
         std::fs::remove_dir_all(root).ok();
     }
 
