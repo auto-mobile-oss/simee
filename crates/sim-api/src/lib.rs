@@ -38,6 +38,7 @@ mod android_mem;
 mod android_method_trace;
 mod android_net;
 mod android_notify;
+mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
 mod android_state;
