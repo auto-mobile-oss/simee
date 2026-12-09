@@ -3,7 +3,10 @@
 //! over [`Unlock`], so it runs against a fake device in tests; `sim-api` drives it on Android over
 //! adb (`input keyevent KEYCODE_WAKEUP`, `wm dismiss-keyguard`, `input text`) and on iOS through
 //! the HID (Home to wake, a swipe up from the bottom edge to dismiss). The lock state is
-//! [`Foreground`]'s, as `foreground` reads it (#2447).
+//! [`Foreground`]'s, as `foreground` reads it (#2447); whether the PIN bouncer is on screen is
+//! SystemUI's own answer ([`ANDROID_BOUNCER_COMMAND`], [`android_pin_bouncer`]), and a PIN is typed
+//! only once it says so: a keyguard that is merely still up (a bouncer slow to show, a swipe lock
+//! slow to go) never gets one, since every attempt counts toward the lockout.
 //!
 //! The plan follows AutoMobile's (`AndroidWakeAndUnlock.ts`, `IosLockScreenUnlocker.ts`): nothing
 //! is typed into a keyguard that an activity shows over (a call, an alarm, the secure camera), into
@@ -23,14 +26,38 @@ pub const PIN_MAX: usize = 64;
 
 /// How long the screen gets to come on after the wake key before the lock is read again.
 pub const WAKE_SETTLE: Duration = Duration::from_millis(500);
-/// How long the bouncer gets to come up after `wm dismiss-keyguard` before a PIN is typed.
-pub const BOUNCER_SETTLE: Duration = Duration::from_millis(900);
+/// How long the PIN bouncer gets to come up after `wm dismiss-keyguard`; past it the call fails
+/// and nothing is typed.
+pub const BOUNCER_WAIT: Duration = Duration::from_secs(5);
 /// How often the lock is read while waiting for it to clear.
 pub const POLL: Duration = Duration::from_millis(250);
 /// How long one wait for the keyguard to clear lasts.
 pub const CLEAR_WAIT: Duration = Duration::from_millis(3000);
 /// The whole call's default limit.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// SystemUI's bouncer state on Android: `StatusBarKeyguardViewManager`'s `isBouncerShowing()` and
+/// the keyguard's security views from its view dump, everything else filtered out in the guest
+/// (the whole dump is some 300 KB). [`android_pin_bouncer`] reads it.
+pub const ANDROID_BOUNCER_COMMAND: &str = "dumpsys activity service com.android.systemui/.SystemUIService | grep -E 'isBouncerShowing|com.android.keyguard.Keyguard[A-Za-z]*View[{]'";
+
+/// Whether [`ANDROID_BOUNCER_COMMAND`]'s output shows the PIN bouncer on screen: SystemUI says its
+/// bouncer is showing and a `KeyguardPINView` is visible (a pattern or password bouncer, or a
+/// hidden PIN view, is `false`). `None` when SystemUI said nothing about its bouncer (a SystemUI
+/// whose dump differs): unknown, which never counts as up.
+pub fn android_pin_bouncer(out: &str) -> Option<bool> {
+    let mut showing = None;
+    let mut pin_view = false;
+    for line in out.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("isBouncerShowing():") {
+            showing = Some(showing.unwrap_or(false) || v.trim() == "true");
+        } else if let Some(rest) = line.strip_prefix("com.android.keyguard.KeyguardPINView{") {
+            // `{<hash> V.E......`: the first flag is the view's visibility (V, I or G).
+            pin_view |= rest.split_whitespace().nth(1).is_some_and(|flags| flags.starts_with('V'));
+        }
+    }
+    showing.map(|s| s && pin_view)
+}
 
 /// A screen lock PIN: digits only. `Debug` prints no digit of it.
 #[derive(Clone, PartialEq, Eq)]
@@ -96,6 +123,9 @@ pub trait Unlock {
     /// Dismisses the keyguard (Android's `wm dismiss-keyguard`, iOS's swipe up from the bottom
     /// edge); a secure one raises its bouncer instead.
     fn dismiss(&mut self) -> Result<(), String>;
+    /// Whether the PIN bouncer is on screen now ([`android_pin_bouncer`]); `None` when that can't
+    /// be read.
+    fn pin_bouncer(&mut self) -> Result<Option<bool>, String>;
     /// Types the PIN into the bouncer and confirms it.
     fn enter(&mut self, pin: &Pin) -> Result<(), String>;
     fn pause(&mut self, d: Duration);
@@ -131,7 +161,8 @@ impl Outcome {
 
 /// Runs the plan: wake if the screen is off; done if no keyguard shows; refuse when an activity
 /// shows over a keyguard that may be secure; dismiss; a non-secure keyguard is then waited out
-/// (dismissed once more if it stays), a secure one gets the PIN once the bouncer is up. Ok only
+/// (dismissed once more if it stays), a secure one gets the PIN once the PIN bouncer is on screen
+/// (waited for up to [`BOUNCER_WAIT`]; if it never shows, nothing is typed). Ok only
 /// when the last read says the keyguard is gone; every other end is an error saying why.
 pub fn run(u: &mut impl Unlock, plan: &Plan) -> Result<Outcome, String> {
     let mut steps = Vec::new();
@@ -187,13 +218,36 @@ pub fn run(u: &mut impl Unlock, plan: &Plan) -> Result<Outcome, String> {
             None => Err("the device is still locked and whether its lock is secure couldn't be read: pass its `pin` if it has one".into()),
         };
     };
-    u.pause(BOUNCER_SETTLE);
-    let bouncer = u.read()?;
-    match (bouncer.keyguard_showing, bouncer.locked, bouncer.secure) {
-        (Some(false), _, _) => return done(steps, true, bouncer),
-        (Some(true), Some(true), secure) if secure != Some(false) => {}
-        (None, _, _) => return Err("the lock state couldn't be read after dismissing the keyguard; the PIN wasn't entered".into()),
-        _ => return Err("the keyguard isn't waiting for a PIN after dismissing it; the PIN wasn't entered".into()),
+    // Typed only once SystemUI says the PIN bouncer is on screen: a keyguard still showing is not
+    // enough (a bouncer slow to come up, a swipe lock slow to go), and a misdirected attempt still
+    // counts toward the lockout.
+    let started = u.elapsed();
+    let until = (started + BOUNCER_WAIT).min(plan.timeout);
+    loop {
+        let now = u.read()?;
+        match (now.keyguard_showing, now.locked, now.secure) {
+            (Some(false), _, _) => return done(steps, true, now),
+            (Some(true), Some(true), secure) if secure != Some(false) => {}
+            (None, _, _) => return Err("the lock state couldn't be read after dismissing the keyguard; the PIN wasn't entered".into()),
+            _ => return Err("the keyguard isn't waiting for a PIN after dismissing it; the PIN wasn't entered".into()),
+        }
+        let bouncer = u.pin_bouncer()?;
+        if bouncer == Some(true) {
+            break;
+        }
+        if u.elapsed() >= until {
+            return Err(match bouncer {
+                None => "whether the PIN bouncer is on screen couldn't be read (SystemUI's dump said nothing about it); the PIN \
+                         wasn't entered"
+                    .into(),
+                Some(_) => format!(
+                    "the PIN bouncer didn't come up in the {:.1} s after dismissing the keyguard (a pattern or password lock, or \
+                     a slow device); the PIN wasn't entered",
+                    u.elapsed().saturating_sub(started).as_secs_f64()
+                ),
+            });
+        }
+        u.pause(POLL);
     }
     if u.elapsed() >= plan.timeout {
         return Err(timed_out(plan));

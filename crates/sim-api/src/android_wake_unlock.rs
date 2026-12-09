@@ -1,12 +1,16 @@
 //! `wake_and_unlock` on Android (#2450): `sim_core::wake_unlock`'s plan over `adb shell`. The
 //! lock is read with `foreground`'s one shell (`sim_core::foreground::ANDROID_COMMAND`); the screen
 //! is woken with `input keyevent KEYCODE_WAKEUP`, the keyguard dismissed with `wm
-//! dismiss-keyguard`, and a PIN typed with `input text` and `KEYCODE_ENTER` once the bouncer is up.
-//! Two backends (#2428) run the same commands: native over simee's own adb client (no `adb`
-//! binary or server; devices simee's emu runs), stock through the `adb` binary.
+//! dismiss-keyguard`, and a PIN typed with `input text` and `KEYCODE_ENTER` once SystemUI says the
+//! PIN bouncer is on screen (`sim_core::wake_unlock::ANDROID_BOUNCER_COMMAND`). Two backends
+//! (#2428) run the same commands: native over simee's own adb client (no `adb` binary or server;
+//! devices simee's emu runs), stock through the `adb` binary.
 //!
 //! The PIN is a secret: it is never in the result, an error or `help`, and `redact.rs` keeps only
-//! its size in the audit log.
+//! its size in the audit log. It is on no host command line either: the line that types it goes
+//! through [`Guest::sh_unlisted`] (native: simee's adb socket; stock: `adb shell`'s input), so
+//! `ps` on the host never shows it. Inside the guest, `input text`'s own command line holds it
+//! while it runs.
 
 use std::time::{Duration, Instant};
 
@@ -15,7 +19,7 @@ use sim_android::apps::Adb;
 use sim_android::{Android, Device};
 use sim_core::foreground::{ANDROID_COMMAND, Foreground};
 use sim_core::platform::Platform;
-use sim_core::wake_unlock::{self, Pin, Plan, Unlock};
+use sim_core::wake_unlock::{self, ANDROID_BOUNCER_COMMAND, Pin, Plan, Unlock};
 
 use crate::params::{opt_u64, str_param};
 
@@ -54,11 +58,17 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
 /// Runs one shell line in the guest: `(exited 0, output)`.
 pub(crate) trait Guest {
     fn sh(&self, line: &str) -> Result<(bool, String), String>;
+    /// [`Guest::sh`] with `line` on no host process's command line: what types the PIN.
+    fn sh_unlisted(&self, line: &str) -> Result<(bool, String), String>;
 }
 
 impl Guest for Adb {
     fn sh(&self, line: &str) -> Result<(bool, String), String> {
         self.shell_output(line, COMMAND_LIMIT)
+    }
+
+    fn sh_unlisted(&self, line: &str) -> Result<(bool, String), String> {
+        self.shell_unlisted(line, COMMAND_LIMIT)
     }
 }
 
@@ -75,7 +85,11 @@ struct OverShell<'a, G> {
 impl<G: Guest> OverShell<'_, G> {
     /// Runs `line`; a failure names `shown`, never the line (which may hold the PIN).
     fn act(&self, line: &str, shown: &str) -> Result<(), String> {
-        match self.g.sh(line) {
+        Self::checked(self.g.sh(line), shown)
+    }
+
+    fn checked(ran: Result<(bool, String), String>, shown: &str) -> Result<(), String> {
+        match ran {
             Ok((true, _)) => Ok(()),
             Ok((false, out)) => Err(format!("`{shown}` failed: {}", out.trim())),
             Err(e) => Err(format!("`{shown}`: {e}")),
@@ -97,9 +111,16 @@ impl<G: Guest> Unlock for OverShell<'_, G> {
         self.act("wm dismiss-keyguard", "wm dismiss-keyguard")
     }
 
+    fn pin_bouncer(&mut self) -> Result<Option<bool>, String> {
+        // grep exits 1 when nothing matched: that is the read's answer (unknown), not a failure.
+        let (_, out) = self.g.sh(ANDROID_BOUNCER_COMMAND)?;
+        Ok(wake_unlock::android_pin_bouncer(&out))
+    }
+
     fn enter(&mut self, pin: &Pin) -> Result<(), String> {
-        // Digits only (`Pin::parse`): nothing in them for the shell to read.
-        self.act(&format!("input text {}", pin.digits()), "input text ***").map_err(|e| pin.redact(&e))?;
+        // Digits only (`Pin::parse`): nothing in them for the shell to read. Off every host
+        // command line: `sh_unlisted`.
+        Self::checked(self.g.sh_unlisted(&format!("input text {}", pin.digits())), "input text ***").map_err(|e| pin.redact(&e))?;
         self.act("input keyevent KEYCODE_ENTER", "input keyevent KEYCODE_ENTER")
     }
 
@@ -121,22 +142,55 @@ mod tests {
     /// A guest whose keyguard is a PIN lock (or a swipe lock with `pin: None`), answering the
     /// read with the `dumpsys` sections `foreground` parses.
     struct Phone {
+        /// Every line, in order; one sent through `sh_unlisted` as `unlisted <line>`.
         seen: RefCell<Vec<String>>,
         state: RefCell<(bool, bool, bool)>,
         pin: Option<&'static str>,
+        /// Bouncer reads after the dismissal before the PIN bouncer shows.
+        late: RefCell<u32>,
     }
 
     impl Phone {
         /// (awake, keyguard showing, bouncer up)
         fn new(awake: bool, locked: bool, pin: Option<&'static str>) -> Phone {
-            Phone { seen: RefCell::default(), state: RefCell::new((awake, locked, false)), pin }
+            Phone { seen: RefCell::default(), state: RefCell::new((awake, locked, false)), pin, late: RefCell::new(0) }
+        }
+
+        /// What reached the guest other than reads.
+        fn acts(&self) -> Vec<String> {
+            self.seen.borrow().iter().filter(|l| *l != ANDROID_COMMAND && *l != ANDROID_BOUNCER_COMMAND).cloned().collect()
         }
     }
 
     impl Guest for Phone {
+        fn sh_unlisted(&self, line: &str) -> Result<(bool, String), String> {
+            self.seen.borrow_mut().push(format!("unlisted {line}"));
+            self.run(line)
+        }
+
         fn sh(&self, line: &str) -> Result<(bool, String), String> {
             self.seen.borrow_mut().push(line.to_owned());
+            self.run(line)
+        }
+    }
+
+    impl Phone {
+        fn run(&self, line: &str) -> Result<(bool, String), String> {
             let mut st = self.state.borrow_mut();
+            if line == ANDROID_BOUNCER_COMMAND {
+                let mut late = self.late.borrow_mut();
+                if st.2 && *late > 0 {
+                    *late -= 1;
+                }
+                let up = st.1 && st.2 && *late == 0;
+                return Ok((
+                    true,
+                    format!(
+                        "      isBouncerShowing(): {up}\n    com.android.keyguard.KeyguardPINView{{11163e8 {}.E...... ........ 0,16-720,1072}}\n",
+                        if up { 'V' } else { 'G' }
+                    ),
+                ));
+            }
             if line == ANDROID_COMMAND {
                 let (awake, showing, _) = *st;
                 return Ok((
@@ -155,7 +209,7 @@ mod tests {
                 "wm dismiss-keyguard" => st.1 = false,
                 "input keyevent KEYCODE_ENTER" => {}
                 l if l.starts_with("input text ") => {
-                    if st.2 && Some(&l["input text ".len()..]) == self.pin {
+                    if st.2 && *self.late.borrow() == 0 && Some(&l["input text ".len()..]) == self.pin {
                         st.1 = false;
                     }
                 }
@@ -180,8 +234,34 @@ mod tests {
         assert_eq!(out["steps"], json!(["wake", "dismiss", "enter_pin"]));
         assert_eq!(out["state"]["keyguard_showing"], false);
         assert!(!out.to_string().contains("4821"), "the result holds the PIN: {out}");
-        let acts: Vec<String> = g.seen.borrow().iter().filter(|l| *l != ANDROID_COMMAND).cloned().collect();
-        assert_eq!(acts, ["input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "input text 4821", "input keyevent KEYCODE_ENTER"]);
+        // The PIN goes only through the line that is on no host command line.
+        assert_eq!(
+            g.acts(),
+            ["input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "unlisted input text 4821", "input keyevent KEYCODE_ENTER"]
+        );
+        assert!(g.seen.borrow().iter().filter(|l| !l.starts_with("unlisted ")).all(|l| !l.contains("4821")));
+    }
+
+    #[test]
+    fn a_slow_bouncer_is_waited_for_before_the_pin_is_typed() {
+        let g = Phone::new(true, true, Some("4821"));
+        *g.late.borrow_mut() = 6;
+        let plan = plan(Platform::Android, &json!({"pin": "4821"})).expect("plan");
+        let out = unlock(&g, &plan).expect("unlocked");
+        assert_eq!(out["steps"], json!(["dismiss", "enter_pin"]));
+        let seen = g.seen.borrow();
+        let typed = seen.iter().position(|l| l.starts_with("unlisted input text")).expect("typed");
+        assert_eq!(seen[..typed].iter().filter(|l| *l == ANDROID_BOUNCER_COMMAND).count(), 6, "typed before the bouncer was up");
+    }
+
+    #[test]
+    fn no_bouncer_means_nothing_is_typed() {
+        let g = Phone::new(true, true, Some("4821"));
+        *g.late.borrow_mut() = u32::MAX;
+        let plan = plan(Platform::Android, &json!({"pin": "4821", "timeout_s": 2})).expect("plan");
+        let err = unlock(&g, &plan).expect_err("no bouncer");
+        assert!(err.contains("wasn't entered") && !err.contains("4821"), "{err}");
+        assert_eq!(g.acts(), ["wm dismiss-keyguard"]);
     }
 
     #[test]
@@ -199,6 +279,10 @@ mod tests {
         impl Guest for Broken {
             fn sh(&self, line: &str) -> Result<(bool, String), String> {
                 Ok((false, format!("error: {line}")))
+            }
+
+            fn sh_unlisted(&self, line: &str) -> Result<(bool, String), String> {
+                Err(format!("`adb shell` (input) {line}: timed out"))
             }
         }
         let err = OverShell { g: &Broken, start: Instant::now() }.enter(&Pin::parse("4821").expect("pin")).expect_err("broken");

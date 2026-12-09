@@ -1743,11 +1743,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Wake the screen, dismiss the lock screen and say what the screen shows after: {unlocked: true, was_asleep, \
          was_locked, steps (wake, dismiss, enter_pin, in the order they ran), state (as foreground answers it; on iOS only \
          its lock and screen fields)}. A device already awake and unlocked is left alone. A secure lock (Android: a PIN, \
-         pattern or password) needs pin (digits), typed once the bouncer is up and never retried, logged or echoed; a \
-         secure lock without one, a wrong PIN, a keyguard behind an activity shown over it (a call, an alarm, the secure \
-         camera; nothing is typed), a lock state that can't be read, or a lock screen still up after two dismissals is an \
-         error saying which. Android: `input keyevent KEYCODE_WAKEUP`, `wm dismiss-keyguard`, `input text` and \
-         KEYCODE_ENTER, the lock read as foreground reads it; native runs them over simee's own adb client (no adb \
+         pattern or password) needs pin (digits), typed only once SystemUI says the PIN bouncer is on screen (waited for \
+         up to 5 s) and never retried, logged or echoed; it is on no host process's command line (native sends it over \
+         simee's adb socket, stock on `adb shell`'s input), but inside the guest `input text`'s command line holds it \
+         while it runs. A secure lock without one, a PIN bouncer that never shows (a pattern or password lock; nothing \
+         is typed), a wrong PIN, a keyguard behind an activity shown over it (a call, an alarm, the secure camera; \
+         nothing is typed), a lock state that can't be read, or a lock screen still up after two dismissals is an error \
+         saying which. Android: `input keyevent KEYCODE_WAKEUP`, `wm dismiss-keyguard`, `input text` and KEYCODE_ENTER, \
+         the lock read as foreground reads it and the bouncer from SystemUI's dump; native runs them over simee's own adb client (no adb \
          binary; devices simee's emu runs), stock through the `adb` binary. iOS: simulators have no passcode (pin is \
          refused): Home wakes the screen and a swipe up from the bottom edge dismisses the lock screen, with SpringBoard's \
          lockstate and hasBlankedScreen read between steps; the stock tools send no input, so iOS has only native",

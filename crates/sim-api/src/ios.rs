@@ -1892,6 +1892,10 @@ impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
         input(self.s, "swipe", &p).map(drop)
     }
 
+    fn pin_bouncer(&mut self) -> Result<Option<bool>, String> {
+        Err("iOS simulators have no passcode".into())
+    }
+
     fn enter(&mut self, _: &sim_core::wake_unlock::Pin) -> Result<(), String> {
         Err("iOS simulators have no passcode".into())
     }

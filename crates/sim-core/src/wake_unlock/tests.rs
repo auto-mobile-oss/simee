@@ -17,7 +17,17 @@ struct Fake {
     trusted: bool,
     /// The lock can't be read at all.
     unreadable: bool,
+    /// The PIN bouncer is on screen.
     bouncer: bool,
+    /// Bouncer reads after a dismissal before the bouncer shows (a slow bouncer); `u32::MAX`: it
+    /// never does.
+    bouncer_late: u32,
+    /// The bouncer's state can't be read (`pin_bouncer` answers `None`).
+    bouncer_unreadable: bool,
+    /// Reads a swipe keyguard stays up after a dismissal before it goes (a slow swipe lock).
+    slow_clear: u32,
+    /// A PIN was typed while no PIN bouncer was on screen.
+    typed_blind: bool,
     clock: Duration,
     /// What reached the device, in order: `wake`, `dismiss`, `enter <digits>`.
     log: Vec<String>,
@@ -28,6 +38,12 @@ impl Unlock for Fake {
         self.clock += Duration::from_millis(40);
         if self.unreadable {
             return Ok(Foreground::default());
+        }
+        if self.keyguard && self.slow_clear > 0 && self.log.last().is_some_and(|l| l == "dismiss") {
+            self.slow_clear -= 1;
+            if self.slow_clear == 0 {
+                self.keyguard = false;
+            }
         }
         Ok(Foreground {
             screen_on: Some(!self.asleep),
@@ -47,7 +63,9 @@ impl Unlock for Fake {
     fn dismiss(&mut self) -> Result<(), String> {
         self.log.push("dismiss".into());
         if self.pin.is_some() && !self.trusted {
-            self.bouncer = true;
+            self.bouncer = self.bouncer_late == 0;
+        } else if self.slow_clear > 0 {
+            // Goes after `slow_clear` reads.
         } else if self.stubborn > 0 {
             self.stubborn -= 1;
         } else {
@@ -56,8 +74,21 @@ impl Unlock for Fake {
         Ok(())
     }
 
+    fn pin_bouncer(&mut self) -> Result<Option<bool>, String> {
+        self.clock += Duration::from_millis(40);
+        if self.bouncer_unreadable {
+            return Ok(None);
+        }
+        if !self.bouncer && self.pin.is_some() && self.log.iter().any(|l| l == "dismiss") && self.bouncer_late != u32::MAX {
+            self.bouncer_late = self.bouncer_late.saturating_sub(1);
+            self.bouncer = self.bouncer_late == 0;
+        }
+        Ok(Some(self.bouncer))
+    }
+
     fn enter(&mut self, pin: &Pin) -> Result<(), String> {
         self.log.push(format!("enter {}", pin.digits()));
+        self.typed_blind |= !self.bouncer;
         if self.bouncer && self.pin == Some(pin.digits()) {
             self.keyguard = false;
         }
@@ -204,4 +235,62 @@ fn waits_are_bounded_by_the_call_timeout() {
     let _ = run(&mut d, &plan).expect_err("never dismissed");
     assert!(d.clock < Duration::from_secs(2), "waited {:?} on a 600 ms limit", d.clock);
     assert!(Plan::new(Platform::Android, None, Some(Duration::ZERO)).is_err());
+}
+
+#[test]
+fn a_slow_bouncer_gets_the_pin_only_once_it_is_on_screen() {
+    // The bouncer shows on the 8th read after the dismissal, well past a fixed settle time.
+    let mut d = Fake { keyguard: true, pin: Some("4821"), bouncer_late: 8, ..Fake::default() };
+    let out = run(&mut d, &android(Some("4821"))).expect("unlocked");
+    assert!(!d.typed_blind, "the PIN was typed before the bouncer was up");
+    assert_eq!(d.log, ["dismiss", "enter 4821"]);
+    assert_eq!(out.steps, ["dismiss", "enter_pin"]);
+}
+
+#[test]
+fn a_bouncer_that_never_comes_up_is_an_error_with_nothing_typed() {
+    for d in [
+        Fake { keyguard: true, pin: Some("4821"), bouncer_late: u32::MAX, ..Fake::default() },
+        Fake { keyguard: true, pin: Some("4821"), bouncer_unreadable: true, ..Fake::default() },
+    ] {
+        let mut d = d;
+        let err = run(&mut d, &android(Some("4821"))).expect_err("no bouncer");
+        assert!(err.contains("bouncer") && err.contains("wasn't entered"), "{err}");
+        assert!(!err.contains("4821"), "{err}");
+        assert_eq!(d.log, ["dismiss"], "something was typed without a bouncer");
+        assert!(d.clock < DEFAULT_TIMEOUT, "waited {:?}", d.clock);
+    }
+}
+
+#[test]
+fn an_unknown_secure_state_with_a_pin_waits_out_a_slow_swipe_lock_without_typing() {
+    let mut d = Fake { keyguard: true, secure_unknown: true, slow_clear: 6, ..Fake::default() };
+    let out = run(&mut d, &android(Some("4821"))).expect("a slow swipe lock");
+    assert_eq!(d.log, ["dismiss"], "a PIN was typed into a swipe lock");
+    assert_eq!(out.steps, ["dismiss"]);
+}
+
+#[test]
+fn the_bouncer_wait_is_bounded_by_the_call_timeout() {
+    let plan = Plan::new(Platform::Android, Some("4821"), Some(Duration::from_millis(700))).expect("plan");
+    let mut d = Fake { keyguard: true, pin: Some("4821"), bouncer_late: u32::MAX, ..Fake::default() };
+    let _ = run(&mut d, &plan).expect_err("no bouncer");
+    assert!(d.clock < Duration::from_millis(1500), "waited {:?} on a 700 ms limit", d.clock);
+    assert_eq!(d.log, ["dismiss"]);
+}
+
+#[test]
+fn the_pin_bouncer_is_read_from_systemui() {
+    let shown = "      isBouncerShowing(): true\n                com.android.keyguard.KeyguardPINView{11163e8 V.E...... ........ 0,16-720,1072 #7f0a0464 app:id/keyguard_pin_view}\n";
+    assert_eq!(android_pin_bouncer(shown), Some(true));
+    // The bouncer is up but is a pattern, or its PIN view is hidden: no PIN goes in.
+    let pattern = "      isBouncerShowing(): true\n   com.android.keyguard.KeyguardPatternView{1 V.E...... ........ 0,0-1,1}\n";
+    assert_eq!(android_pin_bouncer(pattern), Some(false));
+    let hidden = "      isBouncerShowing(): true\n   com.android.keyguard.KeyguardPINView{1 G.E...... ........ 0,0-1,1}\n";
+    assert_eq!(android_pin_bouncer(hidden), Some(false));
+    let down = "      isBouncerShowing(): false\n   com.android.keyguard.KeyguardPINView{1 V.E...... ........ 0,0-1,1}\n";
+    assert_eq!(android_pin_bouncer(down), Some(false));
+    // SystemUI said nothing about its bouncer: unknown, not "up".
+    assert_eq!(android_pin_bouncer(""), None);
+    assert_eq!(android_pin_bouncer("Can't find service: com.android.systemui"), None);
 }

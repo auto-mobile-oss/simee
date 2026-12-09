@@ -1427,7 +1427,7 @@ enum Cmd {
     WakeAndUnlock {
         device: String,
         /// Android: the screen lock's PIN (digits). It is never logged or echoed, but a command line
-        /// is visible to other users' `ps`.
+        /// is visible to other users' `ps`: `--pin -` reads it from the first line of stdin instead.
         #[arg(long)]
         pin: Option<String>,
         /// The whole call's limit in seconds (default 20).
@@ -3148,6 +3148,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
         Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
         Cmd::WakeAndUnlock { device, pin, timeout, backend } => {
+            let pin = match pin {
+                Some(p) if p == "-" => Some(pin_from(&mut std::io::stdin().lock())?),
+                pin => pin,
+            };
             let params = wake_and_unlock_params(&device, pin, timeout, backend);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("wake_and_unlock", params)?)?)?;
         }
@@ -4094,6 +4098,15 @@ fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, us
     params
 }
 
+/// `--pin -`'s PIN: the first line of `input`, its line ending cut. The error never holds it.
+fn pin_from(input: &mut impl std::io::BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line).context("reading the PIN from stdin")?;
+    let pin = line.trim_end_matches(['\r', '\n']).to_owned();
+    anyhow::ensure!(!pin.is_empty(), "`--pin -` read no PIN from stdin");
+    Ok(pin)
+}
+
 /// `wake_and_unlock`'s parameters: only what was given.
 fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64>, backend: Option<String>) -> Value {
     let mut params = json!({"device": device});
@@ -4797,6 +4810,13 @@ mod tests {
     }
 
     /// #2450: `simee wake-and-unlock` sends only what was given, the PIN as a string.
+    #[test]
+    fn a_pin_from_stdin_is_its_first_line() {
+        assert_eq!(pin_from(&mut &b"4821\n0000\n"[..]).expect("pin"), "4821");
+        assert_eq!(pin_from(&mut &b"0123\r\n"[..]).expect("pin"), "0123");
+        assert!(pin_from(&mut &b""[..]).is_err());
+    }
+
     #[test]
     fn wake_and_unlock_sends_only_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
