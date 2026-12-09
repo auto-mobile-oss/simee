@@ -276,14 +276,14 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
     partition(file, "system", true)
 }
 
-/// Where partition `name` (or `name_a`) is in a system image: (byte offset, length), a GPT
-/// partition of that name or a logical one in its `super`. `whole` takes a disk that isn't GPT
-/// as the partition itself.
 /// What [`partition`] says of a disk with no GPT, and of a partition in several pieces: layouts it
 /// can't read, as against an image that lacks the partition.
 pub(crate) const NOT_GPT: &str = "isn't a GPT disk";
 pub(crate) const PIECES: &str = "pieces";
 
+/// Where partition `name` (or `name_a`) is in a system image: (byte offset, length), a GPT
+/// partition of that name or a logical one in its `super`. `whole` takes a disk that isn't GPT
+/// as the partition itself.
 pub fn partition(file: &File, name: &str, whole: bool) -> std::result::Result<(u64, u64), String> {
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let read = |off: u64, n: usize| -> std::result::Result<Vec<u8>, String> {
