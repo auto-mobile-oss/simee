@@ -10,16 +10,19 @@ use crate::validate::{Ctx, Failure, Located, fail};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// Runs every ported cross-node check; the first error wins.
-pub(crate) fn errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    let state = spec.get("state").and_then(Value::as_object);
+/// The layout checks over the whole tree (grid spans, swipe actions, pager keys, repeat sources).
+pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
     grid_span_errors(ctx)
         .or_else(|| swipe_actions_errors(ctx))
         .or_else(|| pager_state_key_errors(ctx))
         .or_else(|| repeat_source_errors(spec, ctx))
-        .or_else(|| pager_errors(ctx))
-        .or_else(|| stack_errors(ctx))
-        .or_else(|| literal_binding_errors(ctx, state))
+}
+
+/// The node reference checks (pagers, stacks), then the state type checks: AutoMobile runs these
+/// after its platform checks.
+pub(crate) fn reference_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+    let state = spec.get("state").and_then(Value::as_object);
+    pager_errors(ctx).or_else(|| stack_errors(ctx)).or_else(|| literal_binding_errors(ctx, state))
 }
 
 fn is_type(node: &Map<String, Value>, name: &str) -> bool {

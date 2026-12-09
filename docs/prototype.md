@@ -7,7 +7,7 @@ part of #2427).
 
 | Piece | Module | What it does |
 | --- | --- | --- |
-| Validator | `validate`, `semantic`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
+| Validator | `validate`, `semantic`, `policy`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
 | Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
@@ -55,7 +55,7 @@ mismatch and on a fixture that now matches but is still listed
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
-- strict policy: library and secure-value taint (`strict-*`, `secure-*`, 199 fixtures)
+- strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`library-sensitive/`) and sensitive platform modules are not, and the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
 - platform modules and their gates (`platform-*`, `open-*`, `permissions-*`, `camera-*`, `map-*` and the rest, about 170)
 - realtime channels (`realtime-*`, 98)
 - checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
