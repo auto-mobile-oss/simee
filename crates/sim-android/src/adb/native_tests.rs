@@ -36,6 +36,11 @@ struct Opts {
     stall_send: bool,
     /// Answers `CNXN` with `CNXN`, as an adbd with `ro.adb.secure=0`: no `AUTH`.
     no_auth: bool,
+    /// Runs every shell command with the host's `/bin/sh`, as the guest's shell would (for the
+    /// lines [`crate::apps::Adb::exec`] builds).
+    host_shell: bool,
+    /// Ends a `shell,v2` stream with no `EXIT` packet, as an adbd that died mid-command.
+    no_exit: bool,
 }
 
 #[derive(Default)]
@@ -188,6 +193,10 @@ impl Dev {
 
     /// The fake device's commands: stdout, stderr, exit status. `sleep` never answers.
     fn run(&self, cmd: &str) -> (Vec<u8>, Vec<u8>, u8) {
+        if self.opts.host_shell {
+            let out = std::process::Command::new("/bin/sh").args(["-c", cmd]).output().expect("sh");
+            return (out.stdout, out.stderr, out.status.code().map_or(255, |c| c as u8));
+        }
         let mut st = self.st.lock().expect("state");
         if let Some(rest) = cmd.strip_prefix("echo ") {
             return (format!("{rest}\n").into_bytes(), Vec::new(), 0);
@@ -267,7 +276,9 @@ impl Svc<'_> {
         let (out, err, code) = self.dev.run(cmd);
         let mut bytes = ShellPacket::encode(shell_id::STDOUT, &out);
         bytes.extend(ShellPacket::encode(shell_id::STDERR, &err));
-        bytes.extend(ShellPacket::encode(shell_id::EXIT, &[code]));
+        if !self.dev.opts.no_exit {
+            bytes.extend(ShellPacket::encode(shell_id::EXIT, &[code]));
+        }
         self.write(&bytes)
     }
 
@@ -647,6 +658,28 @@ fn a_command_past_its_limit_fails_and_its_connection_is_dropped() {
     assert_eq!(adbd.state().connections, 2, "the timed-out connection wasn't reused");
 }
 
+#[test]
+fn shell_capture_keeps_each_stream_to_its_cap_and_stops_past_its_time() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    let ran = adb.shell_capture("echo hello", [64, 64], LIMIT, "w").expect("ran");
+    assert_eq!((ran.stdout.as_slice(), ran.code, ran.truncated, ran.stopped), (&b"hello\n"[..], Some(0), false, false));
+    let ran = adb.shell_capture("nope", [64, 64], LIMIT, "w").expect("ran");
+    assert_eq!((ran.stderr.as_slice(), ran.code), (&b"nope: not found\n"[..], Some(127)));
+    let ran = adb.shell_capture("echo abcdef", [3, 64], LIMIT, "w").expect("cut");
+    assert_eq!((ran.stdout.as_slice(), ran.code, ran.truncated, ran.stopped), (&b"abc"[..], None, true, true));
+    let ran = adb.shell_capture("sleep", [64, 64], Duration::from_millis(300), "w").expect("stopped");
+    assert!(ran.timed_out && ran.stopped && ran.code.is_none(), "{ran:?}");
+    assert_eq!(adb.shell("echo after", LIMIT).map(|r| r.text), Ok("after\n".into()), "a new connection after the dropped ones");
+}
+
+#[test]
+fn shell_capture_without_an_exit_status_over_shell_v2_is_an_error() {
+    let adbd = FakeAdbd::start(Opts { no_exit: true, ..Opts::default() });
+    let err = adbd.client().shell_capture("echo hello", [64, 64], LIMIT, "adb shell x").expect_err("died");
+    assert!(matches!(&err, OpError::Failed(m) if m.contains("adb shell x") && m.contains("without an exit status")), "{err:?}");
+}
+
 #[cfg(unix)]
 mod via {
     use super::*;
@@ -722,6 +755,63 @@ mod via {
             Adb { native: Some(NativeAdb { fallback: false, ..dead }), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
         assert!(alone.exec_out("cat x", 64).is_err());
         assert!(!calls.exists(), "no binary when fallback is off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake `adb` binary that logs every call and fails it.
+    fn fake_logging_binary(dir: &std::path::Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("adb-log");
+        std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 9\n", dir.join("calls").display())).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    #[test]
+    fn exec_runs_over_the_native_client_alone_with_no_adb_binary() {
+        // `Device::adb_native`'s shape (#2945): the native client, no fallback, no binary.
+        let adbd = FakeAdbd::start(Opts { host_shell: true, ..Opts::default() });
+        let native =
+            Adb { native: Some(NativeAdb { fallback: false, ..adbd.client() }), ..Adb::bound(PathBuf::new(), "emulator-test".into()) };
+        let args = ["-c", "printf '%s|' \"$@\"; echo err >&2; exit 3", "sh", "a b", "it's"].map(str::to_owned);
+        let out = native.exec("sh", &args, &[], crate::procs::ExecLimits::default()).expect("exec");
+        assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.exit_code), ("a b|it's|", "err\n", Some(3)));
+        assert!(out.pid.is_some_and(|p| p > 0) && !out.truncated, "{out:?}");
+        assert!(adbd.state().services.iter().any(|s| s.starts_with("shell,v2,raw:")), "it ran over the native client");
+    }
+
+    #[test]
+    fn exec_with_the_native_client_unreachable_runs_the_binary_only_when_it_may_fall_back() {
+        let dir = scratch("execbin");
+        let calls = dir.join("calls");
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
+        let limits = crate::procs::ExecLimits::default();
+        let alone = Adb {
+            native: Some(NativeAdb { fallback: false, ..dead.clone() }),
+            ..Adb::bound(fake_logging_binary(&dir), "emulator-test".into())
+        };
+        assert!(alone.exec("true", &[], &[], limits).is_err());
+        assert!(!calls.exists(), "no binary when fallback is off");
+        let fallback = Adb { native: Some(dead), ..Adb::bound(fake_logging_binary(&dir), "emulator-test".into()) };
+        assert!(fallback.exec("true", &[], &[], limits).is_err(), "the fake binary fails it");
+        assert!(std::fs::read_to_string(&calls).expect("log").contains("-s emulator-test shell"), "nothing ran natively: the binary did");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exec_whose_shell_ended_with_no_exit_status_is_an_error_that_is_never_re_run_or_quotes_env() {
+        let dir = scratch("execdied");
+        let calls = dir.join("calls");
+        let adbd = FakeAdbd::start(Opts { host_shell: true, no_exit: true, ..Opts::default() });
+        // fallback is on: a native run that started and failed must still not reach the binary.
+        let adb = Adb { native: Some(adbd.client()), ..Adb::bound(fake_logging_binary(&dir), "emulator-test".into()) };
+        let env = [("TOKEN".to_owned(), "s3cr3t-value".to_owned())];
+        let err = adb.exec("true", &["argsecret".to_owned()], &env, crate::procs::ExecLimits::default()).expect_err("no exit status");
+        assert!(err.contains("without an exit status"), "{err}");
+        assert!(!err.contains("s3cr3t-value") && !err.contains("argsecret"), "names the program only: {err}");
+        assert!(err.contains("shell true"), "{err}");
+        assert!(!calls.exists(), "the binary never re-ran a native run that started");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
