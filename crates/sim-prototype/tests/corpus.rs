@@ -1,0 +1,189 @@
+//! The shared prototype spec corpus (testdata/prototype-spec, from AutoMobile): every valid
+//! spec is accepted and every invalid one rejected at the path (and with the message) its
+//! fixture names. `testdata/corpus-baseline.txt` lists the invalid fixtures this crate does not
+//! match yet; it only shrinks: a fixture that starts to match must be removed from it.
+
+use base64::Engine as _;
+use serde_json::Value;
+use simee_prototype::{ValidationOptions, validate_spec, validate_spec_bytes};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
+}
+
+fn fixtures(dir: &str) -> Vec<(String, Value)> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("prototype-spec").join(dir))
+        .expect("fixture directory")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            let name = p.file_name().expect("name").to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&p).expect("readable fixture");
+            // Valid specs stay text (one has a byte-order mark); the rest are fixture envelopes.
+            let value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::String(text));
+            (name, value)
+        })
+        .collect()
+}
+
+fn options(fixture: &Value) -> ValidationOptions {
+    let set = |key: &str| {
+        fixture["options"][key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<BTreeSet<_>>())
+    };
+    ValidationOptions {
+        supported_capabilities: set("supportedCapabilities"),
+        library: fixture["options"]["library"].as_bool().unwrap_or(false),
+        share_asset_ids: set("shareAssetIds"),
+        large_budget: false,
+    }
+}
+
+fn baseline() -> BTreeSet<String> {
+    std::fs::read_to_string(root().join("corpus-baseline.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn valid_specs_are_accepted() {
+    let mut rejected = Vec::new();
+    let valid = baseline_valid();
+    for (name, _) in fixtures("valid") {
+        let text = std::fs::read_to_string(root().join("prototype-spec/valid").join(&name)).expect("fixture");
+        let result = validate_spec(&text, &ValidationOptions::default());
+        if let Err(e) = &result {
+            if !valid.contains(&name) {
+                rejected.push(format!("{name}: {} {}", e.path, e.message));
+            }
+        } else if valid.contains(&name) {
+            rejected.push(format!("{name}: accepted now; remove it from the valid baseline"));
+        }
+    }
+    assert!(rejected.is_empty(), "{} valid fixtures:\n{}", rejected.len(), rejected.join("\n"));
+}
+
+fn baseline_valid() -> BTreeSet<String> {
+    baseline().into_iter().filter_map(|l| l.strip_prefix("valid/").map(str::to_owned)).collect()
+}
+
+/// The fixtures whose message every host compares (the paths are the contract for the rest: the
+/// Kotlin and Swift validators word other messages their own way).
+fn message_is_contract(name: &str) -> bool {
+    [
+        "list-",
+        "request-append-to-",
+        "node-list",
+        "listRepeat",
+        "action-request-append",
+        "lazy_list",
+        "share-",
+        "glass-",
+        "strict-library-secure-",
+        "routes-",
+        "webview-",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+}
+
+/// A host may add detail after the fixture's message (`Invalid enum value: ...`).
+fn message_matches(expected: &str, actual: &str) -> bool {
+    actual == expected || actual.strip_prefix(expected).is_some_and(|rest| rest.starts_with(':'))
+}
+
+fn invalid_mismatch(name: &str, fixture: &Value) -> Option<String> {
+    let options = options(fixture);
+    let result = if let Some(b64) = fixture["rawBytesBase64"].as_str() {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).expect("base64");
+        validate_spec_bytes(&bytes, &options)
+    } else if let Some(raw) = fixture["rawJson"].as_str() {
+        validate_spec(raw, &options)
+    } else {
+        validate_spec(&fixture["spec"].to_string(), &options)
+    };
+    let expected_path = fixture["expectedPath"].as_str().unwrap_or_default();
+    match result {
+        Ok(()) => Some(format!("accepted; expected {expected_path}")),
+        Err(e) if e.path != expected_path => Some(format!("path {} ({}) expected {expected_path}", e.path, e.message)),
+        Err(e) => match fixture["expectedMessage"].as_str() {
+            Some(m) if message_is_contract(name) && !message_matches(m, &e.message) => {
+                Some(format!("message {:?} expected {m:?}", e.message))
+            }
+            _ => None,
+        },
+    }
+}
+
+#[test]
+fn invalid_specs_are_rejected_as_the_corpus_says() {
+    let known = baseline();
+    let (mut unexpected, mut stale, mut mismatches) = (Vec::new(), Vec::new(), 0);
+    let all = fixtures("invalid");
+    for (name, fixture) in &all {
+        let key = format!("invalid/{name}");
+        match (invalid_mismatch(name, fixture), known.contains(&key)) {
+            (Some(why), false) => unexpected.push(format!("{key}: {why}")),
+            (None, true) => stale.push(key),
+            (Some(_), true) => mismatches += 1,
+            (None, false) => {}
+        }
+    }
+    eprintln!("invalid corpus: {} of {} match; {mismatches} in the baseline", all.len() - mismatches - unexpected.len(), all.len());
+    if std::env::var_os("PROTOTYPE_CORPUS_REPORT").is_some() {
+        let header: String = std::fs::read_to_string(root().join("corpus-baseline.txt"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(
+            root().join("corpus-baseline.txt"),
+            header
+                + &unexpected
+                    .iter()
+                    .map(|l| l.split(':').next().unwrap_or_default().to_owned())
+                    .chain(known.iter().filter(|k| k.starts_with("valid/") || !stale.contains(k)).cloned())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                + "\n",
+        )
+        .expect("write baseline");
+    }
+    assert!(unexpected.is_empty(), "{} new mismatches:\n{}", unexpected.len(), unexpected.join("\n"));
+    assert!(stale.is_empty(), "now matching; remove from corpus-baseline.txt:\n{}", stale.join("\n"));
+}
+
+/// The gates ported so far never name a capability the corpus does not record for a valid spec.
+#[test]
+fn ported_capability_gates_agree_with_the_corpus() {
+    let inventory: Value =
+        serde_json::from_str(&std::fs::read_to_string(root().join("prototype-spec/corpus.json")).expect("inventory")).expect("JSON");
+    let mut exact = 0;
+    for (name, spec) in fixtures("valid") {
+        let spec = if spec.is_object() {
+            spec
+        } else {
+            serde_json::from_str(spec.as_str().unwrap_or_default().trim_start_matches('\u{feff}')).expect("JSON")
+        };
+        let recorded: BTreeSet<String> = inventory["validCapabilities"][&name]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let computed: BTreeSet<String> = simee_prototype::capability::gate_capabilities(&spec, None).into_iter().collect();
+        assert!(computed.is_subset(&recorded), "{name}: gates name {computed:?}, the corpus records {recorded:?}");
+        exact += usize::from(computed == recorded);
+    }
+    assert!(exact >= 88, "gates match the recorded set of {exact} valid specs");
+}

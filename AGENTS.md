@@ -181,6 +181,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/emu-sdk`: Java-free SDK provisioning: manifests, verified downloads, staging and rollback; modules in [crates/emu-sdk/MAP.md](crates/emu-sdk/MAP.md).
 - `crates/sim-host`: host health for simulator farms: load, memory pressure, an admit/hold/backoff verdict; modules in [crates/sim-host/MAP.md](crates/sim-host/MAP.md).
 - `crates/sim-camera`: camera sources for devices: host cameras, virtual cameras, files, synthetic patterns; modules in [crates/sim-camera/MAP.md](crates/sim-camera/MAP.md).
+- `crates/sim-prototype`: prototype specs: the contract validator (limits, capability gates, JSON-path errors), the revision store, the patch protocol with conflict answers and per-prototype event buffers, a Rust port of AutoMobile's with its corpus (docs/prototype.md); pure, no FFI; modules in [crates/sim-prototype/MAP.md](crates/sim-prototype/MAP.md).
 - `crates/sim-a11y`: the accessibility tree: the observe wire format, Android and iOS readers, actions, watch triggers; below `sim-core`, which re-exports it; modules in [crates/sim-a11y/MAP.md](crates/sim-a11y/MAP.md).
 - `crates/emu-proto`: the emulator side's protocols and formats (vhal, gRPC, guest clock, frame trace, adb wire, memory); below `sim-core`, which re-exports them; modules in [crates/emu-proto/MAP.md](crates/emu-proto/MAP.md).
 - `crates/sim-hostclock`: `mono_ns()`, the host's raw monotonic clock; modules in [crates/sim-hostclock/MAP.md](crates/sim-hostclock/MAP.md).
