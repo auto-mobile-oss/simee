@@ -1036,6 +1036,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1183,6 +1186,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1310,6 +1316,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1450,6 +1459,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1538,6 +1550,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1589,6 +1604,9 @@
         "properties": {
           "unparked": {
             "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"

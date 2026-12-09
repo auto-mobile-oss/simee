@@ -2612,8 +2612,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(e) = r["ready_error"].as_str() {
                 writeln!(err, "simee: continued, not ready: {e}")?;
             }
-            if let Some(e) = r["clock_error"].as_str() {
-                writeln!(err, "simee: {e}")?;
+            for key in ["clock_error", "record_error"] {
+                if let Some(e) = r[key].as_str() {
+                    writeln!(err, "simee: {e}")?;
+                }
             }
         }
         Cmd::Settle { device, timeout, settle_cpu, ready, backend } => {

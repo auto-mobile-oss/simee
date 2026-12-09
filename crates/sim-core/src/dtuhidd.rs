@@ -104,9 +104,17 @@ pub fn decide(active: Option<bool>, repair: bool) -> Decision {
     }
 }
 
+/// Starts the `why` of a [`Route::Refuse`] for a button the device doesn't have (an Android or TV
+/// remote button on a phone): [`blocked`] says so and doesn't suggest a repair.
+const NO_SUCH_BUTTON: &str = "no such button: ";
+
 /// The error an input call returns while the flag is set and `dtuhidd` couldn't take the input
 /// (`why`: what went wrong reaching it, or that it has no message for the input, [`route`]).
 pub fn blocked(udid: &str, why: &str) -> String {
+    // A button the device doesn't have isn't something a repair brings back.
+    if let Some(rest) = why.strip_prefix(NO_SUCH_BUTTON) {
+        return format!("input to {udid} refused: {rest}");
+    }
     format!(
         "input to {udid} would be dropped: its input switched to dtuhidd ({ACTIVE} is set, as Xcode 27's Device Hub does), \
          which disconnects the legacy HID services simee's touches and keys go through, and dtuhidd itself couldn't take \
@@ -179,6 +187,21 @@ pub fn route(active: bool, form_factor: Option<FormFactor>, input: Input) -> Rou
         Input::Touch { fingers, .. } => Route::Refuse(format!("dtuhidd carries one or two fingers, not {fingers}")),
         Input::Button(b) => match button_usage(b) {
             Some(_) => Route::Dtuhidd,
+            None if matches!(
+                b,
+                Button::Back
+                    | Button::Recents
+                    | Button::Menu
+                    | Button::DpadUp
+                    | Button::DpadDown
+                    | Button::DpadLeft
+                    | Button::DpadRight
+                    | Button::DpadCenter
+            ) =>
+            {
+                let device = form_factor.map_or("this device", FormFactor::as_str);
+                Route::Refuse(format!("{NO_SUCH_BUTTON}an Apple {device} has no {} button", b.as_str()))
+            }
             None => Route::Refuse(format!("dtuhidd carries no {} button", b.as_str())),
         },
         Input::Other(what) => Route::Refuse(format!("dtuhidd carries no {what} input")),
@@ -520,6 +543,19 @@ mod tests {
                 assert!(matches!(r(input), Route::Refuse(_)), "{ff:?} {input:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_button_the_device_doesnt_have_says_so_and_suggests_no_repair() {
+        for b in [Button::Back, Button::Recents, Button::Menu, Button::DpadUp, Button::DpadCenter] {
+            let Route::Refuse(why) = route(true, Some(FormFactor::Phone), Input::Button(b)) else { panic!("{b:?}") };
+            let message = blocked(UDID, &why);
+            assert!(message.contains(&format!("an Apple phone has no {} button", b.as_str())), "{message}");
+            assert!(!message.contains("repair") && !message.contains("dtuhidd"), "{message}");
+        }
+        // A button the phone has but dtuhidd can't carry keeps the repair advice.
+        let Route::Refuse(why) = route(true, Some(FormFactor::Phone), Input::Button(Button::Action)) else { panic!("action") };
+        assert!(blocked(UDID, &why).contains("repair-input"), "{why}");
     }
 
     #[test]

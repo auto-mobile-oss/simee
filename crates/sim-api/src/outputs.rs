@@ -233,7 +233,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
             boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
-    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
+    ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
@@ -601,8 +601,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "repair_input",
-        r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string},
-            after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string}, elapsed_ms: number}"#,
+        r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"},
+            after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown"}, elapsed_ms: number}"#,
     ),
     ("open_url", "null"),
     // Android (#2441): what was installed (an app's files, or the package another user's copy was installed from) and the path.

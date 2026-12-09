@@ -229,7 +229,7 @@ pub(crate) fn still_stopped<T: Tree>(t: &mut T, udid: &str) -> usize {
 }
 
 /// What a call did about its device being parked, before it ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prior {
     /// Not parked, or a method that never looks.
     Untouched,
@@ -238,6 +238,9 @@ pub(crate) enum Prior {
     Parked,
     /// Parked, and continued first; `wait`: the method waits for readiness.
     Unparked { wait: bool },
+    /// [`Prior::Unparked`], and the unpark didn't finish cleanly (a clock not stepped, a readiness
+    /// wait that ran out): the calling method's result carries `warning`.
+    UnparkedWith { wait: bool, warning: String },
 }
 
 /// Why a call that mustn't unpark (`passive`: an MCP resource read or subscription, the server's

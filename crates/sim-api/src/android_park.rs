@@ -128,10 +128,11 @@ pub(crate) fn unpark_options(p: &Value) -> Result<(bool, Duration), String> {
     Ok((opt_bool(p, "ready")?.unwrap_or(true), timeout))
 }
 
-/// Whether the call in flight `f` names the AVD `avd`: by its name or its adb serial. `booted`
-/// is never resolved here: a park can't tell which device it meant without listing them.
+/// Whether the call in flight `f` names the AVD `avd`: by its name, display name or adb serial, or
+/// as `booted` while this is the one running device. A query that doesn't resolve (an iOS device's)
+/// names nothing here.
 fn names(android: &Android, f: &Flight, avd: &str) -> bool {
-    f.query == avd || android.avd_of_serial(&f.query).and_then(Result::ok).is_some_and(|a| a == avd)
+    f.query == avd || android.device(&f.query).is_ok_and(|d| d.info.udid == avd)
 }
 
 /// `park`: refuses a device that isn't booted under simee's emu, or (without `force`) one that
@@ -156,8 +157,8 @@ fn park_in(
     let force = park_options(p)?;
     let pid = emu_pid(d)?;
     let avd = d.info.udid.clone();
-    if records.read(&avd)?.is_some_and(|r| r.is_of(pid)) && park_emu::is_frozen(&clock(d, "status")?) {
-        return Ok(json!({"device": avd, "frozen": true, "stop_ms": 0.0, "note": "already parked"}));
+    if already_parked(records, d, &avd, pid)? {
+        return Ok(already_parked_answer(&avd));
     }
     let mut checked = None;
     if !force {
@@ -170,11 +171,16 @@ fn park_in(
         checked = settled.get("settle_s").cloned();
     }
     let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| format!("{} is {e}", d.info.name))?;
+    let wall_skew_s = guest_skew_s(android, d);
     let lock = records.lock(&avd)?;
+    // Another process may have parked it while this one settled: checked again under the lock.
+    if already_parked(records, d, &avd, pid)? {
+        return Ok(already_parked_answer(&avd));
+    }
     let started = Instant::now();
     let status = clock(d, "freeze")?;
     let stop_ms = ms(started);
-    let record = Record { avd: avd.clone(), pid, since_s: now_s(), lead_ns: status.lead_ns };
+    let record = Record { avd: avd.clone(), pid, since_s: now_s(), lead_ns: status.lead_ns, wall_skew_s };
     if let Err(e) = records.write(&record) {
         // Unrecorded, nothing would ever step its clock back: let it run again.
         let _ = clock(d, "resume");
@@ -186,6 +192,26 @@ fn park_in(
         r["settle_check_s"] = at;
     }
     Ok(r)
+}
+
+/// Whether `avd`'s record is the running emu's `pid` and its guest is frozen. An unparsable record
+/// is an error, never taken for none.
+fn already_parked(records: &Records, d: &Device, avd: &str, pid: i32) -> Result<bool, String> {
+    match records.read(avd)? {
+        Some(r) if r.is_of(pid) => Ok(park_emu::is_frozen(&clock(d, "status")?)),
+        _ => Ok(false),
+    }
+}
+
+fn already_parked_answer(avd: &str) -> Value {
+    json!({"device": avd, "frozen": true, "stop_ms": 0.0, "note": "already parked"})
+}
+
+/// The guest's wall clock minus the host's, in seconds, as adb reads it; `None` when it can't.
+fn guest_skew_s(android: &Android, d: &Device) -> Option<i64> {
+    let adb = d.adb(android).ok()?;
+    let state = crate::android_system::clock(&adb, ClockRequest::Read, crate::android_system::host_epoch_s()).ok()?;
+    state["skew_s"].as_i64()
 }
 
 /// `unpark`: lets a frozen guest run again and drops its record; with `ready` (the default) waits
@@ -200,7 +226,11 @@ pub(crate) fn unpark(android: &Android, d: &Device, p: &Value) -> Result<Value, 
 fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, timeout: Duration) -> Result<Value, String> {
     let avd = d.info.udid.clone();
     let lock = records.lock(&avd)?;
-    let record = records.read(&avd)?;
+    // An unparsable record is reported and dropped (its guest is continued if frozen), not fatal.
+    let (record, unreadable) = match records.read(&avd) {
+        Ok(record) => (record, None),
+        Err(e) => (None, Some(e)),
+    };
     let pid = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid);
     let trusted = record.as_ref().filter(|r| pid.is_some_and(|pid| r.is_of(pid)));
     let started = Instant::now();
@@ -212,7 +242,7 @@ fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, t
         }
     }
     let cont_ms = ms(started);
-    if record.is_some() {
+    if record.is_some() || unreadable.is_some() {
         records.remove(&avd)?;
     }
     drop(lock);
@@ -228,6 +258,9 @@ fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, t
     if record.is_some() && trusted.is_none() {
         r["stale_record"] = json!(true);
     }
+    if let Some(e) = &unreadable {
+        r["record_error"] = json!(format!("its park record couldn't be read and was dropped: {e}"));
+    }
     if resumed.is_none() {
         return Ok(r);
     }
@@ -241,7 +274,12 @@ fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, t
         Ok(answer_ms) => {
             r["answer_ms"] = json!(answer_ms);
             if let Some(step) = step {
-                match crate::android_system::clock(&adb, ClockRequest::Offset { ms: step as i64 }, crate::android_system::host_epoch_s()) {
+                // To host time plus the skew recorded at the park: a guest whose clock Android
+                // corrected meanwhile isn't carried ahead. A record with no skew adds the freeze.
+                let host_s = crate::android_system::host_epoch_s();
+                let target = trusted.and_then(|r| r.wall_target_ms(host_s * 1000));
+                let req = target.map_or(ClockRequest::Offset { ms: step as i64 }, |epoch_ms| ClockRequest::Set { epoch_ms });
+                match crate::android_system::clock(&adb, req, host_s) {
                     Ok(_) => r["clock_stepped_ms"] = json!(step),
                     Err(e) => r["clock_error"] = json!(format!("the guest's clock is {step} ms behind and couldn't be stepped: {e}")),
                 }
@@ -295,10 +333,21 @@ fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &
     if before == Before::Nothing {
         return Ok(Prior::Untouched);
     }
-    let Ok(Some(record)) = records.read(avd) else { return Ok(Prior::Untouched) };
+    let record = match records.read(avd) {
+        Ok(Some(record)) => Some(record),
+        Ok(None) => return Ok(Prior::Untouched),
+        // Its guest may be frozen: a read that can't unpark says so; anything else unparks below,
+        // which drops the record and reports it.
+        Err(e) if passive || before == Before::Answer => {
+            return Err(format!("{avd}'s park record is unusable, so `{method}` can't tell if it is parked: {e}"));
+        }
+        Err(_) => None,
+    };
     let Ok(d) = android.device(avd) else { return Ok(Prior::Untouched) };
     let running = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid);
-    if !running.is_some_and(|pid| record.is_of(pid)) {
+    if let Some(record) = &record
+        && !running.is_some_and(|pid| record.is_of(pid))
+    {
         // The emu that froze it is gone: nothing is frozen. Dropped under its lock.
         if let Ok(_lock) = records.lock(avd)
             && records.read(avd).ok().flatten().is_some_and(|r| !running.is_some_and(|pid| r.is_of(pid)))
@@ -307,7 +356,7 @@ fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &
         }
         return Ok(Prior::Untouched);
     }
-    if before == Before::Answer && park_emu::answers_parked(method) {
+    if record.is_some() && before == Before::Answer && park_emu::answers_parked(method) {
         return Ok(Prior::Parked);
     }
     if passive {
@@ -317,9 +366,20 @@ fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &
         ));
     }
     let wait = before != Before::Continue;
-    unpark_device(records, android, &d, wait, READY_TIMEOUT)
+    let unparked = unpark_device(records, android, &d, wait, READY_TIMEOUT)
         .map_err(|e| format!("{avd} is parked and couldn't be unparked for `{method}`: {e}"))?;
-    Ok(Prior::Unparked { wait })
+    Ok(match unpark_warning(&unparked) {
+        Some(warning) => Prior::UnparkedWith { wait, warning },
+        None => Prior::Unparked { wait },
+    })
+}
+
+/// What went wrong in an unpark that still resumed the guest: a readiness wait that ran out, a
+/// clock that wasn't stepped, a record that couldn't be read. The record is gone by then, so
+/// nothing else would say it.
+fn unpark_warning(unparked: &Value) -> Option<String> {
+    let said: Vec<&str> = ["ready_error", "clock_error", "record_error"].iter().filter_map(|k| unparked[k].as_str()).collect();
+    (!said.is_empty()).then(|| format!("unparked, but {}", said.join("; ")))
 }
 
 /// Whether each of the running `devices` is parked, and since when: its record, trusted while the
@@ -347,7 +407,7 @@ mod tests {
         let root = sim_core::scratch::Scratch::short("sim-api-android-park-records");
         let records = Records::at(root.join("android"));
         assert!(!records.any(), "no directory yet");
-        let r = Record { avd: "spare-1".into(), pid: 7, since_s: 1_795_000_000, lead_ns: -5 };
+        let r = Record { avd: "spare-1".into(), pid: 7, since_s: 1_795_000_000, lead_ns: -5, wall_skew_s: None };
         let lock = records.lock("spare-1").expect("lock");
         records.write(&r).expect("write");
         drop(lock);
@@ -441,12 +501,11 @@ mod tests {
         let d = android.device(n).expect(n);
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("forced park skips the settle check");
         emu.clock.lock().expect("clock").1 = -123_100_000_000;
-        // The fake guest has no `date` or `cmd alarm`: the step fails, and the unpark stands.
+        // The fake guest's `cmd alarm set-time` moves its fake `date`, so the step is set to host time
+        // plus the skew recorded at the park (0) and read back.
         let u = unpark_device(&records, &android, &d, false, Duration::from_secs(5)).expect("unpark");
-        assert_eq!((&u["parked"], &u["frozen_ms"]), (&json!(true), &json!(123_100)), "{u}");
-        let why = u["clock_error"].as_str().expect("clock_error");
-        assert!(why.starts_with("the guest's clock is 123100 ms behind and couldn't be stepped"), "{why}");
-        assert!(u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
+        assert_eq!((&u["parked"], &u["frozen_ms"], &u["clock_stepped_ms"]), (&json!(true), &json!(123_100), &json!(123_100)), "{u}");
+        assert!(u.get("clock_error").is_none() && u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
     }
 
     #[test]
@@ -457,13 +516,13 @@ mod tests {
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
         let lock = records.lock(n).expect("lock");
-        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0 }).expect("write");
+        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None }).expect("write");
         drop(lock);
         // A method that needs the device finds the record stale and drops it.
         assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Untouched));
         assert_eq!(records.read(n).expect("read"), None);
         let lock = records.lock(n).expect("lock");
-        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0 }).expect("write");
+        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None }).expect("write");
         drop(lock);
         let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
         assert_eq!((&u["parked"], &u["stale_record"], &u["parked_s"]), (&json!(false), &json!(true), &Value::Null), "{u}");
@@ -494,6 +553,87 @@ mod tests {
         let since = records.read(n).expect("read").expect("record").since_s;
         assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(true, Some(since))));
         assert_eq!(ensure_unparked_in(&records, &android, n, "shutdown", false), Ok(Prior::Unparked { wait: false }));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_call_naming_the_device_any_way_is_busy_not_just_by_its_avd_name() {
+        let (android, _root, _records) = rig("names");
+        let n = "pk-names";
+        let _emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        android.rename_avd(&d, "Pretty Spare").expect("rename");
+        let flight = |q: &str| Flight { method: "tap".into(), query: q.into(), set: None };
+        let serial = d.running.as_ref().expect("running").serial();
+        for q in [n, "booted", "Pretty Spare", serial.as_str()] {
+            assert!(names(&android, &flight(q), n), "{q}");
+        }
+        for q in ["other-avd", "emulator-1", "A1B2C3D4-0000-0000-0000-000000000000"] {
+            assert!(!names(&android, &flight(q), n), "{q}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_auto_unpark_that_cant_step_the_clock_says_so_in_a_warning() {
+        let (android, _root, records) = rig("warn");
+        let n = "pk-warn";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        let mut record = records.read(n).expect("read").expect("record");
+        assert_eq!(record.wall_skew_s, Some(0), "the fake guest's `date` reads the host's time");
+        // A skew that puts host time plus it before 1970 can't be set: the unpark says so.
+        record.wall_skew_s = Some(-3_000_000_000);
+        let lock = records.lock(n).expect("lock");
+        records.write(&record).expect("write");
+        drop(lock);
+        emu.clock.lock().expect("clock").1 = -7_000_000_000;
+        let prior = ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked");
+        let Prior::UnparkedWith { wait: true, warning } = prior else { panic!("no warning: {prior:?}") };
+        assert!(
+            warning.starts_with("unparked, but ")
+                && warning.contains("7000 ms behind and couldn't be stepped")
+                && warning.contains("before 1970"),
+            "{warning}"
+        );
+        assert_eq!(records.read(n).expect("read"), None);
+        // A step that works has nothing to warn of.
+        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        // (A loaded host can still time a readiness probe out, which isn't what this checks.)
+        match ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked") {
+            Prior::Unparked { wait: true } => {}
+            Prior::UnparkedWith { warning, .. } => assert!(!warning.contains("clock"), "{warning}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unparsable_record_is_reported_never_ignored() {
+        let (android, _root, records) = rig("bad");
+        let n = "pk-bad";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let bad = |records: &Records| {
+            let lock = records.lock(n).expect("lock");
+            std::fs::write(records.dir.join(format!("{n}.json")), b"not json").expect("bad");
+            drop(lock);
+        };
+        bad(&records);
+        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("park");
+        assert!(e.contains(&format!("{n}.json")), "{e}");
+        assert!(clock_commands(&emu).is_empty(), "nothing frozen over a record it couldn't read");
+        let e = ensure_unparked_in(&records, &android, n, "info", true).expect_err("a read that can't unpark");
+        assert!(e.contains("park record is unusable") && e.contains(&format!("{n}.json")), "{e}");
+        // Anything that needs the device drops the record and says so.
+        let prior = ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked");
+        let Prior::UnparkedWith { warning, .. } = prior else { panic!("no warning: {prior:?}") };
+        assert!(warning.contains("park record couldn't be read and was dropped"), "{warning}");
+        assert_eq!(records.read(n).expect("read"), None);
+        bad(&records);
+        let u = unpark_device(&records, &android, &d, false, Duration::from_secs(5)).expect("unpark");
+        assert!(u["record_error"].as_str().is_some_and(|e| e.contains("couldn't be read")), "{u}");
     }
 
     #[test]
