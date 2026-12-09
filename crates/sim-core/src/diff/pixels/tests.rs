@@ -306,18 +306,62 @@ fn identical_regions_score_one_and_a_rectangle_keeps_its_score_shape() {
     assert!(d.regions[0].shift > NOISE_SHIFT);
 }
 
-/// The chroma offset must clear each plane's true range: I runs to about -152, so blue-cyan
-/// surfaces (I near -128) are as prone to a near-zero plane value as gray is without any offset.
+/// HSV to an opaque RGBA color (h in degrees).
+fn hsv(h: f64, s: f64, v: f64) -> [u8; 4] {
+    let (c, hp) = (v * s, h / 60.0);
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r, g, b].map(|n| ((n + m) * 255.0).round() as u8).into_iter().chain([255]).collect::<Vec<_>>().try_into().unwrap()
+}
+
+/// Every chroma, not just gray: a faint tint on a surface of any color is noise, and text on it is
+/// content. A plane value near 0 in SSIM (I runs to about -152 at cyan) would flip the first.
 #[test]
-fn a_faint_tint_on_a_blue_cyan_surface_is_noise() {
-    for base in [[0u8, 200, 230, 255], [3, 169, 244, 255]] {
+fn a_faint_tint_is_noise_and_text_is_content_on_surfaces_of_every_color() {
+    let mut bases = vec![
+        [0, 255, 255, 255],
+        [0, 229, 255, 255],
+        [3, 169, 244, 255],
+        [0, 200, 230, 255],
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+        [255, 0, 255, 255],
+        [128, 128, 128, 255],
+    ];
+    for h in (0..360).step_by(15) {
+        for s in [0.25, 0.6, 1.0] {
+            for v in [0.3, 0.65, 1.0] {
+                bases.push(hsv(f64::from(h), s, v));
+            }
+        }
+    }
+    for base in bases {
         let a = solid(40, 40, base);
-        let mut b = a.clone();
-        fill(&mut b, 10, 10, 20, 20, [base[0] + 6, base[1], base[2], 255]);
-        let d = diff(&a, &b, &Options { threshold: 0.01, ..Options::default() }).unwrap();
+        let mut tint = a.clone();
+        let r = if base[0] <= 249 { base[0] + 6 } else { base[0] - 6 };
+        fill(&mut tint, 10, 10, 20, 20, [r, base[1], base[2], 255]);
+        let d = diff(&a, &tint, &Options { threshold: 0.01, ..Options::default() }).unwrap();
         assert_eq!(d.regions.len(), 1, "{base:?}");
         let r = &d.regions[0];
         assert!(r.shift < NOISE_SHIFT, "{base:?} shift {}", r.shift);
         assert_eq!(r.class, Class::Noise, "{base:?} ssim {}", r.ssim);
+
+        let ink = if 0.299 * f64::from(base[0]) + 0.587 * f64::from(base[1]) + 0.114 * f64::from(base[2]) < 128.0 { WHITE } else { BLACK };
+        let mut text = a.clone();
+        for y in (10..30).step_by(4) {
+            fill(&mut text, 10, y, 20, 2, ink);
+        }
+        let d = diff(&a, &text, &Options::default()).unwrap();
+        assert_eq!(d.content().count(), 1, "{base:?}");
     }
 }
