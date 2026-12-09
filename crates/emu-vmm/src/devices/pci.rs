@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(rd(&h, dev1 + 0x04) & 0xffff, 6);
     }
 
-    /// Stock API 29/30's layout: Intel HDA at 00:01.0 with INTA and its subsystem, the goldfish
+    /// Stock API 29 to 31's layout: Intel HDA at 00:01.0 with INTA and its subsystem, the goldfish
     /// address space at 00:0b.0 with no pin; the slots between answer all ones.
     #[test]
     fn placed_functions_keep_their_slots_pins_and_subsystems() {
