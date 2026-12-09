@@ -252,9 +252,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
-        // wake_and_unlock (#2450) and screen_lock (#2473): the PIN, digits as a string (a leading 0 is kept); screen_lock's
-        // `password` and `old` are strings too, and `none` clears the lock.
-        "pin" if matches!(method, "wake_and_unlock" | "screen_lock") => Str,
+        // wake_and_unlock (#2450), screen_lock and biometric's Android enroll (#2473): the PIN, digits as a string (a
+        // leading 0 is kept); screen_lock's `password` and `old` are strings too, and `none` clears the lock.
+        "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
         "password" | "old" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,

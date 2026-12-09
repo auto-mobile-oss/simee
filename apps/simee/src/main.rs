@@ -1069,12 +1069,33 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll` or
+    /// `unenroll`. Android's `enroll` drives Settings' enroll flow and needs the screen lock's --pin
+    /// (never logged or echoed, but a command line is visible to other users' `ps`).
+    Biometric {
+        device: String,
+        /// match, nomatch, enroll or unenroll.
+        action: String,
+        /// Android: the finger touching the sensor (default 1; `nomatch` 99).
+        #[arg(long)]
+        finger_id: Option<u32>,
+        /// Android `enroll`: the screen lock's PIN, which Settings confirms first; `--pin -` reads it
+        /// from the first line of stdin.
+        #[arg(long)]
+        pin: Option<String>,
+        /// Android `enroll`: the longest the flow may take, in seconds (default 180).
+        #[arg(long)]
+        timeout_s: Option<u64>,
+        /// iOS: Face ID rather than Touch ID.
+        #[arg(long)]
+        face: bool,
+    },
     /// Android: copy a host file to the device (`adb push`): `push-file <device> <host> <device-path>`.
     PushFile {
         device: String,
         host_path: String,
         device_path: String,
-        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
         #[arg(long)]
         backend: Option<String>,
     },
@@ -3085,6 +3106,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params =
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
+        }
+        Cmd::Biometric { device, action, finger_id, pin, timeout_s, face } => {
+            let mut params = json!({"device": device, "action": action});
+            for (k, v) in [("finger_id", finger_id.map(u64::from)), ("timeout_s", timeout_s)] {
+                if let Some(v) = v {
+                    params[k] = json!(v);
+                }
+            }
+            if let Some(pin) = pin {
+                params["pin"] = json!(if pin == "-" { pin_from(&mut std::io::stdin().lock())? } else { pin });
+            }
+            if face {
+                params["face"] = json!(true);
+            }
+            let r = call("biometric", params)?;
+            if !r.is_null() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
         }
         Cmd::ScreenLock { device, pin, password, none, old, backend } => {
             let params = screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref());

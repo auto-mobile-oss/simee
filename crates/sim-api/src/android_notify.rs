@@ -6,8 +6,9 @@
 //! - `notify`: an `am broadcast` of `name` as the action, with typed `extras`, to every receiver
 //!   or `bundle_id`'s. A broadcast has no state, so iOS's `state` is refused.
 //! - `biometric`: the fingerprint sensor through the console's `finger touch`: `match` touches an
-//!   enrolled finger (1, or `finger_id`), `nomatch` one that isn't. Enrollment is Settings' flow
-//!   and there is no face sensor, so `enroll`, `unenroll` and `face` are refused with why.
+//!   enrolled finger (1, or `finger_id`), `nomatch` one that isn't; `enroll` drives Settings' flow
+//!   (`android_fingerprint.rs`, #2473). There is no face sensor and no shell command removes one
+//!   finger, so `unenroll` and `face` are refused with why.
 //!
 //! `reset_keychain` has no Android counterpart; the dispatcher refuses it with
 //! [`UNSUPPORTED_WHY`].
@@ -68,10 +69,11 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             match action {
                 "match" => null(d.finger_touch(finger.unwrap_or(1))),
                 "nomatch" => null(d.finger_touch(finger.unwrap_or(NOMATCH_FINGER))),
-                "enroll" | "unenroll" => Err(format!(
-                    "`biometric` `{action}` is iOS's: Android enrolls a fingerprint in Settings (Security, after a screen lock is set), \
-                     where each touch it asks for is a `biometric` `match` with the finger's id, and removes one there too"
-                )),
+                // Settings' enroll flow driven to one more fingerprint (#2473).
+                "enroll" => crate::android_fingerprint::enroll(android, d, p),
+                "unenroll" => Err("`biometric` `unenroll` is iOS's: Android removes a fingerprint in Settings, and no shell command \
+                                   removes one"
+                    .into()),
                 other => Err(format!("unknown action `{other}` (match, nomatch, enroll or unenroll)")),
             }
         }
@@ -272,7 +274,9 @@ mod tests {
             (json!({"action": "match", "face": true}), "no face sensor"),
             (json!({"action": "match", "finger_id": 0}), "finger_id must be an integer, at least 1"),
             (json!({"action": "match", "finger_id": "1"}), "finger_id must be an integer"),
-            (json!({"action": "enroll"}), "`biometric` `enroll` is iOS's: Android enrolls a fingerprint in Settings"),
+            // Enrollment confirms the screen lock first: its PIN is required, checked before adb runs.
+            (json!({"action": "enroll"}), "`enroll` on Android needs `pin`"),
+            (json!({"action": "enroll", "pin": "12"}), "`pin` must be 4 to 64 digits"),
             (json!({"action": "unenroll"}), "`biometric` `unenroll` is iOS's"),
             (json!({"action": "wave"}), "unknown action `wave`"),
         ] {

@@ -1520,10 +1520,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "biometric",
-        "device, action(match|nomatch|enroll|unenroll), face?; iOS: set?; Android: finger_id?",
+        "device, action(match|nomatch|enroll|unenroll), face?; iOS: set?; Android: finger_id?, pin?, timeout_s?",
         "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match \
-         touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll, unenroll and face are \
-         iOS's (Android enrolls fingers in Settings, each touch a match)",
+         touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives \
+         Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
+         set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
+         with finger_id (default 1); screens are matched in English; up to timeout_s (180); returns {enrolled, finger_id, \
+         enrolled_before, enrolled_count, touches, taps, pin_entries}; clearing the screen lock removes the fingers. unenroll \
+         and face are iOS's",
     ),
     (
         "exec",
@@ -2122,8 +2126,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way; \
          when the uid-level mode overrides the package's the error says so: on API 33+ POST_NOTIFICATION's is kept by the runtime \
          permission, so use notification_policy {enabled}). \
-         backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
-         stock. Not on iOS",
+         backend: stock is adb `appops`; native (API 30+) is simee's guest agent running the appops service's own shell \
+         command through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the \
+         agent can't run or the service refused it before anything changed. Not on iOS",
     ),
     (
         "notification_policy",
@@ -2135,9 +2140,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `dumpsys notification` (null with channels_error when it fails)}. Sets and reads back: listener (a package/class component) with listener_access true or false \
          (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
          enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
-         permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
-         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
-         (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
+         permission controller mirrors into the op; below it the POST_NOTIFICATION op: `enabled: true` sets `default`, `false` sets `deny`). A setting that doesn't read back is an error. \
+         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native (API 30+) is simee's \
+         guest agent running the notification and package services' own shell commands and dumps through their binders and \
+         reading the settings provider, with no adb shell, read the same way; auto prefers native and runs stock when the \
+         agent can't run or a service refused it before anything changed. Not on iOS",
     ),
     (
         "app_compat",
@@ -7286,7 +7293,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             _ => Vec::new(),

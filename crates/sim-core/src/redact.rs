@@ -59,6 +59,8 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
         "screen_lock" => &["pin", "password", "old"],
         // The screen lock PIN wake_and_unlock types (#2450).
         "wake_and_unlock" => &["pin"],
+        // The screen lock PIN biometric's Android enroll confirms in Settings (#2473).
+        "biometric" => &["pin"],
         _ => &[],
     }
 }

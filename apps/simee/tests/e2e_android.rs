@@ -345,6 +345,106 @@ fn ime_lists_and_sets_the_default() {
     assert_eq!(json(&["ime", &avd, "--json"])["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `app_ops` and `notification_policy` (#2472) by each path on one installed app
+/// (`SIMEE_E2E_APPOPS_APP`, else Chrome, which Google images carry and which requests
+/// POST_NOTIFICATIONS): an op set and read back then put back, do-not-disturb access granted and
+/// taken away, and on API 33+ the app's posting turned off and back on; each read is the same by
+/// both paths, and auto runs native (API 30+).
+#[test]
+fn app_ops_and_notification_policy_set_and_read_back() {
+    let Some(avd) = avd() else { return };
+    let app = std::env::var("SIMEE_E2E_APPOPS_APP").unwrap_or_else(|_| "com.android.chrome".into());
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let same = |a: &serde_json::Value, b: &serde_json::Value, what: &str| {
+        let diffs = sim_core::backend::parity_diff(a, b, &[]);
+        assert!(diffs.is_empty(), "{what}: native and stock disagree: {diffs:?}\nnative {a}\nstock {b}");
+    };
+    // An op Chrome keeps a package mode for (it requests no SYSTEM_ALERT_WINDOW, whose set an API 36
+    // device ignores for it).
+    const OP: &str = "PICTURE_IN_PICTURE";
+    let read = |backend: &str| json(&["app-ops", &avd, &app, "--op", OP, "--backend", backend]);
+    let (native, stock) = (read("native"), read("stock"));
+    same(&native, &stock, "one op");
+    let was = stock["mode"].as_str().expect("a mode").to_owned();
+    // Every op, without each op's access times, which move between the two reads.
+    let listed = |backend: &str| {
+        let mut all = json(&["app-ops", &avd, &app, "--backend", backend]);
+        for op in all["ops"].as_array_mut().expect("ops") {
+            op["detail"] = serde_json::Value::Null;
+        }
+        all
+    };
+    same(&listed("native"), &listed("stock"), "every op");
+    for backend in ["native", "stock"] {
+        let to = if was == "ignore" { "allow" } else { "ignore" };
+        let set = json(&["app-ops", &avd, &app, "--op", OP, "--mode", to, "--backend", backend]);
+        assert_eq!(
+            (&set["backend_used"], &set["mode"], &set["previous_mode"]),
+            (&serde_json::json!(backend), &serde_json::json!(to), &serde_json::json!(was)),
+            "{set}"
+        );
+        assert_eq!(read(if backend == "native" { "stock" } else { "native" })["mode"], to, "{backend}'s set reads back by the other path");
+        let back = json(&["app-ops", &avd, &app, "--op", OP, "--mode", &was, "--backend", backend]);
+        assert_eq!(back["mode"], was.as_str(), "{back}");
+        assert!(
+            !sim(&["app-ops", &avd, &app, "--op", "NO_SUCH_OP", "--mode", "allow", "--backend", backend]).status.success(),
+            "{backend}: an op the device doesn't know is an error"
+        );
+    }
+    let policy = |backend: &str, extra: &[&str]| {
+        let mut args = vec!["notification-policy", &avd, "--bundle-id", &app, "--backend", backend];
+        args.extend_from_slice(extra);
+        json(&args)
+    };
+    let (native, stock) = (policy("native", &[]), policy("stock", &[]));
+    same(&native, &stock, "the policy");
+    let enabled = stock["notifications_enabled"].as_bool();
+    // Do-not-disturb access, for an app that requests it (`SIMEE_E2E_DND_APP`, else the Phone app).
+    // An API 36 image keeps the grant out of the secure setting `dnd_access` reads, so the read-back
+    // fails there on both paths alike: checked only where stock's own read-back works.
+    let dnd_app = std::env::var("SIMEE_E2E_DND_APP").unwrap_or_else(|_| "com.google.android.dialer".into());
+    let dnd = |backend: &str, on: bool| {
+        let args =
+            ["notification-policy", &avd, "--bundle-id", &dnd_app, "--dnd-access", if on { "true" } else { "false" }, "--backend", backend];
+        sim(&args)
+    };
+    let stock_on = dnd("stock", true);
+    let reads_back = stock_on.status.success();
+    assert!(dnd("stock", false).status.success() || !reads_back, "stock takes the access away again");
+    if !reads_back {
+        let why = String::from_utf8_lossy(&stock_on.stderr).into_owned();
+        assert!(why.contains("do not disturb access after the call"), "{why}");
+        let native_on = dnd("native", true);
+        assert_eq!(String::from_utf8_lossy(&native_on.stderr).lines().last(), why.lines().last(), "the same error by native");
+        eprintln!("app_ops e2e: this image doesn't record do-not-disturb access where it is read; skipped the round trip");
+    }
+    for backend in ["native", "stock"] {
+        if reads_back {
+            let on: serde_json::Value = serde_json::from_slice(&dnd(backend, true).stdout).expect("json");
+            assert!(on["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str())), "{on}");
+            let off: serde_json::Value = serde_json::from_slice(&dnd(backend, false).stdout).expect("json");
+            assert!(!off["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str())), "{off}");
+        }
+        // Posting: the runtime permission from API 33. Below it the POST_NOTIFICATION op doesn't
+        // hold (an API 30 image reads it back as default), and both paths say so alike.
+        if let Some(was_enabled) = enabled {
+            let flip = if was_enabled { "false" } else { "true" };
+            let tried = sim(&["notification-policy", &avd, "--bundle-id", &app, "--enabled", flip, "--backend", backend]);
+            if !tried.status.success() {
+                let why = String::from_utf8_lossy(&tried.stderr).into_owned();
+                assert!(why.contains("which Android has from API 33"), "{backend}: {why}");
+                continue;
+            }
+            let flipped = policy(backend, &["--enabled", flip]);
+            assert_eq!(flipped["notifications_enabled"], !was_enabled, "{flipped}");
+            let back = policy(backend, &["--enabled", if was_enabled { "true" } else { "false" }]);
+            assert_eq!(back["notifications_enabled"], was_enabled, "{back}");
+        }
+    }
+    same(&policy("native", &[]), &policy("stock", &[]), "the policy put back");
+    assert_eq!(json(&["app-ops", &avd, &app])["backend_used"], "native", "auto prefers native from API 30");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -723,4 +823,112 @@ fn intents_and_app_links_reach_the_guest() {
         assert_eq!(sel["backend_used"], "stock", "a user's selection is pm's alone: {sel}");
         assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     }
+}
+
+/// `screen_lock` and `biometric` `enroll` (#2473): a PIN set makes the lock secure (asleep and
+/// woken, the keyguard is up and locked); `wake_and_unlock` with it unlocks; a fingerprint is
+/// enrolled through Settings with it (an image with no sensor says so instead); `none` with the
+/// PIN as `old` clears it, and a guard clears it if the test fails first. No result or error
+/// carries the PIN.
+#[test]
+#[ignore = "needs a running API 36 AVD; locks its screen while it runs"]
+fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
+    let Some(avd) = avd() else { return };
+    const PIN: &str = "4821";
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    struct Clear<'a>(&'a str, bool);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                sim(&["screen-lock", self.0, "--none", "--old", PIN]);
+            }
+        }
+    }
+    let set = json(&["screen-lock", &avd, "--pin", PIN]);
+    assert_eq!(set["lock"], "pin", "{set}");
+    assert!(!set.to_string().contains(PIN), "the result holds the PIN: {set}");
+    let mut guard = Clear(&avd, true);
+    ok(&["button", &avd, "power"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    ok(&["button", &avd, "power"]);
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!(
+        (&f["keyguard_showing"], &f["locked"], &f["secure"]),
+        (&serde_json::json!(true), &serde_json::json!(true), &serde_json::json!(true)),
+        "{f}"
+    );
+    let unlocked = json(&["wake-and-unlock", &avd, "--pin", PIN]);
+    assert_eq!(unlocked["unlocked"], true, "{unlocked}");
+    // The PIN goes on stdin (`--pin -`), never on the command line.
+    let enrolled = {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_simee"))
+            .args(["biometric", &avd, "enroll", "--pin", "-", "--finger-id", "2"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("simee runs");
+        child.stdin.take().expect("stdin").write_all(format!("{PIN}\n").as_bytes()).expect("pin written");
+        child.wait_with_output().expect("simee finishes")
+    };
+    let (out, err) = (String::from_utf8_lossy(&enrolled.stdout), String::from_utf8_lossy(&enrolled.stderr));
+    assert!(!out.contains(PIN) && !err.contains(PIN), "the PIN was echoed: {out} {err}");
+    if enrolled.status.success() {
+        let e: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!((e["enrolled"].as_bool(), e["finger_id"].as_u64()), (Some(true), Some(2)), "{e}");
+        assert_eq!(e["enrolled_count"].as_u64(), e["enrolled_before"].as_u64().map(|n| n + 1), "{e}");
+        assert!(e["touches"].as_u64().is_some_and(|t| t > 0) && e["pin_entries"] == 1, "{e}");
+        // The enrolled finger matches now.
+        ok(&["biometric", &avd, "match", "--finger-id", "2"]);
+    } else {
+        assert!(err.contains("no fingerprint sensor"), "enroll failed: {err}");
+    }
+    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN]);
+    assert_eq!(cleared["lock"], "none", "{cleared}");
+    guard.1 = false;
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!(f["secure"], false, "{f}");
+}
+
+/// `push_file` / `pull_file` (#2475) on a real guest, by each backend: a multi-MiB binary file
+/// round trips through shared storage and `/data/local/tmp` with its checksum intact, a missing
+/// device file is refused, and an installed app's APKs (the base and any splits) come back as ZIPs.
+#[test]
+fn push_and_pull_files_round_trip_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let dir = std::env::temp_dir().join(format!("simee-e2e-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    // 3 MiB of a non-repeating byte pattern: any truncation or text mangling changes the bytes.
+    let data: Vec<u8> = (0..3u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let src = dir.join("src.bin");
+    std::fs::write(&src, &data).expect("write src");
+    let src = src.to_str().expect("utf8").to_owned();
+    for backend in ["native", "stock"] {
+        for target in [format!("/sdcard/Download/simee-e2e-{backend}.bin"), format!("/data/local/tmp/simee-e2e-{backend}.bin")] {
+            let pushed = json(&["push-file", &avd, &src, &target, "--backend", backend]);
+            assert_eq!((pushed["bytes"].as_u64(), pushed["backend_used"].as_str()), (Some(data.len() as u64), Some(backend)), "{pushed}");
+            assert_eq!(pushed["device_path"], target.as_str(), "{pushed}");
+            let back = dir.join(format!("back-{backend}-{}.bin", target.contains("tmp")));
+            let pulled = json(&["pull-file", &avd, &target, back.to_str().expect("utf8"), "--backend", backend]);
+            assert_eq!((pulled["bytes"].as_u64(), pulled["backend_used"].as_str()), (Some(data.len() as u64), Some(backend)), "{pulled}");
+            assert!(std::fs::read(&back).expect("pulled file") == data, "{backend} {target}: bytes differ");
+            ok(&["exec", &avd, "rm", &target]);
+        }
+        let gone = dir.join("missing.bin");
+        let out = sim(&["pull-file", &avd, "/sdcard/Download/simee-no-such-file", gone.to_str().expect("utf8"), "--backend", backend]);
+        assert!(!out.status.success() && !gone.exists(), "{backend}: a missing device file is an error");
+    }
+    for package in ["com.android.settings", "com.google.android.gms"] {
+        let out = dir.join(format!("apks-{package}"));
+        let r = json(&["pull-file", &avd, package, out.to_str().expect("utf8"), "--apks"]);
+        let apks = r["apks"].as_array().expect("apks");
+        assert!(!apks.is_empty(), "{package}: {r}");
+        for a in apks {
+            let bytes = std::fs::read(a["host_path"].as_str().expect("host_path")).expect("apk");
+            assert_eq!((bytes.len() as u64, &bytes[..2]), (a["bytes"].as_u64().expect("bytes"), &b"PK"[..]), "{a}");
+        }
+    }
+    std::fs::remove_dir_all(dir).ok();
 }

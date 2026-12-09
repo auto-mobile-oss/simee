@@ -1,27 +1,30 @@
 //! `app_ops` and `notification_policy` on Android (#2472): an app's app ops, and who may listen to
-//! notifications, hold do-not-disturb access and post. Stock only (#2428): `appops`, `cmd
-//! notification` and `settings` over the `adb` binary; the native path (the app_process server's
-//! `AppOpsManager` and `NotificationManager`) is missing, so `backend::DECLARED` says so and `auto`
-//! runs stock. `appops` and `cmd` exit 0 on failure, so each command's output is read for a
-//! refusal. The commands and the reading of their output are `sim_core::app_ops`'s and
-//! `sim_core::notification_policy`'s; every caller value reaches the shell single quoted.
+//! notifications, hold do-not-disturb access and post. Two backends (#2428), one procedure: each
+//! step is a `sim_core::app_ops::Command`, which stock runs as `appops`, `cmd notification`, `pm`,
+//! `dumpsys` and `settings` over the `adb` binary, and native sends to simee's guest agent
+//! (`sim_android::settings_agent`, the app_process server `settings`, `content` and `ime` use),
+//! which runs the same arguments through the service's own shell command (`IBinder.shellCommand`,
+//! what `cmd appops`, `cmd notification` and `cmd package` are) or its dump, with no shell, from
+//! API 30 (the agent's floor). Both paths read the same output the same way into one result. `appops`
+//! and `cmd` exit 0 on failure, so each command's output is read for a refusal. The commands and
+//! the reading of their output are `sim_core::app_ops`'s and `sim_core::notification_policy`'s;
+//! every caller value reaches the stock shell single quoted.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::apps::Adb;
 use sim_android::{Android, Device};
-use sim_core::app_ops::{self as ops, Op};
+use sim_core::app_ops::{self as ops, Command, Op};
 use sim_core::notification_policy as np;
 use sim_core::platform::Platform;
 
+use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, opt_bool, str_param};
 
 /// The methods this module serves.
 pub(crate) const METHODS: [&str; 2] = ["app_ops", "notification_policy"];
-
-const NATIVE_MISSING: &str =
-    "this has no native path yet (AppOpsManager and NotificationManager from an app_process server); use backend stock or auto";
 
 /// How long one command may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -29,18 +32,74 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The op a notification post is gated by (API 33+).
 const POST_OP: &str = "POST_NOTIFICATION";
 
+/// What the procedure needs of a device: one command's output and whether it exited 0.
+pub(crate) trait Guest {
+    fn run(&self, cmd: &Command) -> Result<(String, bool), String>;
+}
+
+impl Guest for Adb {
+    fn run(&self, cmd: &Command) -> Result<(String, bool), String> {
+        let (ok, out) = self.shell_output(&cmd.shell_line(), LIMIT)?;
+        Ok((out, ok))
+    }
+}
+
+/// The native path: each command is one request to the guest agent. It keeps whether a change
+/// may have run, and whether the agent was refused (a SecurityException, which the service
+/// threw before running anything) while nothing had.
+pub(crate) struct AgentGuest<'a, A: Agent> {
+    agent: &'a A,
+    acted: Cell<bool>,
+    refused: Cell<bool>,
+}
+
+impl<A: Agent> Guest for AgentGuest<'_, A> {
+    fn run(&self, cmd: &Command) -> Result<(String, bool), String> {
+        let sent = self.agent.request(&cmd.agent_request());
+        let denied = matches!(&sent, Err(e) if e.contains("java.lang.SecurityException"));
+        if denied && !self.acted.get() {
+            self.refused.set(true);
+        } else if cmd.changes() {
+            // Sent, and not refused: it may have run, whatever came back.
+            self.acted.set(true);
+        }
+        cmd.agent_output(&sent?)
+    }
+}
+
+/// Runs `procedure` on the agent: its result, with an error that the agent's refusal ended while
+/// nothing had changed marked refused, so `backend: auto` runs stock for that call. A failure after
+/// a change was sent (a SecurityException included) is never marked: stock would run it again.
+pub(crate) fn run_native<A: Agent>(
+    agent: &A,
+    procedure: impl FnOnce(&AgentGuest<'_, A>) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let g = AgentGuest { agent, acted: Cell::new(false), refused: Cell::new(false) };
+    procedure(&g).map_err(|e| if g.refused.get() && !g.acted.get() { sim_core::backend::refused(e) } else { e })
+}
+
+/// The native path's check: the request reads, the device has adb, and this host can supply the
+/// agent. Touches no device.
+fn native_check<'a, R>(d: &Device, android: &'a Android, req: Result<R, String>) -> Result<(R, DeviceAgent<'a>), String> {
+    let req = req?;
+    let adb = d.adb(android)?;
+    sim_android::settings_agent::available(android)?;
+    Ok((req, DeviceAgent { adb, android }))
+}
+
 /// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
-fn api_level(adb: &Adb, known: Option<u32>) -> Result<u32, String> {
+fn api_level(g: &impl Guest, known: Option<u32>) -> Result<u32, String> {
     if let Some(api) = known {
         return Ok(api);
     }
-    let out = run(adb, "getprop ro.build.version.sdk", |_| None)?;
+    let out = run(g, &Command::Sdk, |_| None)?;
     out.trim().parse().map_err(|_| format!("ro.build.version.sdk is `{}`", out.trim()))
 }
 
 /// Whether `package` holds `POST_NOTIFICATIONS`, if `dumpsys package` lists it as granted or not.
-fn post_granted(adb: &Adb, package: &str) -> Result<Option<bool>, String> {
-    let pkg = sim_core::android_settings::parse_package(&run(adb, &np::package_command(package), |_| None)?, package)?;
+fn post_granted(g: &impl Guest, package: &str) -> Result<Option<bool>, String> {
+    let dump = run(g, &Command::DumpPackage { package: package.to_owned() }, |_| None)?;
+    let pkg = sim_core::android_settings::parse_package(&dump, package)?;
     Ok(pkg.granted.get(np::POST_PERMISSION).copied())
 }
 
@@ -53,10 +112,13 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             p,
             &mut (),
             |_| api,
-            (|_: &mut ()| Err(NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(NATIVE_MISSING.to_owned())),
+            (
+                |_: &mut ()| native_check(d, android, ops_request(p)),
+                |_: &mut (), (req, agent): (OpsRequest, DeviceAgent)| run_native(&agent, |g| app_ops_run(g, &req)),
+            ),
             (
                 |_: &mut ()| Ok((ops_request(p)?, d.adb_stock(android)?)),
-                |_: &mut (), (req, adb): (OpsRequest, Adb)| app_ops_stock(&adb, &req),
+                |_: &mut (), (req, adb): (OpsRequest, Adb)| app_ops_run(&adb, &req),
             ),
         ),
         "notification_policy" => crate::backend::run(
@@ -65,24 +127,28 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             p,
             &mut (),
             |_| api,
-            (|_: &mut ()| Err(NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(NATIVE_MISSING.to_owned())),
+            (
+                |_: &mut ()| native_check(d, android, policy_request(p)),
+                |_: &mut (), (req, agent): (PolicyRequest, DeviceAgent)| run_native(&agent, |g| policy_run(g, &req, api)),
+            ),
             (
                 |_: &mut ()| Ok((policy_request(p)?, d.adb_stock(android)?)),
-                |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_stock(&adb, &req, api),
+                |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_run(&adb, &req, api),
             ),
         ),
         other => Err(format!("{other} isn't an app ops method")),
     }
 }
 
-/// `command`'s output; a non-zero exit or a refusal in the text is the error.
-fn run(adb: &Adb, command: &str, refusal: fn(&str) -> Option<String>) -> Result<String, String> {
-    let (ok, out) = adb.shell_output(command, LIMIT)?;
+/// `cmd`'s output; a non-zero exit or a refusal in the text is the error, named by the stock
+/// command line on either path.
+fn run(g: &impl Guest, cmd: &Command, refusal: fn(&str) -> Option<String>) -> Result<String, String> {
+    let (out, ok) = g.run(cmd)?;
     if let Some(why) = refusal(&out) {
-        return Err(format!("`{command}` failed: {why}"));
+        return Err(format!("`{}` failed: {why}", cmd.shell_line()));
     }
     if !ok {
-        return Err(format!("`{command}` failed: {}", out.trim()));
+        return Err(format!("`{}` failed: {}", cmd.shell_line(), out.trim()));
     }
     Ok(out)
 }
@@ -109,19 +175,21 @@ pub(crate) fn ops_request(p: &Value) -> Result<OpsRequest, String> {
     Ok(OpsRequest { package, op, mode })
 }
 
-fn read_ops(adb: &Adb, package: &str, op: Option<&str>) -> Result<Vec<Op>, String> {
-    Ok(ops::parse(&run(adb, &ops::get_command(package, op), ops::refusal)?))
+fn read_ops(g: &impl Guest, package: &str, op: Option<&str>) -> Result<Vec<Op>, String> {
+    let cmd = Command::OpsGet { package: package.to_owned(), op: op.map(str::to_owned) };
+    Ok(ops::parse(&run(g, &cmd, ops::refusal)?))
 }
 
-pub(crate) fn app_ops_stock(adb: &Adb, req: &OpsRequest) -> Result<Value, String> {
+/// `app_ops` on either path: the ops read, or one op set and read back.
+pub(crate) fn app_ops_run(g: &impl Guest, req: &OpsRequest) -> Result<Value, String> {
     let listed = |v: &[Op]| v.iter().map(Op::to_json).collect::<Vec<_>>();
     let mut out = json!({"bundle_id": req.package});
     let Some(op) = req.op.as_deref() else {
-        let all = read_ops(adb, &req.package, None)?;
+        let all = read_ops(g, &req.package, None)?;
         out["ops"] = json!(listed(&all));
         return Ok(out);
     };
-    let read = read_ops(adb, &req.package, Some(op))?;
+    let read = read_ops(g, &req.package, Some(op))?;
     let before = ops::mode_of(&read, op);
     out["op"] = json!(op);
     let Some(want) = req.mode.as_deref() else {
@@ -129,8 +197,9 @@ pub(crate) fn app_ops_stock(adb: &Adb, req: &OpsRequest) -> Result<Value, String
         out["scope"] = json!(ops::effective(&read, op).and_then(|o| o.scope.map(ops::Scope::as_str)));
         return Ok(out);
     };
-    run(adb, &ops::set_command(&req.package, op, want), ops::refusal)?;
-    let now = read_ops(adb, &req.package, Some(op))?;
+    let set = Command::OpsSet { package: req.package.clone(), op: op.to_owned(), mode: want.to_owned() };
+    run(g, &set, ops::refusal)?;
+    let now = read_ops(g, &req.package, Some(op))?;
     let after = ops::mode_of(&now, op);
     if after != want {
         let why = ops::uid_override(&now, op, want).map_or_else(String::new, |w| format!(": {w}"));
@@ -173,20 +242,21 @@ pub(crate) fn policy_request(p: &Value) -> Result<PolicyRequest, String> {
     Ok(req)
 }
 
-fn setting(adb: &Adb, key: &str) -> Result<Vec<String>, String> {
-    Ok(np::parse_list(&run(adb, &np::read_setting_command(key), |_| None)?))
+fn setting(g: &impl Guest, key: &str) -> Result<Vec<String>, String> {
+    Ok(np::parse_list(&run(g, &Command::Setting { key: key.to_owned() }, |_| None)?))
 }
 
-pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> Result<Value, String> {
+/// `notification_policy` on either path: each change made and read back, then the policy read.
+pub(crate) fn policy_run(g: &impl Guest, req: &PolicyRequest, api: Option<u32>) -> Result<Value, String> {
     let api = match req.package {
-        Some(_) => Some(api_level(adb, api)?),
+        Some(_) => Some(api_level(g, api)?),
         None => api,
     };
     let permission = api.is_some_and(|a| a >= np::POST_PERMISSION_API);
     let mut changes = Vec::new();
     if let (Some(component), Some(allow)) = (&req.listener, req.listener_access) {
-        run(adb, &np::listener_command(component, allow), np::refusal)?;
-        let now = setting(adb, np::LISTENERS_SETTING)?;
+        run(g, &Command::Listener { component: component.clone(), allow }, np::refusal)?;
+        let now = setting(g, np::LISTENERS_SETTING)?;
         let stored = np::expand_component(component);
         if now.iter().any(|c| *c == stored || c == component) != allow {
             return Err(format!("{component} is {} the enabled listeners after the call", if allow { "not in" } else { "still in" }));
@@ -194,8 +264,8 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
         changes.push(json!({"listener": component, "allowed": allow}));
     }
     if let (Some(pkg), Some(allow)) = (&req.package, req.dnd_access) {
-        run(adb, &np::dnd_command(pkg, allow), np::refusal)?;
-        if setting(adb, np::POLICY_ACCESS_SETTING)?.iter().any(|c| c == pkg) != allow {
+        run(g, &Command::Dnd { package: pkg.clone(), allow }, np::refusal)?;
+        if setting(g, np::POLICY_ACCESS_SETTING)?.iter().any(|c| c == pkg) != allow {
             return Err(format!("{pkg} {} do not disturb access after the call", if allow { "doesn't have" } else { "still has" }));
         }
         changes.push(json!({"dnd_access": allow, "bundle_id": pkg}));
@@ -204,22 +274,24 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
         if permission {
             // From API 33 the permission controller keeps the op in step with the runtime
             // permission, so the permission is what changes posting.
-            run(adb, &np::permission_command(pkg, enabled), np::refusal)?;
-            let granted = post_granted(adb, pkg)?;
+            run(g, &Command::Permission { package: pkg.clone(), grant: enabled }, np::refusal)?;
+            let granted = post_granted(g, pkg)?;
             if granted != Some(enabled) {
                 let now = granted.map_or("nothing".to_owned(), |g| g.to_string());
                 return Err(format!("{} of {pkg} reads granted={now} after the call", np::POST_PERMISSION));
             }
         } else {
-            let mode = if enabled { "allow" } else { "deny" };
+            // Enabling puts the op back to its default, which allows posting: an API 30 image
+            // stores `allow` for this op as no entry, so a set to `allow` reads back `default`.
+            let mode = if enabled { "default" } else { "deny" };
             let o = OpsRequest { package: pkg.clone(), op: Some(POST_OP.into()), mode: Some(mode.into()) };
-            app_ops_stock(adb, &o).map_err(|e| format!("{e} (an app's posting is the {POST_OP} app op, which Android has from API 33)"))?;
+            app_ops_run(g, &o).map_err(|e| format!("{e} (an app's posting is the {POST_OP} app op, which Android has from API 33)"))?;
         }
         changes.push(json!({"notifications_enabled": enabled, "bundle_id": pkg}));
     }
     let mut out = json!({
-        "listeners": setting(adb, np::LISTENERS_SETTING)?,
-        "dnd_access": setting(adb, np::POLICY_ACCESS_SETTING)?,
+        "listeners": setting(g, np::LISTENERS_SETTING)?,
+        "dnd_access": setting(g, np::POLICY_ACCESS_SETTING)?,
         "changes": changes,
     });
     if let Some(pkg) = &req.package {
@@ -227,7 +299,7 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
         // A read that fails (below API 33 there is no such op) leaves the posting state unknown,
         // with the reason beside it, rather than guessed. The app's importance on its record in
         // `dumpsys notification` counts too: NONE is blocked whatever the op and permission say.
-        let dump = run(adb, "dumpsys notification --noredact", |_| None);
+        let dump = run(g, &Command::DumpNotification, |_| None);
         match &dump {
             Ok(dump) => out["channels"] = json!(np::parse_channels(dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>()),
             Err(e) => {
@@ -235,8 +307,8 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
                 out["channels_error"] = json!(e);
             }
         }
-        let granted = if permission { post_granted(adb, pkg) } else { Ok(None) };
-        let read = read_ops(adb, pkg, Some(POST_OP)).and_then(|v| Ok((v, granted?, dump?)));
+        let granted = if permission { post_granted(g, pkg) } else { Ok(None) };
+        let read = read_ops(g, pkg, Some(POST_OP)).and_then(|v| Ok((v, granted?, dump?)));
         match read {
             Ok((v, granted, dump)) => {
                 let importance = np::app_importance(&dump, pkg);
@@ -255,6 +327,96 @@ pub(crate) fn policy_stock(adb: &Adb, req: &PolicyRequest, api: Option<u32>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    /// An agent that answers each request in turn from `replies`, keeping what it was asked.
+    struct Scripted {
+        replies: RefCell<Vec<Result<Value, String>>>,
+        asked: RefCell<Vec<Value>>,
+    }
+
+    impl Scripted {
+        fn new(replies: Vec<Result<Value, String>>) -> Scripted {
+            Scripted { replies: RefCell::new(replies.into_iter().rev().collect()), asked: RefCell::default() }
+        }
+    }
+
+    impl Agent for Scripted {
+        fn request(&self, req: &Value) -> Result<Value, String> {
+            self.asked.borrow_mut().push(req.clone());
+            self.replies.borrow_mut().pop().unwrap_or_else(|| Err("no more replies".into()))
+        }
+    }
+
+    fn out(text: &str) -> Result<Value, String> {
+        Ok(json!({"ok": true, "output": text, "code": 0}))
+    }
+
+    const DENIED: &str = "the settings agent: cmd appops get: java.lang.SecurityException: Permission Denial";
+
+    #[test]
+    fn only_a_security_exception_before_any_change_is_a_refusal() {
+        let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
+        // Refused on the first read: nothing ran, so auto may run stock.
+        let agent = Scripted::new(vec![Err(DENIED.into())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("denied");
+        assert_eq!(e, sim_core::backend::refused(DENIED), "marked refused");
+        // Refused on the set itself: the service threw before running it, so still a refusal.
+        let agent = Scripted::new(vec![out("No operations.\n"), Err(DENIED.replace("get", "set"))]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("set denied");
+        assert!(e.starts_with('\u{0}'), "{e:?}");
+        // The same exception after the set was sent: it may have run, so it is never retried.
+        let agent = Scripted::new(vec![out("No operations.\n"), out(""), Err(DENIED.into())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("read back denied");
+        assert_eq!(e, DENIED, "not marked refused");
+        // Any other failure, before or after, is never a refusal.
+        let agent = Scripted::new(vec![Err("the settings agent: cmd appops get: java.lang.IllegalStateException: busy".into())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("busy");
+        assert!(!e.starts_with('\u{0}'), "{e:?}");
+        // A set that ran reads back and reports as stock does; the agent got the command's words.
+        let agent = Scripted::new(vec![out("No operations.\n"), out(""), out("WRITE_SETTINGS: allow\n")]);
+        let r = run_native(&agent, |g| app_ops_run(g, &set)).expect("set");
+        assert_eq!((&r["mode"], &r["previous_mode"], &r["changed"]), (&json!("allow"), &json!("default"), &json!(true)), "{r}");
+        let asked = agent.asked.borrow();
+        assert_eq!(
+            asked[1],
+            json!({"op": "svc", "call": "shell", "service": "appops", "args": ["set", "com.example.app", "WRITE_SETTINGS", "allow"]})
+        );
+    }
+
+    /// Below API 33 enabling an app's posting puts its POST_NOTIFICATION op back to the default
+    /// (allowed), which reads back as `default` on an API 30 image, where a set to `allow` also
+    /// reads `default` and so failed the read-back; disabling denies it.
+    #[test]
+    fn below_api_33_enabling_posting_resets_the_op() {
+        let req = policy_request(&json!({"bundle_id": "com.example.app", "enabled": true})).expect("ok");
+        let none = || Ok(json!({"ok": true, "value": null}));
+        let agent = Scripted::new(vec![
+            out("POST_NOTIFICATION: deny\n"),
+            out(""),
+            out("No operations.\n"),
+            none(),
+            none(),
+            out("Current Notification Manager state:\n"),
+            out("No operations.\n"),
+        ]);
+        let r = run_native(&agent, |g| policy_run(g, &req, Some(30))).expect("enabled");
+        assert_eq!((&r["notifications_enabled"], &r["changes"][0]["notifications_enabled"]), (&json!(true), &json!(true)), "{r}");
+        assert_eq!(agent.asked.borrow()[1]["args"], json!(["set", "com.example.app", "POST_NOTIFICATION", "default"]));
+    }
+
+    #[test]
+    fn a_policy_change_then_a_refused_read_is_not_a_refusal() {
+        let req = policy_request(&json!({"bundle_id": "com.example.app", "dnd_access": true})).expect("ok");
+        let denied = "the settings agent: get: java.lang.SecurityException: no";
+        let agent = Scripted::new(vec![out(""), Err(denied.into())]);
+        let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("read back denied");
+        assert_eq!(e, denied);
+        // A non-zero result code is the command's failure, named by its stock line.
+        let agent = Scripted::new(vec![Ok(json!({"ok": true, "output": "boom\n", "code": 255}))]);
+        let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("exit");
+        assert_eq!(e, "`cmd notification allow_dnd 'com.example.app'` failed: boom");
+    }
 
     #[test]
     fn app_ops_parameters_are_checked_first() {
