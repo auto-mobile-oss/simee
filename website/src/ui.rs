@@ -115,7 +115,7 @@ pub fn footer() -> El {
                 .key("footer-row")
                 .gap(18.0)
                 .flex_wrap()
-                .child(text("MIT license. Typeset by Rune.").key("footer-note").font(SMALL).color(fg2()))
+                .child(text("Apache-2.0 license. Typeset by Rune.").key("footer-note").font(SMALL).color(fg2()))
                 .child(link_text("footer-issues", "Issues", &format!("{REPO}/issues"), SMALL))
                 .child(link_text("footer-changelog", "Changelog", &format!("{REPO}/blob/main/CHANGELOG.md"), SMALL)),
         )

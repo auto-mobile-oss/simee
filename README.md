@@ -211,4 +211,4 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 ## License
 
-MIT
+Apache License 2.0. Copyright 2026 Jason Pearson. See [LICENSE](LICENSE).

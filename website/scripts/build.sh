@@ -137,7 +137,7 @@ fi
   echo
   echo "## Source"
   echo
-  echo "- [kaeawc/simee](https://github.com/kaeawc/simee): the code, MIT"
+  echo "- [kaeawc/simee](https://github.com/kaeawc/simee): the code, Apache-2.0"
 } >"$out/llms.txt"
 
 echo "Built $(find "$out" -name index.html | wc -l | tr -d ' ') pages into ${out#"$repo"/}/ for $origin"
