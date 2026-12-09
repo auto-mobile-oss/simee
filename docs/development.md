@@ -415,7 +415,7 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
 `ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
-AutoMobile with its protocol, prototype renderer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
+AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
 commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
 UI-test bundle) until #2455. Cargo does not build either.
 

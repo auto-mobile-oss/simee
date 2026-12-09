@@ -1,0 +1,162 @@
+<resources>
+  <!-- App title and launcher label; a brand name kept untranslated because it is the product name. -->
+  <string name="app_name" translatable="false">ProtoViewer</string>
+  <!-- Empty state in the library when no prototypes have been imported. -->
+  <string name="empty_library">Your prototype library is empty.</string>
+  <!-- Loading status in the library, viewer and import screen. -->
+  <string name="loading">Loading…</string>
+  <!-- Library screen error when saved prototypes cannot be read. -->
+  <string name="library_error">Unable to read the prototype library.</string>
+  <!-- Viewer error when the requested prototype is missing. -->
+  <string name="not_found">Prototype not found.</string>
+  <!-- Viewer error when a prototype cannot be opened or rendered. -->
+  <string name="corrupt">This prototype could not be opened.</string>
+  <!-- Viewer error when the saved format requires a newer app. -->
+  <string name="unsupported">This prototype needs a newer ProtoViewer.</string>
+  <!-- Action in the viewer toolbar and library menu to restart a prototype. -->
+  <string name="relaunch">Relaunch</string>
+  <!-- Action in the viewer toolbar, library menu and reset confirmation dialog. -->
+  <string name="reset">Reset</string>
+  <!-- Button returning from the import screen or a viewer error. -->
+  <string name="back">Back</string>
+  <!-- Dismiss action in confirmation dialogs. -->
+  <string name="cancel">Cancel</string>
+  <!-- Accessible name of a library entry menu button; %1$s is the prototype label. -->
+  <string name="more">More options for %1$s</string>
+  <!-- Title of the reset confirmation dialog. -->
+  <string name="reset_title">Reset prototype?</string>
+  <!-- Explanation in the reset confirmation dialog. -->
+  <string name="reset_body">Clear this prototype’s saved values and start again?</string>
+  <!-- Error shown in the library or viewer after a prototype action fails. -->
+  <string name="action_error">Unable to complete this prototype action.</string>
+  <!-- Viewer toolbar action that copies app version, capabilities and the last error code for a bug report. -->
+  <string name="copy_diagnostics">Copy diagnostics</string>
+  <!-- Clipboard label for the copied diagnostics text. -->
+  <string name="diagnostics_label">ProtoViewer diagnostics</string>
+  <!-- Confirmation after diagnostics are copied, shown on Android 12 and earlier. -->
+  <string name="diagnostics_copied">Diagnostics copied</string>
+  <!-- Action in the library menu, share warning dialog and system share chooser. -->
+  <string name="share">Share</string>
+  <!-- Title of the dialog warning about sensitive data before sharing. -->
+  <string name="share_warning_title">Review sensitive prototype data</string>
+  <!-- Share warning line; %1$s is a technical JSON path in the prototype, which must not be translated. -->
+  <string name="share_warning_credential_header">Credential header at %1$s</string>
+  <!-- Share warning line; %1$s is a technical JSON path in the prototype, which must not be translated. -->
+  <string name="share_warning_credential_query">Credential in a link query at %1$s</string>
+  <!-- Share warning line; %1$s is a technical JSON path in the prototype, which must not be translated. -->
+  <string name="share_warning_private_host">Private network address at %1$s</string>
+  <!-- Share warning line for any other sensitive value; %1$s is a technical JSON path, which must not be translated. -->
+  <string name="share_warning_other">Sensitive value at %1$s</string>
+  <!-- Destructive action in the library menu and delete confirmation dialog. -->
+  <string name="delete">Delete</string>
+  <!-- Title of the delete confirmation dialog. -->
+  <string name="delete_title">Delete prototype?</string>
+  <!-- Explanation in the delete confirmation dialog. -->
+  <string name="delete_body">Permanently remove this prototype, its assets and saved values?</string>
+  <!-- Library settings switch label and its accessible name. -->
+  <string name="allow_network">Allow network for imported prototypes</string>
+  <!-- Library settings explanation below the network switch label; LAN means local area network. -->
+  <string name="allow_network_explanation">Allow imported prototypes to contact internet and local-network (LAN) addresses. Device control and AutoMobile daemon addresses remain blocked.</string>
+  <!-- Library settings error after local network permission is denied. -->
+  <string name="local_network_denied">Local-network permission denied. Network access is off. Enable the switch to request permission again.</string>
+  <!-- Viewer band identifying imported content with network access enabled. -->
+  <string name="network_provenance">Imported prototype · Network enabled</string>
+  <!-- Viewer band naming the sensitive platform modules (such as clipboard or share) an imported prototype uses; %1$s is a comma-separated list of module identifiers. -->
+  <string name="sensitive_module_provenance">Imported prototype · Uses %1$s</string>
+  <!-- Accessible click action on a library row; %1$s is the prototype label. -->
+  <string name="open_prototype">Open %1$s</string>
+  <!-- Import screen error line; %1$s is a technical path or token, %2$s the reason. Translators may reorder the placeholders. -->
+  <string name="import_rejected">%1$s: %2$s</string>
+  <!-- Import error reason: the app received a link or file it may not read (not an external content URI). -->
+  <string name="import_reason_uri_required">ProtoViewer can only import files shared from another app.</string>
+  <!-- Import error reason: the prototype file or one of its parts exceeds the size limit. -->
+  <string name="import_reason_too_large">This prototype is too large to import.</string>
+  <!-- Import error reason: reading or saving the file failed. -->
+  <string name="import_reason_unreadable">This prototype could not be read or saved.</string>
+  <!-- Import error reason: an image in the prototype has unsupported dimensions. -->
+  <string name="import_reason_invalid_image">An image in this prototype has invalid dimensions.</string>
+  <!-- Import error reason: the screen description (spec) in the prototype is invalid. -->
+  <string name="import_reason_spec_invalid">The screen description in this prototype is invalid.</string>
+  <!-- Import error reason: the file is not a valid prototype archive. -->
+  <string name="import_reason_archive_invalid">This file is not a valid prototype archive.</string>
+  <!-- Import error reason: a checksum in the archive does not match, so the file may be damaged. -->
+  <string name="import_reason_integrity">This prototype file is damaged or was changed after export.</string>
+  <!-- Import error reason: the manifest in the prototype archive is invalid. -->
+  <string name="import_reason_manifest_invalid">The manifest in this prototype archive is invalid.</string>
+  <!-- Import error reason: an image or font in the prototype is missing or has the wrong type. -->
+  <string name="import_reason_asset_invalid">An image or font in this prototype is missing or invalid.</string>
+  <!-- Import error reason: the prototype uses custom shaders, which ProtoViewer refuses. -->
+  <string name="import_reason_custom_shaders">This prototype uses custom shaders, which ProtoViewer does not run.</string>
+  <!-- Import error reason: the saved prototype could not be found. -->
+  <string name="import_reason_not_found">The prototype could not be found.</string>
+  <!-- Import error reason: saved library data is damaged. -->
+  <string name="import_reason_corrupt">The saved prototype data is damaged.</string>
+  <!-- Import error reason: device storage failed while saving. -->
+  <string name="import_reason_storage">ProtoViewer could not save the prototype to storage.</string>
+  <!-- Import error reason: the library has reached its size or item limit. -->
+  <string name="import_reason_library_full">The library is full. Delete a prototype and try again.</string>
+  <!-- Import error reason: fallback for any other invalid prototype. -->
+  <string name="import_reason_invalid">This prototype is invalid.</string>
+  <!-- Library label given to an imported prototype that has no name of its own. -->
+  <string name="default_import_label">Imported prototype</string>
+  <!-- Import capability error; %1$s is a comma-separated list of technical capability names, which must not be translated. -->
+  <string name="import_requires_capabilities">This prototype needs a newer ProtoViewer. Missing capabilities: %1$s</string>
+  <!-- Import screen button opening the ProtoViewer Play Store page; also its accessible name. -->
+  <string name="update_protoviewer">Update ProtoViewer</string>
+  <!-- Import screen error after an interrupted import is restored. -->
+  <string name="import_interrupted">Import interrupted; open the file again</string>
+  <!-- Import screen error when the import service is unavailable. -->
+  <string name="import_unavailable">Import unavailable</string>
+  <!-- Title on the share-link confirmation screen, before any download. -->
+  <string name="share_import_title">Import shared prototype?</string>
+  <!-- Download host shown before confirmation; %1$s is the HTTPS hostname. -->
+  <string name="share_import_host">Download from: %1$s</string>
+  <!-- Expected bundle digest shown before confirmation; %1$s is the full SHA-256 hex hash. -->
+  <string name="share_import_hash">SHA-256: %1$s</string>
+  <!-- Confirmation button that starts the download and import. -->
+  <string name="share_import_confirm">Download and import</string>
+  <!-- Invalid share-link error; URL and SHA-256 identify the required link fields. -->
+  <string name="share_import_invalid">Invalid share link. Ask the sender for an HTTPS URL and a 64-character lowercase SHA-256 hash.</string>
+  <!-- Error when the egress policy or HTTPS checks refuse a download destination. -->
+  <string name="share_import_blocked">Download destination blocked. Ask the sender for an allowed HTTPS location.</string>
+  <!-- Error for HTTP failures, missing redirect targets, redirect loops or connection failures. -->
+  <string name="share_import_download_failed">Unable to download the prototype. Check your connection and ask the sender to verify the link.</string>
+  <!-- Error when the download exceeds the bundle compressed-byte limit. -->
+  <string name="share_import_too_large">Download exceeds the prototype bundle size limit.</string>
+  <!-- Error shown before parsing when the downloaded bytes differ from the confirmed hash. -->
+  <string name="share_import_hash_mismatch">The download does not match the shared SHA-256 hash. Ask the sender for a new link.</string>
+  <!-- Import screen error when the user previously hid this prototype or blocked its link host. -->
+  <string name="import_hidden">Not imported: this prototype is hidden on this device</string>
+  <!-- Library row and screen title that opens the bundled third-party license list. -->
+  <string name="open_source_licenses">Open-source licenses</string>
+  <!-- Licenses screen error when the bundled license list cannot be read. -->
+  <string name="licenses_error">Unable to read the open-source licenses.</string>
+  <!-- Library row that opens the project security policy. -->
+  <string name="security_policy">Security policy</string>
+  <!-- Viewer overlay summarizing reduced effects; %1$d is the unsupported count and %2$d the count frozen over the frame budget. -->
+  <string name="effects_degraded">Effects reduced: %1$s unsupported, %2$s over frame budget</string>
+  <!-- Library menu action that emails a report about a received prototype to the published contact. -->
+  <string name="report">Report</string>
+  <!-- Library menu action and confirmation button that hides one received prototype on this device. -->
+  <string name="hide">Hide</string>
+  <!-- Title of the hide confirmation dialog. -->
+  <string name="hide_title">Hide this prototype?</string>
+  <!-- Explanation in the hide confirmation dialog. -->
+  <string name="hide_body">Permanently delete this prototype, every identical copy you received, and their saved values? Identical copies you receive later are not imported.</string>
+  <!-- Library menu action and confirmation button that blocks a link host; %1$s is the host name. -->
+  <string name="block_host">Block %1$s</string>
+  <!-- Title of the block confirmation dialog; %1$s is the host name. -->
+  <string name="block_title">Block %1$s?</string>
+  <!-- Explanation in the block confirmation dialog. -->
+  <string name="block_body">Permanently delete every prototype received from this host and their saved values? Prototypes from this host are not imported later.</string>
+  <!-- Email subject of a report about a received prototype. -->
+  <string name="report_subject">ProtoViewer content report</string>
+  <!-- Email body before the technical details of a reported prototype; %1$s is those details. -->
+  <string name="report_body">Describe the problem here.\n\nReported prototype:\n%1$s</string>
+  <!-- Library row that emails the published contact for reports and support. -->
+  <string name="contact">Report a problem or contact us</string>
+  <!-- Email subject of a general support or abuse message. -->
+  <string name="contact_subject">ProtoViewer feedback</string>
+  <!-- Refusal shown instead of an imported prototype containing a web page while network is off. No placeholders; authored node paths are not displayed. -->
+  <string name="webview_import_refused">This prototype contains a web page. Turn on Allow network for imported prototypes in Settings to open it.</string>
+</resources>

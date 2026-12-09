@@ -45,6 +45,8 @@ include(":auto-mobile-sdk")
 include(":protocol")
 include(":prototype-compose")
 include(":prototype-saved")
+include(":prototype-app-shell")
+include(":protoviewer")
 include(":junit-runner")
 include(":test-plan-validation")
 
