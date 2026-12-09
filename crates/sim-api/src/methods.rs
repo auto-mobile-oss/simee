@@ -1021,8 +1021,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
-        "device, path; iOS: set?",
-        "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH)",
+        "device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits)",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
@@ -7197,6 +7197,8 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // `path | existing`: a package the fake's `pm install-existing` knows, not the dummy path (no file).
+            "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
             "intent" => vec![("backend", json!("stock"))],

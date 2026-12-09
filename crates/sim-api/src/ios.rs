@@ -5342,7 +5342,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
         "open_url" => ok(s.device(p)?.open_url(need_str(p, "url")?)),
-        "install" => ok(s.device(p)?.install(need_str(p, "path")?)),
+        "install" => {
+            crate::backend::refuse_on_bypass("install", p, "on iOS")?;
+            for key in ["paths", "downgrade", "grant_all", "test", "user", "existing"] {
+                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false) && *v != json!([])) {
+                    return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
+                }
+            }
+            ok(s.device(p)?.install(need_str(p, "path")?))
+        }
         "uninstall" => ok(s.device(p)?.uninstall(need_str(p, "bundle_id")?)),
         "launch" => {
             let d = s.device(p)?;

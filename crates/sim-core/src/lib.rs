@@ -8,6 +8,7 @@ pub mod accessibility;
 pub mod adb_server;
 pub use sim_trace::agtrace;
 pub mod android_image;
+pub mod android_install;
 pub mod android_settings;
 pub mod android_users;
 pub use sim_trace::androidmem;

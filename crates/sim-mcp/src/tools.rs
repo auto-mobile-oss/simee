@@ -386,7 +386,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
-        text.push_str(" Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.");
+        text.push_str(" Can take a while: a tasks-capable client gets a task to poll.");
     }
     if crate::safety::may_confirm(method) {
         text.push_str(&format!(" {}", crate::safety::confirm_sentence(method)));
@@ -439,12 +439,37 @@ pub fn mark_confirming(tool: &mut Value) {
     }
 }
 
+/// Drops a parameter's bare "iOS only" / "Android only" note when the tool's `Parameters:` line already
+/// lists it under that platform (`iOS: set?`): the same words in the list are in every agent's
+/// context once per parameter otherwise (docs/mcp.md "Size budget").
+fn drop_platform_notes(method: &str, schema: &mut Value) {
+    let Some((_, params, _)) = METHODS.iter().find(|(m, ..)| *m == method) else { return };
+    let Some(properties) = schema["properties"].as_object_mut() else { return };
+    for (platform, note) in [("iOS", "iOS only"), ("Android", "Android only")] {
+        let listed: Vec<&str> = params
+            .split(';')
+            .filter_map(|segment| segment.trim().strip_prefix(platform)?.strip_prefix(':'))
+            .flat_map(|names| names.split(','))
+            .map(|name| name.trim().split(['?', '(']).next().unwrap_or(""))
+            .collect();
+        for (name, prop) in properties.iter_mut() {
+            if prop["description"] == note
+                && listed.contains(&name.as_str())
+                && let Some(prop) = prop.as_object_mut()
+            {
+                prop.remove("description");
+            }
+        }
+    }
+}
+
 /// A tool's input schema: the method's, less what's withheld, plus paging.
 fn input(method: &str) -> Value {
     let mut schema = input_schema(method).unwrap_or_else(|| json!({"type": "object"}));
     if let (Some(name), Some(properties)) = (withheld(method), schema["properties"].as_object_mut()) {
         properties.remove(name);
     }
+    drop_platform_notes(method, &mut schema);
     if crate::safety::may_confirm(method) {
         schema["properties"]["confirm"] = confirm_property();
     }

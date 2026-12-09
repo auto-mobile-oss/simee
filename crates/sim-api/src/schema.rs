@@ -237,6 +237,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "activity" => Str,
         "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
+        // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
+        "user" if method == "install" => Str,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
@@ -273,7 +275,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
         | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
+        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
+        | "existing" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -343,6 +346,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"
         | "all" | "allow_mismatch" | "fresh" | "bytes" => Bool,
+        // install on Android (#2441).
+        "downgrade" | "grant_all" | "test" => Bool,
         // iOS points in the framebuffer's pixels as stored, not upright (#943).
         "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
