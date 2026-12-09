@@ -297,14 +297,7 @@ impl Adb {
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
-        let deadline = Instant::now() + self.pid_wait;
-        loop {
-            let pid = self.pid(package)?;
-            if pid.is_some() || Instant::now() >= deadline {
-                return Ok(Launched { pid, activity });
-            }
-            sleep(PID_POLL);
-        }
+        Ok(Launched { pid: self.wait_pid(package)?, activity })
     }
 
     /// Waits up to `pid_wait` for a process named for `package` (a checked name), as `launch` does.

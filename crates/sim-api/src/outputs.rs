@@ -595,7 +595,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("open_url", "null"),
     ("install", "null"),
     ("uninstall", "null"),
-    ("launch", "{pid: number|null, activity?: string, launch_state?: string, total_time_ms?: number}"),
+    ("launch", "{pid: number|null, activity?: string}"),
     ("terminate", "null"),
     (
         "startup_time",

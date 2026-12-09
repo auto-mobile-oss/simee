@@ -810,15 +810,6 @@ enum Cmd {
         /// Android: start this activity of the app (`.Main`, `com.example.app.Main` or `com.example.app/.Main`), not its launcher activity.
         #[arg(long)]
         activity: Option<String>,
-        /// Android: the start's extras as a JSON object (as `intent --extras`).
-        #[arg(long)]
-        extras: Option<String>,
-        /// Android: an intent flag (FLAG_ACTIVITY_* name or number); repeat for several.
-        #[arg(long = "flag")]
-        flags: Vec<String>,
-        /// Android: the user to start it as (an id, `current` or `all`).
-        #[arg(long)]
-        user: Option<String>,
         /// Android: wait until the app is the one in front.
         #[arg(long)]
         wait_foreground: bool,
@@ -2609,10 +2600,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, extras, flags, user, wait_foreground } => {
+        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
             let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
-            let more = launch_intent_params(activity.as_deref(), extras.as_deref(), &flags, user.as_deref(), wait_foreground)
-                .map_err(anyhow::Error::msg)?;
+            let more = launch_intent_params(activity.as_deref(), wait_foreground);
             for (k, v) in more {
                 params[k] = v;
             }
@@ -3971,32 +3961,16 @@ fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_log
     params
 }
 
-/// `simee launch`'s Android intent parameters: only what was given, `--extras` read as the JSON
-/// object it must be and a flag given as a number sent as one.
-fn launch_intent_params(
-    activity: Option<&str>,
-    extras: Option<&str>,
-    flags: &[String],
-    user: Option<&str>,
-    wait_foreground: bool,
-) -> Result<Vec<(&'static str, Value)>, String> {
+/// `simee launch`'s Android parameters: only what was given.
+fn launch_intent_params(activity: Option<&str>, wait_foreground: bool) -> Vec<(&'static str, Value)> {
     let mut v = Vec::new();
     if let Some(a) = activity {
         v.push(("activity", json!(a)));
     }
-    if let Some(text) = extras {
-        v.push(("extras", serde_json::from_str(text).map_err(|e| format!("--extras isn't JSON: {e}"))?));
-    }
-    if !flags.is_empty() {
-        v.push(("flags", flags.iter().map(|f| f.parse::<u64>().map_or_else(|_| json!(f), |n| json!(n))).collect()));
-    }
-    if let Some(u) = user {
-        v.push(("user", u.parse::<u64>().map_or_else(|_| json!(u), |n| json!(n))));
-    }
     if wait_foreground {
         v.push(("wait_foreground", json!(true)));
     }
-    Ok(v)
+    v
 }
 
 /// `simee multi-touch`'s action as the `multi_touch` method's (`long-press` is the API's
@@ -4577,39 +4551,18 @@ mod tests {
     }
 
     #[test]
-    fn launch_sends_its_intent_parts_only_when_given() {
+    fn launch_sends_its_android_parts_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { activity, extras, flags, user, wait_foreground, .. }) = parse(&[
-            "launch",
-            "Pixel",
-            "com.example",
-            "--activity",
-            ".Main",
-            "--extras",
-            r#"{"a":"b"}"#,
-            "--flag",
-            "FLAG_ACTIVITY_CLEAR_TOP",
-            "--flag",
-            "16",
-            "--user",
-            "10",
-            "--wait-foreground",
-        ]) else {
+        let Ok(Cmd::Launch { activity, wait_foreground, .. }) =
+            parse(&["launch", "Pixel", "com.example", "--activity", ".Main", "--wait-foreground"])
+        else {
             panic!("launch didn't parse");
         };
-        let more = launch_intent_params(activity.as_deref(), extras.as_deref(), &flags, user.as_deref(), wait_foreground).expect("params");
         assert_eq!(
-            more,
-            [
-                ("activity", json!(".Main")),
-                ("extras", json!({"a": "b"})),
-                ("flags", json!(["FLAG_ACTIVITY_CLEAR_TOP", 16])),
-                ("user", json!(10)),
-                ("wait_foreground", json!(true)),
-            ]
+            launch_intent_params(activity.as_deref(), wait_foreground),
+            [("activity", json!(".Main")), ("wait_foreground", json!(true))]
         );
-        assert_eq!(launch_intent_params(None, None, &[], None, false), Ok(vec![]));
-        assert!(launch_intent_params(None, Some("{"), &[], None, false).expect_err("bad JSON").contains("--extras isn't JSON"));
+        assert!(launch_intent_params(None, false).is_empty());
     }
 
     /// #1802: `simee drag-path` takes X Y pairs, at least two points, and gives every segment

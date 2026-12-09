@@ -1,12 +1,11 @@
-//! `launch` on Android with an intent's parts (#2439): the launcher activity or a named one of the
-//! package, typed `extras`, `flags`, a `user` and `wait_foreground`. The request becomes the
-//! parameters of an `intent` start ([`crate::intent::Intent::parse`] checks and quotes every
+//! `launch` on Android with a named activity and `wait_foreground` (#2439); extras, flags and a
+//! user stay with `intent`. The request becomes the parameters of an `intent` start ([`crate::intent::Intent::parse`] checks and quotes every
 //! value), so `launch` and `intent` build one `am start` command.
 
 use serde_json::{Value, json};
 
 /// The `launch` parameters that ask for more than the package's launcher activity.
-pub const INTENT_KEYS: [&str; 5] = ["activity", "extras", "flags", "user", "wait_foreground"];
+pub const INTENT_KEYS: [&str; 2] = ["activity", "wait_foreground"];
 
 /// Whether `p` asks for anything in [`INTENT_KEYS`] (a null is not asking).
 pub fn wants_intent(p: &Value) -> bool {
@@ -52,21 +51,15 @@ pub fn component(package: &str, activity: &str) -> Result<String, String> {
     Ok(format!("{package}/{class}"))
 }
 
-/// The `intent` parameters of a launch of `component`: the launcher intent with `p`'s `extras`,
-/// `flags` and `user`, and `wait` so `am start -W` reports the start.
-pub fn intent_params(p: &Value, component: &str) -> Value {
-    let mut v = json!({
+/// The `intent` parameters of a launch of `component`: the launcher intent, with `wait` so `am
+/// start -W` reports the start.
+pub fn intent_params(component: &str) -> Value {
+    json!({
         "action": "android.intent.action.MAIN",
         "categories": ["android.intent.category.LAUNCHER"],
         "component": component,
         "wait": true,
-    });
-    for key in ["extras", "flags", "user"] {
-        if let Some(x) = p.get(key).filter(|x| !x.is_null()) {
-            v[key] = x.clone();
-        }
-    }
-    v
+    })
 }
 
 #[cfg(test)]
@@ -97,6 +90,7 @@ mod tests {
         for key in INTENT_KEYS {
             assert!(wants_intent(&json!({key: "x"})), "{key}");
         }
+        assert!(!wants_intent(&json!({"extras": {}, "flags": [], "user": 1})), "those stay with `intent`");
         assert_eq!(activity(&json!({"activity": 3})).expect_err("refused"), "`activity` must be a string, not 3");
         assert_eq!(
             wait_foreground(&json!({"wait_foreground": "yes"})).expect_err("refused"),
@@ -106,23 +100,17 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_builds_the_launcher_start_with_its_extras_flags_and_user() {
-        let p = json!({"extras": {"mode": "debug", "n": 3, "flag": {"type": "bool", "value": true}}, "flags": ["FLAG_ACTIVITY_CLEAR_TOP"], "user": 10});
-        let intent = Intent::parse(&intent_params(&p, "com.example.app/.Main")).expect("parses");
+    fn a_launch_builds_the_launcher_start_of_the_component() {
+        let intent = Intent::parse(&intent_params("com.example.app/.Main")).expect("parses");
         assert_eq!(
             intent.argv().join(" "),
-            "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.app/.Main \
-             --ez flag true --es mode debug --ei n 3 -f 67108864 --user 10"
+            "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.app/.Main"
         );
     }
 
     #[test]
-    fn values_that_reach_the_shell_are_quoted_or_refused() {
-        let p = json!({"extras": {"q": "a'; reboot; '"}});
-        let intent = Intent::parse(&intent_params(&p, "com.example.app/.Main")).expect("parses");
-        assert!(intent.command().contains(&crate::intent::quote("a'; reboot; '")), "{}", intent.command());
-        let bad = json!({"flags": ["NOT_A_FLAG"]});
-        assert!(Intent::parse(&intent_params(&bad, "com.example.app/.Main")).is_err());
-        assert!(Intent::parse(&intent_params(&json!({}), "com.example.app/.Ma in")).is_err());
+    fn a_component_that_would_reach_the_shell_is_refused() {
+        assert!(Intent::parse(&intent_params("com.example.app/.Ma in")).is_err());
+        assert!(Intent::parse(&intent_params("com.example.app/.Main'; reboot")).is_err());
     }
 }
