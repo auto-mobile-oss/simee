@@ -177,10 +177,8 @@ pub fn remember(state_dir: &Path, kind: Kind, path: &Path) -> std::io::Result<()
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("simee-registry-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    fn tmp(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-registry-{name}"))
     }
 
     #[test]

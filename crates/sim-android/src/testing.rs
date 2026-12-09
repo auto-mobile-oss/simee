@@ -1305,7 +1305,11 @@ push) touch "$d/wear.pushed.$serial"; echo "$2: 1 file pushed, 0 skipped.";;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
+    *downgrade.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install downgrade.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]" >&2; exit 1;;
   esac
+  echo "Performing Streamed Install"
+  echo "Success";;
+install-multiple)
   echo "Performing Streamed Install"
   echo "Success";;
 shell)
@@ -1395,6 +1399,8 @@ shell)
       if [ -e "$d/wear.noactivity.$serial" ]; then
         printf 'Error type 3\nError: Activity class {%s/%s.EmulatorActivity} does not exist.\n' "$comp" "$comp"
       elif [ -e "$d/wear.logcat.listening.$serial" ]; then touch "$d/wear.logcat.go.$serial"; fi;;
+    "pm install-existing com.missing.app") echo "Error: java.lang.IllegalArgumentException: Unknown package: com.missing.app";;
+    "pm install-existing "*) echo "Package ${2##* } installed for user: 0";;
     "pm uninstall com.missing.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;

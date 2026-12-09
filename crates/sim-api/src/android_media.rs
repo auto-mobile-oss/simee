@@ -220,27 +220,16 @@ mod tests {
     const HEIC: &[u8] = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
 
     /// A scratch directory of host files, removed on drop.
-    struct Files(PathBuf);
+    struct Files(sim_core::scratch::Scratch);
 
     impl Files {
         fn new(tag: &str) -> Files {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("sa-media-{tag}-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("dir");
-            Files(dir)
+            Files(sim_core::scratch::Scratch::new(&format!("sa-media-{tag}")))
         }
         fn put(&self, name: &str, bytes: &[u8]) -> String {
             let p = self.0.join(name);
             std::fs::write(&p, bytes).expect("write");
             p.display().to_string()
-        }
-    }
-
-    impl Drop for Files {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

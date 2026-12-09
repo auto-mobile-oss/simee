@@ -565,7 +565,7 @@ fails on either rule:
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
 When a change would pass the ceiling, in this order: write a description shared by many tools
-once (a parameter's text lives in `schema.rs`, not in each method's help); put the new tool in a
+once (a parameter's text lives in `schema.rs`, not in each method's help); a bare "iOS only" or "Android only" note on a parameter is left out of the tool's schema when its `Parameters:` line already lists it under that platform; put the new tool in a
 toolset other than `core` (a client adds it with `SIMEE_MCP_TOOLSETS`); only then raise
 `core_budget_bytes`, by hand, with the reason in the PR. The `all` list isn't budgeted: it is
 what a client asks for by name, and the evals table reports its size.

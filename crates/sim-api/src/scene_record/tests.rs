@@ -13,7 +13,7 @@ fn fresh() -> MutexGuard<'static, ()> {
 }
 
 /// A session with one stopped phone, `p`.
-fn session(tag: &str) -> (Session, std::path::PathBuf) {
+fn session(tag: &str) -> (Session, sim_core::scratch::Scratch) {
     let (mut s, root) = short_android_session(tag);
     let image = "system-images;android-36;google_apis;arm64-v8a";
     dispatch(&mut s, "create", &json!({"platform": "android", "name": "p", "system_image": image})).expect("create");
@@ -194,7 +194,7 @@ fn an_output_that_cannot_be_written_is_refused_before_a_frame_is_drawn() {
     for dry in [true, false] {
         for (output, want) in [
             (json!({"path": root.join("no/such/dir/take.mp4"), "frames_dir": frames}), "`output.path`"),
-            (json!({"path": root, "frames_dir": frames}), "it is a directory"),
+            (json!({"path": root.path(), "frames_dir": frames}), "it is a directory"),
             (json!({"path": file.join("take.mp4")}), "`output.path`"),
             (json!({"frames_dir": file}), "`output.frames_dir`"),
             (json!({"frames_dir": file.join("deeper/frames")}), "`output.frames_dir`"),
@@ -370,7 +370,7 @@ fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
 #[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
 #[test]
 fn an_mp4_streams_to_its_file_one_keyframe_run_at_a_time() {
-    let dir = std::env::temp_dir().join(format!("sim-api-rec-sink-{}", std::process::id()));
+    let dir = sim_core::scratch::Scratch::new("sim-api-rec-sink");
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("take.mp4");
     let (size, fps, every) = ((64, 48), 10, 5);
@@ -409,7 +409,6 @@ fn an_mp4_streams_to_its_file_one_keyframe_run_at_a_time() {
     drop(sink);
     assert!(!dir.join("take.mp4.part").exists(), "no partial file");
     assert_eq!(std::fs::read(&path).expect("kept"), file, "the finished take is untouched");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]

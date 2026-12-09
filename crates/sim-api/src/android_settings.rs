@@ -504,8 +504,7 @@ mod tests {
     #[test]
     fn appearance_reaches_the_guest_through_adb_exec() {
         use sim_android::{apps::Adb, testing::write_script};
-        let root = std::env::temp_dir().join(format!("sa-settings-adb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("sa-settings-adb");
         let guest = root.join("guest");
         std::fs::create_dir_all(&guest).expect("guest dir");
         write_script(
@@ -534,6 +533,5 @@ esac"#,
         };
         assert_eq!(apply(&adb, Some(34), &Plan::Appearance(Night::Dark)), Ok(Value::Null));
         assert_eq!(std::fs::read_to_string(root.join("night")).expect("night").trim(), "yes");
-        std::fs::remove_dir_all(&root).ok();
     }
 }

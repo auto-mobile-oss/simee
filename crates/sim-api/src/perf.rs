@@ -927,19 +927,12 @@ mod tests {
     /// On the hour (2025-11-24 16:00 UTC).
     const T0: i64 = 1_764_000_000_000;
 
-    struct Temp(Store);
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(self.0.root());
-        }
-    }
+    struct Temp(Store, #[allow(dead_code)] sim_core::scratch::Scratch);
 
     /// A store whose clock reads two hours after `T0`, after every sample the tests push.
     fn store(name: &str) -> Temp {
-        let dir = std::env::temp_dir().join(format!("simee-api-perf-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Temp(Store::with_clock(dir, std::sync::Arc::new(|| T0 + 2 * 3_600_000)))
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-api-perf-{name}"));
+        Temp(Store::with_clock(&dir, std::sync::Arc::new(|| T0 + 2 * 3_600_000)), dir)
     }
 
     #[test]

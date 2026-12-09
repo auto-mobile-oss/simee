@@ -216,9 +216,10 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 31] = [
+pub const SHARED_LABELS: [&str; 32] = [
     "xcode-env test",
     "mac pool test",
+    "nightly red issue test",
     "desktop-app test",
     "bench-summary test",
     "environment bench test",
@@ -251,7 +252,7 @@ pub const SHARED_LABELS: [&str; 31] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 18;
+const STUB_TESTS: usize = 19;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -310,6 +311,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 "command -v jq >/dev/null 2>&1 || { echo 'skipped: jq not installed'; exit 0; }; exec bash scripts/ci/test-mac-pool.sh",
             ],
         ));
+        steps.push(step("nightly red issue test", "bash", &["scripts/ci/test-nightly-red-issue.sh"]));
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
@@ -705,6 +707,7 @@ mod tests {
                 "yamllint",
                 "xcode-env test",
                 "mac pool test",
+                "nightly red issue test",
                 "desktop-app test",
                 "bench-summary test",
                 "environment bench test",

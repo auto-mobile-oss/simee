@@ -400,7 +400,7 @@ mod tests {
     fn an_ios_lease_holds_whatever_name_reaches_the_simulator() {
         let d = udid(10);
         SIMULATORS.with(|s| *s.borrow_mut() = vec![simulator(&d.to_uppercase(), "Lease Phone")]);
-        let root = std::env::temp_dir().join(format!("sa-lease-noavd-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new("sa-lease-noavd");
         let (mut a, mut b) = (no_avds(&root), no_avds(&root));
         let got = lease(&mut a, "Lease Phone", "acquire", "alice").expect("acquire by name");
         assert_eq!(got["device"], json!(d));
@@ -414,7 +414,6 @@ mod tests {
         lease(&mut a, &d, "acquire", "alice").expect("acquire by udid");
         assert!(tap(&mut b, "Lease Phone", None).starts_with("device_owned_by_other:"));
         lease(&mut a, &d, "release", "alice").expect("release");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The owner that named the holder is not a parameter of the method it reaches: `reclaim`

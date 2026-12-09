@@ -329,9 +329,8 @@ pub fn pin(state_dir: &Path, installed: &Installed, item: Option<&str>, unpin: b
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("simee-tooling-policy-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+    fn tmp(name: &str) -> sim_core::scratch::Scratch {
+        let d = sim_core::scratch::Scratch::new(&format!("simee-tooling-policy-{name}"));
         std::fs::create_dir_all(&d).expect("tmp");
         d
     }

@@ -55,22 +55,15 @@ if [ -e "$here/vanish" ]; then for f in "$@"; do PATH=${PATH#*fakebin:} mv "$f" 
 "#;
 
 pub(in crate::prefs) struct Fixture {
-    root: PathBuf,
+    _root: sim_core::scratch::Scratch,
     android: Android,
     fake: FakeFiles,
     tools: PathBuf,
     _emulator: FakeEmulator,
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 pub(in crate::prefs) fn fixture(tag: &str) -> Fixture {
-    let root = PathBuf::from("/tmp").join(format!("sa-prefs-android-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = sim_core::scratch::Scratch::short(&format!("sa-prefs-android-{tag}"));
     let image = root.join("sdk/system-images/android-34/google_apis/arm64-v8a");
     std::fs::create_dir_all(&image).expect("image dir");
     std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -86,7 +79,7 @@ pub(in crate::prefs) fn fixture(tag: &str) -> Fixture {
     write_script(&tools.join("fakebin/cksum"), FAKE_CKSUM);
     std::fs::write(tools.join("procs"), "").expect("procs");
     let _emulator = fake_emulator(&android, "phone");
-    Fixture { root, android, fake, tools, _emulator }
+    Fixture { _root: root, android, fake, tools, _emulator }
 }
 
 impl Fixture {

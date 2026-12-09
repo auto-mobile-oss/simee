@@ -848,7 +848,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn the_deadline_kills_the_tools_children_too() {
-        let dir = std::env::temp_dir().join(format!("memtools-grandchild-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("memtools-grandchild");
         std::fs::create_dir_all(&dir).expect("dir");
         let pidfile = dir.join("pid");
         let script = format!("/bin/sleep 30 & echo $! > {}; wait", pidfile.display());
@@ -859,7 +859,6 @@ mod tests {
         let pid: i32 = std::fs::read_to_string(&pidfile).expect("pid").trim().parse().expect("number");
         std::thread::sleep(Duration::from_millis(200));
         assert!(sim_coresim::procs::signal(pid, 0).is_err(), "grandchild {pid} survived");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

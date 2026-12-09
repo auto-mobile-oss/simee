@@ -780,10 +780,30 @@ actions, and scripts no job runs reach none of them, so a docs-only pull request
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
 `fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
-runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
+runs run everything.
+
+**macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
+crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
+true. Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
+routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
+online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
+fails, the `nightly-red` job opens one issue labeled `nightly-macos-red` titled "Nightly full
+macOS run failed on main", or comments on the open one: the first failing step, the commits since
+the last green nightly and the run link (`scripts/ci/nightly-red-issue.sh`). It never closes an
+issue; the owner does. Only a `schedule` run on `auto-mobile-oss/simee` may use the pool besides
+the owner's pull requests; forks and every other event stay hosted. Scoping fails safe: a path or name it can't resolve runs every job, and
 `ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
-as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
+as `scripts/target` did that from late November to 2026-12-08).
+A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
+(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
+`docs-scripts`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
+permissions), `changes`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+(their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
+a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
+scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
 
@@ -882,12 +902,15 @@ all of these hold; otherwise it runs hosted:
 
 - the repository variable `SIMEE_MAC_POOL_ENABLED` is `true` (unset or anything else: every
   macOS job hosted, as before the pool existed);
-- the run is a pull request from a branch of this repository opened by `kaeawc`, and `kaeawc` is
-  both the run's actor (who pushed) and its triggering actor (who started or re-ran it). A fork's
-  pull request, another author's, a run started by someone else's push or re-run onto an owner's
-  branch, the nightly run and a manual run always run hosted. Main never waits on the Mac, and
-  the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
-  `rustup-*` cache entries every hosted job restores;
+- the run is the nightly `schedule` run on `auto-mobile-oss/simee`, or a pull request from a branch
+  of this repository opened by `kaeawc`, where `kaeawc` is both the run's actor (who pushed) and
+  its triggering actor (who started or re-ran it). A fork's pull request, another author's, a run
+  started by someone else's push or re-run onto an owner's branch, a push to main, a merge queue
+  group and a manual run always run hosted. Main never waits on the Mac. The nightly run's
+  `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
+  skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
+  fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
+  hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
   `simee-mac` runner, or every online one is busy and the estimated wait is shorter than a hosted
   run: `waiting / online × MAC_POOL_JOB_MINUTES + MAC_POOL_JOB_MINUTES` (the queue ahead plus its own run, 7.5 each, measured) under

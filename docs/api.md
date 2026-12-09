@@ -262,10 +262,19 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `content` | missing (the app_process server's `ContentResolver`, not built) | `adb shell content query\|insert\|update\|delete\|call` | n/a | n/a |
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `app_links` | simee's guest agent: `DomainVerificationManager` for get and set to verified (API 31+); the rest falls back to stock | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
+| `install` (Android) | files pushed over simee's own adb client, `pm install -r` with the flags (one file) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
 
 On Android, `tap`, `swipe` and `button` answer `{"backend_used": ...}` (an object, with `fallback_reason` after a fallback) where they answered `null` before; iOS still answers `null`. The paths differ in two small ways: native holds a tap (10 ms) and a button (10 ms by default) down for that long, while stock `input tap` and `input keyevent` press at once unless `hold_ms` is given; stock `swipe` refuses `settle`. A TV (`hw.screen=no-touch`) refuses `tap` and `swipe` on both paths.
 
 `key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
+
+Android `install` options (#2441): `downgrade` (`-d`), `grant_all` (`-g`), `test` (`-t`, a testOnly build), `user` (an id,
+`current` or `all`), `paths` (more APKs of one app: a base and its splits, `install-multiple`), and `existing` (a package name
+instead of `path`: `pm install-existing`, the package another user has, for `user`). An `.aab` goes through bundletool alone,
+without options. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
+build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
+simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why. Not run on a
+device yet: the native session against a real guest's `pm` (the unit tests drive it against a fake device).
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
 other by `apps/simee/tests/parity_backend.rs`, which runs it both ways on one device and compares
@@ -385,7 +394,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `key` | Android, iOS | device, usage \| android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto\|native\|stock); iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input` |
 | `repair_input` | iOS | device, set? | Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: legacy\|dtuhidd\|unknown, note?}) and elapsed_ms |
 | `open_url` | Android, iOS | device, url; iOS: set? | Open a URL (Android: `am start -a VIEW`) |
-| `install` | Android, iOS | device, path; iOS: set? | Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH) |
+| `install` | Android, iOS | device, path \| existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto\|native\|stock); iOS: set? | Install an .app (Android: .apk or .aab; `paths` adds splits) |
 | `uninstall` | Android, iOS | device, bundle_id; iOS: set? | Uninstall an app (Android: the package name; `pm uninstall`) |
 | `launch` | Android, iOS | device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground? | Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; wait_foreground: 30 s at most |
 | `terminate` | Android, iOS | device, bundle_id; iOS: set? | Terminate an app (Android: `am force-stop`) |

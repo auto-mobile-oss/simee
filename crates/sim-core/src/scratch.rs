@@ -14,11 +14,26 @@ pub struct Scratch(PathBuf);
 impl Scratch {
     /// Makes the directory. Panics when it can't: only tests use this.
     pub fn new(tag: &str) -> Scratch {
+        Scratch::under(&std::env::temp_dir(), tag)
+    }
+
+    fn under(base: &Path, tag: &str) -> Scratch {
         static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let dir = base.join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         Scratch(dir)
+    }
+
+    /// Like [`Scratch::new`], but under `/tmp` when the host's temp directory is long: a test
+    /// that binds a Unix socket in it needs a path that fits `sockaddr_un` (104 bytes on macOS),
+    /// and build wrappers point `TMPDIR` at long private directories.
+    pub fn short(tag: &str) -> Scratch {
+        #[cfg(unix)]
+        if std::env::temp_dir().as_os_str().len() > 40 {
+            return Scratch::under(Path::new("/tmp"), tag);
+        }
+        Scratch::new(tag)
     }
 
     /// The directory.
@@ -37,6 +52,12 @@ impl Deref for Scratch {
     type Target = Path;
     fn deref(&self) -> &Path {
         &self.0
+    }
+}
+
+impl From<&Scratch> for PathBuf {
+    fn from(scratch: &Scratch) -> PathBuf {
+        scratch.0.clone()
     }
 }
 
@@ -60,6 +81,16 @@ mod tests {
         drop(a);
         assert!(!p.exists());
         assert!(b.is_dir());
+    }
+
+    #[test]
+    fn a_short_directory_fits_a_socket_path_and_goes_on_drop() {
+        let s = Scratch::short("simee-scratch-short");
+        assert!(s.join("api.sock").as_os_str().len() < 100, "{}", s.display());
+        let p = s.path().to_owned();
+        assert!(p.is_dir());
+        drop(s);
+        assert!(!p.exists());
     }
 
     #[test]

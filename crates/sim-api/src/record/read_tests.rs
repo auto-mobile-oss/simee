@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use sim_core::frame::Frame;
@@ -21,20 +20,12 @@ use super::*;
 
 pub(super) struct Rig {
     pub(super) rec: Arc<Recorders>,
-    pub(super) root: PathBuf,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    pub(super) root: sim_core::scratch::Scratch,
 }
 
 impl Rig {
     pub(super) fn new() -> Rig {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!("simee-record-read-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = sim_core::scratch::Scratch::new("simee-record-read");
         let rec = Recorders::new(
             root.join("recordings"),
             Arc::new(crate::stream::SystemClock),

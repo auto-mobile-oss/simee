@@ -393,15 +393,15 @@ mod tests {
         assert_eq!(r["commands"], json!([]), "on a device simee hasn't changed, a persona with no display facets changes nothing");
     }
 
-    fn record_path(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-display-profile-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        dir.join("display_profile.json")
+    fn record_path(name: &str) -> (sim_core::scratch::Scratch, std::path::PathBuf) {
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-display-profile-{name}"));
+        let record = dir.join("display_profile.json");
+        (dir, record)
     }
 
     #[test]
     fn a_persona_undoes_the_one_before_it_and_default_restores_what_the_image_had() {
-        let record = record_path("personas");
+        let (_dir, record) = record_path("personas");
         let g = Guest::new();
         let r = go_recorded(&g, json!({"oem": "samsung-oneui"}), &record).expect("samsung");
         assert_eq!((&r["cutout"], &r["nav_mode"]), (&json!("hole"), &json!("threebutton")));
@@ -420,8 +420,7 @@ mod tests {
 
     #[test]
     fn a_fresh_avd_gets_its_state_directory_and_a_corrupt_record_is_an_error() {
-        let root = std::env::temp_dir().join(format!("simee-display-profile-{}-fresh", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("simee-display-profile-fresh");
         let record = root.join("simee").join("display_profile.json");
         let g = Guest::new();
         go_recorded(&g, json!({"nav_mode": "threebutton"}), &record).expect("a directory that doesn't exist yet");
@@ -429,7 +428,6 @@ mod tests {
         std::fs::write(&record, "not json").expect("corrupt it");
         let e = go_recorded(&g, json!({"nav_mode": "default"}), &record).expect_err("corrupt");
         assert!(e.contains("display_profile.json isn't simee's display profile record"), "{e}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

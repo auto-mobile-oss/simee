@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn the_annotated_png_goes_to_path_when_given() {
-        let dir = std::env::temp_dir().join(format!("sim-api-contrast-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sim-api-contrast");
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("shot.png");
         let (mut t, _) = fake(Some(2.0), true);
@@ -468,7 +468,6 @@ mod tests {
             assert_eq!(r["appearances"][m]["path"], file.to_str().expect("utf-8"));
             assert!(file.exists());
         }
-        std::fs::remove_dir_all(dir).ok();
         // The host's own separator joins the new name (a `\` on Windows).
         assert_eq!(beside("/a/b/c", Mode::Dark), std::path::Path::new("/a/b").join("c-dark").to_string_lossy());
     }

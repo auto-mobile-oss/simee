@@ -15,7 +15,7 @@ use sim_core::xr::XrCommand;
 
 use crate::params::{
     button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
-    swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    strings, swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -122,17 +122,113 @@ fn reject_ios_params(method: &str, p: &Value, params: &[(&str, &str)]) -> Result
     Ok(())
 }
 
+/// What an Android `install` call asks for (#2441), read and checked before anything runs.
+struct InstallPlan {
+    options: sim_core::android_install::Options,
+    /// `existing`: the package another user has, to install for `options.user`.
+    existing: Option<String>,
+    /// `path` then `paths`: the APKs of one app, or one `.aab`.
+    files: Vec<std::path::PathBuf>,
+}
+
+impl InstallPlan {
+    fn read(p: &Value) -> Result<InstallPlan, String> {
+        let options = sim_core::android_install::Options::from_params(p)?;
+        let existing = match p.get("existing") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(package)) => Some(sim_android::apps::package_name(package)?.to_owned()),
+            Some(_) => return Err("`existing` is the package name another user has installed".into()),
+        };
+        if p.get("paths").is_some_and(|v| !v.is_null() && !v.is_array()) {
+            return Err("`paths` is a list of .apk paths".into());
+        }
+        let mut files: Vec<std::path::PathBuf> = str_param(p, "path").map(std::path::PathBuf::from).into_iter().collect();
+        files.extend(strings(p, "paths").into_iter().map(std::path::PathBuf::from));
+        if existing.is_some() {
+            if !files.is_empty() {
+                return Err("`existing` installs a package the device already has: it takes no `path`".into());
+            }
+            if options.downgrade || options.grant_all || options.test_only {
+                return Err("`existing` takes `user` only (`pm install-existing` has no other option)".into());
+            }
+        } else if files.is_empty() {
+            need_str(p, "path")?;
+        }
+        let plan = InstallPlan { options, existing, files };
+        if plan.bundle() && (plan.files.len() > 1 || plan.options.any()) {
+            return Err("an .aab installs alone and takes no options (bundletool picks the splits): use an .apk for `downgrade`, \
+                        `grant_all`, `test`, `user` or several files"
+                .into());
+        }
+        Ok(plan)
+    }
+
+    fn bundle(&self) -> bool {
+        self.files.iter().any(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("aab")))
+    }
+
+    /// The answer: what was installed, for `backend::run` to stamp with the path that ran.
+    fn answer(&self) -> Value {
+        match &self.existing {
+            Some(package) => json!({"existing": package, "user": self.options.user}),
+            None => json!({"installed": self.files}),
+        }
+    }
+}
+
+/// `install`'s paths (#2441, backends #2428): native pushes the files over simee's own adb client
+/// and commits one `pm` session; stock is `adb install`, `install-multiple` and `pm install-existing`.
+/// An `.aab` is bundletool's, which is stock's.
+fn install_native_check(plan: &InstallPlan, d: &sim_android::Device, android: &Android) -> Result<sim_android::apps::Adb, String> {
+    let adb = d.adb(android)?;
+    adb.native_client()?;
+    if plan.bundle() {
+        return Err("an .aab installs through bundletool, which is the stock path".into());
+    }
+    Ok(adb)
+}
+
+fn install_stock_check(d: &sim_android::Device, android: &Android) -> Result<sim_android::apps::Adb, String> {
+    let adb = d.adb(android)?;
+    adb.binary()?;
+    Ok(adb)
+}
+
 /// The app methods, over adb: the parameters are read before anything runs, so a missing one is
-/// reported whether or not the device is up. Results are iOS's: nothing for `install`,
-/// `uninstall`, `terminate` and `open_url`, `{pid}` for `launch` (null when the app's process
+/// reported whether or not the device is up. Results are iOS's: nothing for `uninstall`,
+/// `terminate` and `open_url` (`install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
 /// isn't named for its package) with the launcher `activity` it started, the package names for `apps`.
 fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "install" => {
-            let path = need_str(p, "path")?;
-            null(d.adb(android)?.install(std::path::Path::new(path)))
-        }
+        "install" => crate::backend::run(
+            "install",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut InstallPlan::read(p)?,
+            |_| None,
+            (
+                |plan: &mut InstallPlan| install_native_check(plan, d, android),
+                |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
+                    match &plan.existing {
+                        Some(package) => adb.install_existing_native(package, plan.options.user.as_deref()),
+                        None => adb.install_native(&plan.files, &plan.options),
+                    }
+                    .map(|()| plan.answer())
+                },
+            ),
+            (
+                |_: &mut InstallPlan| install_stock_check(d, android),
+                |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
+                    match &plan.existing {
+                        Some(package) => adb.install_existing_stock(package, plan.options.user.as_deref()),
+                        None if plan.bundle() => adb.install(&plan.files[0]),
+                        None => adb.install_stock(&plan.files, &plan.options),
+                    }
+                    .map(|()| plan.answer())
+                },
+            ),
+        ),
         "uninstall" => {
             let package = need_str(p, "bundle_id")?;
             null(d.adb(android)?.uninstall(package))
@@ -1443,7 +1539,7 @@ mod tests {
 
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
-    fn session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_with(tag, |_, _| {})
     }
 
@@ -1451,8 +1547,8 @@ mod tests {
     fn session_with(
         tag: &str,
         setup: impl FnOnce(&mut sim_android::Android, &FakeAdb),
-    ) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-{tag}-{}", std::process::id()));
+    ) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-app-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -1468,7 +1564,7 @@ mod tests {
 
     /// [`session`] whose device has simee's settings agent running: a [`FakeSettingsAgent`] that
     /// adb's next forward reaches, and a dex this host would push.
-    fn agent_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
+    fn agent_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
         let agent = sim_android::testing::FakeSettingsAgent::start();
         let (s, root, adb, emulator) = session_with(tag, |android, adb| {
             adb.forward_to(agent.port);
@@ -1493,7 +1589,7 @@ mod tests {
 
     #[test]
     fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-foreign-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-foreign");
         let abi = foreign_abi();
         let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
         std::fs::create_dir_all(&image).expect("image dir");
@@ -1519,7 +1615,6 @@ mod tests {
         let err = out["devices"][0]["error"].as_str().unwrap_or_default();
         assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
         assert_eq!(out["failed"], 1, "{out}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The parameters a dispatch test calls a two-backend method with (beside `device`).
@@ -1547,6 +1642,7 @@ mod tests {
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
+            "install" => json!({"existing": "com.example.app"}),
             "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
             other => panic!("{other} declares two backends: give it parameters here"),
@@ -1610,8 +1706,8 @@ mod tests {
                 continue;
             }
             // The fake emulators run no adbd, so a path that needs simee's own adb client can't run
-            // here: `auto` falls back to stock (its native path is `android_compat.rs`' tests').
-            let adbd = *method == "app_compat";
+            // here: `auto` falls back to stock (its native path is `android_compat.rs`' tests', and `sim_android::install`'s).
+            let adbd = matches!(*method, "app_compat" | "install");
             let both = native.exists() && stock.exists() && !adbd;
             for (backend, ran, declared) in [
                 ("native", "native", native.exists() && !adbd),
@@ -1857,7 +1953,7 @@ mod tests {
 
     /// [`session`] on a host that can't supply simee's guest agent (its dex is missing), so
     /// `auto` runs stock and says why.
-    fn agentless_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn agentless_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_with(tag, |android, _| android.settings_agent_dex = Some(android.env.avd_home.with_file_name("no-such-agent.dex")))
     }
 
@@ -2058,6 +2154,53 @@ mod tests {
         let e = run(&mut s, "app_links", json!({"bundle_id": "com.nope", "action": "get", "backend": "native"})).expect_err("unknown");
         assert!(e.contains("unknown package com.nope"), "{e}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `install`'s options (#2441) on the stock path: each becomes its `adb install` flag, several
+    /// files `install-multiple`, `existing` `pm install-existing`; a refused downgrade says how to
+    /// allow it; what can't combine is refused before anything runs. `native` needs simee's own
+    /// adb client, which this session lacks: it is refused, and `auto` falls back to stock saying why.
+    /// The native session itself is tested in `sim_android::install` against a fake device.
+    #[test]
+    fn install_runs_by_either_backend() {
+        let (mut s, root, adb, _emulator) = session("install-options");
+        let (a, b, down) = (root.join("a.apk"), root.join("b.apk"), root.join("downgrade.apk"));
+        for f in [&a, &b, &down] {
+            std::fs::write(f, b"PK").expect("apk");
+        }
+        let out =
+            run(&mut s, "install", json!({"path": a, "downgrade": true, "grant_all": true, "test": true, "user": 10, "backend": "stock"}))
+                .expect("options");
+        assert_eq!(out, json!({"installed": [a], "backend_used": "stock"}));
+        let out = run(&mut s, "install", json!({"path": a, "paths": [b], "backend": "stock"})).expect("splits");
+        assert_eq!(out["installed"], json!([a, b]));
+        let out = run(&mut s, "install", json!({"existing": "com.example.app", "user": "10", "backend": "stock"})).expect("existing");
+        assert_eq!(out, json!({"existing": "com.example.app", "user": "10", "backend_used": "stock"}));
+        let calls = adb.calls();
+        let tail = &calls[calls.len() - 3..];
+        assert_eq!(tail[0], format!("install -r -d -g -t --user 10 {}", a.display()));
+        assert_eq!(tail[1], format!("install-multiple -r {} {}", a.display(), b.display()));
+        assert_eq!(tail[2], "shell pm install-existing --user 10 com.example.app");
+
+        let e = run(&mut s, "install", json!({"path": down, "backend": "stock"})).expect_err("downgrade refused");
+        assert!(e.contains("downgrade refused") && e.contains("`downgrade: true`"), "{e}");
+        let e = run(&mut s, "install", json!({"path": a, "backend": "native"})).expect_err("no client");
+        assert!(e.contains("no simee adb client"), "{e}");
+        let before = adb.calls().len();
+        for (p, why) in [
+            (json!({"existing": "com.a.b", "path": a}), "takes no `path`"),
+            (json!({"existing": "com.a.b", "grant_all": true}), "`user` only"),
+            (json!({"path": a, "user": "me"}), "user id"),
+            (json!({"path": a, "downgrade": "yes"}), "true or false"),
+            (json!({"path": root.join("x.aab"), "paths": [a]}), "an .aab installs alone"),
+            (json!({"path": root.join("x.aab"), "grant_all": true}), "an .aab installs alone"),
+            (json!({"path": a, "paths": "b.apk"}), "list of .apk"),
+        ] {
+            let e = run(&mut s, "install", p.clone()).expect_err("refused");
+            assert!(e.contains(why), "{p}: {e}");
+        }
+        assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// `key {android_keycode}` (#2437): native presses the scan codes over the console, downs in
@@ -2313,7 +2456,9 @@ mod tests {
         let (mut s, root, adb, _emulator) = session("shapes");
         let apk = root.join("app.apk");
         std::fs::write(&apk, b"PK").expect("apk");
-        assert_eq!(run(&mut s, "install", json!({"path": apk})), Ok(Value::Null));
+        let installed = run(&mut s, "install", json!({"path": apk})).expect("install");
+        assert_eq!((&installed["installed"], &installed["backend_used"]), (&json!([apk]), &json!("stock")), "{installed}");
+        assert!(installed["fallback_reason"].as_str().is_some_and(|r| r.contains("adb client")), "{installed}");
         assert_eq!(
             run(&mut s, "launch", json!({"bundle_id": "com.example.app"})),
             Ok(json!({"pid": 4321, "activity": "com.example.app/.MainActivity"}))
@@ -2984,7 +3129,7 @@ mod tests {
     /// why; `native` is refused with the fix; `button` stays native (the stock console takes it).
     #[test]
     fn touch_falls_back_to_adb_under_the_stock_emulator() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputstock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-inputstock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3002,14 +3147,13 @@ mod tests {
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
         assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not
     /// turn the refusal into an adb touch), before any adb call.
     #[test]
     fn touch_on_a_tv_is_refused_on_every_path() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputtv-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-inputtv");
         let image = root.join("sdk/system-images/android-34/android-tv/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3035,7 +3179,6 @@ mod tests {
         let e = run(&mut s, "tap", json!({"x": -1, "y": 2})).expect_err("negative");
         assert!(e.contains("`x` must be a pixel"), "{e}");
         assert_eq!(adb.calls().len(), n, "no adb call");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// `wait_idle` (#2448): native counts emu's frames, stock the app's (every process summed);
@@ -3060,7 +3203,7 @@ mod tests {
         );
         std::fs::remove_dir_all(&root).ok();
 
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-idlestock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-idlestock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3076,7 +3219,6 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
@@ -3122,7 +3264,7 @@ mod tests {
 
     #[test]
     fn audio_capture_needs_simees_emu() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-audiostock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-audiostock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3134,7 +3276,6 @@ mod tests {
         let mut s = Session::with_android(android);
         let err = run(&mut s, "audio_capture_start", json!({})).expect_err("stock");
         assert!(err.contains("needs simee's emu"), "{err}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The iOS side is untouched: the same platforms and the same result shapes.
