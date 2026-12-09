@@ -97,6 +97,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `observe` (#2430). Native: the resident reader (Android's UiAutomation server, iOS's in-device
+    // accessibility helper). Stock: none; `simctl` and `adb` have no equivalent, so `backend: stock`
+    // answers `unsupported`.
+    ("observe", Platform::Android, Support::All, Support::Missing),
+    ("observe", Platform::Ios, Support::All, Support::Missing),
     // `act`'s text edits on iOS (#2434). Native: a tap, key chords and typing through simee's HID,
     // read back through observe's accessibility helper. Stock: none; simctl can't edit a node.
     ("act", Platform::Ios, Support::All, Support::Missing),
@@ -234,9 +239,12 @@ mod tests {
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
-                Platform::Ios => concat!(include_str!("ios.rs"), include_str!("ios/text.rs")),
+                Platform::Ios => {
+                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("observe.rs"))
+                }
                 Platform::Android => {
                     concat!(
+                        include_str!("observe.rs"),
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
@@ -249,8 +257,15 @@ mod tests {
             let arm = format!("\"{m}\" => crate::backend::run(\n");
             let call = format!("crate::backend::run(\n                \"{m}\",\n");
             let module = format!("crate::backend::run(\n        \"{m}\",");
+            // `observe`'s arm runs it inside a block (its stock refusal comes first).
+            let block = format!("crate::backend::run(\n                \"{m}\",");
+            let nested = format!("crate::backend::run(\n            \"{m}\",");
             assert!(
-                source.contains(&arm) || source.contains(&call) || source.contains(&module),
+                source.contains(&arm)
+                    || source.contains(&call)
+                    || source.contains(&module)
+                    || source.contains(&nested)
+                    || source.contains(&block),
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

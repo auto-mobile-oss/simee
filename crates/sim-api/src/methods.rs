@@ -1663,15 +1663,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
-         source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
+         source, read_ms, displays, focus, windows} and backend_used). Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
-         process; every iOS frame says automation (whether the device-wide automation mode was on). iOS turns it on (without \
+         process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
+         (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process \
+         whose read failed, the others' windows still in the frame). iOS turns it on (without \
          it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the \
-         next start does); automation: off never sets it, assert fails busy instead of reading. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         next start does); automation: off never sets it, assert fails busy instead of reading. backend: the resident reader is the one path \
+         (native, which auto runs); stock answers unsupported and says what the stock tool lacks. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
