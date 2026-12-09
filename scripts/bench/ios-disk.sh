@@ -75,7 +75,12 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$idle" ]; then if [ "$BENCH_QUICK" = 1 ]; then idle=30; else idle=1800; fi; fi
 case $idle in '' | *[!0-9]*) bench_die "--idle takes whole seconds, not '$idle'" ;; *) ;; esac
-for a in $arms; do case $a in default | slim) ;; *) bench_die "--arms names default and slim, not '$a'" ;; esac; done
+for a in $arms; do
+  case $a in
+    default | slim) ;;
+    *) bench_die "--arms names default and slim, not '$a'" ;;
+  esac
+done
 ios_env
 runtime=${runtime:-$(ios_runtime)}
 [ -n "$runtime" ] || bench_skip "no iOS simulator runtime installed"
