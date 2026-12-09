@@ -41,10 +41,10 @@ it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 | --- | --- |
 | `valid/` (496) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
-| `invalid/` (2189) | 1880 rejected at the recorded path, with the recorded message where every host compares it |
+| `invalid/` (2189) | 2000 rejected at the recorded path, with the recorded message where every host compares it |
 | capability sets of the valid specs | the gate table names exactly the recorded set for all 496 |
 
-No invalid spec is rejected at a different path than the corpus names: the other 309 are specs
+No invalid spec is rejected at a different path than the corpus names: the other 189 are specs
 this crate accepts because the check that rejects them is not ported yet.
 `testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
 mismatch and on a fixture that now matches but is still listed
@@ -60,9 +60,10 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); handlers, `{platform}` reads, `{event}` bindings, channel calls and the per-module call rules are not (about 70)
 - state types are ported (`state_types.rs`, `check_pattern.rs`: controls against the state they bind, state actions, `setState` values against the controls a key drives, status and progress keys, validation checks and the portable pattern grammar, per repeat item; 194 fixtures: 84 `checks-*`, 21 `adaptive-*`, 11 `set-*`, 8 `text-*`, 6 `request-*`, 5 `slider-*`, 5 `bound-*` and 54 others); keys a repeat binds from a `derived` source are bound to the rows `derive` computes
 - repeats and derived values are ported (`repeat.rs`, `derive.rs`, `template.rs`: placeholders against every item, bound state keys, nesting through a `field` source, sources and their item and cell limits, `repeat.key`, substituted text limits and the expanded node, image, effect, keyframe, loop and video budgets; derived reads, fraction bounds, `derived` sources and repeat `derive` name collisions; 90 fixtures: 17 `nested-*`, 11 `repeat-*`, 11 `derive-*`, 8 `substituted-*`, 7 `data-*`, 5 `linkify-*`, 5 `emit-*`, 4 `routes-*`, 4 `list-*` and 18 others); derived values are computed raw, never formatted
+- the contract walk's object and table rules are ported (`object_rules.rs`, `strings.rs`: style polish v2, `tempo`, keyframe tracks, the `strings` tables, unique arrays comparing numbers by value), and so are routes (`routes.rs`: declared routes, `onBack`/`onEnter` loops, navigation params, `{route.x}` scope and pointer segments) and shared elements (`shared_element.rs`: zoom sources, `sharedKey` and `shared` pairs, repeat key templates, glass groups), after AutoMobile's bottom accessory exclusion; 121 fixtures: 32 `routes-*`, 26 `keyframes-*`, 23 `shared-*`, 18 `strings-*`, 6 `glass-*`, 6 `stack-patterns-*`, 5 `strict-style-polish-*` and 5 others
 - realtime channel calls (`realtime.*` against the declared channels) and the rest of `realtime-*` (17)
-- the rest of request and data validation (`request-*`, 5; `data-*`, 9)
-- share, media, notifications, routes, strings, keyframes and shared elements
+- the rest of request and data validation (`request-*`, 5; `data-*`, 2)
+- share, media, notifications, the strings placeholders (`{t:}` against the tables) and keyframe triggers
 - component expansion (`use`), which patches refuse and `show` expands
 - object key order: JSON objects here iterate sorted, AutoMobile's in authored order; it only decides which of two errors in one object is reported first
 

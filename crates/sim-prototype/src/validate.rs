@@ -346,7 +346,9 @@ fn visit_object<'a>(value: &'a Value, rule: &Rule, path: &str, ctx: &mut Ctx<'a>
             return Some(error);
         }
     }
-    glass_object_error(data, rule, path).or_else(|| object_constraint(data, rule, path))
+    glass_object_error(data, rule, path)
+        .or_else(|| crate::object_rules::object_error(data, rule, path))
+        .or_else(|| object_constraint(data, rule, path))
 }
 
 const GLASS_NAMESPACE_FIELDS: [&str; 4] = ["glassGroup", "glassUnion", "glassTransition", "backgroundExtension"];
@@ -458,7 +460,7 @@ fn visit_array<'a>(value: &'a Value, rule: &Rule, path: &str, ctx: &mut Ctx<'a>,
         if let Some(error) = walk(item, item_rule, &child_path, ctx, depth) {
             return Some(error);
         }
-        if !seen.insert(crate::json::stringify(item)) && rule.unique {
+        if !seen.insert(crate::json::js_stringify(item)) && rule.unique {
             return Some(fail(child_path, "Duplicate array value"));
         }
     }
@@ -673,7 +675,7 @@ fn visit_choice<'a>(value: &'a Value, rule: &Rule, path: &str, ctx: &mut Ctx<'a>
 
 pub(crate) fn walk<'a>(value: &'a Value, rule: &Rule, path: &str, ctx: &mut Ctx<'a>, depth: usize) -> Failure {
     match rule.kind.as_str() {
-        "strings" => None,
+        "strings" => crate::strings::table_error(value),
         "data" => {
             data_error(value, ctx.limits.count("MAX_PROTOTYPE_DATA_BYTES"), ctx.limits.count("MAX_PROTOTYPE_DATA_ARRAY_ITEMS"), ctx.limits)
         }
@@ -746,6 +748,27 @@ fn validate_text(text: &str, decoded: Option<&Value>, options: &ValidationOption
     validate_decoded(value, options, limits)
 }
 
+/// A bottom accessory is not part of the rendered tree: the checks after the walk do not see its
+/// nodes or actions (AutoMobile's `excludeAccessoryReferences`).
+fn exclude_accessory_references(ctx: &mut Ctx<'_>) {
+    let ignored: Vec<String> = ctx
+        .nodes
+        .iter()
+        .filter(|n| n.value.get("ios").and_then(|ios| ios.get("bottomAccessory")).is_some_and(Value::is_object))
+        .map(|n| format!("{}.ios.bottomAccessory", n.path))
+        .collect();
+    if ignored.is_empty() {
+        return;
+    }
+    let rendered = |located: &Located<'_>| {
+        !ignored.iter().any(|prefix| {
+            located.path.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
+        })
+    };
+    ctx.nodes.retain(rendered);
+    ctx.actions.retain(rendered);
+}
+
 fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) -> Result<(), ValidationError> {
     if let Some(error) = crate::semantic::list_limit_error(spec, limits) {
         return Err(error);
@@ -755,11 +778,15 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
         return Err(error);
     }
-    // The platform checks run after the layout checks and before the node references: the root
+    exclude_accessory_references(&mut ctx);
+    // The route and shared element checks run first, then the layout checks. The platform checks
+    // run after the layout checks and before the node references: the root
     // blocks (secure storage among them), then each platform call, then the secure storage
     // action rules.
     let repeats = crate::repeat::RepeatData::new(spec, limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
-    let semantic = crate::semantic::layout_errors(spec, &ctx, &repeats)
+    let semantic = crate::routes::routes_error(spec, &ctx)
+        .or_else(|| crate::shared_element::shared_element_error(spec, &ctx))
+        .or_else(|| crate::semantic::layout_errors(spec, &ctx, &repeats))
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::call_errors(spec))
         .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx))

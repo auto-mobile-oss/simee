@@ -19,6 +19,22 @@ pub fn stringify(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+/// `JSON.stringify` for comparing values: numbers are written by value as JavaScript writes them
+/// (`240.0` is `240`, `-0` is `0`), so two spellings of one number compare equal.
+pub fn js_stringify(value: &Value) -> String {
+    match value {
+        // `-0` writes as `0`, like every other zero.
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |f| (f + 0.0).to_string()),
+        Value::Array(items) => format!("[{}]", items.iter().map(js_stringify).collect::<Vec<_>>().join(",")),
+        Value::Object(map) => {
+            let members: Vec<String> =
+                map.iter().map(|(k, v)| format!("{}:{}", stringify(&Value::String(k.clone())), js_stringify(v))).collect();
+            format!("{{{}}}", members.join(","))
+        }
+        other => stringify(other),
+    }
+}
+
 /// `Buffer.byteLength(JSON.stringify(value))`.
 pub fn json_bytes(value: &Value) -> usize {
     stringify(value).len()
