@@ -5303,6 +5303,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
         }
         "exec" => {
+            sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
             Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
         }
