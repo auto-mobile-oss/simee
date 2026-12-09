@@ -304,7 +304,6 @@ scripts/check-merge.sh
 scripts/check-new-crates.sh
 scripts/check.sh
 scripts/ci-scope.py
-scripts/cloud-env-setup.sh
 scripts/coverage-prune.sh
 scripts/farm-bench-android.sh
 scripts/golden-bench.sh
