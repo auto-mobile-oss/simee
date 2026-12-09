@@ -314,21 +314,20 @@ impl Adb {
     }
 
     /// Waits up to `limit` until `package` is the app in front (`foreground`'s resumed activity),
-    /// polling every `PID_POLL`; an error names who was in front last.
+    /// polling every `PID_POLL`; a failed read is retried until the deadline, and the error names
+    /// who was in front last or the last read error.
     pub fn wait_foreground(&self, package: &str, limit: Duration) -> Result<(), String> {
         let package = package_name(package)?;
         let deadline = Instant::now() + limit;
+        let mut why;
         loop {
-            let front = self.foreground()?.bundle_id;
-            if front.as_deref() == Some(package) {
-                return Ok(());
+            match self.foreground() {
+                Ok(f) if f.bundle_id.as_deref() == Some(package) => return Ok(()),
+                Ok(f) => why = format!("in front: {}", f.bundle_id.as_deref().unwrap_or("nothing")),
+                Err(e) => why = format!("last read failed: {e}"),
             }
             if Instant::now() >= deadline {
-                return Err(format!(
-                    "{package} didn't come to the front within {} ms (in front: {})",
-                    limit.as_millis(),
-                    front.as_deref().unwrap_or("nothing")
-                ));
+                return Err(format!("{package} didn't come to the front within {} ms ({why})", limit.as_millis()));
             }
             sleep(PID_POLL);
         }
@@ -1008,6 +1007,18 @@ mod tests {
         let err = f.adb.wait_foreground("com.example.app", Duration::from_millis(250)).expect_err("behind");
         assert!(err.contains("com.example.app didn't come to the front") && err.contains("in front: com.android.settings"), "{err}");
         assert!(f.adb.wait_foreground("a b", Duration::ZERO).is_err(), "the package name is checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_foreground_retries_a_failed_read() {
+        let f = fixture("frontretry");
+        f.calls.put("foreground.fail", b"1");
+        f.adb.wait_foreground("com.android.settings", Duration::from_secs(5)).expect("one failed read doesn't end the wait");
+        f.calls.put("foreground.fail", b"1000");
+        let err = f.adb.wait_foreground("com.android.settings", Duration::from_millis(250)).expect_err("never reads");
+        assert!(err.contains("last read failed") && err.contains("closed"), "{err}");
+        std::fs::remove_dir_all(&f.root).ok();
     }
 
     #[test]
