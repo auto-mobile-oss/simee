@@ -46,6 +46,7 @@ pub mod tasks;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod ui;
+pub mod users;
 pub mod vm_profile;
 pub mod wear;
 pub mod wear_debug;

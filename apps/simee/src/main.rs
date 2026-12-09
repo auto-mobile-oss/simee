@@ -1024,6 +1024,29 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: the users and the current one, as JSON; with `--table`, one line per user.
+    Users {
+        device: String,
+        /// One line per user: id, kind, running, name; `*` marks the current user.
+        #[arg(long)]
+        table: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: system properties as JSON; name them (`getprop <device> ro.build.version.sdk
+    /// ro.build.type`) to read just those, with `--value` and one name to print only its value.
+    Getprop {
+        device: String,
+        /// The properties to read; none reads them all.
+        keys: Vec<String>,
+        /// With one name: print the value alone (empty when the device doesn't have it).
+        #[arg(long)]
+        value: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android's do not disturb, animation scales, brightness and screen timeout: `system <device>
     /// --dnd alarms --animation-scale 0 --brightness 40 --screen-timeout-ms 1800000` sets each and
     /// reads it back; with none of them it prints the state.
@@ -1471,6 +1494,10 @@ enum Cmd {
         /// Environment for the program, `KEY=VALUE` (repeatable).
         #[arg(long = "env", value_name = "KEY=VALUE")]
         env: Vec<String>,
+        /// Android: run it as root (adbd's root, else `su 0`); a device with neither (a user build)
+        /// refuses and runs nothing.
+        #[arg(long)]
+        root: bool,
         program: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -2782,6 +2809,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
             }
         }
+        Cmd::Users { device, table, backend } => {
+            let r = call("users", json!({"device": device, "backend": backend}))?;
+            if table {
+                for u in r["users"].as_array().into_iter().flatten() {
+                    let star = if u["current"] == true { "*" } else { " " };
+                    let running = if u["running"] == true { "running" } else { "stopped" };
+                    writeln!(
+                        out,
+                        "{star}{} {} {running} {}",
+                        u["id"],
+                        u["kind"].as_str().unwrap_or("-"),
+                        u["name"].as_str().unwrap_or("")
+                    )?;
+                }
+            } else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
+        }
+        Cmd::Getprop { device, keys, value, backend } => {
+            if value && keys.len() != 1 {
+                anyhow::bail!("--value takes exactly one property name");
+            }
+            let keys = (!keys.is_empty()).then_some(keys);
+            let r = call("getprop", json!({"device": device, "keys": keys, "backend": backend}))?;
+            match (value, &keys) {
+                (true, Some(keys)) => writeln!(out, "{}", r["properties"][&keys[0]].as_str().unwrap_or(""))?,
+                _ => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
+            }
+        }
         Cmd::Tasks { device, table, backend } => {
             let r = call("tasks", json!({"device": device, "backend": backend}))?;
             if table {
@@ -3063,10 +3119,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
             anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
-        Cmd::Exec { device, env, program, args } => {
+        Cmd::Exec { device, env, root, program, args } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
-            let result = call("exec", json!({"device": device, "program": program, "args": args, "env": env}))?;
+            let mut params = json!({"device": device, "program": program, "args": args, "env": env});
+            if root {
+                params["root"] = json!(true);
+            }
+            let result = call("exec", params)?;
             write!(out, "{}", text(&result["stdout"]))?;
             write!(err, "{}", text(&result["stderr"]))?;
         }
@@ -4852,6 +4912,8 @@ mod tests {
             "settings",
             "tasks",
             "window_mode",
+            "users",
+            "getprop",
             "system",
             "clock",
             "content",

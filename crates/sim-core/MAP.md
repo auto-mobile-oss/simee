@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `android_users.rs` (`users`, #2474: `pm list users`' rows (id, name, flags, running) and `am get-current-user`; an output with no row is an error, since `pm` exits 0 on failure)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
 - `app_info.rs` (`app_info`'s answers, #2443: `dumpsys package`'s versions, SDK levels, `DEBUGGABLE`, install times and the Activity Resolver Table's filters of one package, launcher activities and deep links on Android; an `Info.plist`'s versions and URL schemes, the entitlements' associated domains and `get-task-allow`, and the signature on iOS)
 - `app_links.rs` (Android app links, #2440: `app_links`' request checked, the `pm get-app-links|set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links` commands, and `get-app-links`' report read into domains and per-user selections; the native path's agent request and its reply read into the same report, #2617)
@@ -41,6 +42,7 @@
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
 - geometry
 - gesture planning
+- `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
 - `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
@@ -70,6 +72,7 @@
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
+- `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)

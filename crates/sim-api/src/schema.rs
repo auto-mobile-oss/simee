@@ -195,6 +195,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "task" if method == "window_mode" => Int,
         "bounds" if method == "window_mode" => Obj,
         "side" if method == "window_mode" => Str,
+        // getprop (#2474): the property names to read.
+        "keys" if method == "getprop" => Strings,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
