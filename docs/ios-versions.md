@@ -300,19 +300,27 @@ What simee does now (`sim_core::dtuhidd`, and `sim-coresim`'s `dtuhid.rs` since 
 
 - Before each input call it reads the flag through `-[SimDevice darwinNotificationGetState:name:error:]`,
   at most once every 2 s per device. A CoreSimulator without that selector reads as clear.
-- While the flag is set, the main screen's touches (one or two fingers, from an edge or not), keys
-  and an iPhone's or iPad's buttons (home, lock and side, Siri, volume, play/pause) go to
-  `dtuhidd` itself (#2741): an XPC connection from the host to the device's
+- While the flag is set, an iPhone's, iPad's or iPhone Duo's main-screen touches (one or two
+  fingers, from an edge or not), keys and buttons (home, lock and side, Siri, volume, play/pause)
+  go to `dtuhidd` itself (#2741): an XPC connection from the host to the device's
   `com.apple.coredevice.feature.remote.hid.digitizer` service, looked up in the device's bootstrap
   namespace and connected with libxpc's `xpc_endpoint_create_mach_port_4sim` and
   `xpc_connection_enable_sim2host_4sim` (looked up at runtime). Each event is a plain XPC
   dictionary (`IndigoDigitizerEvent`, `IndigoKeyboardButtonEvent`, `IndigoButtonEvent` in an
   envelope), the format idb publishes (`FBSimulatorControl/HID/DTUHIDModels.swift`). The first
   input waits for the daemon to answer a barrier (it is launched on demand; up to 3 tries of 4 s).
-  No `backboardd` restart. A daemon that never answers fails the input with an error that names
-  `dtuhidd` and says how to repair. Input with no `dtuhidd` message here (three or more fingers,
-  the pencil, the pointer, an iPhone Duo's inner screen, Apple Pay, the Action button) is still sent
-  the legacy way, where the switch may drop it.
+  No `backboardd` restart, and no `dtuhidd` client connects before the first input it carries. A
+  daemon that never answers fails the input with an error that names `dtuhidd` and says how to
+  repair; the failure is remembered for 60 s (or until a repair), so the calls after it fail at
+  once instead of waiting about 20 s each.
+- Input with no `dtuhidd` message here (three or more fingers, the pencil, the pointer, an iPhone
+  Duo's inner screen, Apple Pay, the Action button) is refused with that error rather than sent
+  the legacy way, where the switch drops it while the call reports success
+  (`sim_core::dtuhidd::route` is the table).
+- Watch, TV, CarPlay and Vision input never goes through `dtuhidd` (unmeasured there): with the
+  flag set their touches, keys (the Siri Remote's arrows are keys), the crown, watch gestures and
+  the remote's touch surface are refused as before #2741, and only their buttons are sent the
+  legacy way (the buttons service survives the switch while no `dtuhidd` client connects).
 - `repair_input` (`simee repair-input <device>`) clears and posts the flag, starts waiting for
   SpringBoard's `finishedstartup`, restarts `backboardd`, waits for the notification and then
   3 s more (a tap 1 s after the notification was still lost). That takes about 10 s and sends the
@@ -337,7 +345,7 @@ same CoreSimulator also has `dtuhidd`: `tap` opened a Settings row through it. T
 again after `repair-input` (legacy); on 26.5 both transports gave the same result (6 of 7: the
 `foreground` test fails on 26.5 either way, reading SpringBoard in front of Settings).
 
-Not measured: watchOS and tvOS input under the flag (they stay on the legacy path), and running
+Not measured: watchOS and tvOS input under the flag (refused but for buttons, above), and running
 with Device Hub open.
 
 ## iPhone Duo

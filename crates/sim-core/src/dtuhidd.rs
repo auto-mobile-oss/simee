@@ -12,9 +12,9 @@
 //! service isn't one of them) until a `dtuhidd` client connected: after simee's first touch
 //! through `dtuhidd` in that boot, a legacy `home` did nothing either (iOS 27.2, 2026-12-09,
 //! #2741). Clearing the flag alone didn't bring touches back; restarting `backboardd` did. So
-//! simee reads the flag before input and sends every touch, key and button through `dtuhidd`
-//! itself while it is set (#2741, [`Decision::Dtuhidd`]), or repairs first when the caller asks
-//! ([`decide`]).
+//! simee reads the flag before input and, while it is set, sends what `dtuhidd` carries through
+//! it and refuses the rest (#2741, [`Decision::Dtuhidd`], [`route`]), or repairs first when the
+//! caller asks ([`decide`]).
 //!
 //! The `dtuhidd` transport: the daemon's digitizer service ([`DIGITIZER`]) takes plain XPC
 //! dictionaries, an envelope ([`message`]) around one event: a touch ([`touch`]), a keyboard key
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::form_factor::FormFactor;
 use crate::gesture::Phase;
 use crate::hid::{Button, Direction};
 
@@ -104,7 +105,7 @@ pub fn decide(active: Option<bool>, repair: bool) -> Decision {
 }
 
 /// The error an input call returns while the flag is set and `dtuhidd` couldn't take the input
-/// (`why`: what went wrong reaching it).
+/// (`why`: what went wrong reaching it, or that it has no message for the input, [`route`]).
 pub fn blocked(udid: &str, why: &str) -> String {
     format!(
         "input to {udid} would be dropped: its input switched to dtuhidd ({ACTIVE} is set, as Xcode 27's Device Hub does), \
@@ -112,6 +113,109 @@ pub fn blocked(udid: &str, why: &str) -> String {
          it ({why}). Run `simee repair-input {udid}` (API: repair_input; it restarts the device's backboardd and \
          SpringBoard, about 10 s), or pass repair: true to repair before this input"
     )
+}
+
+/// One input, as [`route`] sorts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// A touch with `fingers` contacts on the main screen, or on another one (`inner_screen`: an
+    /// iPhone Duo's inner screen).
+    Touch { fingers: usize, inner_screen: bool },
+    /// A keyboard key.
+    Key,
+    /// A hardware button.
+    Button(Button),
+    /// Anything else, named for the refusal: the Apple Pencil, the pointer, the Digital Crown, a
+    /// watch gesture, the Siri Remote's touch surface, the CarPlay screen, visionOS input.
+    Other(&'static str),
+}
+
+/// Where one input goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The legacy HID services (the flag is clear, or the input is one the switch leaves alone).
+    Legacy,
+    /// `dtuhidd`'s digitizer service.
+    Dtuhidd,
+    /// Nowhere: the switch would drop it and `dtuhidd` has no message for it. Why, for [`blocked`].
+    Refuse(String),
+}
+
+/// The form factors whose input goes through `dtuhidd` while the flag is set: the ones it was
+/// measured on (iPhone, iPad, the iPhone Duo's main screen). A watch, a TV, CarPlay and Vision keep
+/// the legacy path, so their touches and keys are refused under the flag as before #2741 and only
+/// their buttons are sent.
+pub fn carries(form_factor: Option<FormFactor>) -> bool {
+    matches!(form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable))
+}
+
+/// Where `input` goes on a device of `form_factor`, with the flag set (`active`) or not. With the
+/// flag set the legacy services are disconnected, so nothing goes the legacy way but a button on a
+/// device that never connects a `dtuhidd` client (the buttons service survives the switch until
+/// one connects; measured on iOS 27.2, #2741): everything else goes through `dtuhidd` or is
+/// refused, never sent into the path that drops it while reporting success.
+pub fn route(active: bool, form_factor: Option<FormFactor>, input: Input) -> Route {
+    if !active {
+        return Route::Legacy;
+    }
+    if !carries(form_factor) {
+        let device = form_factor.map_or("this device", FormFactor::as_str);
+        return match input {
+            // The Siri Remote's arrows are keyboard keys, whose service the switch disconnects.
+            Input::Button(b)
+                if b.apple_press(form_factor).is_none() && b.apple_remote_key().is_some() && form_factor == Some(FormFactor::Tv) =>
+            {
+                Route::Refuse(format!("simee doesn't send an Apple {device}'s keys through dtuhidd, and its {} button is one", b.as_str()))
+            }
+            Input::Button(_) => Route::Legacy,
+            Input::Touch { .. } => Route::Refuse(format!("simee doesn't send an Apple {device}'s touches through dtuhidd")),
+            Input::Key => Route::Refuse(format!("simee doesn't send an Apple {device}'s keys through dtuhidd")),
+            Input::Other(what) => Route::Refuse(format!("dtuhidd carries no {what} input")),
+        };
+    }
+    match input {
+        Input::Touch { inner_screen: true, .. } => Route::Refuse("dtuhidd carries touches on the main screen only".into()),
+        Input::Touch { fingers: 1 | 2, .. } | Input::Key => Route::Dtuhidd,
+        Input::Touch { fingers, .. } => Route::Refuse(format!("dtuhidd carries one or two fingers, not {fingers}")),
+        Input::Button(b) => match button_usage(b) {
+            Some(_) => Route::Dtuhidd,
+            None => Route::Refuse(format!("dtuhidd carries no {} button", b.as_str())),
+        },
+        Input::Other(what) => Route::Refuse(format!("dtuhidd carries no {what} input")),
+    }
+}
+
+/// How long a `dtuhidd` that couldn't be reached is remembered: reaching it takes about 20 s
+/// ([`LIVENESS_ATTEMPTS`] tries of [`LIVENESS_TIMEOUT`] with [`LIVENESS_BACKOFF`] between), too
+/// long to repeat on every input call. A repair forgets it.
+pub const OUTAGE_RETRY: Duration = Duration::from_secs(60);
+
+/// One device's last failure to reach `dtuhidd`, reused for [`OUTAGE_RETRY`].
+#[derive(Clone, Debug, Default)]
+pub struct Outage {
+    last: Option<(Instant, String)>,
+}
+
+impl Outage {
+    /// Why `dtuhidd` couldn't be reached, while that failure is still fresh at `now`.
+    pub fn cached(&self, now: Instant) -> Option<&str> {
+        self.last.as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < OUTAGE_RETRY).map(|(_, why)| why.as_str())
+    }
+
+    /// Remembers a failure at `now`.
+    pub fn record(&mut self, now: Instant, why: String) {
+        self.last = Some((now, why));
+    }
+
+    /// Forgets the failure (after a repair, or when the device changes).
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
+}
+
+/// The reason [`blocked`] gives for a failure [`Outage::cached`] still holds.
+pub fn outage_reason(why: &str) -> String {
+    format!("{why}; not tried again for up to {} s or until a repair", OUTAGE_RETRY.as_secs())
 }
 
 /// The device's input path, as `info` and `repair_input` report it.
@@ -351,6 +455,93 @@ mod tests {
         assert!(why.contains("no reply within 4s"), "{why}");
         assert!(why.contains(&format!("simee repair-input {UDID}")), "{why}");
         assert!(why.contains("repair: true"), "{why}");
+    }
+
+    #[test]
+    fn with_the_flag_clear_every_input_goes_the_legacy_way() {
+        let inputs = [
+            Input::Touch { fingers: 1, inner_screen: false },
+            Input::Touch { fingers: 5, inner_screen: true },
+            Input::Key,
+            Input::Button(Button::Home),
+            Input::Button(Button::ApplePay),
+            Input::Other("Apple Pencil"),
+        ];
+        for ff in FormFactor::ALL.map(Some).into_iter().chain([None]) {
+            for input in inputs {
+                assert_eq!(route(false, ff, input), Route::Legacy, "{ff:?} {input:?}");
+            }
+        }
+    }
+
+    fn refused(r: Route) -> String {
+        match r {
+            Route::Refuse(why) => why,
+            other => panic!("refused, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn with_the_flag_set_a_phone_sends_what_dtuhidd_carries_and_refuses_the_rest() {
+        for ff in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable].map(Some) {
+            assert!(carries(ff));
+            let r = |i| route(true, ff, i);
+            assert_eq!(r(Input::Touch { fingers: 1, inner_screen: false }), Route::Dtuhidd);
+            assert_eq!(r(Input::Touch { fingers: 2, inner_screen: false }), Route::Dtuhidd);
+            assert_eq!(r(Input::Key), Route::Dtuhidd);
+            for b in [Button::Home, Button::Lock, Button::Side, Button::Siri, Button::VolumeUp, Button::VolumeDown, Button::PlayPause] {
+                assert_eq!(r(Input::Button(b)), Route::Dtuhidd, "{b:?}");
+            }
+            // Never the legacy way: the switch drops it there while the call reports success.
+            assert!(refused(r(Input::Touch { fingers: 3, inner_screen: false })).contains("not 3"));
+            assert!(refused(r(Input::Touch { fingers: 1, inner_screen: true })).contains("main screen"));
+            for b in [Button::ApplePay, Button::Action] {
+                assert!(refused(r(Input::Button(b))).contains(b.as_str()), "{b:?}");
+            }
+            for what in ["Apple Pencil", "pointer", "Digital Crown", "watch gesture", "Siri Remote touch surface", "CarPlay", "visionOS"] {
+                assert!(refused(r(Input::Other(what))).contains(what), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_flag_set_a_watch_or_tv_keeps_only_its_buttons_on_the_legacy_path() {
+        for ff in [FormFactor::Watch, FormFactor::Tv, FormFactor::Auto, FormFactor::Vision].map(Some).into_iter().chain([None]) {
+            assert!(!carries(ff));
+            let r = |i| route(true, ff, i);
+            assert_eq!(r(Input::Button(Button::Home)), Route::Legacy, "{ff:?}");
+            let arrow = r(Input::Button(Button::DpadUp));
+            if ff == Some(FormFactor::Tv) {
+                assert!(refused(arrow).contains("its up button"), "a TV remote's arrows are keys");
+            } else {
+                assert_eq!(arrow, Route::Legacy, "{ff:?}: refused later as a button the device lacks");
+            }
+            for input in [Input::Touch { fingers: 1, inner_screen: false }, Input::Key, Input::Other("Digital Crown")] {
+                assert!(matches!(r(input), Route::Refuse(_)), "{ff:?} {input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_repair() {
+        let why = refused(route(true, Some(FormFactor::Phone), Input::Touch { fingers: 3, inner_screen: false }));
+        let message = blocked(UDID, &why);
+        assert!(message.contains(&format!("simee repair-input {UDID}")), "{message}");
+        assert!(message.contains("repair: true"), "{message}");
+    }
+
+    #[test]
+    fn an_unreachable_daemon_is_remembered_until_the_retry_or_a_repair() {
+        let t0 = Instant::now();
+        let mut outage = Outage::default();
+        assert_eq!(outage.cached(t0), None);
+        outage.record(t0, "no reply within 4s".into());
+        assert_eq!(outage.cached(t0 + OUTAGE_RETRY - Duration::from_millis(1)), Some("no reply within 4s"));
+        assert_eq!(outage.cached(t0 + OUTAGE_RETRY), None);
+        outage.forget();
+        assert_eq!(outage.cached(t0), None);
+        let reason = outage_reason("no reply within 4s");
+        assert!(reason.starts_with("no reply within 4s") && reason.contains("60 s"), "{reason}");
     }
 
     #[test]

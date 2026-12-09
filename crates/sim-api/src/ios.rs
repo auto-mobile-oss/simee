@@ -1195,6 +1195,9 @@ struct Input {
     /// Whether the call in hand's touches and keys go through `dtuhidd` (#2741): set by
     /// [`Input::guard`], applied to the HID client by [`Input::try_run`].
     via_dtuhidd: bool,
+    /// The last time `dtuhidd` couldn't be reached, so input is refused at once for a while
+    /// instead of waiting about 20 s on every call (#2741).
+    dtuhidd_down: sim_core::dtuhidd::Outage,
 }
 
 /// A device's built-in displays, kept by its input worker: the main one and an iPhone Duo's inner
@@ -1382,10 +1385,12 @@ impl Input {
     }
 
     /// Reads the device's `dtuhidd` flag (at most once per [`sim_core::dtuhidd::CHECK_INTERVAL`])
-    /// and, while it is set, sends touches, keys and buttons through `dtuhidd` (#2741), or repairs
-    /// first when the call asked (#1177): with the flag set, the legacy HID services simee's input
-    /// goes through are disconnected and touches and keys vanish while every call reports success
-    /// (buttons too, once a `dtuhidd` client has connected).
+    /// and, while it is set, routes input as [`sim_core::dtuhidd::route`] says (#2741): what
+    /// `dtuhidd` carries goes through it and the rest is refused; or repairs first when the call
+    /// asked (#1177). With the flag set, the legacy HID services simee's input goes through are
+    /// disconnected and touches and keys vanish while every call reports success (buttons too,
+    /// once a `dtuhidd` client has connected). A `dtuhidd` that couldn't be reached refuses at
+    /// once for [`sim_core::dtuhidd::OUTAGE_RETRY`].
     fn guard(&mut self, udid: &str) -> Result<(), String> {
         use sim_core::dtuhidd::{self, Decision};
         let now = Instant::now();
@@ -1405,7 +1410,11 @@ impl Input {
         let decision = dtuhidd::decide(active, self.repair);
         self.via_dtuhidd = decision == Decision::Dtuhidd;
         match decision {
-            Decision::Send | Decision::Dtuhidd => Ok(()),
+            Decision::Send => Ok(()),
+            Decision::Dtuhidd => match self.dtuhidd_down.cached(now) {
+                Some(why) => Err(dtuhidd::blocked(udid, &dtuhidd::outage_reason(why))),
+                None => Ok(()),
+            },
             // Repaired, but switched again at once (Device Hub may re-post it): send through
             // dtuhidd rather than into the path that drops input.
             Decision::Repair => {
@@ -1441,6 +1450,7 @@ impl Input {
         let after = read(device);
         self.hid.clear();
         self.dtuhidd.forget();
+        self.dtuhidd_down.forget();
         result?;
         Ok((before, after, started.elapsed()))
     }
@@ -1528,7 +1538,7 @@ impl Input {
         panel: bool,
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let Self { set, open, ctx, device, changes, watch, hid, screens, held_mark, via_dtuhidd, .. } = self;
+        let Self { set, open, ctx, device, changes, watch, hid, screens, held_mark, via_dtuhidd, dtuhidd_down, .. } = self;
         let (device, key) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
         pointer_mark::Kept::drop_stale(held_mark, key);
         let at = match screen {
@@ -1551,10 +1561,18 @@ impl Input {
             key,
             || device.hid().map_err(err),
             |hid| {
-                // The switch disconnected the legacy services: these touches and keys go through
-                // dtuhidd, or nowhere (#2741).
-                hid.use_dtuhidd(via_dtuhidd).map_err(|e| sim_core::dtuhidd::blocked(udid, &e.to_string()))?;
-                send(hid, at)
+                // The switch disconnected the legacy services: input goes through dtuhidd, or is
+                // refused with the way to repair (#2741).
+                hid.use_dtuhidd(via_dtuhidd);
+                let result = send(hid, at);
+                match (&result, hid.take_refusal()) {
+                    (Err(_), Some(sim_coresim::Refusal::Unreachable(why))) => {
+                        dtuhidd_down.record(Instant::now(), why.clone());
+                        Err(sim_core::dtuhidd::blocked(udid, &why))
+                    }
+                    (Err(_), Some(sim_coresim::Refusal::NotCarried(why))) => Err(sim_core::dtuhidd::blocked(udid, &why)),
+                    _ => result,
+                }
             },
         )
     }
