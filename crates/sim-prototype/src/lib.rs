@@ -6,6 +6,7 @@
 
 pub mod budget;
 pub mod capability;
+mod check_pattern;
 pub mod conflict;
 pub mod contract;
 pub mod events;
@@ -16,6 +17,7 @@ pub mod pointer;
 mod policy;
 pub mod revisions;
 mod semantic;
+mod state_types;
 pub mod validate;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

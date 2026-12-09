@@ -7,7 +7,7 @@ part of #2427).
 
 | Piece | Module | What it does |
 | --- | --- | --- |
-| Validator | `validate`, `semantic`, `policy`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
+| Validator | `validate`, `semantic`, `policy`, `platform`, `state_types`, `check_pattern`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
 | Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
@@ -41,10 +41,10 @@ it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 | --- | --- |
 | `valid/` (496) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
-| `invalid/` (2189) | 1332 rejected at the recorded path, with the recorded message where every host compares it |
+| `invalid/` (2189) | 1526 rejected at the recorded path, with the recorded message where every host compares it |
 | capability sets of the valid specs | the ported gates never name a capability the corpus does not record |
 
-No invalid spec is rejected at a different path than the corpus names: the other 857 are specs
+No invalid spec is rejected at a different path than the corpus names: the other 663 are specs
 this crate accepts because the check that rejects them is not ported yet.
 `testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
 mismatch and on a fixture that now matches but is still listed
@@ -57,9 +57,10 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`library-sensitive/`) and sensitive platform modules are not, and the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks (channels, auth, commerce, location, sensors, notifications, media, map, webView, camera), handlers, `{platform}` reads, `{event}` bindings and the per-module call rules are not (about 200)
+- state types are ported (`state_types.rs`, `check_pattern.rs`: controls against the state they bind, state actions, `setState` values against the controls a key drives, status and progress keys, validation checks and the portable pattern grammar, per repeat item; 194 fixtures: 84 `checks-*`, 21 `adaptive-*`, 11 `set-*`, 8 `text-*`, 6 `request-*`, 5 `slider-*`, 5 `bound-*` and 54 others); keys a repeat binds from a `derived` source are not checked until `derive` is ported
 - realtime channels (`realtime-*`, 98)
-- checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
-- share, media, notifications, routes, strings, keyframes, shared elements, adaptive, repeat expansion and `derive`
+- the rest of request and data validation (`request-*`, 7; `data-*`, 9)
+- share, media, notifications, routes, strings, keyframes, shared elements, repeat expansion and `derive`
 - component expansion (`use`), which patches refuse and `show` expands
 - the capability gate table: 4 of about 100 gates are ported
 - object key order: JSON objects here iterate sorted, AutoMobile's in authored order; it only decides which of two errors in one object is reported first

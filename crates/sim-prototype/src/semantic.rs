@@ -18,11 +18,10 @@ pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
         .or_else(|| repeat_source_errors(spec, ctx))
 }
 
-/// The node reference checks (pagers, stacks), then the state type checks: AutoMobile runs these
-/// after its platform checks.
-pub(crate) fn reference_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    let state = spec.get("state").and_then(Value::as_object);
-    pager_errors(ctx).or_else(|| stack_errors(ctx)).or_else(|| literal_binding_errors(ctx, state))
+/// The node reference checks (pagers, stacks): AutoMobile runs these after its platform checks
+/// and before the state type checks (`state_types.rs`).
+pub(crate) fn reference_errors(ctx: &Ctx<'_>) -> Failure {
+    pager_errors(ctx).or_else(|| stack_errors(ctx))
 }
 
 fn is_type(node: &Map<String, Value>, name: &str) -> bool {
@@ -160,30 +159,6 @@ fn stack_errors(ctx: &Ctx<'_>) -> Failure {
         };
         if value.get("screen").and_then(Value::as_str).is_some_and(|screen| !screens.contains_key(screen)) {
             return Some(fail(format!("{path}.screen"), "Unknown stack screen"));
-        }
-    }
-    None
-}
-
-/// A control bound to a literal state key needs a state value of its type. A templated key
-/// (`item_{index}`) is bound per repeat instance and is not checked here.
-fn literal_binding_errors(ctx: &Ctx<'_>, state: Option<&Map<String, Value>>) -> Failure {
-    // The state value a literal key names: `None` for a templated key, `Some(None)` when undeclared.
-    let stored = |key: Option<&Value>| -> Option<Option<&Value>> {
-        let key = key?.as_str().filter(|k| ctx.contract.pattern_matches("stateKey", k))?;
-        Some(state.and_then(|s| s.get(key)))
-    };
-    for Located { value, path } in &ctx.nodes {
-        let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
-        let wants = |found: Option<Option<&Value>>, ok: fn(&Value) -> bool| found.is_some_and(|v| !v.is_some_and(ok));
-        if matches!(kind, "textField" | "searchBar") && wants(stored(value.get("stateKey")), Value::is_string) {
-            return Some(fail(format!("{path}.stateKey"), "Text field requires a string state key"));
-        }
-        if kind == "searchBar" && wants(stored(value.get("activeKey")), Value::is_boolean) {
-            return Some(fail(format!("{path}.activeKey"), "Search bar requires a boolean active key"));
-        }
-        if matches!(kind, "switch" | "checkbox") && wants(stored(value.get("stateKey")), Value::is_boolean) {
-            return Some(fail(format!("{path}.stateKey"), "Toggle control requires a boolean state key"));
         }
     }
     None

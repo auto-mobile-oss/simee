@@ -4,6 +4,7 @@
 
 - `budget.rs`: node and image budgets per stack screen and for the whole spec (the screen that is drawn is charged its own subtree plus what is drawn with it).
 - `capability.rs`: the capability gate table (`GATES`), `required_capabilities`, and the "Unsupported capabilities" refusal; gates are ported one at a time.
+- `check_pattern.rs`: the `prototype_checks_v1` portable regex grammar a `pattern` check may use (no lookaround, backreferences or nested variable repetition, at most two variable quantifiers, bounds up to 100), ported from AutoMobile's `prototypeCheckPattern.ts`.
 - `conflict.rs`: conflict answers: `DataWriteLog` and `data_patch_guard` (`baseRevision` required, `Conflict { revision, paths }`), and `parse_patch_reply` for a device's patch reply.
 - `contract.rs`: the embedded `contract/prototype-spec-contract.json` as a rule tree, its limits and runtime budgets, and its patterns compiled once.
 - `events.rs`: per-prototype event buffering: `EventBuffer` (bounded at 64, high-water sequence, destructive filtered take) and `EventBuffers` keyed by session, device and prototype.
@@ -13,5 +14,6 @@
 - `policy.rs`: secure storage (`storage.secure`, `secureAuth`, then, after the platform calls, the bindings a secure key may not reach) and the library policy (shaders, privileged windows, host requests and channels, secure text field values kept out of requests, payloads and storage), ported from AutoMobile's `prototypeSecureStorage.ts` and `prototypeStrictPolicy.ts`.
 - `pointer.rs`: RFC 6901 data pointers: validity, tokens, array indexes and resolution.
 - `revisions.rs`: `Revisions`, the spec revision store: per-id numbering that a re-show never rewinds, 20 kept per id, a 32 MiB cap, session filters and the lookup errors.
-- `semantic.rs`: checks over the whole tree after the contract walk (grid span, swipe actions, pagers, stacks, repeat sources, literal state bindings, list limits).
+- `semantic.rs`: checks over the whole tree after the contract walk (grid span, swipe actions, pagers, stacks, repeat sources, list limits).
+- `state_types.rs`: the state type checks, run last: controls against the declared state they bind (adaptive, text fields, toggles, sliders, pickers, chips, progress, selection, trailing controls, modals, refresh, `atEndKey`), state actions, `setState` values against the controls a key drives, request and platform status and progress keys, and validation checks; per repeat item for templated keys. Ported from AutoMobile's `prototypeBindingValidation.ts`, `prototypeAdaptive.ts` and `prototypeCheckValidation.ts`.
 - `validate.rs`: the validator: the contract walk with limits, discriminators, unions and constraints, strict entry points for text, bytes and decoded values, and `ValidationOptions`.
