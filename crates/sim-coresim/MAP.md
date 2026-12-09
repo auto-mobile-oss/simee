@@ -4,7 +4,7 @@
 
 the service boundary: `Context` (service + device set), `Device` (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri Remote's touch surface, CarPlay touches)
 
-- `axserver.rs` (the iOS observe client, #2118: runs `native/axserver.m`, the in-device accessibility helper, on a Unix socket and asks it for every on-screen window's tree; parsing is `sim_core::a11y::ios_ax`. Automation mode, #2120: reports it, asserts it on request under a locked marker, and an assert puts the switches back with the helper run as a one-shot setter once it has exited. Preferences, #2744: `defaults` answers what the device's `defaults` prints, through CFPreferences in one round trip)
+- `axserver.rs` (the iOS observe client, #2118: runs `native/axserver.m`, the in-device accessibility helper, on a Unix socket and asks it for every on-screen window's tree; parsing is `sim_core::a11y::ios_ax`. Automation mode, #2120: reports it, asserts it on request under a locked marker, and an assert puts the switches back with the helper run as a one-shot setter once it has exited. Preferences, #2744: `defaults` answers what the device's `defaults` prints, through CFPreferences in one round trip. `act`, #2429: an accessibility action on an element of the last read, by its identity)
 - `axwatch.rs` (the iOS watch loop, #2119: the helper's trigger stream and simee's pokes in, `sim_core::a11y::watch`'s debounce, settle and read, a `Change` with its causes out)
 - `carplay.rs` (attaching the CarPlay display)
 - `nstat.rs` (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs` holds the Objective-C runtime helpers.

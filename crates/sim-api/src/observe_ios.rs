@@ -29,6 +29,10 @@
 //! `keyboard_layout` and `defaults_read`/`defaults_write` ([`defaults`], #2744), started reporting
 //! when no read started it, so a preference is a socket round trip instead of an in-device spawn.
 //! It asks on a connection of its own ([`PREFS`]), so it doesn't queue behind a read.
+//!
+//! `act`'s node actions (#2429, `ios/act.rs`) go through the same helper: a fresh read, the node
+//! found as that read's frame keys it (`ios_wire::locate`), `expect` checked, and the action
+//! performed on the node's AX element from that read ([`act_on`]).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -37,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_a11y::ios_ax::{AppOrder, Observation};
 use sim_a11y::ios_wire::{self, Read};
 use sim_a11y::watch::pokes;
@@ -47,7 +52,7 @@ use sim_coresim::{
     AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, Watch, axserver,
 };
 
-use crate::observe::{Automation, Change, Conns, Reader, Stream, code, coded};
+use crate::observe::{Automation, Change, Conns, IosActed, Reader, Stream, code, coded};
 
 /// One device's helper, its reader instance (`epoch`) and its read counter (`seq`), shared by the
 /// device's `observe` calls and its watch feed. A restart replaces the helper in `server` and
@@ -464,20 +469,93 @@ impl Reader for IosReader {
         self.with(device, automation, |h, server| assert_on(h, server, automation, "watch"))
     }
 
-    fn act(&mut self, _: &str, act: &sim_a11y::act::Act) -> Result<sim_a11y::act::Acted, String> {
-        Err(coded(
-            code::UNSUPPORTED,
-            format!(
-                "`{}` isn't on iOS devices yet (#2429): iOS's act runs set_text, append_text and clear_text; tap a node's bounds instead",
-                act.action
-            ),
-        ))
+    fn act_ios(&mut self, device: &str, act: &IosAct) -> Result<IosActed, String> {
+        // The read before the action asserts as `observe` does: without automation mode iOS
+        // answers no windows. Only that read is retried on a restarted helper; once the action is
+        // sent, every failure is the call's ([`Kept`]), so it is never sent twice.
+        self.with(device, Automation::Default, |h, server| {
+            if let Err(e) = assert_on(h, server, Automation::Default, "act")? {
+                return Ok(Err(e));
+            }
+            let mut o = server.observe().map_err(ios_error)?;
+            h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
+            // The interface's turn, read as `observe`'s frame reads it: the helper's boxes and
+            // `input tap`'s pixels are both the turned display's.
+            let rotation = h.interface_rotation();
+            let mut acted = match act_on(server, &o, act, rotation) {
+                Ok(acted) => acted,
+                Err(e) => return Ok(Err(e)),
+            };
+            // A refused `click` or `focus` is tapped only where the node is still as it was and on
+            // top, in a read after the refusal. A failed read is the answer's, never retried here:
+            // the action was sent.
+            if act.taps_when_refused() && !acted.accepted && acted.ax_error.is_some() {
+                let screen = server.screen();
+                acted.press = Some(match server.observe() {
+                    Ok(mut again) => {
+                        h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
+                        ios_act::fallback_point(&o, &again, act.window, &act.key, screen, rotation)
+                    }
+                    Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
+                });
+            }
+            Ok(Ok(acted))
+        })
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         // The helper stops as the last handle on it goes, here: the feed let go of it first.
         Ok(IOS_CONNS.close_with(device, || ()).0)
     }
+}
+
+/// `act` on the node `act` names in the read `o`, through `server` (whose last read `o` is): the
+/// node found as the frame keys it, checked against `expect`, and the action performed on its AX
+/// identity (`activate_link`: on the link under it). A long press performs nothing here: the answer
+/// says where simee's input presses, on the display turned `rotation` quarter turns.
+fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, rotation: u8) -> Result<IosActed, String> {
+    let (_, node) = ios_wire::locate(o, act.window, &act.key).ok_or_else(|| {
+        coded(code::STALE, format!("window {} has no node `{}` now: observe again and act on its key there", act.window, act.key))
+    })?;
+    if let Some(field) = act.mismatch(node) {
+        return Err(coded(code::STALE, format!("the node's `{field}` isn't what `expect` names now: observe again")));
+    }
+    let offered = act.offered(node);
+    let target = match &act.plan {
+        Plan::Link { text, occurrence } => match ios_act::link_target(node, text.as_deref(), *occurrence) {
+            Some(link) => link,
+            None => return Ok(IosActed { offered: false, ..IosActed::default() }),
+        },
+        _ => node,
+    };
+    let link = matches!(act.plan, Plan::Link { .. }).then(|| target.label.clone()).flatten();
+    if let Plan::Hold(_) = act.plan {
+        // Where the press lands: a point of the node on the screen with nothing drawn over it.
+        let press = ios_act::press_point(o, act.window, target, server.screen(), rotation).map_err(|b| b.reason());
+        return Ok(IosActed { offered, press: Some(press), ..IosActed::default() });
+    }
+    let ax_id = target
+        .native
+        .get("ax_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| coded(code::EXTRACT, "the node has no accessibility identity in this read: observe again"))?;
+    let request = ios_act::request(ax_id, &act.plan)?;
+    let acted = server.act(request.to_string().as_bytes()).map_err(|e| match e {
+        Error::Service { op: "act", message } => message,
+        Error::Service { message, .. } if message.starts_with("ambiguous: ") => coded(code::AMBIGUOUS, message),
+        e => ios_error(e),
+    })?;
+    if let Some(udid) = server.udid() {
+        pokes::poke(udid, Cause::simee("act"));
+    }
+    Ok(IosActed {
+        accepted: acted.accepted,
+        offered: acted.offered.unwrap_or(offered),
+        ax_error: Some(acted.ax_error),
+        custom_actions: acted.custom_actions,
+        press: None,
+        link,
+    })
 }
 
 /// The device's watch as the feed's stream: each change the watch yields, as a diff from the frame

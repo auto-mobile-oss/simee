@@ -140,3 +140,13 @@ pub(crate) fn displays_of(_: &mut Session, _: &sim_core::device::DeviceInfo) -> 
 pub(crate) fn act_text(_: &mut Session, _: &mut dyn crate::observe::Reader, _: &str, _: &Value) -> Result<Value, String> {
     Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
 }
+
+/// `act`'s node actions need the simulator's accessibility helper and HID input (#2429).
+pub(crate) fn act_node(_: &mut Session, _: &mut dyn crate::observe::Reader, _: &str, _: &Value) -> Result<Value, String> {
+    Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
+}
+
+/// `global_action` presses the simulator's Home button (#2429).
+pub(crate) fn global_action(_: &mut Session, _: &str, _: &Value) -> Result<Value, String> {
+    Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
+}
