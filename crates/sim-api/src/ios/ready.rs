@@ -36,31 +36,51 @@ pub(super) fn supported(d: &Device) -> Result<(), String> {
     use sim_core::form_factor::FormFactor;
     match d.info().form_factor {
         None | Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable) => Ok(()),
-        Some(other) => Err(format!("`ready: \"ui\"` is checked on iPhone and iPad only, not {other:?} yet")),
+        Some(other) => Err(format!("`ready: \"ui\"` is checked on iPhone, iPad and foldables only, not {other:?} yet")),
     }
 }
 
 /// The native path: reads `udid`'s screen (in device set `set`) every [`EVERY`] until `deadline`,
-/// until SpringBoard's is readable. A read that fails before any read worked means the helper
-/// can't run here: that is an error (the stock path may answer). Running out of time is an
-/// answer, `ui_ready: false` ([`timed_out`]), never an error: the call's time is spent, and the
-/// stock path must not start a second wait.
+/// until SpringBoard's is readable. A first read that fails with a structural code
+/// ([`structural`]: no helper can run here) is an error, and `auto` may use the stock path. Any
+/// other read error (the helper still starting, the display not up) keeps polling to the
+/// deadline. Running out of time is an answer, `ui_ready: false` ([`timed_out`]) with the last
+/// error, never an error: the call's time is spent, and the stock path must not start a second wait.
 pub(super) fn native(set: Option<String>, udid: &str, deadline: Instant, start: Instant) -> Result<Value, String> {
+    native_with(deadline, start, &mut HostClock, || {
+        crate::observe_ios::on_screen(set.clone(), udid).map(|o| boot_ready::springboard_readable(&o).map(|_| ()))
+    })
+}
+
+/// [`native`] over `read`: `Err` is a read that failed, `Ok(Err)` a screen not readable yet.
+fn native_with(
+    deadline: Instant,
+    start: Instant,
+    clock: &mut impl sim_core::idle::Clock,
+    mut read: impl FnMut() -> Result<Result<(), String>, String>,
+) -> Result<Value, String> {
     let mut read_once = false;
-    let got = boot_ready::poll_until(deadline, EVERY, &mut HostClock, || {
-        let o = match crate::observe_ios::on_screen(set.clone(), udid) {
-            Ok(o) => o,
-            Err(e) if read_once => return Err(Miss::Again(e)),
-            Err(e) => return Err(Miss::Stop(e)),
+    let got = boot_ready::poll_until(deadline, EVERY, clock, || {
+        let seen = match read() {
+            Ok(seen) => seen,
+            Err(e) if !read_once && structural(&e) => return Err(Miss::Stop(e)),
+            Err(e) => return Err(Miss::Again(e)),
         };
         read_once = true;
-        boot_ready::springboard_readable(&o).map_err(Miss::Again)
+        seen.map_err(Miss::Again)
     });
     match got {
         Ok(_) => Ok(answered(start)),
         Err(PollEnd::TimedOut(why)) => Ok(timed_out(start, &why)),
         Err(PollEnd::Stopped(why)) => Err(why),
     }
+}
+
+/// Whether a read error says the helper can't run here at all (no SDK, can't be built), as
+/// opposed to a transient one (`not_booted`, `extract`, `busy`).
+fn structural(e: &str) -> bool {
+    use crate::observe::code;
+    [code::UNSUPPORTED, code::NOT_BUILT].iter().any(|c| e.strip_prefix(c).is_some_and(|rest| rest.starts_with(": ")))
 }
 
 /// The stock path's check: `xcrun` has `simctl`.
@@ -84,7 +104,8 @@ pub(super) fn stock(d: &Device, deadline: Instant, start: Instant) -> Result<Val
     cmd.args(["bootstatus", &udid, "-b"]);
     let out = crate::memtools::run_command(cmd, "xcrun simctl bootstatus", left)?;
     if out.code != Some(0) {
-        return Err(format!("simctl bootstatus: {}", out.stderr.trim()));
+        // An answer, not an error: the boot's timings aren't lost to it.
+        return Ok(timed_out(start, &format!("simctl bootstatus: {}", out.stderr.trim())));
     }
     let got = boot_ready::poll_until(deadline, EVERY, &mut HostClock, || {
         let png = super::simctl_png(d).map_err(Miss::Again)?;
@@ -196,8 +217,61 @@ mod tests {
         assert_eq!(ui["backend_used"], "stock");
     }
 
+    struct Fake(Instant);
+
+    impl sim_core::idle::Clock for Fake {
+        fn now(&self) -> Instant {
+            self.0
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0 += d;
+        }
+    }
+
+    fn native_run(reads: Vec<Result<Result<(), String>, String>>) -> (Result<Value, String>, usize) {
+        let t = Instant::now();
+        let mut clock = Fake(t);
+        let mut n = 0;
+        let mut it = reads.into_iter();
+        let got = native_with(t + Duration::from_secs(2), t, &mut clock, || {
+            n += 1;
+            it.next().unwrap_or_else(|| Ok(Err("no labeled button".to_owned())))
+        });
+        (got, n)
+    }
+
     #[test]
-    fn a_stock_run_with_no_time_left_answers_not_ready_without_running_anything() {
+    fn a_transient_first_read_error_keeps_native_polling_and_never_runs_stock() {
+        for first in ["not_booted: display not up", "extract: socket timeout", "busy: another client"] {
+            let (got, n) = native_run(vec![Err(first.to_owned()), Ok(Ok(()))]);
+            assert_eq!(got.expect("answered")["ui_ready"], true, "{first}");
+            assert_eq!(n, 2);
+        }
+        // Under `auto`, never-ending transient errors end `ui_ready:false` with the last error,
+        // and the stock path is not run.
+        let (got, _) = native_run((0..100).map(|_| Err("not_booted: display not up".to_owned())).collect());
+        let native = || got.clone();
+        let ui = run_ui(&json!({}), (|| Ok(()), native), (|| Ok(()), never)).expect("an answer");
+        assert_eq!(ui["backend_used"], "native");
+        assert!(not_ready(&ui).expect("not ready").contains("not_booted: display not up"));
+    }
+
+    #[test]
+    fn a_structural_first_read_error_stops_so_auto_falls_back() {
+        for e in ["unsupported: no SDK", "not_built: the accessibility helper can't be built: x"] {
+            let (got, n) = native_run(vec![Err(e.to_owned())]);
+            assert_eq!(got, Err(e.to_owned()));
+            assert_eq!(n, 1);
+            let ui = run_ui(&json!({}), (|| Ok(()), || got.clone()), (|| Ok(()), || Ok(answered(Instant::now())))).expect("stock");
+            assert_eq!(ui["backend_used"], "stock");
+        }
+        // After a read worked, even a structural-looking error is just a miss.
+        let (got, _) = native_run(vec![Ok(Err("x".into())), Err("unsupported: late".into()), Ok(Ok(()))]);
+        assert_eq!(got.expect("answered")["ui_ready"], true);
+    }
+
+    #[test]
+    fn a_timed_out_answer_is_not_ready_with_its_why() {
         // `stock` needs a device for anything else: the deadline test is the pure part.
         let t = timed_out(Instant::now(), "no time was left for the stock path");
         assert_eq!(t["ui_ready"], false);

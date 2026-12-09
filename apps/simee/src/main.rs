@@ -2417,6 +2417,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 if timed["settled"] == json!(false) {
                     writeln!(err, "{}", not_settled_line(&timed))?;
                 }
+                // `--ready ui` was asked for: a UI that never read is a failure for a script's `&&`.
+                if let Some(why) = ui_not_ready(&timed) {
+                    writeln!(err, "simee: {}: booted, UI not readable ({why})", text(&timed["device"]))?;
+                    anyhow::bail!("the device booted but its UI wasn't readable");
+                }
             }
         }
         Cmd::BootMany {
@@ -3779,6 +3784,13 @@ fn park_line(r: &Value) -> String {
         }
     }
     line
+}
+
+/// Why `boot --ready ui` (or `settle`) found the UI unreadable: `Some(ui_error)` when the result
+/// says `ui_ready: false` (the API still answers a success so the boot's timings aren't lost), so
+/// the CLI exits nonzero.
+fn ui_not_ready(r: &Value) -> Option<String> {
+    (r["ui_ready"] == json!(false)).then(|| r["ui_error"].as_str().unwrap_or("the UI wasn't readable").to_owned())
 }
 
 /// What `boot --settle` and `boot-many` say about a device that booted but didn't settle in time.
@@ -5674,6 +5686,14 @@ mod tests {
         assert_eq!(boot_line(&avd), "device=farm-1 boot_s=12.3 console_port=5556 serial=emulator-5556");
         let broken = json!({"device": "W", "boot_s": 2.0, "profile": {"name": "slim", "error": "no launchctl", "took_s": 0.0}});
         assert_eq!(boot_line(&broken), "device=W boot_s=2.0 profile=slim profile_error=no launchctl profile_s=0.0");
+    }
+
+    #[test]
+    fn a_boot_whose_ui_never_read_maps_to_a_failure() {
+        assert_eq!(ui_not_ready(&json!({"device": "U", "ui_ready": false, "ui_error": "no button"})), Some("no button".into()));
+        assert_eq!(ui_not_ready(&json!({"ui_ready": false})), Some("the UI wasn't readable".into()));
+        assert_eq!(ui_not_ready(&json!({"ui_ready": true, "ui_s": 2.0})), None);
+        assert_eq!(ui_not_ready(&json!({"device": "U"})), None);
     }
 
     #[test]
