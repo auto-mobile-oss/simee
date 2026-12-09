@@ -230,10 +230,11 @@ appending to `crates/sim-core/src/lib.rs` rebuilds `simee-core` and the 11 crate
 
 `ci.yml` had `changes`, `mac-route`, `fmt`, `docs-scripts` and `mac-runner-lost` as jobs of 4 to 90
 seconds, each with its own wait for a hosted runner, and `changes` then `mac-route` then `lint-test`
-in series. Now `plan` is the one gating job: the change scope (`ci-scope.py`), then `fmt`'s checks,
-then `docs-scripts`' linters, as steps. Every job that read `needs.changes.outputs.*` reads
-`needs.plan.outputs.*`, so no expensive job starts on a pull request that fails a linter.
-`mac-runner-lost` is two advisory steps of `ci-ok`. Two of the five stay jobs:
+in series. Now `plan` is the one gating job and is only the change scope (`ci-scope.py`): every job
+that read `needs.changes.outputs.*` reads `needs.plan.outputs.*`. `fmt` and `docs-scripts` are one
+job, `checks`, that runs beside `plan` and gates nothing but `ci-ok`, so a pull request that fails a
+linter still starts its tests. `mac-runner-lost` is two advisory steps of `ci-ok`. Of the five
+small jobs, two stay jobs:
 
 - `mac-route` stays its own job, but no longer waits for anything: it holds the runner-listing
   secret, and `plan` runs the pull request's scripts, so folding it would put the secret in a job
@@ -241,8 +242,7 @@ then `docs-scripts`' linters, as steps. Every job that read `needs.changes.outpu
   `plan` and `mac-route` side by side.
 - `mac-runner-queue` stays: it polls for up to 15 minutes and runs only for a self-hosted route.
 
-`fmt` and `docs-scripts` are one job, `checks`, beside `plan`, not steps of it. The first version put them
-in `plan`: `plan` then took 2 min 28 s (run 48401740150) against 38 s for `changes`, and the first
+`checks` is beside `plan` on purpose. The first version put `fmt` and `docs-scripts` in `plan`: `plan` then took 2 min 28 s (run 48401740150) against 38 s for `changes`, and the first
 heavy job (`linux`) started 151 s after the run's first job was created instead of 38 s, with a lint
 failure skipping every test. As their own job they cost one runner for the two, and `ci-ok` waits
 for them.
