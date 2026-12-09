@@ -19,9 +19,10 @@ pub struct ObserveArgs {
     #[arg(default_value = "booted")]
     pub device: String,
     /// iOS: left out, the call turns the device's automation mode on (device-wide; without it iOS
-    /// answers no windows) and puts it back as it was when the reader stops: as the call ends here.
-    /// If simee and its in-device helper are both killed, the next observe or watch puts it back.
-    /// `assert` fails where another simee process holds it instead of reading as it is; `off`
+    /// answers no windows) and puts it back as it was when the reader stops: as the call ends here,
+    /// or, when the call goes to a running `simee serve`, at `simee observe-stop` or the server's
+    /// end. If simee and its in-device helper are both killed, the next observe or watch puts it
+    /// back. `assert` fails where another simee process holds it instead of reading as it is; `off`
     /// (`report`) never sets it. Every frame says `automation`.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
@@ -40,7 +41,8 @@ pub struct WatchArgs {
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
     /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed; the
-    /// mode is put back when the watch ends here.
+    /// mode is put back when the watch ends here, or, when the call goes to a running `simee
+    /// serve`, at `simee observe-stop` or the server's end.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
 }

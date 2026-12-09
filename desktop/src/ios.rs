@@ -454,7 +454,7 @@ fn spawn_capture(
                         eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
                     // While the window asks (a foldable's posture change in 3D), each frame's verdict
-                    // goes before it does, and once at the ask: blank or lit (sim_core::screen_hold).
+                    // goes before it does, and once at the ask: blank or lit (sim_body::screen_hold).
                     shared.note_blank(&mut watched_blank, first || fresh, || match (&carplay, &inner) {
                         (Some(_), _) => true,
                         (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),

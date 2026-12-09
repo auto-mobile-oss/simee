@@ -38,6 +38,7 @@ rustix.workspace = true
 sim-camera.workspace = true
 emu-proto.workspace = true
 sim-core.workspace = true
+sim-trace.workspace = true
 sim-hostclock.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true

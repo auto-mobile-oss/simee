@@ -19,8 +19,11 @@
 //! A helper started (or turned) asserting (`automation` left out or `"assert"`, #2228) keeps
 //! asserting until it stops; a call with `automation: "off"` uses it as it is. The default's assert
 //! gives way: where another simee process holds the device's assert (automation mode is on then),
-//! or the runtime can't set it, the helper reports. The helper is built for the device's simulator SDK on
-//! first use and cached (`sim_netshape::objc_tool`).
+//! the runtime can't set it, or there is no state directory for its marker, the helper reports.
+//! The default starts the helper reporting and asserts on it, so giving way is one helper launch,
+//! not two; once the holder lets go, the next read that finds the mode off (a default `observe`
+//! or the feed's), or an idle feed's probe, takes the mode (#2706). The helper is built for the device's simulator SDK on first use and
+//! cached (`sim_netshape::objc_tool`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,7 +37,7 @@ use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
-use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
+use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch, axserver};
 
 use crate::observe::{Automation, Change, Conns, Reader, Stream, code, coded};
 
@@ -50,21 +53,71 @@ pub(crate) struct Helper {
     /// The apps on screen front to back, as this device's reads have seen them come on screen
     /// (`observe` and the feed alike; a restart keeps it: it is the screen's, not the helper's).
     order: Arc<Mutex<AppOrder>>,
+    /// Whether the default's assert gave way on this helper, and to what ([`Yield`]).
+    yielded: Arc<Mutex<Yield>>,
+}
+
+/// What a default's assert gave way to on a helper (#2706).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Yield {
+    /// It didn't: the helper asserts, or nothing asked it to.
+    No,
+    /// Another simee process holds the device's assert: a read that finds the mode let go (no
+    /// windows, automation not on) takes it ([`retakes`]).
+    Held,
+    /// The runtime can't set it, or there is no state directory for the marker: not asked again on
+    /// this helper.
+    Unsettable,
 }
 
 impl Helper {
-    fn new(server: AxServer, udid: &str) -> Helper {
+    fn new((server, yielded): (AxServer, Yield), udid: &str) -> Helper {
         Helper {
             server: Arc::new(Mutex::new(server)),
             udid: Arc::from(udid),
             epoch: Arc::new(AtomicU64::new(new_epoch())),
             seq: Arc::new(AtomicU64::new(0)),
             order: Arc::new(Mutex::new(AppOrder::default())),
+            yielded: Arc::new(Mutex::new(yielded)),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, AxServer> {
         self.server.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn yielded(&self) -> Yield {
+        *self.yielded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_yielded(&self, yielded: Yield) {
+        *self.yielded.lock().unwrap_or_else(PoisonError::into_inner) = yielded;
+    }
+
+    /// Takes the automation mode the default gave way on to another simee process once that
+    /// process let it go (#2706): after a read `read` that says so ([`retakes`]), or, with no read
+    /// (the feed's idle probe), whenever it gave way to one. Answers whether it now asserts; a
+    /// refusal (still held) keeps it reporting. While the holder holds it, the probe is a look at
+    /// the device's marker, not a helper round trip (`AxServer::assert_automation` looks first); a
+    /// marker no holder will let go of (its owner gone, and it can't be undone) is `unsettable`,
+    /// and isn't asked about again. `server` is this helper's, locked.
+    fn retake(&self, server: &mut AxServer, read: Option<&Observation>, method: &str) -> bool {
+        let yielded = self.yielded();
+        let let_go = read.is_none_or(|o| retakes(yielded, o.windows.is_empty(), o.automation));
+        if server.automation_mode() == AutomationMode::Assert || yielded != Yield::Held || !let_go {
+            return false;
+        }
+        let asserted = server.assert_automation();
+        let asserts = server.automation_mode() == AutomationMode::Assert;
+        match asserted {
+            Err(e) if gives_way(&e) => self.set_yielded(refused(asserts, &e)),
+            _ if asserts => self.set_yielded(Yield::No),
+            _ => {}
+        }
+        if asserts && let Some(udid) = server.udid() {
+            pokes::poke(udid, Cause::simee(method));
+        }
+        asserts
     }
 
     /// The helper's reader instance now.
@@ -89,14 +142,16 @@ impl Helper {
     /// Replaces the helper in place, for every holder: the old one stops first (an assert's
     /// switches go back and its marker goes, so the new one's assert never meets this process's
     /// own marker), then `start` starts the new one, a new reader instance, told whether the old
-    /// one asserted: a restart a reporting `observe` set off keeps a feed's assert. A `start` that
-    /// fails leaves the stopped helper, whose requests fail: the next call restarts it again, and
-    /// the feed ends.
-    fn restart(&self, start: impl FnOnce(bool) -> Result<AxServer, String>) -> Result<(), String> {
+    /// one asserted or its default gave way: a restart a reporting `observe` set off keeps a feed's
+    /// assert. A `start` that fails leaves the stopped helper, whose requests fail: the next call
+    /// restarts it again, and the feed ends.
+    fn restart(&self, start: impl FnOnce(bool) -> Result<(AxServer, Yield), String>) -> Result<(), String> {
         let mut server = self.lock();
-        let asserted = server.automation_mode() == AutomationMode::Assert;
+        let wanted = server.automation_mode() == AutomationMode::Assert || self.yielded() != Yield::No;
         server.stop();
-        *server = start(asserted)?;
+        let (started, yielded) = start(wanted)?;
+        *server = started;
+        self.set_yielded(yielded);
         self.epoch.store(new_epoch(), Ordering::SeqCst);
         self.seq.store(0, Ordering::SeqCst);
         Ok(())
@@ -159,20 +214,29 @@ pub struct IosReader {
 }
 
 impl IosReader {
-    /// Starts `udid`'s helper, asserting automation mode as `automation` asks.
-    fn start(&self, udid: &str, automation: Automation) -> Result<AxServer, String> {
+    /// Starts `udid`'s helper, asserting automation mode as `automation` asks, and says what the
+    /// default's assert gave way to. The default starts reporting and asserts on the running
+    /// helper, so giving way costs no second helper launch (#2706).
+    fn start(&self, udid: &str, automation: Automation) -> Result<(AxServer, Yield), String> {
         let device =
             Context::open(self.set.as_deref()).and_then(|ctx| ctx.device(udid)).map_err(|e| coded(code::NOT_BOOTED, e.to_string()))?;
         if device.state() != DeviceState::Booted {
             return Err(coded(code::NOT_BOOTED, format!("{} isn't booted; boot it first", device.info().name)));
         }
         let program = program(&device)?;
-        let mode = if automation.asserts() { AutomationMode::Assert } else { AutomationMode::Report };
-        match AxServer::start_with(&device, &program, mode) {
-            Err(e) if automation == Automation::Default && gives_way(&e) => {
-                AxServer::start_with(&device, &program, AutomationMode::Report).map_err(ios_error)
+        let mode = if automation == Automation::Assert { AutomationMode::Assert } else { AutomationMode::Report };
+        let mut server = AxServer::start_with(&device, &program, mode).map_err(ios_error)?;
+        if automation != Automation::Default {
+            return Ok((server, Yield::No));
+        }
+        match server.assert_automation() {
+            Ok(()) => Ok((server, Yield::No)),
+            Err(e) if gives_way(&e) => {
+                let yielded = refused(server.automation_mode() == AutomationMode::Assert, &e);
+                Ok((server, yielded))
             }
-            started => started.map_err(ios_error),
+            // The server drops here: the helper stops.
+            Err(e) => Err(ios_error(e)),
         }
     }
 
@@ -187,7 +251,7 @@ impl IosReader {
     ) -> Result<T, String> {
         IOS_CONNS.with_renew(
             udid,
-            || self.start(udid, automation).map(|server| Helper::new(server, udid)),
+            || self.start(udid, automation).map(|started| Helper::new(started, udid)),
             |h| h.restart(|asserted| self.start(udid, restart_asserts(asserted, automation))),
             |h| {
                 let mut server = h.lock();
@@ -207,36 +271,75 @@ pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, 
     })
 }
 
-/// How a restarted helper asserts: as the one it replaces did (a feed's assert outlives a
-/// reporting call's restart), or as the call asks.
-fn restart_asserts(was_asserting: bool, asked: Automation) -> Automation {
-    if was_asserting && asked == Automation::Off { Automation::Assert } else { asked }
+/// How a restarted helper asserts: as the one it replaces wanted to (a feed's assert outlives a
+/// reporting call's restart), or as the call asks. Kept as the default's, which gives way: whether
+/// it came from the default or from `assert` isn't kept, and a strict assert could fail `busy`.
+fn restart_asserts(wanted_assert: bool, asked: Automation) -> Automation {
+    if wanted_assert && asked == Automation::Off { Automation::Default } else { asked }
 }
 
 /// Whether the default's assert gives way to reporting on `e`: another simee process holds the
-/// device's assert (`busy`), or the runtime can't set automation mode.
+/// device's assert (`busy`), the runtime can't set automation mode, or there is no state directory
+/// for its marker (no `HOME` and no `SIMEE_STATE_DIR`, [`axserver::needs_state_dir`]).
 fn gives_way(e: &Error) -> bool {
-    matches!(e, Error::Service { op: "automation", .. })
+    matches!(e, Error::Service { op: "automation", .. }) || axserver::needs_state_dir(e)
 }
 
-/// Asserts on `server` as `automation` asks. A helper that doesn't answer is the outer error (it
-/// is restarted); a refused assert is the call's, and keeps the helper, except the default's,
-/// which gives way ([`gives_way`]) and reads as the helper is. An assert that turned a reporting
-/// helper pokes the device's watch (`method` its cause), so the feed's next diff carries
-/// `automation: true` without waiting for the screen to change.
-fn assert_on(server: &mut AxServer, automation: Automation, method: &str) -> Result<Kept<()>, String> {
+/// What a default's assert that failed on `e` ([`gives_way`]) left: `asserts`, whether the helper
+/// asserts after it. One that claimed the device before it failed (the helper asserted, but the
+/// device still said off) asserts and holds the marker until it stops, which puts the switches
+/// back: it didn't give way. Otherwise what it gave way to ([`yielded_to`]).
+fn refused(asserts: bool, e: &Error) -> Yield {
+    if asserts { Yield::No } else { yielded_to(e) }
+}
+
+/// What a default's assert that gave way on `e` ([`gives_way`]) gave way to.
+fn yielded_to(e: &Error) -> Yield {
+    match e {
+        Error::Service { op: "automation", message } if message.starts_with("busy: ") => Yield::Held,
+        _ => Yield::Unsettable,
+    }
+}
+
+/// Whether a read takes the mode the default gave way on: another process held it, and the read
+/// says it let go: automation mode off, or (a helper that doesn't say) no windows. Seen on iOS
+/// 27.2: a reporting helper still reads the windows once the holder's switches go back, so the
+/// read's `automation` is what tells.
+fn retakes(yielded: Yield, no_windows: bool, automation: Option<bool>) -> bool {
+    yielded == Yield::Held && (automation == Some(false) || (automation.is_none() && no_windows))
+}
+
+/// How often an idle feed whose default gave way to another simee process asks for the mode again
+/// (#2706): the holder's switches going back don't wake the device's watch.
+const RETAKE_EVERY: Duration = Duration::from_secs(2);
+
+/// Asserts on `h`'s `server` as `automation` asks. A helper that doesn't answer is the outer error
+/// (it is restarted); a refused assert is the call's, and keeps the helper, except the default's,
+/// which gives way ([`gives_way`]) and reads as the helper is. The default doesn't ask again on a
+/// helper whose default already gave way: a read that finds the mode let go takes it
+/// ([`Helper::retake`]). An assert that turned a reporting helper pokes the device's watch
+/// (`method` its cause), so the feed's next diff carries `automation: true` without waiting for the
+/// screen to change.
+fn assert_on(h: &Helper, server: &mut AxServer, automation: Automation, method: &str) -> Result<Kept<()>, String> {
     if !automation.asserts() || server.automation_mode() == AutomationMode::Assert {
+        return Ok(Ok(()));
+    }
+    if automation == Automation::Default && h.yielded() != Yield::No {
         return Ok(Ok(()));
     }
     server.ping().map_err(ios_error)?;
     let asserted = match server.assert_automation() {
-        Err(e) if automation == Automation::Default && gives_way(&e) => return Ok(Ok(())),
+        Err(e) if automation == Automation::Default && gives_way(&e) => {
+            h.set_yielded(refused(server.automation_mode() == AutomationMode::Assert, &e));
+            return Ok(Ok(()));
+        }
         asserted => asserted.map_err(ios_error),
     };
-    if asserted.is_ok()
-        && let Some(udid) = server.udid()
-    {
-        pokes::poke(udid, Cause::simee(method));
+    if asserted.is_ok() {
+        h.set_yielded(Yield::No);
+        if let Some(udid) = server.udid() {
+            pokes::poke(udid, Cause::simee(method));
+        }
     }
     Ok(asserted)
 }
@@ -248,17 +351,21 @@ impl Reader for IosReader {
 
     fn observe(&mut self, device: &str, automation: Automation) -> Result<Value, String> {
         self.with(device, automation, |h, server| {
-            if let Err(e) = assert_on(server, automation, "observe")? {
+            if let Err(e) = assert_on(h, server, automation, "observe")? {
                 return Ok(Err(e));
             }
-            let o = server.observe().map_err(ios_error)?;
+            let mut o = server.observe().map_err(ios_error)?;
+            // The holder the default gave way to let go: read again with the mode taken.
+            if automation.asserts() && h.retake(server, Some(&o), "observe") {
+                o = server.observe().map_err(ios_error)?;
+            }
             Ok(Ok(h.frame(server, &o)))
         })
     }
 
     fn watch(&mut self, device: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {
         let helper = self.with(device, automation, |h, server| {
-            if let Err(e) = assert_on(server, automation, "watch")? {
+            if let Err(e) = assert_on(h, server, automation, "watch")? {
                 return Ok(Err(e));
             }
             // A kept helper that stopped answering is restarted.
@@ -269,7 +376,7 @@ impl Reader for IosReader {
     }
 
     fn assert_automation(&mut self, device: &str, automation: Automation) -> Result<(), String> {
-        self.with(device, automation, |_, server| assert_on(server, automation, "watch"))
+        self.with(device, automation, |h, server| assert_on(h, server, automation, "watch"))
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
@@ -293,6 +400,8 @@ struct IosStream {
     /// The causes of changes the wire didn't see (only what isn't sent moved): the next diff
     /// carries them too, unless they are older than [`HeldCauses::WINDOW`] by then.
     held: HeldCauses,
+    /// When an idle feed whose default gave way next asks for the mode ([`RETAKE_EVERY`]).
+    next_retake: Instant,
 }
 
 impl IosStream {
@@ -307,7 +416,8 @@ impl IosStream {
             Frame::new(&helper.frame(&server, watch.current())).map_err(|e| coded(code::EXTRACT, e))?
         };
         let automation = watch.current().automation;
-        Ok(IosStream { watch, helper, frame, automation, epoch, held: HeldCauses::default() })
+        let next_retake = Instant::now() + RETAKE_EVERY;
+        Ok(IosStream { watch, helper, frame, automation, epoch, held: HeldCauses::default(), next_retake })
     }
 
     /// Whether the helper was restarted since the watch started.
@@ -343,14 +453,29 @@ impl Stream for IosStream {
         if self.restarted() {
             return self.resync();
         }
-        let Some(change) = got.map_err(ios_error)? else { return Ok(None) };
+        let Some(change) = got.map_err(ios_error)? else {
+            // Idle: a default that gave way asks again now and then; the assert's poke brings the
+            // change.
+            let now = Instant::now();
+            if self.helper.yielded() == Yield::Held && now >= self.next_retake {
+                self.next_retake = now + RETAKE_EVERY;
+                let mut server = self.helper.lock();
+                if !self.restarted() {
+                    self.helper.retake(&mut server, None, "watch");
+                }
+            }
+            return Ok(None);
+        };
         let value = {
-            let server = self.helper.lock();
+            let mut server = self.helper.lock();
             // A restart that landed after the check above: this change is the old helper's.
             if self.restarted() {
                 drop(server);
                 return self.resync();
             }
+            // The holder the default gave way to let go (#2706): the feed takes the mode, and the
+            // assert's poke brings the windows in the next diff.
+            self.helper.retake(&mut server, Some(&change.observation), "watch");
             self.helper.frame(&server, &change.observation)
         };
         let next = Frame::new(&value).map_err(|e| coded(code::EXTRACT, e))?;
@@ -373,12 +498,13 @@ impl Stream for IosStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{Automation, Error, gives_way, restart_asserts};
+    use super::{Automation, Error, Yield, gives_way, refused, restart_asserts, retakes, yielded_to};
 
     #[test]
     fn a_restart_keeps_a_feeds_assert_and_takes_up_a_calls() {
         use Automation::{Assert, Default, Off};
-        assert_eq!(restart_asserts(true, Off), Assert, "an `off` observe's restart keeps the feed's assert");
+        // The feed's assert came from the default (or gave way): asserting strictly could fail `busy`.
+        assert_eq!(restart_asserts(true, Off), Default, "an `off` observe's restart keeps the feed's assert, giving way as it did");
         assert_eq!(restart_asserts(false, Assert), Assert);
         assert_eq!(restart_asserts(true, Assert), Assert);
         assert_eq!(restart_asserts(false, Default), Default);
@@ -393,5 +519,42 @@ mod tests {
         assert!(gives_way(&Error::Service { op: "automation", message: "this runtime's helper can't say".into() }));
         assert!(!gives_way(&Error::Service { op: "accessibility helper", message: "the helper exited".into() }));
         assert!(!gives_way(&Error::NoDisplay("X".into())));
+    }
+
+    #[test]
+    fn the_default_gives_way_without_a_state_directory() {
+        let no_dir = Error::Invalid(sim_coresim::axserver::NO_STATE_DIR.into());
+        assert!(gives_way(&no_dir), "no HOME and no SIMEE_STATE_DIR: read as it is");
+        assert_eq!(yielded_to(&no_dir), Yield::Unsettable);
+        assert!(!gives_way(&Error::Invalid("thread: no".into())));
+        // Told by its kind, not by words in some other invalid argument.
+        assert!(!gives_way(&Error::Invalid("set SIMEE_STATE_DIR to a directory".into())));
+    }
+
+    #[test]
+    fn an_assert_that_claimed_the_device_before_failing_did_not_give_way() {
+        let still_off =
+            Error::Service { op: "automation", message: "the helper asserted automation mode, but the device still says off".into() };
+        assert!(gives_way(&still_off));
+        // The helper asserts and holds the marker (put back at its stop): not `unsettable`.
+        assert_eq!(refused(true, &still_off), Yield::No);
+        assert_eq!(refused(false, &still_off), Yield::Unsettable);
+        let busy = Error::Service { op: "automation", message: "busy: automation mode on X is asserted by simee process 7".into() };
+        assert_eq!(refused(false, &busy), Yield::Held);
+    }
+
+    #[test]
+    fn only_a_mode_another_process_holds_is_taken_again() {
+        let busy = Error::Service { op: "automation", message: "busy: automation mode on X is asserted by simee process 7".into() };
+        assert_eq!(yielded_to(&busy), Yield::Held);
+        assert_eq!(yielded_to(&Error::Service { op: "automation", message: "this runtime's helper can't say".into() }), Yield::Unsettable);
+        // The holder let go: automation mode went off (iOS 27.2 still reads the windows then).
+        assert!(retakes(Yield::Held, false, Some(false)));
+        assert!(retakes(Yield::Held, true, Some(false)));
+        assert!(retakes(Yield::Held, true, None), "a helper that doesn't say: no windows tells");
+        assert!(!retakes(Yield::Held, false, None));
+        assert!(!retakes(Yield::Held, true, Some(true)), "the holder still holds it");
+        assert!(!retakes(Yield::Unsettable, true, Some(false)), "a runtime that can't set it isn't asked again");
+        assert!(!retakes(Yield::No, true, Some(false)), "a helper that never gave way (an `off` one) is left as it is");
     }
 }

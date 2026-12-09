@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use sim_core::environment::{Gait, Hold, Quality, Resolved, Settings};
+use sim_body::environment::{Gait, Hold, Quality, Resolved, Settings};
 
 use super::{scene_on, scene_with, verdict};
 use crate::State;

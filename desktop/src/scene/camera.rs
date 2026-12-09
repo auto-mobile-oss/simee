@@ -1,11 +1,11 @@
-//! The scene's camera and the device's transform in it (#155): `sim_core::scene::camera`, which
+//! The scene's camera and the device's transform in it (#155): `sim_body::scene::camera`, which
 //! the API solves too (`scene_describe`, `scene_render`, #156), so a client's projection is the
 //! window's. Every change of view is a [`super::motion::Motion`] of a [`Camera`], and the device's
 //! [`Turn`] moves the same way.
 
-pub use sim_core::scene::Studio;
-pub use sim_core::scene::View as Preset;
-pub use sim_core::scene::camera::*;
+pub use sim_body::scene::Studio;
+pub use sim_body::scene::View as Preset;
+pub use sim_body::scene::camera::*;
 
 /// `SIMEE_SCENE_CAMERA`: a saved view's name (`front`, `side`, `back`, `face`); anything else the
 /// 3/4 view.
@@ -16,7 +16,7 @@ pub fn preset_from_env(s: Option<&str>) -> Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::scene::motion::Lerp;
+    use sim_body::scene::motion::Lerp;
     use std::f32::consts::{PI, TAU};
 
     #[test]

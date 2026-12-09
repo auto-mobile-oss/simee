@@ -5,8 +5,8 @@
 //! process's scene, and only in a window that serves the API.
 
 use sim_api::scene::Refused;
-use sim_core::scene::record::steer;
-use sim_core::scene::{CameraPose, Edit, Scene, Turn as Posed};
+use sim_body::scene::record::steer;
+use sim_body::scene::{CameraPose, Edit, Scene, Turn as Posed};
 
 use super::View;
 use super::camera::{Camera, Turn};
@@ -23,7 +23,7 @@ fn target(view: &View) -> (CameraPose, Posed) {
 }
 
 /// Moves `view` to `scene`, with `device`'s turn, from wherever it is at clock `now`:
-/// [`sim_core::scene::record::steer`], the rule a take follows too (#2309): each motion restarts
+/// [`sim_body::scene::record::steer`], the rule a take follows too (#2309): each motion restarts
 /// only when its target changed, over the change's own `duration_ms` (else the scene's default; none at
 /// all for 0) along its own `ease`.
 pub fn apply(view: &mut View, scene: &Scene, device: Option<&str>, now: f64) {
@@ -125,9 +125,9 @@ mod tests {
     use super::super::motion::DURATION;
     use super::*;
     use crate::scene::{Command, Preset};
-    use sim_core::scene::Ease;
-    use sim_core::scene::View as Named;
-    use sim_core::scene::record::Track;
+    use sim_body::scene::Ease;
+    use sim_body::scene::View as Named;
+    use sim_body::scene::record::Track;
 
     fn edit(e: Edit) -> Scene {
         let mut s = Scene::default();
@@ -139,11 +139,11 @@ mod tests {
     fn the_limits_are_the_cameras() {
         let c = Camera::default().orbit(0.0, 1e6).zoom_by(10.0);
         let p = pose_of(c);
-        assert!((p.pitch - sim_core::scene::PITCH_LIMIT_DEG).abs() < 1e-3, "{}", p.pitch);
-        assert_eq!(p.zoom, sim_core::scene::ZOOM_LIMIT);
+        assert!((p.pitch - sim_body::scene::PITCH_LIMIT_DEG).abs() < 1e-3, "{}", p.pitch);
+        assert_eq!(p.zoom, sim_body::scene::ZOOM_LIMIT);
         let wide = Camera::default().pan_by(1e6, 1e6, [4000.0, 100.0]);
-        assert!(wide.pan[1] <= sim_core::scene::PAN_LIMIT[1]);
-        assert_eq!(wide.pan[0], sim_core::scene::pan_x_limit(40.0));
+        assert!(wide.pan[1] <= sim_body::scene::PAN_LIMIT[1]);
+        assert_eq!(wide.pan[0], sim_body::scene::pan_x_limit(40.0));
     }
 
     #[test]
@@ -155,7 +155,7 @@ mod tests {
             (Named::Back, Preset::Back),
             (Named::Face, Preset::Face),
         ] {
-            let (a, b) = (sim_core::scene::describe::camera_of(CameraPose::preset(v)), Camera::preset(p));
+            let (a, b) = (sim_body::scene::describe::camera_of(CameraPose::preset(v)), Camera::preset(p));
             assert!((a.yaw - b.yaw).abs() < 1e-5 && (a.pitch - b.pitch).abs() < 1e-5, "{v:?}");
             assert_eq!((a.zoom, a.pan, a.one_to_one), (b.zoom, b.pan, b.one_to_one), "{v:?}");
         }
@@ -337,7 +337,7 @@ mod tests {
             (
                 0.5,
                 Edit {
-                    studio: sim_core::scene::StudioEdit { key: Some(3.0), ..Default::default() },
+                    studio: sim_body::scene::StudioEdit { key: Some(3.0), ..Default::default() },
                     duration_ms: Some(600),
                     ..Edit::default()
                 },

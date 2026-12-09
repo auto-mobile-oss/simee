@@ -1,7 +1,7 @@
 //! What the GPU gets from a body: its mesh as one interleaved vertex buffer, and each part's
 //! material, from what the part is (`Role`) and what the body is made of (`Finish`).
 
-use sim_core::body::{Display, Finish, Mesh, Role, Surface};
+use sim_body::body::{Display, Finish, Mesh, Role, Surface};
 
 /// Bytes per vertex: position (3 f32, mm), normal (3 f32), UV (2 f32), ambient occlusion (1 f32).
 pub const STRIDE: usize = 36;
@@ -254,7 +254,7 @@ pub fn floor_quad(first: u32) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::body::{self, Part};
+    use sim_body::body::{self, Part};
 
     fn f32_at(bytes: &[u8], i: usize) -> f32 {
         f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
