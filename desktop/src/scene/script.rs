@@ -1,5 +1,5 @@
 //! `--scene-script FILE` (#2153): a `scene_play` script (the same JSON, planned by
-//! `sim_core::scene::timeline`) played in a headless run on Rune's capture clock, so `--video`,
+//! `sim_body::scene::timeline`) played in a headless run on Rune's capture clock, so `--video`,
 //! `--out` and `--snap --at` render a timeline frame-exact and the same script renders the same
 //! frames every time.
 //!
@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use rune::Tx;
 use serde_json::Value;
-use sim_core::scene::timeline::{self, Plan, Script};
-use sim_core::scene::{Ease, Edit, Scene, StudioEdit, View as Named};
+use sim_body::scene::timeline::{self, Plan, Script};
+use sim_body::scene::{Ease, Edit, Scene, StudioEdit, View as Named};
 
 use super::follow;
 use crate::State;
@@ -345,7 +345,7 @@ mod tests {
     ]}"#;
 
     /// The camera and turn a run shows at each of `samples`, polling every `step` seconds.
-    fn play(step: f64, samples: &[f64]) -> Vec<(sim_core::scene::CameraPose, f32)> {
+    fn play(step: f64, samples: &[f64]) -> Vec<(sim_body::scene::CameraPose, f32)> {
         let mut view = View::new(Preset::ThreeQuarter);
         let mut run = run(TOUR, Some("dev"), 0.0, &view);
         let mut out = Vec::new();
@@ -407,7 +407,7 @@ mod tests {
     fn a_script_starts_from_the_views_own_pose() {
         let mut view = View::new(Preset::Front);
         let front = pose_of(view.camera.target());
-        assert_ne!(front, sim_core::scene::CameraPose::preset(Named::ThreeQuarter), "not the default");
+        assert_ne!(front, sim_body::scene::CameraPose::preset(Named::ThreeQuarter), "not the default");
         let mut run = run(r#"[{"flip": true, "duration_ms": 1000}]"#, Some("dev"), 0.0, &view);
         for d in run.due(0.0, Some("dev")).expect("due") {
             follow::apply(&mut view, &d.scene, Some("dev"), d.at);
@@ -535,13 +535,13 @@ mod tests {
     #[test]
     fn a_playing_script_pins_the_environment() {
         let mut s = crate::init();
-        s.scene.envfx.fix(&sim_core::environment::Settings { name: "jogging".into(), ..Default::default() });
+        s.scene.envfx.fix(&sim_body::environment::Settings { name: "jogging".into(), ..Default::default() });
         s.scene.envfx.started = Some(std::time::Instant::now());
         s.scene.script = Some(run(TOUR, Some("dev"), 1.0, &View::new(Preset::ThreeQuarter)));
         pin(&mut s, 3.5);
         assert!((super::super::environment::elapsed(&s) - 2.5).abs() < 1e-6);
         let r = s.scene.envfx.resolved().expect("resolved");
-        assert_eq!(r.quality, Some(sim_core::environment::Quality::High));
+        assert_eq!(r.quality, Some(sim_body::environment::Quality::High));
         let first = super::super::environment::draw_of(&s).expect("drawn");
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(super::super::environment::draw_of(&s).expect("drawn"), first, "the wall clock moves nothing");

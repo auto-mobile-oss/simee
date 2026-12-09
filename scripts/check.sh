@@ -118,6 +118,7 @@ if stub_tests; then
   # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
   if command -v jq >/dev/null 2>&1; then
     step "mac pool test" bash scripts/ci/test-mac-pool.sh
+    step "nightly red issue test" bash scripts/ci/test-nightly-red-issue.sh
   else
     printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
   fi
@@ -249,9 +250,9 @@ if [[ $mode != quick ]]; then
   fi
 fi
 if cargo nextest --version >/dev/null 2>&1; then
-  step tests cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
+  step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
 else
-  step tests cargo test --workspace --no-fail-fast --quiet
+  step tests bash scripts/check-tmp-leaks.sh -- cargo test --workspace --no-fail-fast --quiet
 fi
 # A strong import newer than macOS 11.0 stops dyld from loading emu or simee on older macOS.
 if [[ $(uname -s) == Darwin ]]; then

@@ -13,6 +13,9 @@ on:
       - docs/**
       - README.md
       - crates/sim-core/**
+      - crates/emu-proto/**
+      - crates/sim-a11y/**
+      - crates/sim-trace/**
       - Cargo.toml
       - rust-toolchain.toml
       - .github/workflows/website.yml

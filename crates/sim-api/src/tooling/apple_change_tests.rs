@@ -61,7 +61,7 @@ type Runner = Box<dyn Fn(&str, &[String]) -> Exec>;
 type Free = Box<dyn Fn(&Path) -> Option<u64>>;
 
 struct World {
-    root: PathBuf,
+    _root: sim_core::scratch::Scratch,
     state: PathBuf,
     inventory: Rc<RefCell<Value>>,
     ran: Rc<RefCell<Vec<Vec<String>>>>,
@@ -74,8 +74,7 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("simee-apple-change-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new(&format!("simee-apple-change-{name}"));
         let state = root.join("state");
         fs::create_dir_all(&state).expect("state");
         let inventory = Rc::new(RefCell::new(fixture()));
@@ -122,7 +121,7 @@ impl World {
         });
         let free = Rc::new(Cell::new(None));
         let f = Rc::clone(&free);
-        World { root, state, inventory, ran, download, free, arm64: true, runner, free_fn: Box::new(move |_| f.get()) }
+        World { _root: root, state, inventory, ran, download, free, arm64: true, runner, free_fn: Box::new(move |_| f.get()) }
     }
 
     fn view(&self) -> AppleChangeView<'_> {
@@ -155,12 +154,6 @@ impl World {
 
     fn commands(&self) -> Vec<String> {
         self.ran.borrow().iter().map(|a| rt::command(a)).collect()
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

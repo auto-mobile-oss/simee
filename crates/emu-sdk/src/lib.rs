@@ -601,6 +601,8 @@ impl Sdk {
     /// rollback can be undone. Recorded in [`Sdk::history`] with `who`. It doesn't check for
     /// running devices: callers decide when it is safe. Returns `(from, to)`.
     pub fn rollback_renderer(&self, who: &str) -> Result<(Option<Revision>, Revision)> {
+        // The renderer's lock, so a rollback can't interleave with an install.
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
         let none = || Error::NoPrevious(renderer::HISTORY_PACKAGE.to_owned());
         let prev = renderer::previous(&self.root).ok_or_else(none)?;
         let to: Revision = prev.revision.parse().map_err(|_| none())?;

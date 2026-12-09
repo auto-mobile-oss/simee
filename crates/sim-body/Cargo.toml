@@ -1,0 +1,30 @@
+[package]
+name = "simee-body"
+description = "simee's 3D device bodies and scenes: the body table and meshes, the scene and its frame, hinges, finishes, the environment and the brand mark."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "3d"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
+
+[lib]
+doctest = false
+
+[dependencies]
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim-core.workspace = true
+
+[dev-dependencies]
+# `environment`'s metering tests count the allocations a frame makes (none); installs the test
+# binaries' global allocator.
+allocation-counter.workspace = true
+
+[lints]
+workspace = true

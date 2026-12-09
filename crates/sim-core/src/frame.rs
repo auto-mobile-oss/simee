@@ -1,5 +1,7 @@
 //! Captured frames and their PNG encoding, shared by every screenshot path (CLI, API, desktop).
 
+use std::time::{Duration, Instant};
+
 /// One captured frame: tightly packed opaque RGBA, top row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -32,6 +34,11 @@ pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
         alpha &= p[3];
     }
     let (color, data) = if alpha == 0xff { (png::ColorType::Rgb, rgb.as_slice()) } else { (png::ColorType::Rgba, rgba) };
+    deflate(width, height, color, data)
+}
+
+/// Compresses 8-bit `data` of `color` into a PNG with the fastest settings.
+fn deflate(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Result<Vec<u8>, String> {
     // Fastest output is about half its input; sized for that, and the Vec grows if it is not.
     let mut out = Vec::with_capacity(data.len() / 2 + 1024);
     let mut encoder = png::Encoder::new(&mut out, width, height);
@@ -40,6 +47,59 @@ pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
     encoder.set_compression(png::Compression::Fastest);
     encoder.write_header().and_then(|mut w| w.write_image_data(data)).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// An opaque frame as tightly packed RGB, converted from a BGRA surface in the one pass that
+/// reads it (a locked IOSurface), with how long that pass took. The screenshot path used to
+/// convert twice (BGRA to RGBA, then RGBA to RGB in [`encode_rgba`]): a 12.6 MB allocation and
+/// pass at 1206x2622.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    /// The time the conversion took.
+    pub convert: Duration,
+}
+
+/// What one [`RgbFrame::encode_png`] cost: the stages the screenshot's encode time splits into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngStages {
+    /// The BGRA to RGB pass (from [`RgbFrame::convert`]).
+    pub convert: Duration,
+    /// Filtering, deflate and the write into the output buffer (the `png` crate does them as one).
+    pub deflate: Duration,
+}
+
+impl RgbFrame {
+    /// Converts `height` rows of `width` BGRA pixels, `stride` bytes apart, ignoring the alpha
+    /// byte (an iOS framebuffer's is not meaningful). `None` when `bgra` is too short or the stride
+    /// is under a row.
+    pub fn from_bgra(bgra: &[u8], width: usize, height: usize, stride: usize) -> Option<Self> {
+        let start = Instant::now();
+        let row = width.checked_mul(4)?;
+        let fits = height == 0 || stride.checked_mul(height - 1).and_then(|n| n.checked_add(row)).is_some_and(|n| bgra.len() >= n);
+        if stride < row || !fits {
+            return None;
+        }
+        // A zeroed Vec this size comes straight from the allocator's zeroed pages: no fill pass.
+        let mut rgb = vec![0u8; width.checked_mul(height)?.checked_mul(3)?];
+        if width > 0 {
+            for (d, s) in rgb.chunks_exact_mut(width * 3).zip(bgra.chunks(stride)) {
+                for (d, p) in d.as_chunks_mut::<3>().0.iter_mut().zip(s[..row].as_chunks::<4>().0) {
+                    *d = [p[2], p[1], p[0]];
+                }
+            }
+        }
+        Some(Self { width: u32::try_from(width).ok()?, height: u32::try_from(height).ok()?, rgb, convert: start.elapsed() })
+    }
+
+    /// The PNG [`encode_rgba`] writes for the same opaque pixels, with the stage timings.
+    pub fn encode_png(&self) -> Result<(Vec<u8>, PngStages), String> {
+        let start = Instant::now();
+        let png = deflate(self.width, self.height, png::ColorType::Rgb, &self.rgb)?;
+        Ok((png, PngStages { convert: self.convert, deflate: start.elapsed() }))
+    }
 }
 
 /// A PNG's width and height, from its header, without decoding it.
@@ -111,6 +171,34 @@ pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_pass_bgra_to_rgb_matches_the_two_pass_path_and_skips_stride_padding() {
+        // 3x2 BGRA rows of 16 bytes (4 bytes of padding each), alpha not 0xff: it is ignored.
+        let mut bgra = vec![0xeeu8; 32];
+        for (i, p) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (y, x) = (i / 4, i % 4);
+            if x < 3 {
+                *p = [(y * 3 + x) as u8 * 7, 20 + x as u8, 30 + y as u8, 0];
+            }
+        }
+        let one = RgbFrame::from_bgra(&bgra, 3, 2, 16).expect("convert");
+        let rgba = crate::pixels::bgra_to_rgba(&bgra, 3, 2, 16).expect("rgba");
+        assert_eq!((one.width, one.height), (3, 2));
+        assert_eq!(&one.rgb[..6], [30, 20, 0, 30, 21, 7]);
+        let (png, stages) = one.encode_png().expect("encode");
+        assert_eq!(png, encode_rgba(3, 2, &rgba).expect("two-pass"));
+        assert_eq!(stages.convert, one.convert);
+    }
+
+    #[test]
+    fn bgra_to_rgb_rejects_short_buffers_and_short_strides_and_takes_empty_frames() {
+        assert!(RgbFrame::from_bgra(&[0; 7], 2, 1, 8).is_none());
+        assert!(RgbFrame::from_bgra(&[0; 8], 2, 1, 4).is_none());
+        assert!(RgbFrame::from_bgra(&[0; 8], usize::MAX, 2, 8).is_none());
+        let empty = RgbFrame::from_bgra(&[], 0, 0, 0).expect("empty");
+        assert!(empty.rgb.is_empty());
+    }
 
     #[test]
     fn shrinking_averages_blocks_down_to_the_longest_side_and_leaves_small_ones() {

@@ -1,0 +1,24 @@
+[package]
+name = "simee-trace"
+description = "Trace and profile formats: Perfetto, simpleperf and ART traces, heap dumps, Android memory reports, AttributeGraph and xctrace exports, gfxinfo frames, launchd profiles and Swift symbols."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["perfetto", "profiling", "trace", "hprof"]
+categories = ["development-tools::profiling"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+# `xctrace`: an exported table is a small read-only XML tree.
+roxmltree.workspace = true
+
+[lints]
+workspace = true

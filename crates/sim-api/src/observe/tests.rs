@@ -38,8 +38,8 @@ struct Fake {
     screen: Arc<Mutex<Option<Value>>>,
     /// Each action asked: the request frame's JSON.
     acted: Arc<Mutex<Vec<Value>>>,
-    /// Each call's ask to assert automation mode: (`observe`, `watch` or `assert`, whether).
-    asserts: Arc<Mutex<Vec<(&'static str, bool)>>>,
+    /// Each call's ask of automation mode: (`observe`, `watch` or `assert`, what).
+    asserts: Arc<Mutex<Vec<(&'static str, Automation)>>>,
 }
 
 impl Fake {
@@ -60,8 +60,8 @@ struct FakeStream {
 }
 
 impl Reader for Fake {
-    fn observe(&mut self, _: &str, assert: bool) -> Result<Value, String> {
-        self.asserts.lock().expect("lock").push(("observe", assert));
+    fn observe(&mut self, _: &str, automation: Automation) -> Result<Value, String> {
+        self.asserts.lock().expect("lock").push(("observe", automation));
         match self.refuse.lock().expect("lock").clone() {
             Some(e) => Err(e),
             None => Ok(self.screen.lock().expect("lock").clone().unwrap_or_else(|| frame(7, "now"))),
@@ -82,8 +82,8 @@ impl Reader for Fake {
         Ok(Acted { accepted: true, offered: None })
     }
 
-    fn watch(&mut self, _: &str, assert: bool) -> Result<Box<dyn Stream>, String> {
-        self.asserts.lock().expect("lock").push(("watch", assert));
+    fn watch(&mut self, _: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {
+        self.asserts.lock().expect("lock").push(("watch", automation));
         if let Some(e) = self.refuse.lock().expect("lock").clone() {
             return Err(e);
         }
@@ -93,8 +93,8 @@ impl Reader for Fake {
         Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
     }
 
-    fn assert_automation(&mut self, _: &str) -> Result<(), String> {
-        self.asserts.lock().expect("lock").push(("assert", true));
+    fn assert_automation(&mut self, _: &str, automation: Automation) -> Result<(), String> {
+        self.asserts.lock().expect("lock").push(("assert", automation));
         Ok(())
     }
 
@@ -200,11 +200,18 @@ fn a_platform_without_a_reader_here_says_so() {
 
 #[test]
 fn automation_assert_reaches_the_reader_on_ios_and_is_refused_on_android() {
-    assert_eq!(automation_arg(&json!({}), Platform::Ios), Ok(false));
-    assert_eq!(automation_arg(&json!({"automation": "report"}), Platform::Android), Ok(false));
-    assert_eq!(automation_arg(&json!({"automation": "assert"}), Platform::Ios), Ok(true));
+    use Automation::{Assert, Default, Off};
+    // iOS asserts unless told not to (#2228); Android has nothing to set.
+    assert_eq!(automation_arg(&json!({}), Platform::Ios), Ok(Default));
+    assert_eq!(automation_arg(&json!({"automation": null}), Platform::Ios), Ok(Default));
+    assert_eq!(automation_arg(&json!({}), Platform::Android), Ok(Off));
+    assert_eq!(automation_arg(&json!({"automation": "off"}), Platform::Ios), Ok(Off));
+    assert_eq!(automation_arg(&json!({"automation": "report"}), Platform::Ios), Ok(Off), "the older name");
+    assert_eq!(automation_arg(&json!({"automation": "off"}), Platform::Android), Ok(Off));
+    assert_eq!(automation_arg(&json!({"automation": "assert"}), Platform::Ios), Ok(Assert));
     assert!(automation_arg(&json!({"automation": "assert"}), Platform::Android).expect_err("Android").contains("iOS's"));
-    assert!(automation_arg(&json!({"automation": true}), Platform::Ios).expect_err("a bool").contains("`report` or `assert`"));
+    assert!(automation_arg(&json!({"automation": true}), Platform::Ios).expect_err("a bool").contains("`assert` or `off`"));
+    assert!(Default.asserts() && Assert.asserts() && !Off.asserts());
 
     let mut fake = Fake::default();
     let dev = device("automation");
@@ -216,8 +223,18 @@ fn automation_assert_reaches_the_reader_on_ios_and_is_refused_on_android() {
     // running reader; one that doesn't ask changes nothing.
     let c = cursor(&call(&mut fake, Platform::Ios, &dev, "watch", &assert).expect("watch"));
     call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c, "automation": "assert"})).expect("joins");
-    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c})).expect("joins");
-    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", true), ("watch", true), ("assert", true)]);
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c, "automation": "off"})).expect("polls");
+    // The default's poll of the feed doesn't ask again; its join without a cursor does.
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({"cursor": c})).expect("polls");
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({})).expect("joins");
+    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", Assert), ("watch", Assert), ("assert", Assert), ("assert", Default)]);
+    call(&mut fake, Platform::Ios, &dev, "observe_stop", &json!({})).expect("stops");
+    // Left out, iOS's observe and watch ask the default; Android's ask nothing.
+    let mut fake = Fake::default();
+    call(&mut fake, Platform::Ios, &dev, "observe", &json!({})).expect("observe");
+    call(&mut fake, Platform::Android, &dev, "observe", &json!({})).expect("observe");
+    call(&mut fake, Platform::Ios, &dev, "watch", &json!({})).expect("watch");
+    assert_eq!(*fake.asserts.lock().expect("lock"), [("observe", Default), ("observe", Off), ("watch", Default)]);
     call(&mut fake, Platform::Ios, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
@@ -508,6 +525,29 @@ fn observe_reads_and_passes_the_readers_error_through() {
 }
 
 #[test]
+fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
+    let mut fake = Fake::default();
+    let dev = device("backend");
+    for platform in [Platform::Ios, Platform::Android] {
+        for backend in [None, Some("auto"), Some("native")] {
+            let p = backend.map_or_else(|| json!({}), |b| json!({"backend": b}));
+            let got = call(&mut fake, platform, &dev, "observe", &p).expect("observe");
+            assert_eq!(got["backend_used"], "native", "{platform:?} {backend:?}: {got}");
+            assert!(got.get("fallback_reason").is_none(), "{got}");
+        }
+        let reads = fake.asserts.lock().expect("lock").len();
+        let e = call(&mut fake, platform, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
+        assert!(e.starts_with("unsupported: observe has no stock path"), "{e}");
+        let missing =
+            if platform == Platform::Ios { "`simctl` has no accessibility tree" } else { "`adb` has no resident UiAutomation reader" };
+        assert!(e.contains(missing), "{e}");
+        assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
+    }
+    let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "adb"})).expect_err("not a backend");
+    assert!(e.contains("auto|native|stock"), "{e}");
+}
+
+#[test]
 fn a_cursor_gives_the_diffs_after_it_and_joining_gives_the_frame_now() {
     let mut fake = Fake::default();
     let dev = device("cursor");
@@ -579,7 +619,7 @@ fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
 #[test]
 fn diffs_dropped_past_the_feeds_bytes_reset_a_caller_behind_them() {
     let mut fake = Fake::default();
-    let stream = fake.watch("x", false).expect("a stream");
+    let stream = fake.watch("x", Automation::Off).expect("a stream");
     let one = serde_json::to_vec(&diff(2)).expect("bytes").len();
     let feed = Feed::start(stream, one * 2, FEED_IDLE).expect("feed");
     let c0 = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
@@ -660,7 +700,7 @@ fn a_waiting_caller_wakes_when_the_feed_ends() {
 #[test]
 fn a_feed_nobody_reads_ends_on_its_own() {
     let mut fake = Fake::default();
-    let feed = Feed::start(fake.watch("x", false).expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, Duration::from_millis(40)).expect("feed");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !feed.state().ended && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -741,9 +781,8 @@ fn the_api_routes_each_method_to_the_devices_reader() {
 #[test]
 fn every_method_is_listed_for_its_platforms() {
     for method in METHODS {
-        // Node and global actions are Android's until iOS adds them (#2115).
-        let want: &[Platform] = if matches!(*method, "act" | "global_action") { &[Platform::Android] } else { &Platform::ALL };
-        assert_eq!(crate::platforms(method), want, "{method}");
+        // iOS's `act` runs node actions and text edits (#2429, #2434), its `global_action` home.
+        assert_eq!(crate::platforms(method), Platform::ALL, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");
     }
 }
@@ -777,6 +816,12 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
         let e = act(p.clone()).expect_err("refused");
         assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
     }
+    assert_eq!(fake.acted.lock().expect("lock").len(), before);
+    // Android's act has one path, and append_text is iOS's (#2434): neither reaches the reader.
+    let e = act(json!({"window": 3, "key": "k", "action": "click", "backend": "native"})).expect_err("one path");
+    assert!(e.contains("takes no `backend`"), "{e}");
+    let e = act(json!({"window": 3, "key": "k", "action": "append_text", "args": {"text": "x"}})).expect_err("iOS's");
+    assert!(e.starts_with("unsupported: ") && e.contains("append_text is iOS's"), "{e}");
     assert_eq!(fake.acted.lock().expect("lock").len(), before);
     // A key the window no longer holds is `stale`.
     let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
@@ -849,7 +894,7 @@ fn an_action_is_retried_on_a_new_connection_only_when_it_was_never_sent() {
 /// `observe_stop`, a restart): it may have acted, so `action`'s retry rule doesn't send it again.
 #[test]
 fn an_action_read_before_a_close_is_never_sent_again() {
-    use sim_core::a11y::wire::{FrameReader, encode_frame};
+    use sim_a11y::wire::{FrameReader, encode_frame};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");

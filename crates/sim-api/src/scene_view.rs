@@ -3,15 +3,15 @@
 //! as the device pixel it lands on. They read what the scene is made of (the device's body
 //! as `device_finish` resolves it, its saved finish and environment, this process's scene: the
 //! camera and the device's turn, and the device's screen when it runs) and hand the rest to
-//! `sim_core::scene::describe`, which places and solves it with the desktop's own camera and casts
+//! `sim_body::scene::describe`, which places and solves it with the desktop's own camera and casts
 //! a point through the desktop's own picker.
 
 use serde_json::{Value, json};
-use sim_core::finish::{self, Choice};
+use sim_body::finish::{self, Choice};
+use sim_body::scene::describe::{self, Ask};
+use sim_body::scene::pick;
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
-use sim_core::scene::describe::{self, Ask};
-use sim_core::scene::pick;
 
 use crate::methods::Session;
 use crate::params::{need_f64, opt_bool, opt_u64, png_result};
@@ -278,8 +278,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_running_avd_that_cant_be_read_answers_the_read_error() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-scene-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short("sa-scene");
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -297,6 +296,5 @@ mod tests {
             let e = call(&mut s, method, &p).expect_err("unreadable");
             assert!(e.contains("can't be read") && !e.contains("no 3D body"), "{method}: {e}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

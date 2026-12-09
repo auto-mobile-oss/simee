@@ -69,6 +69,40 @@ expect("merge_group with a ref, not a SHA: everything",
 for ev in ("push", "schedule", "workflow_dispatch", ""):
     expect("%s: everything" % (ev or "no event"), cs.event_range(ev, None) is None)
 
+# ci.yml scopes by job block (ci_yml_scopes): the head tree against a base tree.
+import tempfile
+def ci_edit(edit):
+    """The scopes for ci.yml with `edit` applied to the head, or None for all of them."""
+    text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
+    new = edit(text)
+    expect("the ci.yml edit changed something", new != text)
+    with tempfile.TemporaryDirectory() as head, tempfile.TemporaryDirectory() as base:
+        for d, t in ((head, new), (base, text)):
+            os.makedirs(os.path.join(d, ".github/workflows"))
+            with open(os.path.join(d, cs.CI_YML), "w", encoding="utf-8") as f:
+                f.write(t)
+        return cs.ci_yml_scopes([head, base])
+
+def in_block(name, old, new):
+    def edit(text):
+        blocks = cs.ci_blocks(text)
+        expect("block %s has %r" % (name, old), old in blocks[name])
+        return text.replace(blocks[name], blocks[name].replace(old, new, 1), 1)
+    return edit
+
+expect("no base tree: everything", cs.ci_yml_scopes([cs.ROOT]) is None)
+got = ci_edit(in_block("linux", "runs-on:", "# edited\n    runs-on:"))
+expect("a Linux-job edit sets only linux, got %s" % got, got == {"linux"})
+got = ci_edit(in_block("mediamtx", "runs-on:", "# edited\n    runs-on:"))
+expect("a mediamtx edit sets only streaming, got %s" % got, got == {"streaming"})
+expect("a lint-test edit: everything", ci_edit(in_block("lint-test", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a mac-route edit: everything", ci_edit(in_block("mac-route", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a changes edit: everything", ci_edit(in_block("changes", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a ci-ok edit: everything", ci_edit(in_block("ci-ok", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a workflow-level env edit: everything", ci_edit(lambda t: t.replace("RUST_BACKTRACE: short", "RUST_BACKTRACE: full", 1)) is None)
+expect("a YAML anchor in a Linux job: everything",
+       ci_edit(in_block("linux", "runs-on:", "# &shared\n    runs-on:")) is None)
+
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)
 if fails:

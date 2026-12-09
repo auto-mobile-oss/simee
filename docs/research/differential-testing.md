@@ -32,7 +32,7 @@ so it can flag that before the bump ships.
 
 | Piece | Where | Use here |
 | --- | --- | --- |
-| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-core/src/a11y/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
+| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-a11y/src/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
 | Screenshots, raw or PNG, color-blindness simulation | `screenshot` in `docs/api.md` (`format: raw`, #121) | The pixels for the perceptual diff |
 | Plans: parse, validate, map steps to methods; run them under a lease | #2467 (`sim_core::plan`), #2468 (`plan_run`), `docs/design/session-broker.md` "Plans" | The input. A plan run already keeps per-step timing and failure artifacts |
 | Recording export as a plan | #2500 (`recording_export {format: "plan"}`) | A person records once on one device; the export is the plan the matrix runs |

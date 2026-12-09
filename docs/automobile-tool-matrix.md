@@ -202,7 +202,7 @@ run one). Rows are call families, not every call site. Status: `covered` means t
 parameters exist (checked against `crates/sim-api/src/methods.rs` and [api.md](api.md)); `partial` says what is
 missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot` and `key` (`android_keycode`)
 declare two backends today, so for every other method `covered` means the native path; the stock-tool path is
-[#2451](https://github.com/kaeawc/simee/issues/2451) (iOS) and [#2452](https://github.com/kaeawc/simee/issues/2452) (Android).
+[#2451](https://github.com/auto-mobile-oss/simee/issues/2451) (iOS) and [#2452](https://github.com/auto-mobile-oss/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
 
 ### adb (Android)
@@ -229,7 +229,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `pm grant`, `pm revoke` (ctrlProxy/grantRecordAudioPermission.ts:44) | setAppPermissions | `privacy` | covered | |
 | `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (returns the read-back per permission) | partial: no read-only or reset action | #2470 |
 | `dumpsys package <pkg>` and `pm dump` for version, SDK, debuggable, signing, activities (features/observe/GetAppMetadata.ts:119; features/action/AndroidLaunchActivity.ts:179) | getAppInfo, inspectPackageSigning | `none` | gap | #2443 |
-| `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | partial: stock path only; native path, e2e case and parity check not done | #2617 |
+| `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | done: stock and native (get and set to verified; a user's selection, verify and reset are `pm`'s alone), e2e case and parity check | #2617 |
 | `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (no package kind) | gap | #2514 |
 | `pm list users`, `am get-current-user`, `am switch-user` (ctrlProxy/setupUser.ts:26) | user targeting, automotive driver user | `none` | gap | #2474 |
 | `pm has-feature` (utils/android-cmdline-tools/touchscreenFeature.ts:27) | touchscreen, form factor detection | `devices` (carries `form_factor`, `sub_platform`) | unverified | |
@@ -237,7 +237,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `am start -a VIEW -d <url>` (features/action/OpenURL.ts:353) | openLink | `open_url` | covered | |
 | `am start -W` and `-S` timing (features/performance/AndroidStartupMeasurement.ts:341) | measureStartup | `startup_time` | covered | |
 | `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | unfiled |
-| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | partial: stock path only; native path, e2e case and parity check not done | #2617 |
+| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | done: stock and native (API 30+), e2e case and parity check | #2617 |
 | `monkey` launch fallback (features/action/AndroidLaunchActivity.ts:340) | launchApp fallback | `launch` | covered | |
 | `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `none` | gap | #2440 |
 | `am force-stop [--user]` (daemon/sessionBroker/androidDeviceMutationResetPort.ts:716) | terminateApp | `terminate` | covered | |
@@ -255,7 +255,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `settings put system font_scale` (features/utility/DisplayConfig.ts:883) | displayConfig font scale | `content_size`, `accessibility` | covered | |
 | `cmd uimode night yes/no/auto` (features/utility/DisplayConfig.ts:885) | displayConfig theme | `appearance` | covered | |
 | `wm size`, `wm density` (features/utility/DisplayProfile.ts:44; daemon/sessionBroker/androidMutationBaseline.ts:195) | displayProfile, displayConfig | `display_density` | covered | |
-| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `none` | gap | #2484 |
+| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
 | `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `accessibility` (animation scales only, via `reduce_motion`) | partial: no brightness, screen timeout or stay-on | #2446 |
 | `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |
@@ -295,8 +295,8 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `info`, `exec` (read-only getprop through `exec`) | partial: no typed property get or set | #2474 |
 | `adb shell <argv>` arbitrary command, with timeout (features/deviceCondition/injectorSupport.ts:13) | any in-device program | `exec` | covered | |
 | `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `none` | gap | #2514 |
-| `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back) | partial: no general provider query | #2476 |
-| `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec` | partial: the SDK-provider `content call` relay is not exposed | #2476 |
+| `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back), `content` | covered (stock path; native missing) | #2476 |
+| `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (stock path; native missing) | #2476 |
 | `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `none` | gap | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
 | `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs`, `alarms` | covered | stock path (adb); the native path is open on #2513 |

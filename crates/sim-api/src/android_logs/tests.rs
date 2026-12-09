@@ -123,16 +123,13 @@ fn a_ring_keeps_the_newest_lines_of_a_window_and_drops_the_oldest_past_its_budge
 /// dropbox --print <tag>` prints `dropbox.<tag>`, `getprop ro.build.version.sdk` prints `api`.
 #[cfg(unix)]
 pub(crate) struct GuestRig {
-    root: std::path::PathBuf,
+    root: sim_core::scratch::Scratch,
 }
 
 #[cfg(unix)]
 impl GuestRig {
     pub(crate) fn new(tag: &str) -> GuestRig {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-guest-{tag}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short(&format!("sa-guest-{tag}"));
         let guest = root.join("guest");
         std::fs::create_dir_all(&guest).expect("guest dir");
         let write = sim_android::testing::write_script;
@@ -182,6 +179,13 @@ impl GuestRig {
         std::fs::write(self.root.join(name), text).expect("guest file");
     }
 
+    /// Adds a program to the fake guest: `body` runs after the line that logs its argv, with `$d`
+    /// the guest's directory.
+    pub(crate) fn guest_program(&self, name: &str, body: &str) {
+        let log = "d=$(dirname \"$0\"); echo \"$(basename \"$0\") $*\" >> \"$d/../guest.log\"\n";
+        sim_android::testing::write_script(&self.root.join("guest").join(name), &format!("{log}{body}"));
+    }
+
     /// Each guest program run, `<name> <args>`, in order.
     pub(crate) fn guest_calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.root.join("guest.log")).unwrap_or_default().lines().map(str::to_owned).collect()
@@ -190,13 +194,6 @@ impl GuestRig {
     /// Each adb invocation's arguments, in order.
     pub(crate) fn adb_calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.root.join("adb.log")).unwrap_or_default().lines().map(str::to_owned).collect()
-    }
-}
-
-#[cfg(unix)]
-impl Drop for GuestRig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -282,8 +279,8 @@ mod one_shot {
 
 /// The logcat file emu wrote under a fresh AVD directory, and that directory.
 #[cfg(unix)]
-fn saved_logcat(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("sa-logfile-{tag}-{}", std::process::id()));
+fn saved_logcat(tag: &str) -> sim_core::scratch::Scratch {
+    let dir = sim_core::scratch::Scratch::new(&format!("sa-logfile-{tag}"));
     let state = emu_avd::state_dir(&dir);
     std::fs::create_dir_all(&state).expect("state dir");
     // As emu writes it: info and up only.
@@ -567,7 +564,7 @@ mod adb {
     #[test]
     fn a_stream_that_ends_at_once_is_an_error_not_an_empty_log() {
         // An adb that exits (a device it refuses): the caller answers from the AVD's files.
-        let dir = std::path::PathBuf::from("/tmp").join(format!("sa-logs-exit-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short("sa-logs-exit");
         std::fs::create_dir_all(&dir).expect("dir");
         let adb = dir.join("adb");
         sim_android::testing::write_script(&adb, "echo 'adb: device offline' >&2\nexit 1\n");
@@ -585,6 +582,5 @@ mod adb {
         // Not retried at once, so a poll every two seconds doesn't spawn adb every two seconds.
         let again = streams.lines(A, 1, DAY, 10, &source).expect_err("backoff");
         assert!(again.contains("just after it started"), "{again}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

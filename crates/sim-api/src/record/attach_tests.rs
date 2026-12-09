@@ -206,7 +206,7 @@ fn a_record_committed_during_a_recording_is_attached_to_it_and_to_no_other() {
     let rig = Rig::new();
     let (id, dir) = rig.make();
     let _live = go_live(&rig, &id, &dir);
-    let perf_root = rig.root.clone();
+    let perf_root = rig.root.to_path_buf();
     let mine = record(&rig, "pixel", "trace", "perfetto-trace", "t.perfetto-trace", ORIGIN_UNIX_MS + 2_000, ORIGIN_UNIX_MS + 6_000);
     super::auto_attach(&perf_root, &mine);
     let m = manifest(&rig, &id);
@@ -260,7 +260,7 @@ fn an_attach_racing_the_transcode_commit_leaves_both() {
     let records: Vec<PerfRecord> = (0..8)
         .map(|i| record(&rig, "pixel", "hprof", "hprof", &format!("h{i}.hprof"), ORIGIN_UNIX_MS + 1_000, ORIGIN_UNIX_MS + 2_000))
         .collect();
-    let (store, root) = (rig.rec.store.clone(), rig.root.clone());
+    let (store, root) = (rig.rec.store.clone(), rig.root.to_path_buf());
     std::thread::scope(|s| {
         s.spawn(|| {
             for r in &records {
@@ -340,7 +340,7 @@ fn samples_at_1_hz_for_ten_seconds_land_as_ten_rows_per_metric_at_the_right_time
 fn the_frame_passes_sink_hands_a_recording_its_metrics_only() {
     let (rig, id) = recording();
     let sink = perf_window::Sink { recorders: Arc::downgrade(&rig.rec) };
-    use sim_core::frames::SeriesSink;
+    use sim_trace::frames::SeriesSink;
     sink.append(
         "pixel",
         0,

@@ -66,9 +66,26 @@ pub struct Runtime {
     pub deletable: bool,
     pub bytes: Option<u64>,
     pub last_used_unix: Option<u64>,
+    /// `arm64`, `x86_64`: the slices the image's binaries carry.
+    pub supported_architectures: Vec<String>,
+    /// Where the image is mounted.
+    pub mount_path: Option<String>,
+    /// Where a bundle-backed image's parent is mounted.
+    pub parent_mount_path: Option<String>,
 }
 
 impl Runtime {
+    /// `iOS 18.6 (22G86)`.
+    pub fn label(&self) -> String {
+        format!("{} {} ({})", self.os.map_or("runtime", AppleOs::label), self.version, self.build)
+    }
+
+    /// Carries x86_64 next to arm64.
+    pub fn universal(&self) -> bool {
+        let has = |a: &str| self.supported_architectures.iter().any(|x| x == a);
+        has("x86_64") && has("arm64")
+    }
+
     /// Whether the runtime is built for one device model: its identifier carries the model after
     /// the version (`...SimRuntime.iOS-27-2-iPhone19-4`), where a general one ends at the version.
     pub fn device_specific(&self) -> bool {
@@ -93,6 +110,15 @@ pub fn parse_runtimes(json: &str) -> Result<Vec<Runtime>, String> {
             deletable: r.get("deletable").and_then(Value::as_bool).unwrap_or(false),
             bytes: r.get("sizeBytes").and_then(Value::as_u64),
             last_used_unix: r.get("lastUsedAt").and_then(Value::as_str).and_then(unix_time),
+            supported_architectures: r
+                .get("supportedArchitectures")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(str::to_owned))
+                .collect(),
+            mount_path: text(r, "mountPath"),
+            parent_mount_path: text(r, "parentMountPath"),
         })
         .collect();
     out.sort_by(|a, b| {
@@ -128,5 +154,17 @@ mod tests {
         let ios: Vec<&str> = r.iter().filter(|r| r.os == Some(AppleOs::Ios)).map(|r| r.runtime_id.as_str()).collect();
         assert!(ios.contains(&"com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"), "{ios:?}");
         assert!(r.iter().all(|r| r.state == "Ready" && r.deletable && r.last_used_unix.is_some()));
+    }
+
+    #[test]
+    fn architectures_and_mounts_come_from_this_macs_list() {
+        let r = parse_runtimes(RUNTIMES).expect("fixture");
+        let universal: Vec<String> = r.iter().filter(|r| r.universal()).map(Runtime::label).collect();
+        assert!(!universal.is_empty() && universal.iter().all(|l| l.contains('(')), "{universal:?}");
+        assert!(r.iter().any(|r| !r.universal() && r.supported_architectures == ["arm64"]));
+        assert!(r.iter().all(|r| r.mount_path.is_some()), "every image on this Mac is mounted");
+        let watch = r.iter().find(|r| r.os == Some(AppleOs::WatchOs) && r.version == "27.2").expect("watchOS 27.2");
+        assert_eq!(watch.label(), "watchOS 27.2 (24S118)");
+        assert!(watch.mount_path.as_deref().is_some_and(|p| p.contains("WatchOS.SimulatorRuntime")));
     }
 }

@@ -1,7 +1,7 @@
 //! The guest's clock under control (#187): freeze, resume, step and rate, realized by holding
 //! the vCPUs out of the guest and programming their counter offset.
 //!
-//! - [`sim_core::guest_time`] is the model: guest time as a function of host time, and what to
+//! - [`emu_proto::guest_time`] is the model: guest time as a function of host time, and what to
 //!   program at each transition so the counter never goes backwards.
 //! - [`Gate`] is what every vCPU thread passes before it enters the guest: it holds them while
 //!   the clock changes, hands each the offset to program on its own thread, and collects their
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use sim_core::guest_time::{self, GuestTime, Rate, Release, Status, StepPlan};
+use emu_proto::guest_time::{self, GuestTime, Rate, Release, Status, StepPlan};
 
 /// How long a step lets the guest run after each sub-step to handle the timers that came due,
 /// at most: until every vCPU that ran is idle again with its timer re-armed past the sub-step.

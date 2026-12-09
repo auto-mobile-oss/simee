@@ -1,7 +1,7 @@
 //! The screen of a device, as plain data in millimeters: which display and face it is, its pixel
 //! size and density, its outline and its cutout. The device model ([`crate::overlay`],
-//! [`crate::safe_area`], [`crate::ios_display`]) reads it, and [`crate::body`] builds each body's
-//! screens from it, so nothing here may name `body` (`tests/sim_core_layers.rs` scans for it).
+//! [`crate::safe_area`], [`crate::ios_display`]) reads it, and `simee-body`'s `body` builds each body's
+//! screens from it, so nothing here may name `body` (`simee-core` cannot depend on it).
 
 use crate::form_factor::Shape;
 

@@ -7,7 +7,7 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{class, msg_send, sel};
-use sim_core::frame::Frame;
+use sim_core::frame::{Frame, RgbFrame};
 use sim_core::framebuffer::{self, Port};
 use sim_core::hid::Orientation;
 use sim_core::pixels::bgra_to_rgba;
@@ -132,6 +132,20 @@ impl Display {
         // `SimDisplaySetCurrentUIOrientation` message carries it as one).
         let value: u32 = unsafe { rt::send_scalar(&props, sel!(uiOrientation)) }?;
         Orientation::from_ui(value)
+    }
+
+    /// The screen's own pixels per point (`screenProperties.currentMode.preferredUIScale`), where
+    /// the descriptor says one: what a scroll's touch slop is sized by on a screen other than the
+    /// main one (#2293). None where it doesn't, or says something not positive.
+    pub fn scale(&self) -> Option<f64> {
+        if !rt::responds(&self.descriptor, sel!(screenProperties)) {
+            return None;
+        }
+        let props = rt::object_prop(&self.descriptor, sel!(screenProperties)).ok()?;
+        let mode = rt::object_prop(&props, sel!(currentMode)).ok()?;
+        // SAFETY: `preferredUIScale` returns a double (`SimScreenMode`'s `d16@0:8`).
+        let scale: f64 = unsafe { rt::send_scalar(&mode, sel!(preferredUIScale)) }?;
+        (scale.is_finite() && scale > 0.0).then_some(scale)
     }
 
     /// Whether the screen shows anything ([`sim_core::duo::lit`] on a sparse grid): a built-in
@@ -286,6 +300,17 @@ impl Display {
         let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
             let hash = hash_rows(bgra, width * 4, height, stride)?;
             Some((Frame { width: width as u32, height: height as u32, rgba: bgra_to_rgba(bgra, width, height, stride)? }, hash))
+        };
+        self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
+    }
+
+    /// [`Display::capture_hashed`] for a screenshot's PNG: the pixels come out as RGB, converted
+    /// from the BGRA rows in the one pass under the lock, not as RGBA for [`sim_core::frame::encode_rgba`]
+    /// to copy again.
+    pub fn capture_rgb_hashed(&self) -> Result<(RgbFrame, Stamp, u64)> {
+        let both = |bgra: &[u8], width: usize, height: usize, stride: usize| {
+            let hash = hash_rows(bgra, width * 4, height, stride)?;
+            Some((RgbFrame::from_bgra(bgra, width, height, stride)?, hash))
         };
         self.read(both).map(|((frame, hash), stamp)| (frame, stamp, hash))
     }

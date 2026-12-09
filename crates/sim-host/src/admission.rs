@@ -50,9 +50,11 @@ pub struct Cost {
 ///   devices. Smoke numbers on a loaded host, from the 2026-12-04 note on #1101, replacing the
 ///   older "iOS farm" 2176 MB, which was low against every one of them; a quiet-host row is
 ///   still to measure, and the slim profile idles at 1158 MB); booting CPU 280% of a core (docs/farm.md: 131 CPU-s in the 46.8 s
-///   until one clone settled); idle 10% of a core, the settle rule's limit (a settled device is
-///   under it; idle CPU itself is not measured yet).
-pub fn seed(platform: Platform, form_factor: FormFactor) -> Cost {
+///   until one clone settled); idle 4.6% of a core (a settled default iPhone 17, 2026-12-08 smoke on
+///   #2734, host not quiet; the settle rule's 10% is a limit, not a cost).
+/// - iOS slim profile: [`Profile::Slim`], 1158 MB idle (docs/benchmarks.md "iOS farm, default and slim")
+///   and 1.3% of a core (#475's 1.0 to 1.3%).
+pub fn seed(platform: Platform, form_factor: FormFactor, profile: Profile) -> Cost {
     let mut c = match platform {
         Platform::Android => Cost {
             idle_cpu_pct: 5.9,
@@ -62,17 +64,65 @@ pub fn seed(platform: Platform, form_factor: FormFactor) -> Cost {
             source: "docs/benchmarks.md (an API 36 phone on emu)".into(),
         },
         Platform::Ios => Cost {
-            idle_cpu_pct: 10.0,
+            idle_cpu_pct: 4.6,
             boot_cpu_pct: 280.0,
             idle_memory_bytes: 2900 * MB,
             boot_memory_bytes: 3500 * MB,
             source: "a smoke measurement on #1101, not in docs/benchmarks.md (an iPhone 17, default profile)".into(),
         },
     };
+    if profile == Profile::Slim {
+        if platform == Platform::Ios {
+            c = Cost {
+                idle_cpu_pct: 1.3,
+                boot_cpu_pct: c.boot_cpu_pct,
+                idle_memory_bytes: 1158 * MB,
+                // No slim boot peak is measured: the default profile's boot-to-idle ratio.
+                boot_memory_bytes: (1158.0 * MB as f64 * c.boot_memory_bytes as f64 / c.idle_memory_bytes as f64).round() as u64,
+                source:
+                    "docs/benchmarks.md's slim iPhone farm (1158 MB idle), idle CPU from #475; booting memory at the default profile's \
+                         boot-to-idle ratio (an iPhone 17, slim profile)"
+                        .into(),
+            };
+        } else {
+            c.source.push_str("; the slim profile is iOS-only, so the default numbers");
+        }
+    }
     if form_factor != FormFactor::Phone {
         c.source.push_str(&format!("; a {} isn't measured yet, so a phone's numbers", form_factor.as_str()));
     }
     c
+}
+
+/// The launchd profile a device runs: `slim` turns off enough daemons to change what it costs. Only
+/// iOS has one; every Android device is `Default`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    #[default]
+    Default,
+    Slim,
+}
+
+impl Profile {
+    /// The profile a boot names (`profile` parameter): `slim` is the only one that changes the
+    /// cost; `automobile` and none cost the default's.
+    pub fn named(name: Option<&str>) -> Profile {
+        if name == Some("slim") { Profile::Slim } else { Profile::Default }
+    }
+
+    /// The profile a running iOS device most likely has, when nothing records it: whichever
+    /// profile's idle memory seed its footprint is nearer. Only iPhones and iPads are compared: the
+    /// seeds are phone numbers, so a default-profile watch or TV idling under them would be taken
+    /// for slim. Other platforms and form factors are `Default`.
+    pub fn guess(platform: Platform, form_factor: FormFactor, footprint_bytes: u64) -> Profile {
+        if platform != Platform::Ios || !matches!(form_factor, FormFactor::Phone | FormFactor::Tablet) {
+            return Profile::Default;
+        }
+        let slim = seed(platform, FormFactor::Phone, Profile::Slim).idle_memory_bytes;
+        let default = seed(platform, FormFactor::Phone, Profile::Default).idle_memory_bytes;
+        if footprint_bytes < (slim + default) / 2 { Profile::Slim } else { Profile::Default }
+    }
 }
 
 /// A device under this much CPU (1-minute, percent of one core) counts as idle: its CPU and
@@ -95,16 +145,16 @@ struct Seen {
 /// at the seed and moves a fifth of the way to each observation, used from [`MIN_SAMPLES`] on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Estimator {
-    seen: HashMap<(Platform, FormFactor), Seen>,
+    seen: HashMap<(Platform, FormFactor, Profile), Seen>,
 }
 
 impl Estimator {
     /// One running device: its 1-minute CPU (`None` before the sampler has a rate) and footprint.
     /// Only an idle device counts; one without a rate yet may be booting, so it doesn't either.
-    pub fn observe(&mut self, platform: Platform, form_factor: FormFactor, cpu_1m: Option<f64>, footprint_bytes: u64) {
+    pub fn observe(&mut self, platform: Platform, form_factor: FormFactor, profile: Profile, cpu_1m: Option<f64>, footprint_bytes: u64) {
         let Some(cpu) = cpu_1m.filter(|c| *c < IDLE_CPU_PCT && footprint_bytes > 0) else { return };
-        let s = self.seen.entry((platform, form_factor)).or_insert_with(|| {
-            let seed = seed(platform, form_factor);
+        let s = self.seen.entry((platform, form_factor, profile)).or_insert_with(|| {
+            let seed = seed(platform, form_factor, profile);
             Seen { n: 0, idle_cpu_pct: seed.idle_cpu_pct, memory_bytes: seed.idle_memory_bytes as f64 }
         });
         s.idle_cpu_pct += WEIGHT * (cpu - s.idle_cpu_pct);
@@ -114,9 +164,9 @@ impl Estimator {
 
     /// The cost of a device of this kind: the seed, with the idle numbers this host measured. The
     /// booting memory keeps the seed's ratio to idle memory; booting CPU stays the seed's.
-    pub fn cost(&self, platform: Platform, form_factor: FormFactor) -> Cost {
-        let s = seed(platform, form_factor);
-        let Some(seen) = self.seen.get(&(platform, form_factor)).filter(|x| x.n >= MIN_SAMPLES) else { return s };
+    pub fn cost(&self, platform: Platform, form_factor: FormFactor, profile: Profile) -> Cost {
+        let s = seed(platform, form_factor, profile);
+        let Some(seen) = self.seen.get(&(platform, form_factor, profile)).filter(|x| x.n >= MIN_SAMPLES) else { return s };
         let idle = seen.memory_bytes.round() as u64;
         let ratio = s.boot_memory_bytes as f64 / s.idle_memory_bytes.max(1) as f64;
         Cost {
@@ -209,6 +259,7 @@ impl HostState {
 pub struct Item {
     pub platform: Platform,
     pub form_factor: Option<FormFactor>,
+    pub profile: Profile,
 }
 
 /// The cost of each kind of device asked for, and how many.
@@ -216,9 +267,16 @@ pub struct Item {
 pub struct KindCost {
     pub platform: Platform,
     pub form_factor: Option<FormFactor>,
+    /// Named only when it isn't the default.
+    #[serde(skip_serializing_if = "is_default_profile")]
+    pub profile: Profile,
     pub count: usize,
     #[serde(flatten)]
     pub cost: Cost,
+}
+
+fn is_default_profile(p: &Profile) -> bool {
+    *p == Profile::Default
 }
 
 /// A value now and after the new devices boot.
@@ -399,20 +457,20 @@ pub fn admit(
     host: &HostState,
     items: &[Item],
     concurrency: usize,
-    cost: impl Fn(Platform, FormFactor) -> Cost,
+    cost: impl Fn(Platform, FormFactor, Profile) -> Cost,
     limits: &Limits,
 ) -> Admission {
-    let each: Vec<Cost> = items.iter().map(|i| cost(i.platform, i.form_factor.unwrap_or(FormFactor::Phone))).collect();
+    let each: Vec<Cost> = items.iter().map(|i| cost(i.platform, i.form_factor.unwrap_or(FormFactor::Phone), i.profile)).collect();
     let mut costs: Vec<KindCost> = Vec::new();
     for (i, c) in items.iter().zip(&each) {
-        match costs.iter_mut().find(|k| k.platform == i.platform && k.form_factor == i.form_factor) {
+        match costs.iter_mut().find(|k| k.platform == i.platform && k.form_factor == i.form_factor && k.profile == i.profile) {
             Some(k) => k.count += 1,
             None => {
                 let mut c = c.clone();
                 if i.form_factor.is_none() {
                     c.source.push_str("; the form factor is unknown, so a phone's numbers");
                 }
-                costs.push(KindCost { platform: i.platform, form_factor: i.form_factor, count: 1, cost: c });
+                costs.push(KindCost { platform: i.platform, form_factor: i.form_factor, profile: i.profile, count: 1, cost: c });
             }
         }
     }
@@ -646,7 +704,7 @@ mod tests {
     }
 
     fn items(n: usize, platform: Platform, f: Option<FormFactor>) -> Vec<Item> {
-        vec![Item { platform, form_factor: f }; n]
+        vec![Item { platform, form_factor: f, profile: Profile::Default }; n]
     }
 
     fn judged(h: &HostState, it: &[Item]) -> Admission {
@@ -680,14 +738,86 @@ mod tests {
 
     #[test]
     fn seeds_are_the_published_numbers() {
-        let a = seed(Platform::Android, FormFactor::Phone);
+        let a = seed(Platform::Android, FormFactor::Phone, Profile::Default);
         assert_eq!((a.idle_cpu_pct, a.boot_cpu_pct, a.idle_memory_bytes, a.boot_memory_bytes), (5.9, 250.0, 2800 * MB, 3764 * MB));
-        let i = seed(Platform::Ios, FormFactor::Phone);
-        assert_eq!((i.idle_cpu_pct, i.boot_cpu_pct, i.idle_memory_bytes, i.boot_memory_bytes), (10.0, 280.0, 2900 * MB, 3500 * MB));
+        let i = seed(Platform::Ios, FormFactor::Phone, Profile::Default);
+        assert_eq!((i.idle_cpu_pct, i.boot_cpu_pct, i.idle_memory_bytes, i.boot_memory_bytes), (4.6, 280.0, 2900 * MB, 3500 * MB));
         assert!(a.source.contains("docs/benchmarks.md") && !a.source.contains("isn't measured"));
-        let watch = seed(Platform::Ios, FormFactor::Watch);
+        let watch = seed(Platform::Ios, FormFactor::Watch, Profile::Default);
         assert_eq!(watch.boot_memory_bytes, i.boot_memory_bytes);
         assert!(watch.source.contains("a watch isn't measured yet"), "{}", watch.source);
+    }
+
+    #[test]
+    fn a_slim_iphone_is_charged_within_20_percent_of_its_measured_footprint_before_any_sample() {
+        // docs/benchmarks.md: a slim iPhone farm idles at 1158 MB; #2734's smoke measured 820 MB.
+        let slim = seed(Platform::Ios, FormFactor::Phone, Profile::Slim);
+        let measured = 1158.0 * MB as f64;
+        assert!((slim.idle_memory_bytes as f64 - measured).abs() / measured <= 0.2, "{}", slim.idle_memory_bytes);
+        assert_eq!(slim.idle_cpu_pct, 1.3);
+        assert!(slim.boot_memory_bytes > slim.idle_memory_bytes, "booting costs more than idle");
+        assert!(slim.source.contains("slim"), "{}", slim.source);
+        // The default profile keeps its numbers, and Android has no slim profile.
+        let default = seed(Platform::Ios, FormFactor::Phone, Profile::Default);
+        assert_eq!(default.idle_memory_bytes, 2900 * MB);
+        let android = seed(Platform::Android, FormFactor::Phone, Profile::Slim);
+        assert_eq!(android.idle_memory_bytes, seed(Platform::Android, FormFactor::Phone, Profile::Default).idle_memory_bytes);
+        assert!(android.source.contains("iOS-only"), "{}", android.source);
+    }
+
+    #[test]
+    fn a_slim_farm_is_admitted_denser_than_a_default_one_on_the_same_host() {
+        let h = host(64, 80.0, true, 32, 1.0, None);
+        let n = |profile| {
+            let it = vec![Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile }; 40];
+            admit(&h, &it, 1, seed, &Limits::default()).predicted.admissible
+        };
+        assert!(n(Profile::Slim) > n(Profile::Default), "{} vs {}", n(Profile::Slim), n(Profile::Default));
+    }
+
+    #[test]
+    fn each_profile_has_its_own_estimate_and_cost_line() {
+        let (ios, phone) = (Platform::Ios, FormFactor::Phone);
+        let mut e = Estimator::default();
+        for _ in 0..MIN_SAMPLES {
+            e.observe(ios, phone, Profile::Slim, Some(1.0), 900 * MB);
+        }
+        assert!(e.cost(ios, phone, Profile::Slim).source.starts_with("this host"));
+        assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default), "slim samples don't move the default");
+        let mixed = vec![
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Slim },
+            Item { platform: ios, form_factor: Some(phone), profile: Profile::Default },
+        ];
+        let a = judged(&host(64, 59.0, true, 16, 2.0, None), &mixed);
+        assert_eq!(a.predicted.costs.len(), 2, "one line per profile");
+        assert_eq!(a.predicted.idle_memory_bytes, (1158 + 2900) * MB);
+        let named: Vec<bool> = a.predicted.costs.iter().map(|k| !is_default_profile(&k.profile)).collect();
+        assert_eq!(named, [true, false], "only a non-default profile is named");
+    }
+
+    #[test]
+    fn a_running_ios_device_is_taken_for_the_profile_its_footprint_is_nearer() {
+        let g = |p, mb: u64| Profile::guess(p, FormFactor::Phone, mb * MB);
+        assert_eq!(g(Platform::Ios, 820), Profile::Slim);
+        assert_eq!(g(Platform::Ios, 1158), Profile::Slim);
+        assert_eq!(g(Platform::Ios, 2220), Profile::Default);
+        assert_eq!(g(Platform::Ios, 2900), Profile::Default);
+        assert_eq!(g(Platform::Android, 800), Profile::Default);
+        assert_eq!(
+            (Profile::named(Some("slim")), Profile::named(Some("automobile")), Profile::named(None)),
+            (Profile::Slim, Profile::Default, Profile::Default)
+        );
+    }
+
+    #[test]
+    fn only_phones_and_tablets_are_guessed_slim() {
+        let g = |f, mb: u64| Profile::guess(Platform::Ios, f, mb * MB);
+        // A slim iPhone is still slim; a default-profile watch or TV under 2 GB is not.
+        assert_eq!(g(FormFactor::Phone, 900), Profile::Slim);
+        assert_eq!(g(FormFactor::Tablet, 900), Profile::Slim);
+        assert_eq!(g(FormFactor::Watch, 1500), Profile::Default);
+        assert_eq!(g(FormFactor::Tv, 1800), Profile::Default);
+        assert_eq!(g(FormFactor::Vision, 900), Profile::Default);
     }
 
     #[test]
@@ -773,7 +903,7 @@ mod tests {
     #[test]
     fn the_prediction_has_the_numbers() {
         let mut it = items(2, Platform::Android, Some(FormFactor::Phone));
-        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet) });
+        it.push(Item { platform: Platform::Ios, form_factor: Some(FormFactor::Tablet), profile: Profile::Default });
         let a = judged(&host(64, 59.0, true, 16, 2.0, None), &it);
         let p = &a.predicted;
         assert_eq!(p.subject, "3 more devices");
@@ -781,7 +911,7 @@ mod tests {
             p.costs.iter().map(|k| (k.platform, k.form_factor, k.count)).collect::<Vec<_>>(),
             [(Platform::Android, Some(FormFactor::Phone), 2), (Platform::Ios, Some(FormFactor::Tablet), 1)]
         );
-        assert_eq!((p.boot_cpu_pct, p.idle_cpu_pct), (780.0, 21.8));
+        assert_eq!((p.boot_cpu_pct, p.idle_cpu_pct), (780.0, 16.4));
         assert_eq!((p.boot_memory_bytes, p.idle_memory_bytes), ((2 * 3764 + 3500) * MB, (2 * 2800 + 2900) * MB));
         assert_eq!(p.load, Some(LoadSpan { now: 2.0, after: 9.8, limit: 24.0 }));
         let avail = p.memory_available_bytes.expect("Linux");
@@ -795,39 +925,39 @@ mod tests {
     fn the_host_estimate_blends_in_idle_costs_after_a_few_samples() {
         let mut e = Estimator::default();
         let (ios, phone) = (Platform::Ios, FormFactor::Phone);
-        assert_eq!(e.cost(ios, phone), seed(ios, phone), "nothing seen: the seed");
+        assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default), "nothing seen: the seed");
         // Busy (maybe booting) and unrated devices don't count.
-        e.observe(ios, phone, Some(300.0), 900 * MB);
-        e.observe(ios, phone, None, 900 * MB);
-        assert_eq!(e.cost(ios, phone), seed(ios, phone));
+        e.observe(ios, phone, Profile::Default, Some(300.0), 900 * MB);
+        e.observe(ios, phone, Profile::Default, None, 900 * MB);
+        assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default));
         // A slim-profile device (1158 MB idle at 3% of a core) seen once or twice doesn't replace the seed.
         for _ in 1..MIN_SAMPLES {
-            e.observe(ios, phone, Some(3.0), 1158 * MB);
-            assert_eq!(e.cost(ios, phone), seed(ios, phone), "too few samples to trust");
+            e.observe(ios, phone, Profile::Default, Some(3.0), 1158 * MB);
+            assert_eq!(e.cost(ios, phone, Profile::Default), seed(ios, phone, Profile::Default), "too few samples to trust");
         }
         // From MIN_SAMPLES on it is the seed blended a fifth of the way per sample towards the device.
-        e.observe(ios, phone, Some(3.0), 1158 * MB);
-        let c = e.cost(ios, phone);
+        e.observe(ios, phone, Profile::Default, Some(3.0), 1158 * MB);
+        let c = e.cost(ios, phone, Profile::Default);
         let blend = |seed: f64, seen: f64| seen + (seed - seen) * (1.0 - WEIGHT).powi(MIN_SAMPLES as i32);
         let mem = blend(2900.0, 1158.0) * 1e6;
         assert!((c.idle_memory_bytes as f64 - mem).abs() < 1e3, "{} vs {mem}", c.idle_memory_bytes);
         assert!(c.idle_memory_bytes > 1158 * MB && c.idle_memory_bytes < 2900 * MB, "between the device and the seed");
         assert!((c.boot_memory_bytes as f64 / c.idle_memory_bytes as f64 - 3500.0 / 2900.0).abs() < 1e-3, "booting keeps the seed's ratio");
-        assert!((c.idle_cpu_pct - (blend(10.0, 3.0) * 10.0).round() / 10.0).abs() < 1e-9, "{}", c.idle_cpu_pct);
+        assert!((c.idle_cpu_pct - (blend(4.6, 3.0) * 10.0).round() / 10.0).abs() < 1e-9, "{}", c.idle_cpu_pct);
         assert_eq!(c.boot_cpu_pct, 280.0);
         assert!(c.source.starts_with("this host: 3 samples of idle iOS phone devices blended with"), "{}", c.source);
         // Many samples converge on what the host measures.
         for _ in 0..40 {
-            e.observe(ios, phone, Some(3.0), 1158 * MB);
+            e.observe(ios, phone, Profile::Default, Some(3.0), 1158 * MB);
         }
-        assert!(e.cost(ios, phone).idle_memory_bytes.abs_diff(1158 * MB) < 5 * MB);
+        assert!(e.cost(ios, phone, Profile::Default).idle_memory_bytes.abs_diff(1158 * MB) < 5 * MB);
         // Android keeps its boot/idle memory ratio; kinds are separate.
         for _ in 0..MIN_SAMPLES {
-            e.observe(Platform::Android, phone, Some(4.0), 1400 * MB);
+            e.observe(Platform::Android, phone, Profile::Default, Some(4.0), 1400 * MB);
         }
-        let a = e.cost(Platform::Android, phone);
+        let a = e.cost(Platform::Android, phone, Profile::Default);
         assert!((a.boot_memory_bytes as f64 / a.idle_memory_bytes as f64 - 3764.0 / 2800.0).abs() < 1e-3);
-        assert_eq!(e.cost(ios, FormFactor::Tablet), seed(ios, FormFactor::Tablet));
+        assert_eq!(e.cost(ios, FormFactor::Tablet, Profile::Default), seed(ios, FormFactor::Tablet, Profile::Default));
     }
 
     #[test]

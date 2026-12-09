@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- The mark's sketchbook: open it in a browser. The shipped mark is drawn by crates/sim-core/src/mark/; docs/design/brand.md says how its parameters map. -->
+<!-- The mark's sketchbook: open it in a browser. The shipped mark is drawn by crates/sim-body/src/mark/; docs/design/brand.md says how its parameters map. -->
 <title>Simee Emerald Mark</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -292,7 +292,7 @@ function ramp(tone, x) {
 }
 const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const LIGHT = norm([-0.55, 0.7, 0.6]);
-// The pavilion's glow: a weaker light from the lower right (sim_core::mark::Pose::GLOW).
+// The pavilion's glow: a weaker light from the lower right (sim_body::mark::Pose::GLOW).
 const GLOW = norm([0.6, -0.45, 0.65]);
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const easeOut = t => 1 - Math.pow(1 - t, 3);
@@ -517,7 +517,7 @@ function stateFrame(s, dt, m, spd, step) {
 
 /* ---- shapes ---- */
 const SHAPES = [
-  { id: 'simee', name: 'Simee', def: true, desc: 'Ten sides and a second, twisted ring on each pyramid: 60 facets. The mark simee ships (sim_core::mark::Cut::SIMEE).', p: { n: 10, crown: 0.5, pav: 1.0, crownRing: 0.55, crownTwist: 1, pavRing: 0.5, pavTwist: 1 } },
+  { id: 'simee', name: 'Simee', def: true, desc: 'Ten sides and a second, twisted ring on each pyramid: 60 facets. The mark simee ships (sim_body::mark::Cut::SIMEE).', p: { n: 10, crown: 0.5, pav: 1.0, crownRing: 0.55, crownTwist: 1, pavRing: 0.5, pavTwist: 1 } },
   { id: 'septa', name: 'Septa', desc: 'Seven sides. A ridge runs up the middle with a lit plane on one side and a shaded one on the other.', p: { n: 7, crown: 0.55, pav: 0.95 } },
   { id: 'hexa', name: 'Hexa', desc: 'Even crown and pavilion. The plainest double pyramid.', p: { n: 6, crown: 0.78, pav: 0.82 } },
   { id: 'needle', name: 'Needle', desc: 'Five sides and a long pavilion. Reads as a pointer at 16 px.', p: { n: 5, crown: 0.48, pav: 1.25 } },

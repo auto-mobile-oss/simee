@@ -17,13 +17,12 @@ use crate::stream::Target;
 
 struct Rig {
     rec: Arc<Recorders>,
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
         self.rec.stop_all();
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -47,9 +46,7 @@ fn devices(p: &Value, _: bool) -> Result<Target, String> {
 
 impl Rig {
     fn new() -> Rig {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!("simee-record-ring-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = sim_core::scratch::Scratch::new("simee-record-ring");
         let rec = Recorders::new(
             root.join("recordings"),
             Arc::new(crate::stream::SystemClock),
@@ -507,16 +504,16 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
 
 impl Rig {
     fn with_limits(limits: sim_recording::recording::queue::Limits) -> Rig {
-        let rig = Rig::new();
+        let root = sim_core::scratch::Scratch::new("simee-record-ring");
         let rec = Recorders::with_limits(
-            rig.root.join("recordings"),
+            root.join("recordings"),
             Arc::new(crate::stream::SystemClock),
             Arc::new(CountingMedia::default()),
             Arc::new(Hubs::new()),
             Arc::new(devices),
             Ok(limits),
         );
-        Rig { rec, root: rig.root.clone() }
+        Rig { rec, root }
     }
 
     /// The recording directories of `pixel` on disk.

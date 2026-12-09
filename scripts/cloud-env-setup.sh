@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude cloud environment setup for kaeawc/simee (Ubuntu 24.04 container, x86_64 or arm64).
+# Claude cloud environment setup for auto-mobile-oss/simee (Ubuntu 24.04 container, x86_64 or arm64).
 # Paste into the environment's setup script. Idempotent: safe to re-run; every step warns and goes
 # on rather than failing the whole setup, so a session still starts if one optional tool is missing.
 #
@@ -191,16 +191,17 @@ fi
 for b in cargo-nextest cargo-llvm-cov typos lychee; do
   [ -x "$CARGO_HOME/bin/$b" ] && $SUDO ln -sf "$CARGO_HOME/bin/$b" "$BIN/$b"
 done
-# The toolchain itself, for shells that never read ~/.bashrc (Ubuntu's returns early when
-# non-interactive): small wrappers that carry RUSTUP_HOME and CARGO_HOME, which a relocated
-# toolchain (/workspaces) needs, then run rustup's proxy of the same name.
-for b in cargo rustc rustup rustfmt cargo-clippy cargo-fmt rustdoc; do
-  [ -x "$CARGO_HOME/bin/$b" ] || continue
-  # shellcheck disable=SC2016 # the wrapper expands these when it runs
-  printf '#!/bin/sh\nexport RUSTUP_HOME="${RUSTUP_HOME:-%s}" CARGO_HOME="${CARGO_HOME:-%s}"\nexec "%s/bin/%s" "$@"\n' \
-    "$RUSTUP_HOME" "$CARGO_HOME" "$CARGO_HOME" "$b" >/tmp/simee-wrap
-  $SUDO install -m 0755 /tmp/simee-wrap "$BIN/$b"
-done
+# The toolchain itself, for shells that never read ~/.bashrc: scripts/rust-wrappers.sh, which
+# scripts/hive-repair.sh also restores from.
+# shellcheck source=scripts/rust-wrappers.sh
+if . "$REPO/scripts/rust-wrappers.sh"; then
+  for b in "${SIMEE_RUST_WRAPPED[@]}"; do
+    [ -x "$CARGO_HOME/bin/$b" ] || continue
+    simee_install_rust_wrapper "$RUSTUP_HOME" "$CARGO_HOME" "$b" "$BIN" "$SUDO" || warn "$BIN/$b wrapper install failed"
+  done
+else
+  warn "no $REPO/scripts/rust-wrappers.sh: toolchain wrappers not installed in $BIN"
+fi
 
 step "headless GPU (wgpu on Mesa lavapipe)"
 # No GPU in the container: wgpu falls back to the lavapipe software Vulkan driver, so the desktop's

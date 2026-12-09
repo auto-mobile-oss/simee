@@ -1,15 +1,15 @@
-//! The simee mark in the window, drawn live: [`sim_core::mark`] turns, projects and lights the cut
+//! The simee mark in the window, drawn live: [`sim_body::mark`] turns, projects and lights the cut
 //! emerald for a motion state and a time, and each visible facet becomes one Rune fill. It is the
 //! activity indicator beside the toolbar's "Booting…", each device's state in the list, and the
-//! empty stage's picture. Change the stone in `sim_core::mark` and the window follows.
+//! empty stage's picture. Change the stone in `sim_body::mark` and the window follows.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use rune::color::srgb_decode;
 use rune::{Color, El, LineCap, Shape, canvas};
+use sim_body::mark::{Cut, Motion, Solid, Style, Tone, render};
 use sim_core::device::DeviceState;
-use sim_core::mark::{Cut, Motion, Solid, Style, Tone, render};
 use sim_core::platform::Platform;
 
 static STONE: LazyLock<Solid> = LazyLock::new(|| Solid::new(&Cut::SIMEE));

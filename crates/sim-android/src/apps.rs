@@ -206,7 +206,7 @@ impl Adb {
     }
 
     /// Runs the adb binary on the device with `args` after `-s <serial>`, for at most `limit`.
-    fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
+    pub(crate) fn run_binary(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
         let what = format!("adb -s {} {}", self.serial, args.join(" "));
         let (ok, mut text, stderr) = output_within(Command::new(self.binary()?).args(["-s", &self.serial]).args(args), limit, &what)?;
         text.push_str(&stderr);
@@ -226,6 +226,31 @@ impl Adb {
     /// simee's own adb client where the device has one.
     pub fn shell_output(&self, command: &str, limit: Duration) -> Result<(bool, String), String> {
         self.run(&["shell", command], limit)
+    }
+
+    /// [`Adb::shell_output`] with `script` on no host process's command line, for a line that
+    /// holds a secret (a screen lock PIN): simee's own adb client sends it over its socket, and the
+    /// `adb` binary gets it on its input (`adb shell -T`, whose guest shell reads it from there and
+    /// exits with its status), so `ps` on the host never shows it. Errors never hold `script`.
+    pub fn shell_unlisted(&self, script: &str, limit: Duration) -> Result<(bool, String), String> {
+        use crate::adb::AdbOps;
+        if let Some(native) = &self.native {
+            match native.shell(script, limit) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                Ok(r) => return Ok((r.ok, r.text)),
+                Err(e) => return Err(e.message().replace(script, "***")),
+            }
+        }
+        let what = format!("adb -s {} shell -T (a line on its input)", self.serial);
+        let mut adb = Command::new(self.binary()?);
+        adb.args(["-s", &self.serial, "shell", "-T"]);
+        let ran = capture(&mut adb, Some(format!("{script}\n").into_bytes()), limit, [1 << 20; 2], &what)?;
+        if ran.timed_out {
+            return Err(format!("`{what}` timed out after {limit:?}; stopped it"));
+        }
+        let mut text = String::from_utf8_lossy(&ran.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&ran.stderr));
+        Ok((ran.code == Some(0), text))
     }
 
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
@@ -297,18 +322,44 @@ impl Adb {
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
+        Ok(Launched { pid: self.wait_pid(package)?, activity })
+    }
+
+    /// Waits up to `pid_wait` for a process named for `package` (a checked name), as `launch` does.
+    pub fn wait_pid(&self, package: &str) -> Result<Option<u32>, String> {
+        let package = package_name(package)?;
         let deadline = Instant::now() + self.pid_wait;
         loop {
             let pid = self.pid(package)?;
             if pid.is_some() || Instant::now() >= deadline {
-                return Ok(Launched { pid, activity });
+                return Ok(pid);
+            }
+            sleep(PID_POLL);
+        }
+    }
+
+    /// Waits up to `limit` until `package` is the app in front (`foreground`'s resumed activity),
+    /// polling every `PID_POLL`; a failed read is retried until the deadline, and the error names
+    /// who was in front last or the last read error.
+    pub fn wait_foreground(&self, package: &str, limit: Duration) -> Result<(), String> {
+        let package = package_name(package)?;
+        let deadline = Instant::now() + limit;
+        let mut why;
+        loop {
+            match self.foreground() {
+                Ok(f) if f.bundle_id.as_deref() == Some(package) => return Ok(()),
+                Ok(f) => why = format!("in front: {}", f.bundle_id.as_deref().unwrap_or("nothing")),
+                Err(e) => why = format!("last read failed: {e}"),
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{package} didn't come to the front within {} ms ({why})", limit.as_millis()));
             }
             sleep(PID_POLL);
         }
     }
 
     /// `package`'s launcher activity (a checked package name).
-    fn launcher_activity(&self, package: &str) -> Result<String, String> {
+    pub fn launcher_activity(&self, package: &str) -> Result<String, String> {
         let found =
             self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
         launcher_component(&found, package)
@@ -457,6 +508,14 @@ impl Adb {
             Some(line) => Err(format!("{command}: {}", line.trim())),
             None => Ok(()),
         }
+    }
+
+    /// Runs one `input` command of [`sim_core::input`] (#2452), allowing it `lasting` beyond the
+    /// usual query deadline (a swipe blocks for its duration). `input` exits 0 on most failures,
+    /// so its output is read for them.
+    pub fn input(&self, command: &str, lasting: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + lasting)?;
+        sim_core::input::check_output(command, &out)
     }
 
     /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
@@ -792,6 +851,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unlisted_shell_line_goes_on_adbs_input_never_its_arguments() {
+        let dir = std::env::temp_dir().join(format!("sa-unlisted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // Records its arguments, then runs its input as the guest's shell would, exiting with its status.
+        crate::testing::write_script(&dir.join("adb"), "d=\"$(dirname \"$0\")\"\necho \"$*\" >> \"$d/calls\"\nexec sh\n");
+        let adb = Adb::bound(dir.join("adb"), "emulator-5554".into());
+        assert_eq!(adb.shell_unlisted("echo 4821", Duration::from_secs(10)), Ok((true, "4821\n".into())));
+        assert_eq!(adb.shell_unlisted("echo 4821 >&2; exit 3", Duration::from_secs(10)), Ok((false, "4821\n".into())));
+        let calls = std::fs::read_to_string(dir.join("calls")).expect("calls");
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-s emulator-5554 shell -T"; 2]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn screencap_cuts_a_warning_before_the_png_and_refuses_a_cut_body() {
         let png = sim_core::frame::encode_rgba(2, 3, &[9; 24]).expect("png");
         let mut warned =
@@ -992,6 +1066,28 @@ mod tests {
         assert!(gone.starts_with("launching com.example.crash: Error: Activity class"), "{gone}");
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
         assert_eq!(f.calls.calls().len(), 3, "the bad name never reached adb: {:?}", f.calls.calls());
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn wait_foreground_returns_when_the_app_is_in_front_and_names_who_is_not() {
+        let f = fixture("frontwait");
+        // The fake guest keeps Settings in front.
+        f.adb.wait_foreground("com.android.settings", Duration::from_millis(50)).expect("in front");
+        let err = f.adb.wait_foreground("com.example.app", Duration::from_millis(250)).expect_err("behind");
+        assert!(err.contains("com.example.app didn't come to the front") && err.contains("in front: com.android.settings"), "{err}");
+        assert!(f.adb.wait_foreground("a b", Duration::ZERO).is_err(), "the package name is checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_foreground_retries_a_failed_read() {
+        let f = fixture("frontretry");
+        f.calls.put("foreground.fail", b"1");
+        f.adb.wait_foreground("com.android.settings", Duration::from_secs(5)).expect("one failed read doesn't end the wait");
+        f.calls.put("foreground.fail", b"1000");
+        let err = f.adb.wait_foreground("com.android.settings", Duration::from_millis(250)).expect_err("never reads");
+        assert!(err.contains("last read failed") && err.contains("closed"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
 

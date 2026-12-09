@@ -88,7 +88,7 @@ impl Watch {
         let (structural, full) = observation_hashes(&current);
         debounce.base(started, structural, full);
         let mut retry = Retry::default();
-        retry.after_read(Instant::now(), !current.errors.is_empty());
+        retry.after_read(Instant::now(), &current.failed_pids());
         let settle = if automation { Settle::Actions } else { Settle::Quiet };
         Ok(Self { server, rx, _triggers: triggers, _poked: poked, debounce, retry, settle, current, ended: None, reads: 1 })
     }
@@ -181,7 +181,7 @@ impl Watch {
         keep_failed(&self.current, &mut observation);
         self.reads += 1;
         let read_ended = Instant::now();
-        self.retry.after_read(read_ended, !observation.errors.is_empty());
+        self.retry.after_read(read_ended, &observation.failed_pids());
         let (structural, full) = observation_hashes(&observation);
         let (outcome, causes) = self.debounce.end_read(read_ended, structural, full);
         // `automation` is outside the hashes (it isn't the screen), but a read that finds it moved

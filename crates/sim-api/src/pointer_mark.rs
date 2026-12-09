@@ -194,28 +194,10 @@ mod tests {
     const SERVER: u64 = 1;
     const DESKTOP: u64 = 2;
     const NO_WAIT: Duration = Duration::from_millis(30);
-
-    /// A scratch directory, removed on drop.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("sa-pointer-mark-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("dir");
-            Self(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    /// How long a test waits for a lock that is free or about to be. Another test's `fork` (a
+    /// spawned child) holds a copy of every open fd, this lock's included, until it execs, which
+    /// takes long on a loaded host; a wait costs nothing once the lock is free.
+    const FREE_WAIT: Duration = Duration::from_secs(30);
 
     fn boot(n: u64) -> Option<BootKey> {
         BootKey::of(true, Some(n), None)
@@ -230,6 +212,11 @@ mod tests {
     }
 
     fn take(path: &Path, owner: u64, boot: Option<BootKey>, kept: &mut Option<Kept>) -> Result<Option<PointerMark>, String> {
+        PointerMark::hold(path, owner, boot, kept, FREE_WAIT)
+    }
+
+    /// Like [`take`], for a lock that is held: it gives up after [`NO_WAIT`].
+    fn take_held(path: &Path, owner: u64, boot: Option<BootKey>, kept: &mut Option<Kept>) -> Result<Option<PointerMark>, String> {
         PointerMark::hold(path, owner, boot, kept, NO_WAIT)
     }
 
@@ -237,7 +224,7 @@ mod tests {
     /// drags with touches, its `pointer` is refused), and the server's next call reuses the lock.
     #[test]
     fn a_held_button_keeps_the_lock_and_turns_others_away() {
-        let dir = Scratch::new("1");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-1");
         let path = dir.path().join("simee").join("pointer-mark");
         let (mut server, mut desktop) = (None, None);
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
@@ -250,7 +237,7 @@ mod tests {
         assert_eq!(mark_at(&path).map(|m| m.press), Some(Press::Held));
         let started = Instant::now();
         assert!(take(&path, DESKTOP, boot(1), &mut desktop).unwrap().is_none(), "held elsewhere");
-        assert!(started.elapsed() < NO_WAIT, "turned away without waiting");
+        assert!(started.elapsed() < FREE_WAIT / 2, "turned away without waiting out the wait");
         let mut up = take(&path, SERVER, boot(1), &mut server).unwrap().expect("the server's own lock");
         assert_eq!(up.boot(), boot(1), "the kept lock's boot");
         assert_eq!(up.last().map(|m| (m.owner, m.press)), Some((SERVER, Press::Held)));
@@ -264,13 +251,13 @@ mod tests {
     /// away; once it ends, the lock goes with it.
     #[test]
     fn a_click_makes_others_wait() {
-        let dir = Scratch::new("2");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-2");
         let path = dir.path().join("pointer-mark");
         let mut kept = None;
         let mut click = take(&path, SERVER, boot(1), &mut kept).unwrap().unwrap();
         click.claim(SERVER, Press::during(Held::Nothing, true));
         assert_eq!(mark_at(&path).map(|m| m.press), Some(Press::Pressing));
-        let err = take(&path, DESKTOP, boot(1), &mut None).err().expect("waits, then times out");
+        let err = take_held(&path, DESKTOP, boot(1), &mut None).err().expect("waits, then times out");
         assert!(err.contains("moving this device's pointer"), "{err}");
         let waiter = {
             let path = path.clone();
@@ -286,7 +273,7 @@ mod tests {
     /// next process (this one too) lets go of the buttons before it homes.
     #[test]
     fn a_failed_call_lets_go_and_leaves_the_release_to_the_next() {
-        let dir = Scratch::new("3");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-3");
         let path = dir.path().join("pointer-mark");
         let mut kept = None;
         let mut mark = take(&path, SERVER, boot(1), &mut kept).unwrap().unwrap();
@@ -300,7 +287,7 @@ mod tests {
     /// pointer, and the next process, this one included, lets go of the buttons it left.
     #[test]
     fn a_dropped_holder_leaves_the_release_to_the_next() {
-        let dir = Scratch::new("4");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-4");
         let path = dir.path().join("pointer-mark");
         let mut server = None;
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
@@ -322,7 +309,7 @@ mod tests {
     /// marks nothing held.
     #[test]
     fn a_new_boot_drops_the_kept_lock() {
-        let dir = Scratch::new("5");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-5");
         let path = dir.path().join("pointer-mark");
         let mut server = None;
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
@@ -354,7 +341,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removed_mark_file_drops_the_kept_lock() {
-        let dir = Scratch::new("6");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-6");
         let path = dir.path().join("simee").join("pointer-mark");
         let mut server = None;
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();
@@ -362,7 +349,7 @@ mod tests {
         server = mark.finish(down());
         std::fs::remove_dir_all(dir.path().join("simee")).unwrap();
         let desktop = take(&path, DESKTOP, boot(1), &mut None).unwrap().expect("a new file, unlocked");
-        assert!(take(&path, SERVER, boot(1), &mut server).is_err(), "the holder waits for the new file's lock");
+        assert!(take_held(&path, SERVER, boot(1), &mut server).is_err(), "the holder waits for the new file's lock");
         assert!(server.is_none(), "the stale lock is gone");
         drop(desktop);
         assert!(take(&path, SERVER, boot(1), &mut server).unwrap().is_some());
@@ -373,7 +360,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removed_mark_text_drops_the_kept_lock() {
-        let dir = Scratch::new("7");
+        let dir = sim_core::scratch::Scratch::new("sa-pointer-mark-7");
         let path = dir.path().join("pointer-mark");
         let mut server = None;
         let mut mark = take(&path, SERVER, boot(1), &mut server).unwrap().unwrap();

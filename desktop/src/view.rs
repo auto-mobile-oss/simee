@@ -412,7 +412,7 @@ fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(crate::mark::mark(sim_core::mark::Motion::Working, clock, 14.0).key("window-busy-mark"))
+            .child(crate::mark::mark(sim_body::mark::Motion::Working, clock, 14.0).key("window-busy-mark"))
             .child(text(work).key("window-busy").font(type_::MONO_CAPTION).color(t.text_secondary).truncate().min_w(0.0))
     });
     let search = rune::text_input(&s.list.search, type_::BODY)
@@ -641,6 +641,8 @@ pub fn entries_for(s: &State, pages: &[PaneId], t: Theme) -> Vec<El> {
 pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Option<f32>) -> El {
     let d = &s.devices[i];
     let selected = s.selected.as_deref() == Some(d.udid.as_str());
+    // An AVD this host can't boot is dimmed and says so (#2615).
+    let blocker = s.scan.blockers.get(&d.udid);
     let highlight = selection(t, s.dark);
     // The row's mark agrees with the stage: a job on the device turns it.
     let job = s.jobs.label(&d.udid);
@@ -661,7 +663,11 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
     // The row's name, or the rename field its menu opened (#608).
     let name = match s.device_menu.renaming(&d.udid, crate::device_menu::Place::Row) {
         Some(r) => crate::device_menu::rename_field(r, &s.device_menu.name, type_::BODY, s.dark, t).grow(1.0).min_w(0.0),
-        None => text(crate::list::display_name(d)).font(type_::BODY).color(t.text).grow(1.0).truncate(),
+        None => text(crate::list::display_name(d))
+            .font(type_::BODY)
+            .color(if blocker.is_some() { t.text_secondary } else { t.text })
+            .grow(1.0)
+            .truncate(),
     };
     let line = row().w_full().h(30.0).center_y().child(bar).child(
         row()
@@ -683,7 +689,10 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
     let mut item = col()
         .key(row_key("device-row", &d.udid))
         .role("button")
-        .label(format!("{}, {}", crate::list::display_name(d), d.label()))
+        .label(match blocker {
+            Some(_) => format!("{}, {}, can't boot on this host", crate::list::display_name(d), d.label()),
+            None => format!("{}, {}", crate::list::display_name(d), d.label()),
+        })
         .focusable(true)
         .press_on_return()
         .hover_group()
@@ -700,6 +709,9 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         })
         .child(line)
         .children(crate::list::row_extras(s, d, t).map(|e| e.pb(4.0)));
+    if let Some(why) = blocker {
+        item = item.help(format!("Can't boot on this host: {why}"));
+    }
     if selected {
         item = item.fill(highlight.fill);
     } else if highlighted {
@@ -845,7 +857,7 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
     let device = s.scan.android.as_ref().filter(|d| Some(d.info.udid.as_str()) == selected);
     let empty = Empty::of(booting, device.and_then(|d| d.running.as_ref()));
-    let motion = if booting { sim_core::mark::Motion::Boot } else { sim_core::mark::Motion::Idle };
+    let motion = if booting { sim_body::mark::Motion::Boot } else { sim_body::mark::Motion::Idle };
     let mut body = col()
         .key("placeholder")
         .w_full()
@@ -1532,6 +1544,23 @@ mod tests {
 
     /// #725: at the window's minimum (420 pt) both panes are collapsed and the note saying why
     /// wraps onto as many lines as it needs, whole and inside the window.
+    /// #2615: an AVD this host can't boot is named so in its row, and the others' rows aren't.
+    #[test]
+    fn an_unbootable_avd_row_says_so() {
+        let mut rt = runtime(crate::demo, (1240.0, 870.0));
+        settle(&mut rt);
+        let udid = rt.state.devices.iter().find(|d| d.platform == sim_core::platform::Platform::Android).expect("an AVD").udid.clone();
+        let other = rt.state.devices.iter().find(|d| d.udid != udid).expect("another").udid.clone();
+        rt.update(|s, _| {
+            s.scan.blockers.insert(udid.clone(), "x86_64 images run in simee only on an x86_64 Linux host".into());
+        });
+        settle(&mut rt);
+        let row = info(&rt, &row_key("device-row", &udid)).expect("the row");
+        assert!(row.label.as_deref().is_some_and(|l| l.ends_with("can't boot on this host")), "{:?}", row.label);
+        let row = info(&rt, &row_key("device-row", &other)).expect("another row");
+        assert!(row.label.as_deref().is_some_and(|l| !l.contains("can't boot")), "{:?}", row.label);
+    }
+
     #[test]
     fn the_narrow_note_wraps_at_the_minimum_width() {
         let mut rt = runtime(crate::demo, (1240.0, 870.0));

@@ -89,7 +89,7 @@ runners() { # runner json...
 route() {
   rm -f "$work/output" "$work/summary" "$FAKE_GH_LOG"
   out=$(env SIMEE_MAC_POOL_ENABLED=true ELIGIBLE=true \
-    SIMEE_MAC_RUNNER_READ_TOKEN=secret GITHUB_REPOSITORY=kaeawc/simee \
+    SIMEE_MAC_RUNNER_READ_TOKEN=secret GITHUB_REPOSITORY=auto-mobile-oss/simee \
     GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" \
     FAKE_GH_RESPONSE="$work/runners.json" "$@" bash "$here/mac-pool-routing.sh" 2>&1)
   status=$?
@@ -102,7 +102,7 @@ all_hosted() { routes hosted; }
 runners "$(runner simee-mac-1 online false simee-mac)" "$(runner simee-mac-2 online false simee-mac)"
 route
 check "two idle runners: lint-test self-hosted" "$(is routes self-hosted)"
-check "the runners are listed with the token" "$(is grep -q 'api --paginate /repos/kaeawc/simee/actions/runners?per_page=100 token=secret' "$FAKE_GH_LOG")"
+check "the runners are listed with the token" "$(is grep -q 'api --paginate /repos/auto-mobile-oss/simee/actions/runners?per_page=100 token=secret' "$FAKE_GH_LOG")"
 # shellcheck disable=SC2016 # the backticks are Markdown, matched literally
 check "the summary has lint-test's row" "$(is grep -qF '| `lint-test` | self-hosted |' "$work/summary")"
 
@@ -183,22 +183,61 @@ qjobs 1 "$(qjob in_progress self-hosted simee-mac)" "$(qjob queued ubuntu-latest
 qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
 qjobs 7 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
-check "both busy, one job waiting of two allowed: lint-test waits for the Mac" "$(is routes self-hosted)"
+check "both busy, 1 job waiting: lint-test waits for the Mac" "$(is routes self-hosted)"
 check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=in_progress&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
 check "this run's own jobs are not counted" "$(is test -z "$(grep 'actions/runs/7/jobs' "$FAKE_GH_LOG")")"
-check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 2 wait)' "$work/summary")"
+check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 9 wait' "$work/summary")"
 
-qjobs 1 "$(qjob queued self-hosted simee-mac)"
+# A short queue on a busy Mac is still faster than 38 minutes hosted: 4 / 2 * 7.5 + 7.5 = 22.5.
+qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
-check "both busy, two jobs waiting: hosted" "$(is routes hosted)"
-check "it stops counting at the limit" "$(is test "$(grep -c '/jobs?filter=latest' "$FAKE_GH_LOG")" = 2)"
-queue MAC_POOL_MAX_WAITING_PER_RUNNER=2
-check "a larger allowance per runner waits again" "$(is routes self-hosted)"
-queue MAC_POOL_MAX_WAITING_PER_RUNNER=0
-check "an allowance of 0 never waits" "$(is routes hosted)"
-check "an allowance of 0 counts nothing" "$(is test -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
-queue MAC_POOL_MAX_WAITING_PER_RUNNER=many
-check "a bad allowance sends all hosted" "$(is all_hosted)"
+check "both busy, 4 jobs waiting (22.5 min): still the Mac" "$(is routes self-hosted)"
+
+for r in 1 2; do
+  qjobs "$r" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+done
+queue
+check "both busy, 8 waiting (8 / 2 * 7.5 + 7.5 = 37.5 min): the Mac" "$(is routes self-hosted)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "both busy, 9 waiting (41.25 min): hosted" "$(is routes hosted)"
+
+# A very long queue: 12 waiting on two runners, (12 / 2 + 1) * 7.5 = 52 min >= 38.
+for r in 1 2 7; do
+  qjobs "$r" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+done
+qruns 1 2 3 7
+qjobs 3 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "both busy, a very long queue (over 38 min): hosted" "$(is routes hosted)"
+check "it stops counting at the limit" "$(is test "$(grep -c '/jobs?filter=latest' "$FAKE_GH_LOG")" = 3)"
+runners "$(runner simee-mac-1 online true simee-mac)"
+queue
+check "one busy runner, 10 waiting: hosted" "$(is routes hosted)"
+qruns 1 7
+qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "one busy runner, 4 waiting (4 * 7.5 + 7.5 = 37.5 min): the Mac" "$(is routes self-hosted)"
+qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+queue
+check "one busy runner, 5 waiting (45 min): hosted" "$(is routes hosted)"
+queue MAC_POOL_JOB_MINUTES=2
+check "a faster job time waits longer" "$(is routes self-hosted)"
+queue MAC_POOL_JOB_MINUTES=38
+check "a job time at the hosted time never waits" "$(is routes hosted)"
+check "a job time at the hosted time counts nothing" "$(is test -z "$(grep 'workflows/ci.yml/runs' "$FAKE_GH_LOG")")"
+queue MAC_POOL_HOSTED_MINUTES=60
+check "a longer hosted time waits longer" "$(is routes self-hosted)"
+queue MAC_POOL_JOB_MINUTES=many
+check "a bad job time sends all hosted" "$(is all_hosted)"
+queue MAC_POOL_HOSTED_MINUTES=
+check "a bad hosted time sends all hosted" "$(is all_hosted)"
+runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 online true simee-mac)"
+qruns 1 2 7
+qjobs 1 "$(qjob in_progress self-hosted simee-mac)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
+qjobs 7 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 
 qjobs 1 "$(qjob in_progress self-hosted simee-mac)"
 queue MAC_QUEUE_READ_TOKEN=
@@ -238,7 +277,7 @@ jobs_page() {
 watch() {
   echo "$t0" >"$FAKE_NOW"
   rm -f "$work/summary" "$FAKE_SLEEPS" "$FAKE_GH_LOG"
-  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=kaeawc/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
+  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=auto-mobile-oss/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" \
     MAC_QUEUE_NOW_CMD=fake-date MAC_QUEUE_SLEEP_CMD=fake-sleep "$@" bash "$here/mac-queue-watchdog.sh" 2>&1)
   status=$?
@@ -284,7 +323,7 @@ ok_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"cancell
 failed_steps='[{"name":"a","conclusion":"success"},{"name":"b","conclusion":"failure"}]'
 lost() {
   rm -f "$work/summary" "$FAKE_GH_LOG"
-  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=kaeawc/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
+  out=$(env GH_TOKEN=t GITHUB_REPOSITORY=auto-mobile-oss/simee GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_STEP_SUMMARY="$work/summary" FAKE_GH_RESPONSE="$work/jobs.json" "$@" bash "$here/mac-runner-lost.sh" 2>&1)
   status=$?
 }
@@ -339,7 +378,7 @@ mac() {
     shift
   done
   rm -f "$work/env"
-  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=kaeawc/simee HEAD_REPO=kaeawc/simee \
+  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
     PR_AUTHOR=kaeawc GITHUB_ACTOR=kaeawc GITHUB_TRIGGERING_ACTOR=kaeawc GITHUB_JOB=lint-test \
     GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 \
     RUNNER_WORKSPACE="$work/runner-work" \
@@ -352,6 +391,8 @@ mkdir -p "$work/runner-temp"
 mac setup
 check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
 check "setup: the target dir is the runner's, per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/runner-work/simee-ci.noindex/target/lint-test" "$work/env")"
+check "setup: incremental compilation is on, overriding ci.yml's CARGO_INCREMENTAL=0" "$(is grep -qx 'CARGO_INCREMENTAL=1' "$work/env")"
+check "setup: sign-run stamps live in the runner's directory, not the job's TMPDIR" "$(is grep -qx "SIGN_RUN_STAMPS=$work/runner-work/simee-ci.noindex/sign-run-stamps" "$work/env")"
 check "setup: HOME moves under RUNNER_TEMP" "$(is grep -qx "HOME=$work/runner-temp/simee-job/home" "$work/env")"
 check "setup: rustup is read, never auto-installed into" "$(is grep -qx 'RUSTUP_AUTO_INSTALL=0' "$work/env")"
 check "setup: Xcode is pinned for the job" "$(is grep -qx 'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer' "$work/env")"
@@ -360,6 +401,11 @@ for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone 
   mac "$refused" setup
   check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
 done
+
+mac GITHUB_EVENT_NAME=schedule HEAD_REPO= PR_AUTHOR= GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone setup
+check "setup: the nightly run on this repository is accepted" "$(is test "$status" -eq 0)"
+mac GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY=someone/simee setup
+check "setup: refuses a nightly run on another repository" "$(is test "$status" -ne 0)"
 
 kept="$work/runner-work/simee-ci.noindex/target/lint-test/release/kept"
 stale="$work/runner-work/simee-ci.noindex/target/lint-test/doc/trait.impl/core/marker/trait.Send.js"
@@ -454,7 +500,9 @@ changes_job=$(job changes)
 eligible=$(sed -n "s/^ *if: \(vars.SIMEE_MAC_POOL_ENABLED == 'true' .*\)$/\1/p" "$ci")
 check "ci.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$eligible")" = 1)"
 check "ci.yml: the mac_lint_test output applies the same expression" "$(is test "$(grep -cF "\${{ ($eligible) && " "$ci")" = 1)"
-check "ci.yml: only the owner's same-repository pull requests are eligible" "$(is grep -qF "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: only the owner's same-repository pull requests and the nightly run are eligible" "$(is grep -qF "(github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: the nightly run is eligible on this repository only" "$(is grep -qF "github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule'" <<<"$eligible")"
+check "ci.yml: only nightly-red can write issues" "$(is test "$(grep -c 'issues: write' "$ci")" = 1 -a -n "$(job nightly-red | grep 'issues: write')")"
 check "ci.yml: only runs the owner pushed and started are eligible" "$(is grep -qF "github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'" <<<"$eligible")"
 check "ci.yml: pushes (main included) are never eligible" "$(is test -z "$(grep -F "'push'" <<<"$eligible")")"
 # shellcheck disable=SC2016 # a workflow expression, matched literally

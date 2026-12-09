@@ -1,0 +1,28 @@
+[package]
+name = "simee-prototype"
+description = "Prototype specs: the shared contract validator (limits, capability gates, precise JSON-path errors), the revision store, the patch protocol with its conflict answers, and per-prototype event buffers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["prototype", "validation", "json", "patch"]
+categories = ["development-tools::testing", "parser-implementations"]
+include = ["/Cargo.toml", "/LICENSE", "/NOTICE.md", "/src", "/contract"]
+
+[lib]
+doctest = false
+
+[dependencies]
+fancy-regex.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-pub const REPO: &str = "https://github.com/kaeawc/simee";
+pub const REPO: &str = "https://github.com/auto-mobile-oss/simee";
 pub const README: &str = include_str!("../../README.md");
 
 /// One page of `docs/`, served at `/docs/{slug}/`.

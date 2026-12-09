@@ -688,7 +688,7 @@ mod tests {
 
     #[test]
     fn concurrent_pose_writers_lose_no_line() {
-        let dir = std::env::temp_dir().join(format!("simee-poses-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-poses");
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("duo-poses");
         let udids: Vec<String> = (0..8).map(|i| format!("UDID-{i}")).collect();
@@ -708,7 +708,6 @@ mod tests {
             let key = sim_core::duo::KeptPose { udid, springboard: 100 + i as i32, started_s: 5 };
             assert_eq!(sim_core::duo::kept_pose(&text, &key), Some(19.0), "{udid}'s last write survives");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

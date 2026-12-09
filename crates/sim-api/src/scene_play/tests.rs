@@ -2,7 +2,7 @@ use super::*;
 use crate::methods::dispatch;
 
 fn session() -> Session {
-    let root = std::env::temp_dir().join(format!("sa-play-{}", std::process::id()));
+    let root = sim_core::scratch::Scratch::new("sa-play");
     Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") }))
 }
 
@@ -155,7 +155,7 @@ fn a_dry_run_lists_the_light_and_the_look_as_their_own_calls() {
 /// #2157: the keys a step may give `environment` and `finish` are those methods' parameters.
 #[test]
 fn the_step_keys_are_the_methods_parameters() {
-    use sim_core::scene::timeline::{DEVICE_FINISH, DEVICE_FINISH_KEYS, ENVIRONMENT, ENVIRONMENT_KEYS};
+    use sim_body::scene::timeline::{DEVICE_FINISH, DEVICE_FINISH_KEYS, ENVIRONMENT, ENVIRONMENT_KEYS};
     for (method, keys) in [(ENVIRONMENT, ENVIRONMENT_KEYS), (DEVICE_FINISH, DEVICE_FINISH_KEYS)] {
         let schema = crate::input_schema(method).expect("schema");
         let mut have: Vec<&str> = schema["properties"].as_object().expect("properties").keys().map(String::as_str).collect();

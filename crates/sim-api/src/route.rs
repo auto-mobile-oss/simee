@@ -61,7 +61,8 @@ impl Sink for IosSink {
         let mut p = self.params.clone();
         p["latitude"] = json!(fix.latitude);
         p["longitude"] = json!(fix.longitude);
-        crate::methods::call(&mut self.session, "location", &p).map(drop)
+        // The route call that started this thread passed the gate (lease, queue) already.
+        crate::lease::trusted(|| crate::methods::call(&mut self.session, "location", &p)).map(drop)
     }
 }
 
@@ -598,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_route_file_is_read_by_path() {
-        let dir = std::env::temp_dir().join(format!("simee-route-file-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-route-file");
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("r.gpx");
         std::fs::write(&path, r#"<gpx><wpt lat="1" lon="2"/><wpt lat="1.001" lon="2"/></gpx>"#).expect("write");
@@ -727,6 +728,36 @@ mod tests {
         until("the thread to end", || player.lock().done);
     }
 
+    /// The player's thread sends iOS fixes for a route call that passed the lease gate: it neither
+    /// is refused by the lease nor waits on its own call's turn (#2461).
+    #[test]
+    fn an_ios_route_thread_is_not_gated_by_a_lease_its_call_passed() {
+        let d = "00000000-0000-4000-8000-0000000000a1";
+        let mut holder = Session::default();
+        call_lease(&mut holder, d, "acquire");
+        let params = json!({"device": d});
+        let sent = std::thread::spawn(move || {
+            IosSink { session: Session::default(), params }.send(&Fix {
+                latitude: 1.0,
+                longitude: 2.0,
+                altitude: None,
+                speed_mps: 0.0,
+                bearing_deg: 0.0,
+                leg: 0,
+                distance_m: 0.0,
+            })
+        })
+        .join()
+        .expect("thread");
+        let e = sent.expect_err("no simulator on this host");
+        assert!(!e.contains("device_owned_by_other"), "{e}");
+        call_lease(&mut holder, d, "release");
+    }
+
+    fn call_lease(s: &mut Session, d: &str, action: &str) {
+        crate::methods::call(s, "device_lease", &json!({"device": d, "action": action, "owner": "alice"})).expect(action);
+    }
+
     #[test]
     fn a_failed_standing_update_is_sent_again() {
         let r = Recorder::default();
@@ -817,18 +848,12 @@ mod tests {
 
         struct Fixture {
             s: Session,
-            root: std::path::PathBuf,
+            root: sim_core::scratch::Scratch,
             emulator: FakeEmulator,
         }
 
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.root);
-            }
-        }
-
         fn fixture(tag: &str) -> Fixture {
-            let dir = std::path::PathBuf::from("/tmp").join(format!("sa-route-{tag}-{}", std::process::id()));
+            let dir = sim_core::scratch::Scratch::short(&format!("sa-route-{tag}"));
             let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");

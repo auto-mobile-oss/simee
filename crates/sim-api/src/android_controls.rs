@@ -349,13 +349,13 @@ fn target_mib(p: &Value) -> Result<Option<u64>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
             let mib = v.as_u64().ok_or("target_mib must be a whole number of MiB (0 lets the balloon go)")?;
-            sim_core::memory::target_pages(mib)?;
+            emu_proto::memory::target_pages(mib)?;
             Ok(Some(mib))
         }
     }
 }
 
-fn memory_json(r: &sim_core::memory::Report) -> Value {
+fn memory_json(r: &emu_proto::memory::Report) -> Value {
     json!({
         "host_rss_bytes": r.host_rss_bytes,
         "guest_ram_resident_bytes": r.guest_ram_resident_bytes,
@@ -467,14 +467,8 @@ mod tests {
 
     struct Fixture {
         s: Session,
-        root: std::path::PathBuf,
+        root: sim_core::scratch::Scratch,
         emulator: FakeEmulator,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
     }
 
     /// A session over a running AVD `phone` whose emulator is the fake.
@@ -484,7 +478,7 @@ mod tests {
 
     /// [`fixture`] with the emulator `emulator` makes.
     fn fixture_with(tag: &str, emulator: fn(&Android, &str) -> FakeEmulator) -> Fixture {
-        let dir = std::path::PathBuf::from("/tmp").join(format!("sa-acontrols-{tag}-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short(&format!("sa-acontrols-{tag}"));
         let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

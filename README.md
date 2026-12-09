@@ -128,7 +128,7 @@ scoop install simee                           # Windows: Android devices only; t
 download it. Then `simee list` shows your devices (`simee devices` is the same command).
 
 Or [build from source](docs/install.md#from-source) (`cargo install --locked simee simee-emu`), or download an archive from the
-[releases](https://github.com/kaeawc/simee/releases): a `.dmg` for the desktop on macOS, an
+[releases](https://github.com/auto-mobile-oss/simee/releases): a `.dmg` for the desktop on macOS, an
 `.msi` on Windows. They are not code-signed yet, so the first run asks:
 [docs/install.md](docs/install.md).
 
@@ -137,9 +137,9 @@ needs Rust (pinned in `rust-toolchain.toml`). `simee doctor` says what this Mac 
 
 | | Apple silicon (M1 and later) | Intel |
 | --- | --- | --- |
-| iOS devices | Xcode 26 or 27 (macOS 15.6+) | planned ([#241](https://github.com/kaeawc/simee/issues/241)) |
+| iOS devices | Xcode 26 or 27 (macOS 15.6+) | planned ([#241](https://github.com/auto-mobile-oss/simee/issues/241)) |
 | iOS audio capture and mute | macOS 14.2+ | planned |
-| Android devices (`emu`) | macOS 15+; 4 KiB guest memory pages on macOS 26+ | planned ([#242](https://github.com/kaeawc/simee/issues/242)) |
+| Android devices (`emu`) | macOS 15+; 4 KiB guest memory pages on macOS 26+ | planned ([#242](https://github.com/auto-mobile-oss/simee/issues/242)) |
 
 Tested on macOS 26; the floors and their sources: [docs/development.md](docs/development.md#support-matrix).
 
@@ -177,14 +177,14 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 ## Not yet
 
-- iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/kaeawc/simee/issues/241)). Android
-  runs on Apple silicon (Intel: [#242](https://github.com/kaeawc/simee/issues/242)), and on x86_64 Linux in software
+- iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/auto-mobile-oss/simee/issues/241)). Android
+  runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux in software
   mode (x86_64 images; slow frames, see above). arm64 Linux with KVM boots the board (a Linux
   guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
   arm64 KVM hardware yet, and KVM boots have no host graphics yet
-  ([#54](https://github.com/kaeawc/simee/issues/54)).
+  ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
-- Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/kaeawc/simee/issues/1542)).
+- Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.
 - Automotive and Android XR images have their devices implemented but have not been booted.
@@ -211,4 +211,4 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 ## License
 
-MIT
+Apache License 2.0. Copyright 2026 Jason Pearson. See [LICENSE](LICENSE).

@@ -4,7 +4,7 @@ description = "simee desktop app: one live, interactive window for iOS simulator
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
+license = "Apache-2.0"
 publish = false
 
 # A workspace of its own: Rune is a large git dependency with a GPU stack. Keeping it out of the
@@ -16,6 +16,8 @@ name = "simee-desktop"
 path = "src/main.rs"
 
 [dependencies]
+emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
+sim-body = { package = "simee-body", path = "../crates/sim-body" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
@@ -144,6 +146,8 @@ incremental = false
 # requests, and nothing in the view tests needs them fast: build those at 0. A warm `cargo test
 # --profile ci` after a sim-core edit, 4-CPU Linux VM: 29.8 s at 2, 17.4 s this way (#213).
 # `scripts/ci-scope.py check` keeps this list equal to the path dependencies.
+[profile.ci.package.simee-a11y]
+opt-level = 0
 [profile.ci.package.simee-android]
 opt-level = 0
 [profile.ci.package.simee-api]
@@ -151,6 +155,8 @@ opt-level = 0
 [profile.ci.package.simee-apple-tooling]
 opt-level = 0
 [profile.ci.package.simee-audio]
+opt-level = 0
+[profile.ci.package.simee-body]
 opt-level = 0
 [profile.ci.package.simee-bundle]
 opt-level = 0
@@ -168,6 +174,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-hvf]
 opt-level = 0
+[profile.ci.package.simee-emu-proto]
+opt-level = 0
 [profile.ci.package.simee-emu-sdk]
 opt-level = 0
 [profile.ci.package.simee-emu-sparse]
@@ -183,6 +191,8 @@ opt-level = 0
 [profile.ci.package.simee-recording]
 opt-level = 0
 [profile.ci.package.simee-rtc]
+opt-level = 0
+[profile.ci.package.simee-trace]
 opt-level = 0
 [profile.ci.package.simee-winpipe]
 opt-level = 0

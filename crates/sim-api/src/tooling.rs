@@ -756,6 +756,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "platform": "android",
         "sdk_root": scan.sdk_root,
         "renderer_lib64": renderer_lib64,
+        "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
         "avd_homes": homes_out,
         "running": running_out,
         "items": items,
@@ -955,6 +956,17 @@ fn system_images(
         .collect()
 }
 
+/// Why the renderer override (`SIMEE_RENDERER` or `-renderer`, as `source`) is invalid, with the fix,
+/// or `None` when there is none or it is fine. `renderer_lib64` and the items use the lenient choice
+/// (what would load without the override), which would otherwise hide this: emu itself refuses to
+/// boot with a bad override (#2373, #2848).
+fn renderer_override_error(sdk: &Path, source: Option<(PathBuf, &str)>) -> Option<String> {
+    source.as_ref()?;
+    emu_sdk::renderer::choose_named(sdk, source)
+        .err()
+        .map(|e| format!("{e}; unset it, or point it at a directory with a valid renderer (a `lib64` of the emulator's libraries)"))
+}
+
 /// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them
 /// mapped (it doesn't yet record which `lib64` it loaded), so all count as in use while one runs.
 fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item> {
@@ -976,13 +988,14 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item
             };
             item.extra.insert("loaded".into(), json!(is_loaded));
             if !is_loaded {
-                item.note = Some(
-                    if let Some(c) = emu_sdk::renderer::choose_from_env(sdk).filter(|c| c.source != emu_sdk::renderer::Source::Simee) {
+                item.note = Some(match emu_sdk::renderer::choose_from_env(sdk) {
+                    // An invalid `SIMEE_RENDERER` stops emu at startup: say so here too (#2373).
+                    Err(e) => format!("not loaded: {e}"),
+                    Ok(Some(c)) if c.source != emu_sdk::renderer::Source::Simee => {
                         format!("not loaded: emu loads {} ({})", c.lib64.display(), c.reason)
-                    } else {
-                        "not loaded: a newer revision is installed".into()
-                    },
-                );
+                    }
+                    Ok(_) => "not loaded: a newer revision is installed".into(),
+                });
             }
             item
         })
@@ -1032,7 +1045,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
-    let loaded = emu_sdk::renderer::choose_from_env(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
+    let loaded = emu_sdk::renderer::choose_lenient(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
     let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
     let mut item = Item {
         kind: "sdk_emulator",

@@ -352,17 +352,21 @@ fn image_frames_are_the_file_on_both_cameras() {
 fn a_device_screen_through_a_fake_backend_reaches_both_cameras() {
     let (_hub, feed) = serve("device", SourceSpec::parse("device:A").expect("device:A"));
     on_both(&mut cameras(&feed), |cam| {
-        let got = frames(cam, 0, FRAMES);
-        let counters: Vec<u32> = got
-            .iter()
-            .map(|g| match shows(g, None) {
-                Shows::DeviceA(n) => n,
-                other => panic!("{} camera: device A's screen, not {other:?}", cam.name),
-            })
-            .collect();
+        let name = cam.name;
+        let counter = |g: &Got| match shows(g, None) {
+            Shows::DeviceA(n) => n,
+            other => panic!("{name} camera: device A's screen, not {other:?}"),
+        };
+        let mut counters: Vec<u32> = frames(cam, 0, FRAMES).iter().map(counter).collect();
         // The device paces the capture: a still screen repeats its frame, a new one moves it on.
+        // A poster starved for the first frames repeats one card, so read on until a new card
+        // arrives (bounded by GUARD), checking every frame read.
+        let started = Instant::now();
+        while counters.last() <= counters.first() {
+            assert!(started.elapsed() < GUARD, "{} camera: A's screen counter never advanced: {counters:?}", cam.name);
+            counters.push(counter(&next(cam)));
+        }
         assert!(counters.windows(2).all(|w| w[1] >= w[0]), "{} camera: A's screen counter never goes back: {counters:?}", cam.name);
-        assert!(counters[FRAMES - 1] > counters[0], "{} camera: A's screen counter advances: {counters:?}", cam.name);
     });
 }
 

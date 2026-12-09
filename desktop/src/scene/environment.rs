@@ -1,5 +1,5 @@
 //! Environment effects in the 3D view (#1378): the glass over the live screen lit by the device's
-//! environment (`sim_core::environment`, set with the API's `environment`). This module reads the
+//! environment (`sim_body::environment`, set with the API's `environment`). This module reads the
 //! saved settings, keeps the frame-time meter and quality governor, packs what the shader wants
 //! (`environment.wgsl`, appended to scene.wgsl) and draws the frame-time HUD. Each preset's own
 //! part (its uniform block, readout and scenes) is its module here. The scene's own
@@ -21,7 +21,7 @@ use rune::tok::{radius, type_};
 use rune::wgpu;
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved, Settings};
+use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved, Settings};
 
 use crate::State;
 
@@ -702,7 +702,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     }
     for (i, lamp) in r.lamps.iter().take(2).enumerate() {
         put(9 + 2 * i, [lamp.direction[0], lamp.direction[1], lamp.direction[2], lamp.radius]);
-        let c = sim_core::environment::kelvin_rgb(lamp.kelvin);
+        let c = sim_body::environment::kelvin_rgb(lamp.kelvin);
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
@@ -847,8 +847,8 @@ pub fn bench_scene(s: &mut State) {
 /// the governor's choice under a pinned label).
 fn bench_settings(text: &str) -> Result<Settings, String> {
     let text = text.trim();
-    if text.is_empty() || text == sim_core::environment::OFF {
-        return Ok(Settings { name: sim_core::environment::OFF.into(), ..Settings::default() });
+    if text.is_empty() || text == sim_body::environment::OFF {
+        return Ok(Settings { name: sim_body::environment::OFF.into(), ..Settings::default() });
     }
     let given: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("SIMEE_ENVIRONMENT is not JSON: {e}"))?;
     let settings: Settings = serde_json::from_value(given.clone()).map_err(|e| format!("SIMEE_ENVIRONMENT: {e}"))?;
@@ -935,7 +935,7 @@ mod tests {
 
     use super::jog::jogging;
     use super::*;
-    use sim_core::environment::{Coating, Hold, Weather};
+    use sim_body::environment::{Coating, Hold, Weather};
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -965,7 +965,7 @@ mod tests {
                 assert!(wgsl.contains(&line), "the shader should say {line}");
             }
         }
-        let mut scenes: Vec<(String, Settings)> = sim_core::environment::PRESETS
+        let mut scenes: Vec<(String, Settings)> = sim_body::environment::PRESETS
             .iter()
             .map(|p| (p.name.to_string(), Settings { name: p.name.into(), ..Settings::default() }))
             .collect();
@@ -1017,7 +1017,7 @@ mod tests {
             assert!(*vec4 <= EXTRA_VEC4, "{name}'s block fits the shared one");
         }
         assert_eq!(VEC4, GLASS_VEC4 + 1 + EXTRA_VEC4, "the glass, the tag, the block");
-        for p in sim_core::environment::PRESETS {
+        for p in sim_body::environment::PRESETS {
             let own = BLOCKS.iter().find(|(n, ..)| *n == p.name);
             // Before dawn, by day and at night: the city's lights are on only at night, the highway's
             // block and the forest's canopy at any hour.
@@ -1315,7 +1315,7 @@ mod tests {
             let mut clock = Clock::new();
             let _ = frame_begin_at(clock.0);
             // Warm: every ring fills (frame, CPU and GPU times), the HUD takes its sample at t = 10.
-            for _ in 0..sim_core::environment::WINDOW {
+            for _ in 0..sim_body::environment::WINDOW {
                 let began = frame_begin_at(clock.advance(13));
                 gpu_sample(4.0, super::epoch());
                 frame_end_at(began, clock.advance(3), AUTO);

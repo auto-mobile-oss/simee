@@ -583,12 +583,6 @@ mod tests {
     const UDID: &str = "8D3A5C4E-1B2F-4C6D-9E8F-0A1B2C3D4E5F";
     const ROOT: i32 = 100;
 
-    fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-park-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
     fn start(pid: i32) -> Start {
         Start { s: 1_700_000_000 + pid as u64, us: 3 }
     }
@@ -652,18 +646,13 @@ mod tests {
     }
 
     /// A store of its own, removed on drop.
-    struct Scratch(PathBuf);
+    struct Scratch(sim_core::scratch::Scratch);
 
     impl Scratch {
         fn new(tag: &str) -> (Scratch, Store) {
-            let dir = temp(tag);
-            (Scratch(dir.clone()), Store::at(dir.join(PARKED_DIR)))
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).ok();
+            let dir = sim_core::scratch::Scratch::new(&format!("simee-park-{tag}"));
+            let store = Store::at(dir.join(PARKED_DIR));
+            (Scratch(dir), store)
         }
     }
 

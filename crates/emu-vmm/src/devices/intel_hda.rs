@@ -1,5 +1,5 @@
-//! Intel HDA (ICH6, `8086:2668`), the sound card stock gives API 29 and 30 images (`-soundhw
-//! hda`; their kernels have no virtio-snd driver), with QEMU's duplex codec
+//! Intel HDA (ICH6, `8086:2668`), the sound card stock gives API 29, 30 and 31 images
+//! (`-soundhw hda`; none enables `VirtioSndCard`), with QEMU's duplex codec
 //! ([`super::hda_codec`]) at address 0. Stock's layout and evidence: docs/reference/stock-board.md
 //! "Intel HDA".
 //!
@@ -594,9 +594,14 @@ impl State {
                 return Some(end);
             }
             self.transfer(i, f, addr, len as usize, mem, end - length);
-            // Late by more than an entry (the host descheduled this thread): this one now and the
-            // rest at the stream's rate from here, never a burst of interrupts.
-            self.streams[i].cursor = Some(if now.saturating_duration_since(end) > length { now } else { end });
+            // Late by less than the whole buffer: the next entry starts where this one ended, so
+            // the stream keeps its nominal rate (the guest's lists split periods at page
+            // boundaries into entries as short as one frame, and resetting on every wake that
+            // came later than such an entry lost a few ms per pass: #2094). Late by more (the
+            // host descheduled this thread): this one now and the rest at the stream's rate from
+            // here, never a burst of more than one buffer.
+            let buffer = Duration::from_nanos(u64::from(cbl) * 1_000_000_000 / f.byte_rate()).max(length);
+            self.streams[i].cursor = Some(if now.saturating_duration_since(end) > buffer { now } else { end });
             let lpib = self.regs.u32(base + SD_LPIB).wrapping_add(len);
             let lpib = if cbl != 0 && lpib >= cbl { lpib % cbl } else { lpib };
             self.regs.set(base + SD_LPIB, 4, lpib);
@@ -940,6 +945,40 @@ mod tests {
         assert_eq!(r.r(CORBRP, 2), 0);
         r.w(CORBCTL, 1, 2);
         assert_eq!(r.r(CORBRP, 2), 1, "runs once started");
+    }
+
+    #[test]
+    fn a_late_wake_after_a_one_frame_entry_keeps_the_stream_rate() {
+        // The guest's lists split a period at a page boundary: here a 4-byte entry (one frame)
+        // and a 1916-byte one, 48 kHz stereo S16 (192 bytes a ms), 10 ms in all (#2094).
+        let mut r = Rig::new(Options::default());
+        r.init();
+        for (k, (at, len)) in [(0u64, 4u32), (4, 1916)].into_iter().enumerate() {
+            let k = k as u64;
+            r.mem.write(BDL + k * 16, &(BUF + at).to_le_bytes()).expect("guest ram");
+            r.mem.write(BDL + k * 16 + 8, &len.to_le_bytes()).expect("guest ram");
+            r.mem.write(BDL + k * 16 + 12, &u32::from(k == 1).to_le_bytes()).expect("guest ram");
+        }
+        let base = sd(0);
+        r.w(base + SD_BDPL, 4, BDL as u32);
+        r.w(base + SD_CBL, 4, 1920);
+        r.w(base + SD_LVI, 2, 1);
+        r.w(base + SD_FMT, 2, 0x0011);
+        r.w(base + SD_CTL, 4, 2 << 20 | 1 << 2 | SD_CTL_RUN);
+        let one_frame = Duration::from_nanos(4 * 1_000_000_000 / 192_000);
+        let rest = Duration::from_nanos(1916 * 1_000_000_000 / 192_000);
+        // The worker wakes 3 ms late, far later than the one-frame entry but within the buffer:
+        // the next entry still ends where the timeline says, so no time is lost.
+        let late = r.t0 + Duration::from_millis(3);
+        assert_eq!(r.s.service(&r.mem, late), Some(r.t0 + one_frame + rest));
+        assert_eq!(r.r(base + SD_LPIB, 4), 4);
+        // Every pass the same: after 100 passes the stream is still on its nominal clock.
+        let mut due = r.t0 + one_frame + rest;
+        for _ in 0..100 {
+            r.s.service(&r.mem, due);
+            due = r.s.service(&r.mem, due + Duration::from_millis(3)).expect("running");
+        }
+        assert_eq!(due, r.t0 + (one_frame + rest) * 101);
     }
 
     #[test]

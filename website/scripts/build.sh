@@ -130,14 +130,14 @@ fi
   echo
   while IFS=$'\t' read -r path title _; do
     case $path in
-      /docs/?*) echo "- [${title% · simee docs}](https://raw.githubusercontent.com/kaeawc/simee/main${path%/}.md)" ;;
+      /docs/?*) echo "- [${title% · simee docs}](https://raw.githubusercontent.com/auto-mobile-oss/simee/main${path%/}.md)" ;;
       *) ;;
     esac
   done <<<"$pages"
   echo
   echo "## Source"
   echo
-  echo "- [kaeawc/simee](https://github.com/kaeawc/simee): the code, MIT"
+  echo "- [auto-mobile-oss/simee](https://github.com/auto-mobile-oss/simee): the code, Apache-2.0"
 } >"$out/llms.txt"
 
 echo "Built $(find "$out" -name index.html | wc -l | tr -d ' ') pages into ${out#"$repo"/}/ for $origin"

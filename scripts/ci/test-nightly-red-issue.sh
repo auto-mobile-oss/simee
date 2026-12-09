@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Tests for scripts/ci/nightly-red-issue.sh against a stub gh (jq is the real one):
+#
+#   bash scripts/ci/test-nightly-red-issue.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-nightly-red.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+fails=0
+check() {
+  if [ "$2" = ok ]; then echo "ok   $1"; else
+    echo "FAIL $1"
+    fails=$((fails + 1))
+  fi
+}
+is() { if "$@"; then echo ok; else echo no; fi; }
+
+bin="$work/bin"
+mkdir -p "$bin"
+cat >"$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG"
+case "$*" in
+  "api --paginate "*"/jobs?"*) cat "$FAKE_JOBS" ;;
+  "api "*"/workflows/ci.yml/runs?"*) cat "$FAKE_RUNS" ;;
+  "api "*"/compare/"*) cat "$FAKE_COMPARE" ;;
+  "issue list"*) cat "$FAKE_ISSUES" ;;
+  "issue create"*) if [ -n "${FAKE_LABEL_FAIL:-}" ] && [[ $* == *--label* ]]; then exit 1; fi ;;
+esac
+STUB
+chmod +x "$bin/gh"
+
+cat >"$work/jobs.json" <<'J'
+{"jobs":[{"name":"fmt","conclusion":"success","steps":[]},
+ {"name":"lint-test","conclusion":"failure","steps":[
+  {"number":1,"name":"Set up job","conclusion":"success"},
+  {"number":9,"name":"Desktop tests","conclusion":"failure"},
+  {"number":5,"name":"Test the crates","conclusion":"failure"},
+  {"number":12,"name":"Post checkout","conclusion":"success"}]}]}
+J
+cat >"$work/runs.json" <<'J'
+{"workflow_runs":[{"head_sha":"aaaaaaaa11111111","html_url":"https://github.com/o/r/actions/runs/1"}]}
+J
+cat >"$work/compare.json" <<'J'
+{"total_commits":2,"commits":[{"sha":"bbbbbbbb22222222","commit":{"message":"first\n\nbody"}},{"sha":"cccccccc33333333","commit":{"message":"second"}}]}
+J
+echo '[]' >"$work/issues-none.json"
+echo '[{"number":7,"title":"Nightly full macOS run failed on main"},{"number":3,"title":"Other"}]' >"$work/issues-open.json"
+
+run() { # extra env...: runs the script, output in $out, gh calls in $work/log
+  : >"$work/log"
+  out=$(env PATH="$bin:$PATH" FAKE_LOG="$work/log" FAKE_JOBS="$work/jobs.json" FAKE_RUNS="$work/runs.json" \
+    FAKE_COMPARE="$work/compare.json" FAKE_ISSUES="$work/issues-none.json" GH_TOKEN=x \
+    GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=42 GITHUB_SHA=dddddddd44444444 "$@" bash "$here/nightly-red-issue.sh" 2>&1)
+}
+
+run NIGHTLY_ISSUE_DRY_RUN=1
+# shellcheck disable=SC2016 # backticks matched literally
+check "names the lowest-numbered failed step" "$(is grep -qF 'First failing: step `Test the crates` of job `lint-test`' <<<"$out")"
+check "links the run" "$(is grep -qF 'https://github.com/o/r/actions/runs/42' <<<"$out")"
+check "names the range since the last green nightly" "$(is grep -qF 'aaaaaaaa11111111...dddddddd44444444' <<<"$out")"
+check "lists the commits by first line" "$(is grep -qF -- '- bbbbbbbb first' <<<"$out")"
+check "a dry run calls no issue endpoint" "$(is test -z "$(grep '^issue' "$work/log")")"
+
+run
+check "no open issue: creates one with the label" "$(is grep -q '^issue create .*--label nightly-macos-red' "$work/log")"
+check "never closes" "$(is test -z "$(grep -E '^issue (close|reopen|delete)' "$work/log")")"
+run FAKE_LABEL_FAIL=1
+check "a failed label doesn't stop the issue" "$(is test "$(grep -c '^issue create' "$work/log")" = 2)"
+run FAKE_ISSUES="$work/issues-open.json"
+check "an open issue with the title gets a comment" "$(is grep -q '^issue comment 7 ' "$work/log")"
+check "…and no second issue" "$(is test -z "$(grep '^issue create' "$work/log")")"
+
+echo '{"workflow_runs":[]}' >"$work/runs.json"
+run NIGHTLY_ISSUE_DRY_RUN=1
+check "no green nightly: says the range is unknown" "$(is grep -qF 'range is unknown' <<<"$out")"
+echo '{"jobs":[{"name":"lint-test","conclusion":"cancelled","steps":[]}]}' >"$work/jobs.json"
+run NIGHTLY_ISSUE_DRY_RUN=1
+check "no failed step: says so" "$(is grep -qF 'no step failed' <<<"$out")"
+run GH_TOKEN= NIGHTLY_ISSUE_DRY_RUN=1
+check "missing token fails" "$(is grep -q 'GH_TOKEN is not set' <<<"$out")"
+
+[ "$fails" = 0 ] || {
+  echo "$fails failed"
+  exit 1
+}

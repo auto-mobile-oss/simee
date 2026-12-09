@@ -12,7 +12,8 @@
 #                       kept between jobs, out of Spotlight's index; the target's doc/ is
 #                       removed, so a truncated rustdoc file can't outlive its job), the owner's
 #                       rustup read-only (RUSTUP_HOME, RUSTUP_AUTO_INSTALL=0), Xcode for this job
-#                       only (DEVELOPER_DIR, never xcode-select).
+#                       only (DEVELOPER_DIR, never xcode-select). Incremental compilation is on
+#                       (CARGO_INCREMENTAL=1) and sign-run.sh's stamps live in the runner's directory.
 #   toolchain [comp...] checks that rust-toolchain.toml's toolchain, its components and these are
 #                       in the owner's rustup, without installing anything; fails saying how to
 #                       install what is missing.
@@ -67,7 +68,10 @@ enforce_cap() { # when (for the notice)
 setup() {
   # Only the owner's same-repository pull requests, pushed and started by the owner (the
   # workflow's expression).
-  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != kaeawc/simee ||
+  # The nightly run (`schedule`) on this repository is the other eligible event.
+  if [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee ]]; then
+    :
+  elif [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != auto-mobile-oss/simee ||
     ${HEAD_REPO:-} != "${GITHUB_REPOSITORY:-}" || ${PR_AUTHOR:-} != kaeawc ||
     ${GITHUB_ACTOR:-} != kaeawc || ${GITHUB_TRIGGERING_ACTOR:-} != kaeawc ]]; then
     die "${GITHUB_EVENT_NAME:-?} from ${HEAD_REPO:-${GITHUB_REPOSITORY:-?}} opened by ${PR_AUTHOR:-?}, run by ${GITHUB_ACTOR:-?} (started by ${GITHUB_TRIGGERING_ACTOR:-?}) may not run on a self-hosted runner"
@@ -79,7 +83,7 @@ setup() {
   root=$(runner_root)
   [[ ${GITHUB_JOB:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "GITHUB_JOB is not a plain job id: '${GITHUB_JOB:-}'"
   enforce_cap "as this job starts"
-  mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB"
+  mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB" "$root/sign-run-stamps"
   # Rustdoc's output starts fresh each job (#1507). Rustdoc merges every run into cross-crate
   # files under doc/ (trait.impl/, type.impl/, search indexes), and a run stopped mid-write
   # leaves one truncated, which fails every later `cargo doc` in this directory ("invalid
@@ -104,6 +108,14 @@ setup() {
     echo "RUSTUP_AUTO_INSTALL=0"
     echo "CARGO_HOME=$root/cargo-home"
     echo "CARGO_TARGET_DIR=$root/target/$GITHUB_JOB"
+    # The target dir persists per runner, so incremental caches pay off (profile.ci turns them
+    # off for hosted runners' fresh checkouts); the cap wipe clears a bad one. CARGO_INCREMENTAL,
+    # not CARGO_PROFILE_CI_INCREMENTAL: ci.yml's workflow-level CARGO_INCREMENTAL=0 overrides the
+    # profile variable, and this GITHUB_ENV entry overrides the workflow's for the later steps.
+    echo "CARGO_INCREMENTAL=1"
+    # Signing stamps outlive the job's TMPDIR, so sign-run.sh signs a test binary again only
+    # when it changed.
+    echo "SIGN_RUN_STAMPS=$root/sign-run-stamps"
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
     echo "HOME=$job/home"
     echo "TMPDIR=$job/tmp"

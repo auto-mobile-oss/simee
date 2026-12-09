@@ -1,6 +1,6 @@
 # net-segment: one L2 segment between linked Android devices
 
-Issue [#539](https://github.com/kaeawc/simee/issues/539), part of the device pairing epic #429.
+Issue [#539](https://github.com/auto-mobile-oss/simee/issues/539), part of the device pairing epic #429.
 From the headset research ([research/headset-pairing.md](../research/headset-pairing.md)) and the
 `network` mechanism in [device-links.md](device-links.md) ("A shared virtual network").
 

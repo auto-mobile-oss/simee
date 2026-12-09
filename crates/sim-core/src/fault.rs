@@ -11,6 +11,12 @@
 //!   `am send-trim-memory <process> <level>`, `am kill <package>`.
 //! - Storage: a ballast file on `/data` ([`BALLAST`]) sized from `df` to leave a target free.
 //!
+//! - Packages: `pm disable-user` / `pm enable`, `pm hide` / `pm unhide`, `cmd app_hibernation
+//!   set-state` (API 31+).
+//! - System: `setenforce 0|1` and `mount -o remount,ro|rw /data` (both need root), and memory
+//!   pressure from a process that holds [`MEMORY_FILE`]'s megabytes (a shell variable).
+//! - Kill profiles ([`PROFILES`]): named bundles of the kinds above, as data.
+//!
 //! Doze and battery saver both need the framework to think the device runs on battery, so turning
 //! either on first runs `dumpsys battery unplug`; once neither is on, `dumpsys battery reset` gives
 //! the framework the emulator's own battery back ([`replug`]).
@@ -25,6 +31,18 @@ pub type Argv = Vec<String>;
 
 /// The ballast file `storage_fill` makes: under `/data/local/tmp`, which the shell user may write.
 pub const BALLAST: &str = "/data/local/tmp/simee-ballast";
+
+/// Where `memory_pressure` records its holder: its pid and the megabytes it holds, one line.
+pub const MEMORY_FILE: &str = "/data/local/tmp/simee-memory-pressure";
+
+/// The holder's progress file: `READY` once it holds the memory.
+pub const MEMORY_LOG: &str = "/data/local/tmp/simee-memory-pressure.log";
+
+/// How long a holder lives when nothing stops it, so a lost record never leaves memory held for good.
+pub const MEMORY_HOLD_SECS: u32 = 3600;
+
+/// The most `memory_pressure` asks for, in MiB.
+pub const MEMORY_MAX_MB: u32 = 8192;
 
 /// The partition `storage_fill` fills and `fault_state` reports: apps' data.
 pub const STORAGE: &str = "/data";
@@ -46,11 +64,18 @@ pub enum Kind {
     TrimMemory,
     Kill,
     StorageFill,
+    PackageDisable,
+    PackageHide,
+    SelinuxPermissive,
+    ReadonlyData,
+    MemoryPressure,
+    Hibernate,
+    KillProfile,
     Reset,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Doze,
         Kind::StandbyBucket,
         Kind::Inactive,
@@ -61,6 +86,13 @@ impl Kind {
         Kind::TrimMemory,
         Kind::Kill,
         Kind::StorageFill,
+        Kind::PackageDisable,
+        Kind::PackageHide,
+        Kind::SelinuxPermissive,
+        Kind::ReadonlyData,
+        Kind::MemoryPressure,
+        Kind::Hibernate,
+        Kind::KillProfile,
         Kind::Reset,
     ];
 
@@ -76,6 +108,13 @@ impl Kind {
             Kind::TrimMemory => "trim_memory",
             Kind::Kill => "kill",
             Kind::StorageFill => "storage_fill",
+            Kind::PackageDisable => "package_disable",
+            Kind::PackageHide => "package_hide",
+            Kind::SelinuxPermissive => "selinux_permissive",
+            Kind::ReadonlyData => "readonly_data",
+            Kind::MemoryPressure => "memory_pressure",
+            Kind::Hibernate => "hibernate",
+            Kind::KillProfile => "kill_profile",
             Kind::Reset => "reset",
         }
     }
@@ -104,13 +143,17 @@ impl Kind {
             Kind::TrimMemory => &["bundle_id", "pid", "trim_level"],
             Kind::Kill => &["bundle_id"],
             Kind::StorageFill => &["on", "free_mib"],
+            Kind::PackageDisable | Kind::PackageHide | Kind::Hibernate => &["on", "bundle_id"],
+            Kind::SelinuxPermissive | Kind::ReadonlyData => &["on"],
+            Kind::MemoryPressure => &["on", "mb"],
+            Kind::KillProfile => &["on", "bundle_id", "profile"],
             Kind::Reset => &[],
         }
     }
 }
 
 /// Every parameter some kind reads, for [`Kind::params`]' check.
-pub const PARAMS: &[&str] = &["on", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib"];
+pub const PARAMS: &[&str] = &["on", "bundle_id", "pid", "bucket", "status", "trim_level", "free_mib", "mb", "profile"];
 
 /// An app standby bucket `standby_bucket` sets, by name and the number the framework uses.
 pub const BUCKETS: &[(&str, u32)] = &[("active", 10), ("working_set", 20), ("frequent", 30), ("rare", 40), ("restricted", 45)];
@@ -217,6 +260,31 @@ pub enum Fault {
     },
     /// The ballast file removed.
     Unfill,
+    /// `pm disable-user` (on) or `pm enable`.
+    PackageDisable {
+        package: String,
+        on: bool,
+    },
+    /// `pm hide` (on) or `pm unhide`.
+    PackageHide {
+        package: String,
+        on: bool,
+    },
+    /// App hibernation set or cleared (API 31+).
+    Hibernate {
+        package: String,
+        on: bool,
+    },
+    /// `setenforce 0` (on) or `1`.
+    SelinuxPermissive(bool),
+    /// `/data` remounted read-only (on) or read-write.
+    ReadonlyData(bool),
+    /// A holder of `mb` MiB started (see [`memory_start`]).
+    MemoryPressure {
+        mb: u32,
+    },
+    /// The holder stopped.
+    MemoryRelease,
 }
 
 impl Fault {
@@ -261,7 +329,153 @@ impl Fault {
             }
             Fault::Fill { bytes } => vec![argv(&["fallocate", "-l", &bytes.to_string(), BALLAST])],
             Fault::Unfill => vec![remove_ballast()],
+            Fault::PackageDisable { package, on } => {
+                check_package(package)?;
+                vec![match on {
+                    true => argv(&["pm", "disable-user", "--user", "0", package]),
+                    false => argv(&["pm", "enable", "--user", "0", package]),
+                }]
+            }
+            Fault::PackageHide { package, on } => {
+                check_package(package)?;
+                vec![argv(&["pm", if *on { "hide" } else { "unhide" }, "--user", "0", package])]
+            }
+            Fault::Hibernate { package, on } => {
+                check_package(package)?;
+                vec![argv(&["cmd", "app_hibernation", "set-state", "--user", "0", package, if *on { "true" } else { "false" }])]
+            }
+            Fault::SelinuxPermissive(on) => vec![argv(&["setenforce", if *on { "0" } else { "1" }])],
+            Fault::ReadonlyData(on) => vec![argv(&["mount", "-o", if *on { "remount,ro" } else { "remount,rw" }, STORAGE])],
+            Fault::MemoryPressure { mb } => vec![memory_stop(), memory_start(*mb)?],
+            Fault::MemoryRelease => vec![memory_stop()],
         })
+    }
+}
+
+/// The shell line that starts the memory holder, detached: a subshell reads `mb` MiB (as base64,
+/// three quarters of that in random bytes, so the variable holds about `mb`) into a variable,
+/// writes `READY` to [`MEMORY_LOG`] and sleeps [`MEMORY_HOLD_SECS`]. Its pid and `mb` go to
+/// [`MEMORY_FILE`]. Random bytes don't compress, so zram can't hide them.
+pub fn memory_start(mb: u32) -> Result<Argv, String> {
+    if !(1..=MEMORY_MAX_MB).contains(&mb) {
+        return Err(format!("`mb` must be 1 to {MEMORY_MAX_MB} MiB, not {mb}"));
+    }
+    let bytes = u64::from(mb) * (1 << 20) / 4 * 3;
+    let script = format!(
+        "rm -f {MEMORY_LOG}; \
+         ( v=$(head -c {bytes} /dev/urandom | base64 | tr -d '\\n'); echo READY > {MEMORY_LOG}; sleep {MEMORY_HOLD_SECS} ) </dev/null >/dev/null 2>&1 & \
+         p=$!; if ! echo \"$p {mb}\" > {MEMORY_FILE}; then kill $p; echo \"simee: can't write {MEMORY_FILE} (is /data read-only?)\" >&2; exit 1; fi"
+    );
+    Ok(vec!["sh".to_owned(), "-c".to_owned(), script])
+}
+
+/// Stops the memory holder and removes its files; nothing running is not an error.
+pub fn memory_stop() -> Argv {
+    let script = format!("read p m < {MEMORY_FILE} 2>/dev/null && kill $p 2>/dev/null; rm -f {MEMORY_FILE} {MEMORY_LOG}; true");
+    vec!["sh".to_owned(), "-c".to_owned(), script]
+}
+
+/// `cat` of the holder's progress file, polled until it says [`memory_ready`].
+pub fn memory_poll() -> Argv {
+    argv(&["cat", MEMORY_LOG])
+}
+
+/// Whether the holder says it holds the memory.
+pub fn memory_ready(output: &str) -> bool {
+    output.lines().any(|l| l.trim() == "READY")
+}
+
+/// `getenforce`: `Enforcing`, `Permissive` or `Disabled`.
+pub fn getenforce() -> Argv {
+    argv(&["getenforce"])
+}
+
+/// Whether `getenforce`'s output says SELinux is permissive; `None` when it says nothing readable.
+pub fn parse_selinux(output: &str) -> Option<String> {
+    let w = output.split_whitespace().next()?.to_ascii_lowercase();
+    matches!(w.as_str(), "enforcing" | "permissive" | "disabled").then_some(w)
+}
+
+/// A mount point's options from `/proc/mounts` text: whether [`STORAGE`] is mounted read-only.
+pub fn parse_data_readonly(mounts: &str) -> Option<bool> {
+    mounts.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.get(1) == Some(&STORAGE)).then(|| f.get(3).is_some_and(|o| o.split(',').any(|o| o == "ro")))
+    })
+}
+
+/// `grep` of `/proc/mounts` for [`STORAGE`], as one argv for `sh -c`.
+pub fn data_mount() -> Argv {
+    argv(&["sh", "-c", "grep ' /data ' /proc/mounts"])
+}
+
+/// One step of a kill profile: a kind with the one value it needs (a standby bucket's name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileStep {
+    pub kind: Kind,
+    pub value: Option<&'static str>,
+}
+
+/// A named bundle of fault kinds on one app, reproducing the effect of a vendor's background
+/// restriction (what the app observes, not the firmware that triggers it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub id: &'static str,
+    pub description: &'static str,
+    /// What the recipe leaves out of the vendor's behavior.
+    pub gaps: &'static str,
+    pub steps: &'static [ProfileStep],
+}
+
+const fn step(kind: Kind, value: Option<&'static str>) -> ProfileStep {
+    ProfileStep { kind, value }
+}
+
+/// Every kill profile. The first three are named after AutoMobile's recipes of the same ids
+/// (`KillProfiles.ts`), narrowed to the kinds `fault` has.
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        id: "samsung-sleeping",
+        description: "Samsung 'Sleeping apps': the app in the restricted standby bucket",
+        gaps: "no battery unplug (add `fault {kind: battery_saver}`); the restricted bucket needs API 30+",
+        steps: &[step(Kind::StandbyBucket, Some("restricted"))],
+    },
+    Profile {
+        id: "samsung-auto-disable",
+        description: "Samsung auto-disable of unused apps: the app hibernated",
+        gaps: "runtime permissions are not revoked; hibernation needs API 31+",
+        steps: &[step(Kind::Hibernate, None)],
+    },
+    Profile {
+        id: "recents-swipe-kill",
+        description: "A swipe in recents: the app's background processes end",
+        gaps: "the app isn't sent home first; `am kill` ends only background processes",
+        steps: &[step(Kind::Kill, None)],
+    },
+    Profile {
+        id: "doze-restricted",
+        description: "Deep Doze with the app in the restricted standby bucket",
+        gaps: "simee's own bundle, not a vendor's; the restricted bucket needs API 30+",
+        steps: &[step(Kind::Doze, None), step(Kind::StandbyBucket, Some("restricted"))],
+    },
+];
+
+/// A profile by id.
+pub fn profile(id: &str) -> Result<&'static Profile, String> {
+    PROFILES.iter().find(|p| p.id == id).ok_or_else(|| {
+        let ids: Vec<&str> = PROFILES.iter().map(|p| p.id).collect();
+        format!("unknown kill profile `{id}` ({})", ids.join(", "))
+    })
+}
+
+impl Profile {
+    /// The steps to run: in order to apply it, reversed and without the ones that act once (a kill
+    /// can't be undone) to take it off.
+    pub fn steps_for(&self, on: bool) -> Vec<ProfileStep> {
+        match on {
+            true => self.steps.to_vec(),
+            false => self.steps.iter().rev().copied().filter(|s| s.kind.lasting()).collect(),
+        }
     }
 }
 
@@ -370,6 +584,29 @@ pub struct PackageRecord {
     /// Whether simee made it inactive.
     #[serde(default)]
     pub inactive: bool,
+    /// Whether simee disabled it (`pm disable-user`).
+    #[serde(default)]
+    pub disabled: bool,
+    /// Whether simee hid it (`pm hide`).
+    #[serde(default)]
+    pub hidden: bool,
+    /// Whether simee hibernated it.
+    #[serde(default)]
+    pub hibernated: bool,
+}
+
+impl PackageRecord {
+    fn any(&self) -> bool {
+        self.bucket_set || self.inactive || self.disabled || self.hidden || self.hibernated
+    }
+}
+
+/// What a [`Record`] notes per app besides its bucket and inactive flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    Disabled,
+    Hidden,
+    Hibernated,
 }
 
 /// Every app simee changed on a device, kept with the device (`sim-api` writes it beside the AVD).
@@ -377,6 +614,15 @@ pub struct PackageRecord {
 pub struct Record {
     #[serde(default)]
     pub packages: Vec<PackageRecord>,
+    /// Whether simee made SELinux permissive (it was enforcing before).
+    #[serde(default)]
+    pub selinux_permissive: bool,
+    /// Whether simee remounted `/data` read-only (it was read-write before).
+    #[serde(default)]
+    pub readonly_data: bool,
+    /// Whether simee started a memory holder.
+    #[serde(default)]
+    pub memory_pressure: bool,
 }
 
 impl Record {
@@ -392,7 +638,7 @@ impl Record {
     }
 
     fn prune(&mut self) {
-        self.packages.retain(|p| p.bucket_set || p.inactive);
+        self.packages.retain(PackageRecord::any);
         self.packages.sort_by(|a, b| a.package.cmp(&b.package));
     }
 
@@ -425,8 +671,19 @@ impl Record {
         self.prune();
     }
 
+    /// Notes that simee set (or cleared) one of an app's flags.
+    pub fn note_flag(&mut self, package: &str, flag: Flag, on: bool) {
+        let e = self.entry(package);
+        match flag {
+            Flag::Disabled => e.disabled = on,
+            Flag::Hidden => e.hidden = on,
+            Flag::Hibernated => e.hibernated = on,
+        }
+        self.prune();
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.packages.is_empty()
+        self.packages.is_empty() && !self.selinux_permissive && !self.readonly_data && !self.memory_pressure
     }
 }
 
@@ -437,23 +694,77 @@ pub struct Step {
     pub argv: Argv,
     pub package: Option<String>,
     pub optional_service: bool,
+    /// The record flag the step puts back, cleared once it succeeds.
+    pub system: Option<System>,
+}
+
+/// A system-wide change the [`Record`] keeps a flag for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Selinux,
+    ReadonlyData,
+    MemoryPressure,
+}
+
+impl System {
+    /// Whether putting it back needs root.
+    pub fn needs_root(self) -> bool {
+        matches!(self, System::Selinux | System::ReadonlyData)
+    }
+}
+
+impl Record {
+    /// Whether simee set one of an app's flags (it wasn't set before).
+    pub fn has_flag(&self, package: &str, flag: Flag) -> bool {
+        self.packages.iter().any(|p| {
+            p.package == package
+                && match flag {
+                    Flag::Disabled => p.disabled,
+                    Flag::Hidden => p.hidden,
+                    Flag::Hibernated => p.hibernated,
+                }
+        })
+    }
+
+    /// Forgets that simee made a system-wide change.
+    pub fn clear_system(&mut self, system: System) {
+        match system {
+            System::Selinux => self.selinux_permissive = false,
+            System::ReadonlyData => self.readonly_data = false,
+            System::MemoryPressure => self.memory_pressure = false,
+        }
+    }
 }
 
 /// Every step of a reset, in order: each device-wide fault off whether or not simee turned it on,
 /// each app in the record put back, the ballast removed, and the battery service last.
 pub fn reset_plan(record: &Record) -> Vec<Step> {
-    let device = |argv: Argv| Step { argv, package: None, optional_service: false };
+    let device = |argv: Argv| Step { argv, package: None, optional_service: false, system: None };
+    let sys = |argv: Argv, system| Step { system: Some(system), ..device(argv) };
     let mut steps = vec![
         device(argv(&["dumpsys", "deviceidle", "unforce"])),
         device(argv(&["settings", "put", "global", "low_power", "0"])),
         device(argv(&["cmd", "netpolicy", "set", "restrict-background", "false"])),
-        Step { argv: argv(&["cmd", "thermalservice", "reset"]), package: None, optional_service: true },
+        Step { optional_service: true, ..device(argv(&["cmd", "thermalservice", "reset"])) },
         device(argv(&["settings", "put", "global", "always_finish_activities", "0"])),
     ];
+    // First: every other step writes to /data (the apps' settings, the ballast's removal).
+    if record.readonly_data {
+        steps.insert(0, sys(argv(&["mount", "-o", "remount,rw", STORAGE]), System::ReadonlyData));
+    }
     for p in record.packages.iter().filter(|p| package_ok(&p.package)) {
-        let app = |argv: Argv| Step { argv, package: Some(p.package.clone()), optional_service: false };
+        let app = |argv: Argv| Step { package: Some(p.package.clone()), ..device(argv) };
         if p.inactive {
             steps.push(app(argv(&["am", "set-inactive", &p.package, "false"])));
+        }
+        if p.hibernated {
+            steps.push(app(argv(&["cmd", "app_hibernation", "set-state", "--user", "0", &p.package, "false"])));
+        }
+        if p.hidden {
+            steps.push(app(argv(&["pm", "unhide", "--user", "0", &p.package])));
+        }
+        if p.disabled {
+            steps.push(app(argv(&["pm", "enable", "--user", "0", &p.package])));
         }
         if p.bucket_set {
             let back = restore_bucket(p.bucket_before);
@@ -462,6 +773,14 @@ pub fn reset_plan(record: &Record) -> Vec<Step> {
         }
     }
     steps.push(device(remove_ballast()));
+    // Only what simee changed: setenforce and remount need root, so a device simee never touched
+    // that way must not fail the reset.
+    if record.selinux_permissive {
+        steps.push(sys(argv(&["setenforce", "1"]), System::Selinux));
+    }
+    if record.memory_pressure {
+        steps.push(sys(memory_stop(), System::MemoryPressure));
+    }
     steps.push(device(argv(&["dumpsys", "battery", "reset"])));
     steps
 }
@@ -482,12 +801,17 @@ pub fn state_script(record: &Record) -> String {
          echo {MARK}thermal; dumpsys thermalservice 2>&1 | grep -E 'IsStatusOverride|Thermal Status'; \
          echo {MARK}finish; settings get global always_finish_activities 2>&1; \
          echo {MARK}df; df -Pk {STORAGE} 2>&1; \
-         echo {MARK}ballast; stat -c %s {BALLAST} 2>/dev/null"
+         echo {MARK}ballast; stat -c %s {BALLAST} 2>/dev/null; \
+         echo {MARK}selinux; getenforce 2>&1; \
+         echo {MARK}mounts; grep ' {STORAGE} ' /proc/mounts 2>&1; \
+         echo {MARK}memory; read p m < {MEMORY_FILE} 2>/dev/null && kill -0 $p 2>/dev/null && echo $m"
     );
     for p in record.packages.iter().filter(|p| package_ok(&p.package)) {
         let name = &p.package;
         s.push_str(&format!(
-            "; echo {MARK}bucket:{name}; am get-standby-bucket {name} 2>&1; echo {MARK}inactive:{name}; am get-inactive {name} 2>&1"
+            "; echo {MARK}bucket:{name}; am get-standby-bucket {name} 2>&1; echo {MARK}inactive:{name}; am get-inactive {name} 2>&1; \
+             echo {MARK}pm:{name}; dumpsys package {name} 2>&1 | grep -m1 'User 0:'; \
+             echo {MARK}hibernation:{name}; cmd app_hibernation get-state --user 0 {name} 2>&1"
         ));
     }
     s
@@ -504,6 +828,10 @@ pub struct PackageState {
     /// Whether simee set its bucket.
     pub bucket_set: bool,
     pub inactive: Option<bool>,
+    /// Disabled by `pm disable-user`, hidden by `pm hide` and hibernated, as the device reports.
+    pub disabled: Option<bool>,
+    pub hidden: Option<bool>,
+    pub hibernated: Option<bool>,
 }
 
 /// What `fault_state` reads: each value as the device reports it, null where the device couldn't
@@ -525,6 +853,12 @@ pub struct State {
     pub storage: Option<Storage>,
     /// The ballast file's size, null when there is none.
     pub ballast_bytes: Option<u64>,
+    /// SELinux's mode: `enforcing`, `permissive` or `disabled`.
+    pub selinux: Option<String>,
+    /// Whether `/data` is mounted read-only.
+    pub data_readonly: Option<bool>,
+    /// The MiB a running `memory_pressure` holder holds, null without one.
+    pub memory_pressure_mb: Option<u32>,
     pub packages: Vec<PackageState>,
 }
 
@@ -554,6 +888,17 @@ fn after<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     body.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim)
 }
 
+/// (disabled, hidden) from `dumpsys package`'s `User 0:` line (`hidden=false … enabled=3`): the
+/// component enabled states 2 (disabled), 3 (disabled by the user) and 4 (until used) count as
+/// disabled.
+fn parse_user_state(body: &str) -> (Option<bool>, Option<bool>) {
+    let Some(line) = body.lines().find(|l| l.contains("User 0:")) else { return (None, None) };
+    let field = |key: &str| line.split_whitespace().find_map(|w| w.strip_prefix(key));
+    let hidden = field("hidden=").and_then(|v| v.parse().ok());
+    let disabled = field("enabled=").and_then(|v| v.parse::<u32>().ok()).map(|n| matches!(n, 2..=4));
+    (disabled, hidden)
+}
+
 /// [`state_script`]'s output read, for the apps in `record`.
 pub fn parse_state(text: &str, record: &Record) -> State {
     let mut st = State::default();
@@ -581,7 +926,16 @@ pub fn parse_state(text: &str, record: &Record) -> State {
     st.always_finish_activities = get("finish").and_then(flag);
     st.storage = get("df").and_then(parse_df);
     st.ballast_bytes = get("ballast").and_then(|b| b.trim().parse().ok());
+    st.selinux = get("selinux").and_then(parse_selinux);
+    st.data_readonly = get("mounts").and_then(parse_data_readonly);
+    st.memory_pressure_mb = get("memory").and_then(|b| b.trim().parse().ok());
     for p in &record.packages {
+        let (disabled, hidden) = get(&format!("pm:{}", p.package)).map_or((None, None), parse_user_state);
+        let hibernated = get(&format!("hibernation:{}", p.package)).and_then(|b| match b.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        });
         let bucket =
             get(&format!("bucket:{}", p.package)).and_then(|b| b.lines().find_map(|l| l.trim().parse::<u32>().ok())).map(bucket_name);
         let inactive = get(&format!("inactive:{}", p.package)).and_then(|b| after(b, "Idle=")).and_then(|v| v.parse().ok());
@@ -591,6 +945,9 @@ pub fn parse_state(text: &str, record: &Record) -> State {
             bucket_before: p.bucket_set.then(|| p.bucket_before.map(bucket_name)).flatten(),
             bucket_set: p.bucket_set,
             inactive,
+            disabled,
+            hidden,
+            hibernated,
         });
     }
     st.active = Kind::ALL
@@ -604,7 +961,13 @@ pub fn parse_state(text: &str, record: &Record) -> State {
             Kind::Thermal => st.thermal_override == Some(true),
             Kind::AlwaysFinishActivities => st.always_finish_activities == Some(true),
             Kind::StorageFill => st.ballast_bytes.is_some(),
-            Kind::TrimMemory | Kind::Kill | Kind::Reset => false,
+            Kind::PackageDisable => st.packages.iter().any(|p| p.disabled == Some(true)),
+            Kind::PackageHide => st.packages.iter().any(|p| p.hidden == Some(true)),
+            Kind::Hibernate => st.packages.iter().any(|p| p.hibernated == Some(true)),
+            Kind::SelinuxPermissive => st.selinux.as_deref() == Some("permissive"),
+            Kind::ReadonlyData => st.data_readonly == Some(true),
+            Kind::MemoryPressure => st.memory_pressure_mb.is_some(),
+            Kind::TrimMemory | Kind::Kill | Kind::KillProfile | Kind::Reset => false,
         })
         .map(Kind::name)
         .collect();
@@ -808,6 +1171,9 @@ Idle=true
                 bucket_before: Some("active".into()),
                 bucket_set: true,
                 inactive: Some(true),
+                disabled: None,
+                hidden: None,
+                hibernated: None,
             }]
         );
         assert_eq!(replug(&st), None);
@@ -833,5 +1199,150 @@ Idle=true
         // Battery saver alone still needs the device on battery.
         let saver = parse_state("@simee:low_power\n1\n", &Record::default());
         assert_eq!(replug(&saver), None);
+    }
+
+    #[test]
+    fn the_package_and_system_faults_are_their_shell_commands() {
+        let cases: Vec<(Fault, Vec<&str>)> = vec![
+            (Fault::PackageDisable { package: "com.example.app".into(), on: true }, vec!["pm disable-user --user 0 com.example.app"]),
+            (Fault::PackageDisable { package: "com.example.app".into(), on: false }, vec!["pm enable --user 0 com.example.app"]),
+            (Fault::PackageHide { package: "com.example.app".into(), on: true }, vec!["pm hide --user 0 com.example.app"]),
+            (Fault::PackageHide { package: "com.example.app".into(), on: false }, vec!["pm unhide --user 0 com.example.app"]),
+            (
+                Fault::Hibernate { package: "com.example.app".into(), on: true },
+                vec!["cmd app_hibernation set-state --user 0 com.example.app true"],
+            ),
+            (Fault::SelinuxPermissive(true), vec!["setenforce 0"]),
+            (Fault::SelinuxPermissive(false), vec!["setenforce 1"]),
+            (Fault::ReadonlyData(true), vec!["mount -o remount,ro /data"]),
+            (Fault::ReadonlyData(false), vec!["mount -o remount,rw /data"]),
+        ];
+        for (fault, want) in cases {
+            assert_eq!(words(&fault.commands().expect("commands")), want, "{fault:?}");
+        }
+        for f in [
+            Fault::PackageDisable { package: "a;b".into(), on: true },
+            Fault::PackageHide { package: "a b".into(), on: true },
+            Fault::Hibernate { package: "".into(), on: true },
+        ] {
+            assert!(f.commands().expect_err("bad").contains("isn't an Android package name"), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn memory_pressure_holds_the_asked_mib_and_is_bounded() {
+        let start = memory_start(512).expect("start");
+        assert_eq!(&start[..2], ["sh", "-c"]);
+        // 512 MiB held as base64 is 384 MiB of random bytes.
+        assert!(start[2].contains("head -c 402653184 /dev/urandom | base64"), "{}", start[2]);
+        assert!(start[2].contains("echo READY > /data/local/tmp/simee-memory-pressure.log"));
+        assert!(start[2].contains("sleep 3600") && start[2].contains("echo \"$p 512\" > /data/local/tmp/simee-memory-pressure"));
+        // A holder whose pid can't be written (a read-only /data) is stopped, not left running.
+        assert!(start[2].contains("then kill $p;") && start[2].contains("exit 1"));
+        assert!(memory_start(0).is_err() && memory_start(8193).is_err() && memory_start(8192).is_ok());
+        assert!(memory_stop()[2].contains("kill $p"));
+        assert!(memory_ready("READY\n") && !memory_ready("") && !memory_ready("cat: no such file"));
+        let all = Fault::MemoryPressure { mb: 64 }.commands().expect("cmds");
+        assert_eq!(all.len(), 2, "an earlier holder is stopped first");
+    }
+
+    #[test]
+    fn selinux_and_mount_output_read() {
+        assert_eq!(parse_selinux("Permissive\n").as_deref(), Some("permissive"));
+        assert_eq!(parse_selinux("Enforcing").as_deref(), Some("enforcing"));
+        assert_eq!(parse_selinux("getenforce: not found"), None);
+        let rw = "/dev/block/dm-5 /data ext4 rw,seclabel,nosuid,nodev,noatime 0 0\n";
+        let ro = "/dev/block/dm-5 /data ext4 ro,seclabel,nosuid,nodev,noatime 0 0\n";
+        assert_eq!((parse_data_readonly(rw), parse_data_readonly(ro), parse_data_readonly("")), (Some(false), Some(true), None));
+        // `errors=remount-ro` isn't read-only.
+        assert_eq!(parse_data_readonly("/dev/x /data ext4 rw,errors=remount-ro 0 0"), Some(false));
+    }
+
+    #[test]
+    fn kill_profiles_are_data_that_applies_and_undoes() {
+        for p in PROFILES {
+            assert!(!p.steps.is_empty() && !p.description.is_empty() && !p.gaps.is_empty(), "{}", p.id);
+            assert_eq!(profile(p.id), Ok(p));
+            for s in p.steps {
+                // A profile bundles kinds that exist, takes one app and one value.
+                assert!(Kind::ALL.contains(&s.kind) && !matches!(s.kind, Kind::KillProfile | Kind::Reset | Kind::TrimMemory), "{}", p.id);
+                if s.kind == Kind::StandbyBucket {
+                    assert!(bucket(s.value.expect("bucket")).is_ok(), "{}", p.id);
+                }
+            }
+        }
+        let e = profile("oem-x").expect_err("unknown");
+        assert!(e.starts_with("unknown kill profile `oem-x` (samsung-sleeping,"), "{e}");
+        let both = profile("doze-restricted").expect("profile");
+        assert_eq!(both.steps_for(true).iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Doze, Kind::StandbyBucket]);
+        // Off: reversed, and a kill (which acts once) is left out.
+        assert_eq!(both.steps_for(false).iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::StandbyBucket, Kind::Doze]);
+        assert!(profile("recents-swipe-kill").expect("profile").steps_for(false).is_empty());
+    }
+
+    #[test]
+    fn a_reset_puts_back_only_what_simee_changed_on_apps_and_the_system() {
+        let mut r = Record::default();
+        r.note_flag("com.example.app", Flag::Disabled, true);
+        r.note_flag("com.example.app", Flag::Hidden, true);
+        r.note_flag("com.example.app", Flag::Hibernated, true);
+        r.selinux_permissive = true;
+        r.readonly_data = true;
+        r.memory_pressure = true;
+        let lines: Vec<String> = reset_plan(&r).iter().map(|s| s.argv.join(" ")).collect();
+        for want in [
+            "cmd app_hibernation set-state --user 0 com.example.app false",
+            "pm unhide --user 0 com.example.app",
+            "pm enable --user 0 com.example.app",
+            "mount -o remount,rw /data",
+            "setenforce 1",
+        ] {
+            assert!(lines.iter().any(|l| l == want), "{want} in {lines:?}");
+        }
+        assert!(lines.iter().any(|l| l.starts_with("sh -c read p m < /data/local/tmp/simee-memory-pressure")));
+        assert_eq!(lines.last().map(String::as_str), Some("dumpsys battery reset"));
+        // /data is writable again before anything writes to it.
+        assert_eq!(lines[0], "mount -o remount,rw /data");
+        // Putting each flag back drops the record; one simee never set adds no step.
+        r.note_flag("com.example.app", Flag::Disabled, false);
+        r.note_flag("com.example.app", Flag::Hidden, false);
+        r.note_flag("com.example.app", Flag::Hibernated, false);
+        assert!(!r.is_empty());
+        (r.selinux_permissive, r.readonly_data, r.memory_pressure) = (false, false, false);
+        assert!(r.is_empty());
+        let json = serde_json::to_string(&r).expect("json");
+        assert_eq!(serde_json::from_str::<Record>(&json).expect("back"), r);
+    }
+
+    #[test]
+    fn the_state_reads_the_new_kinds() {
+        let mut r = Record::default();
+        r.note_flag("com.example.app", Flag::Disabled, true);
+        r.note_flag("com.example.app", Flag::Hidden, true);
+        r.note_flag("com.example.app", Flag::Hibernated, true);
+        let script = state_script(&r);
+        for want in [
+            "getenforce",
+            "grep ' /data ' /proc/mounts",
+            "dumpsys package com.example.app",
+            "cmd app_hibernation get-state --user 0 com.example.app",
+        ] {
+            assert!(script.contains(want), "{want}");
+        }
+        let text = "@simee:selinux\nPermissive\n@simee:mounts\n/dev/block/dm-5 /data ext4 ro,seclabel 0 0\n@simee:memory\n512\n\
+                    @simee:pm:com.example.app\n    User 0: ceDataInode=1 installed=true hidden=true suspended=false stopped=false notLaunched=false enabled=3 instant=false\n\
+                    @simee:hibernation:com.example.app\ntrue\n";
+        let st = parse_state(text, &r);
+        assert_eq!((st.selinux.as_deref(), st.data_readonly, st.memory_pressure_mb), (Some("permissive"), Some(true), Some(512)));
+        let p = &st.packages[0];
+        assert_eq!((p.disabled, p.hidden, p.hibernated), (Some(true), Some(true), Some(true)));
+        assert_eq!(st.active, ["package_disable", "package_hide", "selinux_permissive", "readonly_data", "memory_pressure", "hibernate"]);
+        // Nothing readable (API 28: no app_hibernation; no memory holder) is null.
+        let st = parse_state("@simee:memory\n@simee:hibernation:com.example.app\ncmd: Can't find service: app_hibernation\n", &r);
+        assert_eq!((st.memory_pressure_mb, st.packages[0].hibernated, st.selinux), (None, None, None));
+        // enabled=0 and hidden=false: neither.
+        let ok = "@simee:pm:com.example.app\n    User 0: installed=true hidden=false enabled=0\n";
+        let p = &parse_state(ok, &r).packages[0].clone();
+        assert_eq!((p.disabled, p.hidden), (Some(false), Some(false)));
     }
 }

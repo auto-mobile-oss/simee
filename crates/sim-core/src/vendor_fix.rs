@@ -4,7 +4,7 @@
 //! changes, so any other build of the file (another image, a revision of the same one) is left as
 //! it ships.
 //!
-//! The one fix so far is API 35's YV12 buffers on ANGLE (#1542). The API 35 `google_apis` image's
+//! The fixes so far are API 35's and google-xr 34's YV12 buffers on ANGLE (#1542). The API 35 `google_apis` image's
 //! gralloc allocator (`android.hardware.graphics.allocator@3.0-service.ranchu`) records a DRM
 //! fourcc in each buffer's handle only for `YCBCR_420_888` (`YU12`); a YV12 buffer gets 0. The
 //! guest's Vulkan driver (`vulkan.ranchu`) reports that fourcc as the buffer's external format,
@@ -12,8 +12,10 @@
 //! SurfaceFlinger aborts on the first YV12 frame a software video decoder queues
 //! (`c2.android.avc.decoder` allocates YV12 unconditionally). API 36's allocator records `YV12`
 //! for YV12, and the fix makes API 35's do the same: after the allocator stores `YU12`-or-0, a
-//! jump to six instructions in the zero padding after `.text` (still in the executable segment's
-//! last page) stores `YV12` when the format is YV12, then jumps back where the original jump went.
+//! jump to six instructions in the zero padding after `.text` stores `YV12` when the format is
+//! YV12, then jumps back where the original jump went. The padding lies past the end of the
+//! executable segment (`p_offset + p_filesz`), in the last 4K page the segment maps, so it is
+//! executable because the page is, not because the segment's file size covers it.
 
 use sha2::{Digest, Sha256};
 
@@ -83,8 +85,44 @@ pub const ALLOCATOR_YV12_API35: VendorFix = VendorFix {
     what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#1542)",
 };
 
+/// google-xr 34's allocator (a larger build of the same source) has the same gap: after it picks
+/// `YU12`-or-0 for the requested format (`w25`), it stores it to `[sp, #0x14]`, and the handle's
+/// fourcc is read from there. The fix replaces that store with a jump to the padding after `.plt`
+/// (the executable segment ends at 0x12c00, in the middle of its last 4K page), where the store
+/// is made, then `YV12` stored over it when the format is YV12, then a jump back to the next
+/// instruction. `w8` and the flags are dead there: both paths onward write `w8` or call before
+/// reading either.
+const XR34_STORE_AT: u64 = 0x1_0e64;
+const XR34_CAVE_AT: u64 = 0x1_2c00;
+const XR34_STORE_BEFORE: [u8; 4] = words([0xb900_17e8]); // str w8, [sp, #0x14]
+const XR34_STORE_AFTER: [u8; 4] = words([0x1400_0767]); // b 0x12c00
+const XR34_CAVE_BEFORE: [u8; 28] = [0; 28];
+const XR34_CAVE_AFTER: [u8; 28] = words([
+    0xb900_17e8, // str  w8, [sp, #0x14]          the original store: YU12 or 0
+    0x528a_cb28, // mov  w8, #0x5659
+    0x72a6_4628, // movk w8, #0x3231, lsl #16    w8 = 'YV12'
+    0x6b08_033f, // cmp  w25, w8                  w25: the requested format
+    0x5400_0041, // b.ne #8
+    0xb900_17e8, // str  w8, [sp, #0x14]          the fourcc the handle gets
+    0x17ff_f894, // b    0x10e68                  the instruction after the original store
+]);
+
+/// API 34 `google-xr` arm64 (`android-xr` revision 7): YV12 buffers get the `YV12` fourcc, so
+/// SurfaceFlinger's RenderEngine (Skia on ANGLE over the guest's Vulkan) can import decoded video
+/// with the renderer's YUV cache on (#1542).
+pub const ALLOCATOR_YV12_XR34: VendorFix = VendorFix {
+    api: 34,
+    path: "/bin/hw/android.hardware.graphics.allocator@3.0-service.ranchu",
+    sha256: "a1d45e57e29567f0260ad7e7e5d7650412aa886b7ab9fd6e6e0b60f05c96655a",
+    edits: &[
+        Edit { at: XR34_STORE_AT, before: &XR34_STORE_BEFORE, after: &XR34_STORE_AFTER },
+        Edit { at: XR34_CAVE_AT, before: &XR34_CAVE_BEFORE, after: &XR34_CAVE_AFTER },
+    ],
+    what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#1542)",
+};
+
 /// Every fix emu knows.
-pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35];
+pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34];
 
 /// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
 pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
@@ -149,6 +187,44 @@ mod tests {
     }
 
     #[test]
+    fn the_cave_sits_inside_one_page_past_the_text_and_stays_in_it() {
+        const PAGE: u64 = 4096;
+        let end = CAVE_AT + CAVE_AFTER.len() as u64;
+        // The segment's end (`p_offset + p_filesz`) is where `.text` ends, short of the cave; what
+        // makes the cave executable is the 4K page the segment maps up to its next boundary.
+        assert_eq!(CAVE_AT / PAGE, (end - 1) / PAGE, "the cave doesn't cross into the next page");
+        assert!(end <= CAVE_AT.div_ceil(PAGE) * PAGE, "it ends by the page's boundary: {end:#x}");
+        assert_eq!(CAVE_AT % 4, 0, "instruction aligned");
+    }
+
+    #[test]
+    fn the_xr34_fix_stores_as_before_then_yv12_for_yv12_and_returns_after_the_store() {
+        // The jump replaces the store and lands on the cave; the cave's first word is that store.
+        assert_eq!(branch_target(XR34_STORE_AT, word(&XR34_STORE_AFTER, 0)), Some(XR34_CAVE_AT));
+        assert_eq!(word(&XR34_CAVE_AFTER, 0), word(&XR34_STORE_BEFORE, 0));
+        // str w8, [sp, #0x14]: the slot the handle's fourcc is loaded from.
+        let store = word(&XR34_STORE_BEFORE, 0);
+        assert_eq!((store >> 10) & 0xfff, 0x14 / 4);
+        assert_eq!((store >> 5) & 0x1f, 31, "sp");
+        assert_eq!(store & 0x1f, 8, "w8");
+        let (lo, hi) = ((word(&XR34_CAVE_AFTER, 1) >> 5) & 0xffff, (word(&XR34_CAVE_AFTER, 2) >> 5) & 0xffff);
+        assert_eq!(hi << 16 | lo, u32::from_le_bytes(*b"YV12"));
+        // cmp w25, w8: subs wzr with w25 and w8.
+        let cmp = word(&XR34_CAVE_AFTER, 3);
+        assert_eq!(((cmp >> 16) & 0x1f, (cmp >> 5) & 0x1f, cmp & 0x1f), (8, 25, 31));
+        let ne = XR34_CAVE_AT + 16;
+        assert_eq!(branch_target(ne, word(&XR34_CAVE_AFTER, 4)), Some(ne + 8));
+        assert_eq!(word(&XR34_CAVE_AFTER, 4) & 0xf, 1, "ne");
+        assert_eq!(word(&XR34_CAVE_AFTER, 5), store);
+        assert_eq!(branch_target(XR34_CAVE_AT + 24, word(&XR34_CAVE_AFTER, 6)), Some(XR34_STORE_AT + 4));
+        // The cave stays in the 4K page the executable segment (0x10000 + 0x2c00) ends in.
+        let end = XR34_CAVE_AT + XR34_CAVE_AFTER.len() as u64;
+        assert_eq!(XR34_CAVE_AT / 4096, (end - 1) / 4096);
+        const { assert!(XR34_CAVE_AT >= 0x1_2c00, "past the segment's file size") };
+        assert_eq!(XR34_CAVE_AFTER.len(), XR34_CAVE_BEFORE.len());
+    }
+
+    #[test]
     fn a_fix_applies_only_to_its_build_and_its_api_level() {
         let contents: Vec<u8> = (0..64u8).collect();
         const BEFORE: [u8; 2] = [8, 9];
@@ -169,10 +245,11 @@ mod tests {
         assert_eq!(edits(&wrong, &contents), None);
         let past = VendorFix { edits: &[Edit { at: 63, before: &BEFORE, after: &AFTER }], ..fix };
         assert_eq!(edits(&past, &contents), None);
-        // Only API 35 images are read for the allocator fix.
-        assert_eq!(for_api(Some(35)).map(|f| f.path).collect::<Vec<_>>(), vec![ALLOCATOR_YV12_API35.path]);
+        // Only API 34 and 35 images are read for the allocator fixes.
+        assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35]);
+        assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34]);
         assert_eq!(for_api(Some(36)).count(), 0);
-        assert_eq!(for_api(Some(34)).count(), 0);
+        assert_eq!(for_api(Some(33)).count(), 0);
         assert_eq!(for_api(None).count(), 0);
     }
 }

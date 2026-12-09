@@ -83,7 +83,7 @@ const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 /// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets):
 /// a server never reads them, so they don't keep a client from using it.
 const CLIENT_ONLY: &[&str] =
-    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_E2E_"];
+    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_LEASE_OWNER", "SIMEE_E2E_"];
 
 /// Whether variable `key` is part of the environment a server must share with its clients.
 fn in_environment(key: &str) -> bool {
@@ -394,12 +394,12 @@ mod tests {
     #[test]
     fn path_and_client_only_variables_dont_change_the_environment() {
         let base = [("HOME", "/Users/u"), ("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer"), ("ANDROID_HOME", "/sdk")];
-        let empty = std::env::temp_dir().join(format!("simee-env-empty-{}", std::process::id()));
+        let empty = sim_core::scratch::Scratch::new("simee-env-empty");
         std::fs::create_dir_all(&empty).expect("dir");
         let path = |dirs: &[&Path]| std::env::join_paths(dirs).expect("path");
         let ours = environment_of(env(&base), Some(&path(&[&empty])));
         // A shim directory in front (pyenv), and the client's own switches: the same environment.
-        let shim = std::env::temp_dir().join(format!("simee-env-shim-{}", std::process::id()));
+        let shim = sim_core::scratch::Scratch::new("simee-env-shim");
         std::fs::create_dir_all(&shim).expect("dir");
         let mut with_client = env(&base);
         with_client.extend(env(&[
@@ -434,8 +434,6 @@ mod tests {
             std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
         assert_ne!(environment_of(env(&base), Some(&path(&[&shim, &empty]))), ours, "adb on PATH");
-        std::fs::remove_dir_all(shim).ok();
-        std::fs::remove_dir_all(empty).ok();
     }
 
     /// A minimal 64-bit Mach-O header with `cmds` (cmd, payload) load commands.
@@ -468,12 +466,12 @@ mod tests {
             fat.extend(word.to_be_bytes());
         }
         assert_eq!(fat_first_offset(&fat), Some(4096));
-        let path = std::env::temp_dir().join(format!("simee-fat-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-fat");
+        let path = dir.join("fat");
         fat.resize(4096, 0);
         fat.extend(&image);
         std::fs::write(&path, &fat).expect("write");
         assert_eq!(macho_uuid_of(&path), Some("0102030405060708090a0b0c0d0e0f10".to_owned()));
-        std::fs::remove_file(path).ok();
     }
 
     #[cfg(target_os = "macos")]
@@ -483,10 +481,10 @@ mod tests {
         let uuid = macho_uuid_of(&exe).expect("the linker writes LC_UUID");
         assert_eq!(identity()["exe"], json!(format!("macho-uuid:{uuid}")));
         // A copy (a new inode, as a relink of the same code makes) has the same identity.
-        let copy = std::env::temp_dir().join(format!("simee-exe-copy-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-exe-copy");
+        let copy = dir.join("copy");
         std::fs::copy(&exe, &copy).expect("copy");
         assert_eq!(macho_uuid_of(&copy), Some(uuid));
-        std::fs::remove_file(copy).ok();
     }
 }
 

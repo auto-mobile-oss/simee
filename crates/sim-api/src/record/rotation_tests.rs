@@ -19,7 +19,6 @@ fn a_turn_is_a_guest_rotate_event_in_degrees_and_no_turn_is_none() {
 mod on_a_display {
     use std::io::{BufRead, BufReader, Write};
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::thread::JoinHandle;
 
@@ -40,26 +39,26 @@ mod on_a_display {
         avd: PathBuf,
         turns: std::sync::mpsc::Sender<Option<Rotation>>,
         server: Option<JoinHandle<(Vec<String>, bool)>>,
-        /// The first emulator on an AVD removes its directory; a restarted one leaves it.
-        owns_dir: bool,
+        /// The first emulator on an AVD owns its directory; a restarted one leaves it.
+        _dir: Option<sim_core::scratch::Scratch>,
     }
 
     impl Emulator {
         fn new(at: Rotation) -> Emulator {
-            static N: AtomicU64 = AtomicU64::new(0);
-            // Under /tmp: a socket path must fit a unix socket address (104 bytes on macOS).
-            let avd = PathBuf::from("/tmp").join(format!("sr-rot-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            // Short: a socket path must fit a unix socket address (104 bytes on macOS).
+            let dir = sim_core::scratch::Scratch::short("sr-rot");
+            let avd = dir.to_path_buf();
             std::fs::create_dir_all(avd.join("simee")).unwrap();
-            Emulator::serve(avd, at, true)
+            Emulator::serve(avd, at, Some(dir))
         }
 
         /// The emulator on the same AVD after a restart, its guest at `at`: a new display socket.
         fn restarted(&self, at: Rotation) -> Emulator {
             let _ = std::fs::remove_file(sim_android::display::socket(&self.avd));
-            Emulator::serve(self.avd.clone(), at, false)
+            Emulator::serve(self.avd.clone(), at, None)
         }
 
-        fn serve(avd: PathBuf, at: Rotation, owns_dir: bool) -> Emulator {
+        fn serve(avd: PathBuf, at: Rotation, dir: Option<sim_core::scratch::Scratch>) -> Emulator {
             let listener = UnixListener::bind(sim_android::display::socket(&avd)).unwrap();
             let (turns, told): (_, Receiver<Option<Rotation>>) = channel();
             let server = std::thread::spawn(move || {
@@ -79,7 +78,7 @@ mod on_a_display {
                 // The watch closes the connection when the device isn't recorded any more.
                 (got, lines.next().is_none())
             });
-            Emulator { avd, turns, server: Some(server), owns_dir }
+            Emulator { avd, turns, server: Some(server), _dir: dir }
         }
 
         fn devices(&self) -> impl FnMut(&Value, bool) -> Result<Target, String> + use<> {
@@ -110,14 +109,6 @@ mod on_a_display {
         }
     }
 
-    impl Drop for Emulator {
-        fn drop(&mut self) {
-            if self.owns_dir {
-                let _ = std::fs::remove_dir_all(&self.avd);
-            }
-        }
-    }
-
     fn recorders(root: &std::path::Path) -> Arc<Recorders> {
         let none = |_: &Value, _: bool| -> Result<Target, String> { Err("no lookup".into()) };
         Recorders::new(
@@ -145,7 +136,7 @@ mod on_a_display {
 
     #[test]
     fn a_take_records_each_guest_turn_after_the_baseline_and_lets_the_display_go_at_its_stop() {
-        let root = std::env::temp_dir().join(format!("simee-record-rot-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new("simee-record-rot");
         let rec = recorders(&root);
         let emu = Emulator::new(Rotation::Deg90);
         let mut devices = emu.devices();
@@ -167,7 +158,6 @@ mod on_a_display {
         let (a, b) = (json!({"rotation": 180, "from": 90}), json!({"rotation": 0, "from": 180}));
         assert_eq!(seen, [("device", "rotate", "guest", &a), ("device", "rotate", "guest", &b)], "the baseline isn't an event");
         assert!(rows.iter().all(|r| r.get("d").is_none() && r.get("ok").is_none()), "{rows:?}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A turn's `t` is when emu's record reached this process on the host's monotonic clock, on
@@ -175,7 +165,7 @@ mod on_a_display {
     /// taken once its line is written, so no wait in between can make it fail.
     #[test]
     fn a_guest_turn_is_stamped_when_its_record_arrives_on_the_recording_clock() {
-        let root = std::env::temp_dir().join(format!("simee-record-rot-time-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new("simee-record-rot-time");
         let rec = recorders(&root);
         let emu = Emulator::new(Rotation::Deg0);
         let mut devices = emu.devices();
@@ -198,14 +188,13 @@ mod on_a_display {
             assert!(t >= before - origin && t <= after - origin, "t {t} is outside [{}, {}]", before - origin, after - origin);
         }
         assert_eq!(rows[1]["args"], json!({"rotation": 180, "from": 90}));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// #1524: an emulator that restarts mid-recording ends the watch; the next take on the device
     /// watches the restarted emulator instead of keeping the dead watch.
     #[test]
     fn a_take_after_the_emulator_restarts_watches_the_new_display() {
-        let root = std::env::temp_dir().join(format!("simee-record-rot-restart-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new("simee-record-rot-restart");
         let rec = recorders(&root);
         let mut emu = Emulator::new(Rotation::Deg0);
         let mut devices = emu.devices();
@@ -228,12 +217,11 @@ mod on_a_display {
         assert!(!rec.watches_rotations("pixel"));
         assert!(back.join().1, "the new watch closed its connection");
         drop(emu);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_device_without_a_display_still_records_and_an_ios_device_is_never_watched() {
-        let root = std::env::temp_dir().join(format!("simee-record-rot-none-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new("simee-record-rot-none");
         let rec = recorders(&root);
         let gone = PathBuf::from("/nonexistent-avd");
         let mut devices = |p: &Value, _: bool| -> Result<Target, String> {
@@ -256,6 +244,5 @@ mod on_a_display {
             assert!(!rec.watches_rotations("iphone"));
             rec.call("record_stop", &json!({"id": started["id"]}), &mut devices).unwrap();
         }
-        let _ = std::fs::remove_dir_all(root);
     }
 }

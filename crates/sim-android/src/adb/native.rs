@@ -8,7 +8,7 @@
 //! One operation is one stream on one connection. A connection that ends its stream cleanly is
 //! kept for the next operation on the same port (a handshake costs an RSA signature and two round
 //! trips); one that fails or runs out of time is dropped. Everything the wire carries is
-//! `sim_core::adb_wire`'s; this file is the sockets and the deadlines.
+//! `emu_proto::adb_wire`'s; this file is the sockets and the deadlines.
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sim_core::adb_wire::{
+use emu_proto::adb_wire::{
     self as wire, Decoder, Device, Event, Handshake, Message, ShellOutput, ShellPacket, ShellReader, Step, Stream, sync,
 };
 

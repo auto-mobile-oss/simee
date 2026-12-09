@@ -1,0 +1,507 @@
+use serde_json::json;
+
+use super::*;
+
+fn parse(action: &str, args: Value) -> Result<IosAct, String> {
+    IosAct::parse(&json!({"window": 7, "key": "button#General", "action": action, "args": args}))
+}
+
+fn node(role: Role, label: &str, children: Vec<A11yNode>) -> A11yNode {
+    let mut n = A11yNode::new(role);
+    n.label = Some(label.to_owned());
+    n.children = children;
+    n
+}
+
+#[test]
+fn each_action_name_maps_to_its_uikit_action() {
+    for (name, number) in [
+        ("click", 2010),
+        ("increment", 2004),
+        ("decrement", 2005),
+        ("show_on_screen", 2003),
+        ("scroll_forward", 2006),
+        ("scroll_backward", 2007),
+        ("scroll_down", 2006),
+        ("scroll_up", 2007),
+        ("scroll_right", 2008),
+        ("scroll_left", 2009),
+        ("page_down", 2006),
+        ("dismiss", 2013),
+        ("focus", 2044),
+    ] {
+        let act = parse(name, Value::Null).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(act.plan, Plan::Ax(number), "{name}");
+        assert_eq!(
+            request("{pid=1} {uid=[ID:9 hash:0x1]}", &act.plan).expect("request"),
+            json!({"op": "act", "ax": "{pid=1} {uid=[ID:9 hash:0x1]}", "action": number})
+        );
+    }
+}
+
+#[test]
+fn only_listed_numbers_reach_the_helper() {
+    // 2014 (scroll to a point) aborts SpringBoard with the wrong value: no name sends it.
+    let sent: Vec<i32> = ACTIONS.iter().filter_map(|(_, n)| *n).collect();
+    assert!(sent.iter().all(|n| [2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2013, 2044].contains(n)), "{sent:?}");
+}
+
+#[test]
+fn custom_actions_go_by_name() {
+    let act = parse("custom:Edit mode", Value::Null).expect("custom");
+    assert_eq!(act.plan, Plan::Custom("Edit mode".into()));
+    assert_eq!(request("ax", &act.plan).expect("request"), json!({"op": "act", "ax": "ax", "custom": "Edit mode"}));
+    assert!(parse("custom:", Value::Null).expect_err("refused").contains("needs the action's name"));
+}
+
+#[test]
+fn a_long_press_is_held_input_not_a_helper_request() {
+    assert_eq!(parse("long_click", Value::Null).expect("long").plan, Plan::Hold(HOLD_MS));
+    assert_eq!(parse("press_and_hold", json!({"duration_ms": 2500})).expect("hold").plan, Plan::Hold(2500));
+    assert!(parse("press_and_hold", json!({"duration_ms": 0})).is_err());
+    assert!(parse("press_and_hold", json!({"duration_ms": MAX_HOLD_MS + 1})).is_err());
+    assert!(request("ax", &Plan::Hold(1000)).is_err());
+}
+
+#[test]
+fn arguments_and_names_are_checked_before_anything_is_sent() {
+    let e = parse("click", json!({"text": "x"})).expect_err("refused");
+    assert!(e.contains("takes no argument `text`"), "{e}");
+    let e = parse("set_progress", Value::Null).expect_err("refused");
+    assert!(e.contains("isn't an iOS node action") && e.contains("activate_link"), "{e}");
+    let e = parse("activate_link", json!({"occurrence": 1})).expect_err("refused");
+    assert!(e.contains("needs `args.text`"), "{e}");
+    assert!(parse("activate_link", json!({"text": "  "})).is_err());
+    let e = IosAct::parse(&json!({"window": 7, "key": "k", "action": "click", "expect": {"hint": "x"}})).expect_err("refused");
+    assert!(e.contains("no field `hint`"), "{e}");
+    assert_eq!(
+        parse("activate_link", json!({"text": "Terms", "occurrence": 1})).expect("link").plan,
+        Plan::Link { text: Some("Terms".into()), occurrence: 1 }
+    );
+}
+
+#[test]
+fn expect_guards_a_recycled_row() {
+    let act =
+        IosAct::parse(&json!({"window": 1, "key": "k", "action": "click", "expect": {"label": "General", "value": null}})).expect("act");
+    let mut row = node(Role::Button, "General", vec![]);
+    assert_eq!(act.mismatch(&row), None);
+    row.label = Some("Privacy".into());
+    assert_eq!(act.mismatch(&row), Some("label"));
+    row.label = Some("General".into());
+    row.value = Some("On".into());
+    assert_eq!(act.mismatch(&row), Some("value"));
+}
+
+#[test]
+fn a_link_is_picked_by_text_and_occurrence_under_its_owner() {
+    let text = node(
+        Role::Text,
+        "Read the Terms and the terms again, or Privacy",
+        vec![node(Role::Link, "Terms", vec![]), node(Role::Link, "terms", vec![]), node(Role::Link, "Privacy", vec![])],
+    );
+    assert_eq!(link_target(&text, Some("TERMS"), 1).map(|n| n.label.as_deref()), Some(Some("terms")));
+    assert_eq!(link_target(&text, Some("privacy"), 0).map(|n| n.label.as_deref()), Some(Some("Privacy")));
+    assert!(link_target(&text, Some("Terms"), 2).is_none());
+    assert_eq!(link_target(&text, None, 0).map(|n| n.label.as_deref()), Some(Some("Terms")), "no text: the first link");
+    let link = node(Role::Link, "Open", vec![]);
+    assert_eq!(link_target(&link, None, 0).map(|n| n.label.as_deref()), Some(Some("Open")), "the node itself");
+    assert!(link_target(&node(Role::Text, "plain", vec![]), None, 0).is_none());
+    // WebKit's `<a>`: a link holding a link with its text, counted once.
+    let web = node(
+        Role::Web,
+        "page",
+        vec![
+            node(Role::Link, "Terms", vec![node(Role::Link, "Terms", vec![])]),
+            node(Role::Link, "terms", vec![node(Role::Link, "terms", vec![])]),
+        ],
+    );
+    let second = link_target(&web, Some("terms"), 1).expect("the second link");
+    assert!(std::ptr::eq(second, &web.children[1]), "the second <a>, not the first one's inner link");
+}
+
+#[test]
+fn offered_follows_the_nodes_actions() {
+    let mut button = node(Role::Button, "General", vec![]);
+    button.actions = vec!["click".into()];
+    assert!(parse("click", Value::Null).expect("click").offered(&button));
+    assert!(!parse("increment", Value::Null).expect("inc").offered(&button));
+    assert!(parse("long_click", Value::Null).expect("long").offered(&button));
+    assert!(parse("show_on_screen", Value::Null).expect("show").offered(&button));
+    let mut list = node(Role::ScrollView, "List", vec![]);
+    list.actions = vec!["scroll".into()];
+    assert!(parse("scroll_forward", Value::Null).expect("fwd").offered(&list));
+    assert!(!parse("focus", Value::Null).expect("focus").offered(&list));
+    assert!(parse("activate_link", Value::Null).expect("link").offered(&node(Role::Link, "x", vec![])));
+}
+
+#[test]
+fn the_helpers_answer_is_read_with_its_codes() {
+    assert_eq!(
+        parse_acted(br#"{"t":"acted","accepted":true,"ax_error":0}"#).expect("acted"),
+        Acted { accepted: true, ax_error: 0, offered: None, custom_actions: None }
+    );
+    assert_eq!(
+        parse_acted(br#"{"t":"acted","accepted":false,"ax_error":0,"offered":false,"custom_actions":["Edit mode","Today"]}"#)
+            .expect("custom"),
+        Acted { accepted: false, ax_error: 0, offered: Some(false), custom_actions: Some(vec!["Edit mode".into(), "Today".into()]) }
+    );
+    assert!(parse_acted(br#"{"t":"acted","accepted":false,"ax_error":-25200}"#).is_ok_and(|a| !a.accepted && a.ax_error == -25200));
+    assert!(parse_acted(br#"{"t":"error","code":"stale","message":"gone"}"#).expect_err("refused").starts_with("stale: "));
+    assert!(parse_acted(br#"{"t":"error","code":"unavailable","message":"x"}"#).expect_err("refused").starts_with("unsupported: "));
+    assert!(parse_acted(br#"{"t":"error","code":"bad_request","message":"x"}"#).expect_err("refused").starts_with("extract: "));
+    assert!(parse_acted(b"nope").expect_err("refused").starts_with("extract: "));
+}
+
+// ---- Where a press lands -------------------------------------------------------------------
+
+use crate::ios_ax::{Observation, Reply, Screen, Window, WindowKind};
+
+const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+
+/// The helper's captures: Settings searching with the keyboard up (iOS 27.2), and Maps under
+/// SpringBoard's location alert (iOS 26.5).
+fn capture(name: &str) -> Observation {
+    let text = match name {
+        "keyboard" => include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json"),
+        _ => include_str!("../testdata/a11y-axserver-alert-ios26.5.json"),
+    };
+    let Reply::Observation(o) = crate::ios_ax::parse(text.as_bytes(), IPHONE_17).expect("parses") else { panic!("not an observation") };
+    o
+}
+
+/// The window id and the first node of `bundle`'s `class` window that `pick` takes.
+fn find<'a>(o: &'a Observation, class: &str, pick: &dyn Fn(&A11yNode) -> bool) -> (i64, &'a A11yNode) {
+    fn walk<'a>(n: &'a A11yNode, pick: &dyn Fn(&A11yNode) -> bool) -> Option<&'a A11yNode> {
+        if pick(n) {
+            return Some(n);
+        }
+        n.children.iter().find_map(|c| walk(c, pick))
+    }
+    let (i, id) = crate::ios_wire::window_ids(o)
+        .into_iter()
+        .find(|&(i, _)| o.windows[i].kind == WindowKind::Application && o.windows[i].class.as_deref() == Some(class))
+        .expect("the window");
+    (id, walk(&o.windows[i].root, pick).expect("the node"))
+}
+
+fn labeled(role: Role, label: &str) -> impl Fn(&A11yNode) -> bool + '_ {
+    move |n| n.role == role && n.label.as_deref() == Some(label)
+}
+
+fn boxed(role: Role, label: &str, key: &str, (x, y, width, height): (i32, i32, i32, i32), children: Vec<A11yNode>) -> A11yNode {
+    let mut n = node(role, label, children);
+    n.bounds = Some(Bounds { x, y, width, height });
+    n.native.insert("key".into(), json!(key));
+    n
+}
+
+/// An app's window (a list and, when `tabs`, a tab bar at the bottom) with `rows` in the list.
+fn app(rows: Vec<A11yNode>, tabs: bool) -> Observation {
+    let mut children = vec![boxed(Role::List, "", "app/UIWindow[0]/list[0]", (0, 0, 1206, 2622), rows)];
+    if tabs {
+        let bar = boxed(
+            Role::Group,
+            "Tab Bar",
+            "app/UIWindow[0]/tabbar",
+            (0, 2400, 1206, 222),
+            vec![
+                boxed(Role::Button, "Home", "app/UIWindow[0]/tabbar/button[0]", (0, 2400, 603, 222), vec![]),
+                boxed(Role::Button, "Search", "app/UIWindow[0]/tabbar/button[1]", (603, 2400, 603, 222), vec![]),
+            ],
+        );
+        children.push(bar);
+    }
+    let root = boxed(Role::Group, "", "app/UIWindow[0]", (0, 0, 1206, 2622), children);
+    let window = Window {
+        pid: 7,
+        bundle_id: Some("app".into()),
+        kind: WindowKind::Application,
+        class: Some("UIWindow".into()),
+        bounds: Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }),
+        focused: true,
+        root,
+    };
+    Observation {
+        windows: vec![window],
+        focus: None,
+        errors: vec![],
+        enabled_app_accessibility: false,
+        automation: Some(true),
+        helper_ms: 1.0,
+    }
+}
+
+fn row(n: usize, y: i32, height: i32) -> A11yNode {
+    boxed(Role::Button, &format!("Row {n}"), &format!("app/UIWindow[0]/list[0]/button[{n}]"), (0, y, 1206, height), vec![])
+}
+
+fn covered_by(r: Result<(i32, i32), Blocked>) -> Cover {
+    match r {
+        Err(Blocked::Covered(c)) => c,
+        other => panic!("not covered: {other:?}"),
+    }
+}
+
+#[test]
+fn a_row_under_the_keyboard_is_not_pressed() {
+    let o = capture("keyboard");
+    // Settings' StandBy row (y 1885 to 2041) is behind the keyboard (from y 1638).
+    let (id, standby) = find(&o, "UIWindow", &labeled(Role::Button, "StandBy"));
+    let c = covered_by(press_point(&o, id, standby, IPHONE_17, 0));
+    assert_eq!(c.kind, WindowKind::Keyboard, "{c:?}");
+    let reason = Blocked::Covered(c).reason();
+    assert!(reason.contains("keyboard window") && reason.contains("nothing was sent"), "{reason}");
+}
+
+#[test]
+fn a_field_above_the_keyboard_is_pressed_at_its_center() {
+    let o = capture("keyboard");
+    let (id, field) = find(&o, "UIWindow", &|n| n.role == Role::TextField);
+    let center = field.bounds.expect("box").center();
+    assert_eq!(press_point(&o, id, field, IPHONE_17, 0), Ok(center));
+}
+
+#[test]
+fn a_row_under_an_alert_is_not_pressed() {
+    let o = capture("alert");
+    // Maps' top bar, under SpringBoard's location prompt (an alert window spanning the screen).
+    let (id, bar) = find(&o, "EventSourceWindow", &|n| n.bounds == Some(Bounds { x: 0, y: 0, width: 1206, height: 186 }));
+    let c = covered_by(press_point(&o, id, bar, IPHONE_17, 0));
+    assert_eq!(c.kind, WindowKind::Alert);
+    assert_eq!(c.label.as_deref(), Some("Allow “Maps” to use your location?"), "named by its title");
+}
+
+#[test]
+fn a_row_under_a_tab_bar_is_pressed_only_where_it_shows() {
+    // Row 0 is clear; row 1 (y 2300 to 2500) shows above the tab bar (from y 2400); row 2 is under it.
+    // Row 3 shows only 15 pixels above the bar: too little for a finger.
+    let o = app(vec![row(0, 800, 200), row(1, 2300, 200), row(2, 2430, 150), row(3, 2385, 150)], true);
+    let rows = &o.windows[0].root.children[0].children;
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    assert_eq!(press_point(&o, id, &rows[0], IPHONE_17, 0), Ok((603, 900)), "the center");
+    let (x, y) = press_point(&o, id, &rows[1], IPHONE_17, 0).expect("a visible point");
+    assert!((2300..2400).contains(&y) && (0..1206).contains(&x), "({x}, {y}) is in the row's part above the bar");
+    let c = covered_by(press_point(&o, id, &rows[2], IPHONE_17, 0));
+    assert_eq!(
+        (c.kind, c.role, c.label.as_deref()),
+        (WindowKind::Application, Role::Button, Some("Search")),
+        "the center (603, 2505) is on Search"
+    );
+    assert!(Blocked::Covered(c).reason().contains("button `Search`"));
+    assert!(matches!(press_point(&o, id, &rows[3], IPHONE_17, 0), Err(Blocked::Covered(_))));
+}
+
+#[test]
+fn a_press_inside_the_node_lands_on_it_and_off_screen_is_refused() {
+    // A label inside the row is the row's own: pressing there presses the row.
+    let mut with_label = row(0, 800, 200);
+    with_label.children = vec![boxed(Role::Text, "Row 0", "app/UIWindow[0]/list[0]/button[0]/text[0]", (40, 850, 400, 100), vec![])];
+    let o = app(vec![with_label, row(1, 3000, 200)], false);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let rows = &o.windows[0].root.children[0].children;
+    assert_eq!(press_point(&o, id, &rows[0], IPHONE_17, 0), Ok((603, 900)));
+    assert_eq!(press_point(&o, id, &rows[1], IPHONE_17, 0), Err(Blocked::OffScreen));
+    assert!(Blocked::OffScreen.reason().contains("show_on_screen"));
+}
+
+#[test]
+fn the_tap_after_a_refusal_needs_the_node_unchanged() {
+    let before = app(vec![row(0, 800, 200)], false);
+    let id = crate::ios_wire::window_ids(&before)[0].1;
+    let key = "app/UIWindow[0]/list[0]/button[0]";
+    assert_eq!(fallback_point(&before, &before.clone(), id, key, IPHONE_17, 0), Ok((603, 900)));
+    // A switch that toggled though its activation answered a failure: no second toggle.
+    let mut toggled = before.clone();
+    toggled.windows[0].root.children[0].children[0].checked = Some(true);
+    let e = fallback_point(&before, &toggled, id, key, IPHONE_17, 0).expect_err("changed");
+    assert!(e.contains("may have run anyway") && e.contains("no tap"), "{e}");
+    // A row that navigated away.
+    let gone = app(vec![], false);
+    assert!(fallback_point(&before, &gone, id, key, IPHONE_17, 0).is_err());
+    // A screen that gained a sheet: the window changed.
+    let mut sheet = before.clone();
+    sheet.windows[0].root.children.push(boxed(Role::Group, "Sheet", "app/UIWindow[0]/sheet", (0, 1300, 1206, 1322), vec![]));
+    assert!(fallback_point(&before, &sheet, id, key, IPHONE_17, 0).is_err());
+}
+
+#[test]
+fn the_action_numbers_run_on_the_runtimes_they_were_checked_on() {
+    for id in [
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+    ] {
+        assert_eq!(runtime_refusal(id), None, "{id}");
+    }
+    let e = runtime_refusal("com.apple.CoreSimulator.SimRuntime.iOS-18-6").expect("refused");
+    assert!(e.contains("iOS 26.5 through 27.2") && e.contains("iOS 18.6"), "{e}");
+    assert!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.iOS-28-0").is_some());
+    assert!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.tvOS-26-5").expect("tvOS").contains("tvOS-26-5"));
+    assert!(runtime_refusal("").expect("unknown").contains("unknown"));
+}
+
+#[test]
+fn a_floating_bars_host_view_covers_nothing_but_its_search_field_does() {
+    // Settings on iOS 27.2: a floating bar's host views lie over the whole list below the
+    // navigation bar (unlabeled groups from y 186), and the search capsule (y 2394 to 2538) sits
+    // under a group of no size.
+    let mut o = app(vec![row(0, 2233, 156), row(1, 2389, 156)], false);
+    let field = boxed(Role::TextField, "Search", "app/UIWindow[0]/bar/host/none/capsule/text_field[0]", (84, 2424, 1038, 84), vec![]);
+    let capsule = boxed(Role::Group, "", "app/UIWindow[0]/bar/host/none/capsule", (84, 2394, 1038, 144), vec![field]);
+    let none = boxed(Role::Group, "", "app/UIWindow[0]/bar/host/none", (0, 186, 0, 0), vec![capsule]);
+    let host = boxed(Role::Group, "", "app/UIWindow[0]/bar/host", (0, 186, 1206, 2436), vec![none]);
+    let bar = boxed(Role::Group, "Toolbar", "app/UIWindow[0]/bar", (0, 0, 1206, 2622), vec![host]);
+    o.windows[0].root.children.push(bar);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let rows = &o.windows[0].root.children[0].children;
+    assert_eq!(press_point(&o, id, &rows[0], IPHONE_17, 0), Ok((603, 2311)), "the row above the capsule");
+    let c = covered_by(press_point(&o, id, &rows[1], IPHONE_17, 0));
+    assert_eq!((c.role, c.label.as_deref(), c.at), (Role::TextField, Some("Search"), (603, 2467)), "named at the center");
+}
+
+/// An app's window turned to landscape on the 1206x2622 screen: 2622x1206, as the helper reads it
+/// (#2822), with `rows` in its list.
+fn landscape(rows: Vec<A11yNode>) -> Observation {
+    let mut o = app(rows, false);
+    let w = &mut o.windows[0];
+    w.bounds = Some(Bounds { x: 0, y: 0, width: 2622, height: 1206 });
+    w.root.bounds = w.bounds;
+    w.root.children[0].bounds = w.bounds;
+    o
+}
+
+#[test]
+fn a_landscape_node_past_the_portrait_width_is_pressed_at_its_center() {
+    // A button on the right of a landscape window (x 1800 to 2400): past the portrait screen's
+    // 1206 pixels, inside the turned display's 2622.
+    let button = boxed(Role::Button, "Done", "app/UIWindow[0]/list[0]/button[0]", (1800, 500, 600, 200), vec![]);
+    let o = landscape(vec![button]);
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let done = &o.windows[0].root.children[0].children[0];
+    assert_eq!(press_point(&o, id, done, IPHONE_17, 1), Ok((2100, 600)), "a quarter turn");
+    assert_eq!(press_point(&o, id, done, IPHONE_17, 3), Ok((2100, 600)), "three quarter turns");
+    // A wide row is pressed at its own center, not the center of its part left of x 1206.
+    let wide = boxed(Role::Button, "Row", "app/UIWindow[0]/list[0]/button[0]", (0, 500, 2622, 200), vec![]);
+    let o = landscape(vec![wide]);
+    assert_eq!(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 1), Ok((1311, 600)));
+}
+
+#[test]
+fn portrait_still_clips_to_the_portrait_screen() {
+    // The same node in portrait is off the 1206 pixel wide screen.
+    let button = boxed(Role::Button, "Done", "app/UIWindow[0]/list[0]/button[0]", (1800, 500, 600, 200), vec![]);
+    let mut o = app(vec![button], false);
+    // A window with no bounds falls back to the display's box.
+    o.windows[0].bounds = None;
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let done = &o.windows[0].root.children[0].children[0];
+    assert_eq!(press_point(&o, id, done, IPHONE_17, 0), Err(Blocked::OffScreen));
+    assert_eq!(press_point(&o, id, done, IPHONE_17, 2), Err(Blocked::OffScreen), "upside down is portrait's size");
+    // Turned, the windowless fallback is the landscape display: the button is on it.
+    assert_eq!(press_point(&o, id, done, IPHONE_17, 1), Ok((2100, 600)));
+}
+
+/// SpringBoard's windows as iOS 27.2 reads them over an app: the status bar (in the switcher's
+/// window, y 0 to 162) and the Dynamic Island (x 415, y 42, 376 by 110), each in a window spanning
+/// the screen.
+fn with_springboard(mut o: Observation) -> Observation {
+    let sb = |class: &str, child: A11yNode| {
+        let key = format!("com.apple.springboard/{class}[0]");
+        let root = boxed(
+            Role::Group,
+            "",
+            &key,
+            (0, 0, 1206, 2622),
+            vec![boxed(Role::Group, "", &format!("{key}/group[0]"), (0, 0, 1206, 2622), vec![child])],
+        );
+        Window {
+            pid: 1,
+            bundle_id: Some("com.apple.springboard".into()),
+            kind: WindowKind::System,
+            class: Some(class.into()),
+            bounds: Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }),
+            focused: false,
+            root,
+        }
+    };
+    let clock = boxed(Role::Text, "11:56", "sb/bar/time", (158, 67, 129, 61), vec![]);
+    let bar = boxed(Role::Group, "", "sb/bar", (0, 0, 1206, 162), vec![clock]);
+    o.windows.push(sb("SBMainSwitcherWindow", bar));
+    o.windows.push(sb("SBSystemApertureWindow", boxed(Role::Group, "", "sb/island", (415, 42, 376, 110), vec![])));
+    o
+}
+
+#[test]
+fn springboards_status_bar_and_island_cover_an_apps_node() {
+    // Row 0 is under the status bar; row 1 (y 100 to 400) shows below it; row 2 is clear.
+    let o = with_springboard(app(vec![row(0, 0, 150), row(1, 100, 300), row(2, 800, 200)], false));
+    let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let rows = &o.windows[0].root.children[0].children;
+    let c = covered_by(press_point(&o, id, &rows[0], IPHONE_17, 0));
+    assert_eq!(c.kind, WindowKind::System, "{c:?}");
+    assert!(Blocked::Covered(c).reason().contains("system window"));
+    let (_, y) = press_point(&o, id, &rows[1], IPHONE_17, 0).expect("below the bar");
+    assert!(y >= 162 + 48, "y {y} is a margin below the status bar");
+    assert_eq!(press_point(&o, id, &rows[2], IPHONE_17, 0), Ok((603, 900)));
+}
+
+#[test]
+fn springboards_own_nodes_are_not_covered_by_springboard() {
+    // A SpringBoard node (the status bar's clock) counts only the windows above its own: the
+    // windows below it in SpringBoard (the Dynamic Island's) don't cover it.
+    let o = with_springboard(app(vec![], false));
+    let (i, id) = crate::ios_wire::window_ids(&o)
+        .into_iter()
+        .find(|&(i, _)| o.windows[i].class.as_deref() == Some("SBMainSwitcherWindow"))
+        .expect("sb");
+    let clock = &o.windows[i].root.children[0].children[0].children[0];
+    assert_eq!(press_point(&o, id, clock, IPHONE_17, 0), Ok((222, 97)));
+}
+
+/// Safari's share sheet on iOS 27.2 as the helper reads it: the page's Back button under the sheet,
+/// the popover's dimming view ("dismiss popup") over the whole window, and the sheet's items, drawn
+/// by the share sheet's process in its own window context, boxed in the sheet's own space (from the
+/// window's top left, though the sheet shows at the bottom).
+fn share_sheet() -> Observation {
+    let context = |mut n: A11yNode, c: u64| {
+        n.native.insert("window_context".into(), json!(c));
+        n
+    };
+    let back = context(boxed(Role::Button, "Back", "app/UIWindow[0]/list[0]/button[0]", (102, 2376, 144, 144), vec![]), 7);
+    let mut o = app(vec![back], false);
+    let mut dim = boxed(Role::Group, "dismiss popup", "app/UIWindow[0]/sheet/dim", (0, 0, 1206, 2622), vec![]);
+    dim.native.insert("class".into(), json!("_UIPopoverDimmingView"));
+    dim.identifier = Some("PopoverDismissRegion".into());
+    let copy = context(boxed(Role::ListItem, "Copy", "app/UIWindow[0]/sheet/remote/copy", (59, 751, 246, 403), vec![]), 9);
+    let remote = context(boxed(Role::Group, "", "app/UIWindow[0]/sheet/remote", (0, 0, 1152, 1154), vec![copy]), 9);
+    let sheet = boxed(Role::Group, "", "app/UIWindow[0]/sheet", (0, 0, 1206, 2622), vec![dim, remote]);
+    o.windows[0].root.native.insert("window_context".into(), json!(7));
+    o.windows[0].root.children.push(sheet);
+    o
+}
+
+#[test]
+fn a_node_under_a_sheets_dimming_view_is_not_pressed() {
+    // On device the press went to the sheet (its Copy item) before dimming views covered.
+    let o = share_sheet();
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let back = &o.windows[0].root.children[0].children[0];
+    let c = covered_by(press_point(&o, id, back, IPHONE_17, 0));
+    assert_eq!((c.label.as_deref(), c.at), (Some("dismiss popup"), (174, 2448)), "{c:?}");
+}
+
+#[test]
+fn a_node_a_remote_view_draws_is_not_pressed() {
+    // The sheet's Copy box is in the sheet's space: its center (182, 952) is the page behind.
+    let o = share_sheet();
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let copy = &o.windows[0].root.children[1].children[1].children[0];
+    assert_eq!(press_point(&o, id, copy, IPHONE_17, 0), Err(Blocked::Remote));
+    assert!(Blocked::Remote.reason().contains("nothing was sent"));
+    // A node with no context of its own (web content) is the window's.
+    let mut web = app(vec![row(0, 800, 200)], false);
+    web.windows[0].root.native.insert("window_context".into(), json!(7));
+    let id = crate::ios_wire::window_ids(&web)[0].1;
+    assert_eq!(press_point(&web, id, &web.windows[0].root.children[0].children[0], IPHONE_17, 0), Ok((603, 900)));
+}

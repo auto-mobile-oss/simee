@@ -27,7 +27,7 @@
 # Measures the jobs of #199's research that the slim profile doesn't turn off; the slim table's
 # own entries can be measured the same way (--candidates "com.apple.linkd ..."), to fill a
 # `saves` the table leaves empty. docs/ios.md "Launchd job profiles"; the table is
-# crates/sim-core/src/launchd_profiles.rs.
+# crates/sim-trace/src/launchd_profiles.rs.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 BENCH_ROUNDS=5

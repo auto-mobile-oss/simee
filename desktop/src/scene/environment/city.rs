@@ -1,9 +1,9 @@
-//! Night city lights in the 3D view (#1380): packs `sim_core::environment::city`'s lights for
+//! Night city lights in the 3D view (#1380): packs `sim_body::environment::city`'s lights for
 //! `environment_city.wgsl`, tints the stage for eyes adapted to the dark, and has the scenes. The
 //! parent module calls in at three places: `pack`, `stage` and the HUD's readout.
 
-use sim_core::environment::city::{City, NAME};
-use sim_core::environment::{Quality, Resolved, Settings};
+use sim_body::environment::city::{City, NAME};
+use sim_body::environment::{Quality, Resolved, Settings};
 
 use crate::State;
 
@@ -50,7 +50,7 @@ pub fn stage(r: &Resolved, _: &City) -> [f32; 3] {
 
 /// The HUD's line: the screen against the street it is read in.
 pub fn readout(r: &Resolved, c: &City) -> String {
-    sim_core::environment::city::readout(r, c)
+    sim_body::environment::city::readout(r, c)
 }
 
 fn night(f: impl FnOnce(&mut Settings)) -> Settings {

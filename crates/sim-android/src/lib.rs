@@ -20,6 +20,7 @@ pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
 pub mod controls;
+pub mod ctrlproxy;
 pub mod dhu;
 pub mod display;
 pub mod files;
@@ -28,6 +29,7 @@ pub mod forward;
 pub mod guest_clock;
 pub mod host;
 pub mod inspect;
+pub mod install;
 pub mod listing;
 pub mod logcat;
 pub mod malloc_debug;
@@ -41,10 +43,12 @@ pub mod settings;
 pub mod settings_agent;
 pub mod settle;
 pub mod state;
+pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod ui;
+pub mod users;
 pub mod vm_profile;
 pub mod wear;
 pub mod wear_debug;
@@ -65,6 +69,7 @@ pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{NewAvd, Running};
+use emu_proto::vhal;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -75,7 +80,6 @@ use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
-use sim_core::vhal;
 use sim_core::xr::XrCommand;
 
 /// The Android backend over one SDK and AVD home.
@@ -428,7 +432,7 @@ impl Android {
     pub fn guest_ram_resident(&self, name: &str) -> Option<u64> {
         let r = self.running_of(name).filter(|r| r.simee)?;
         let lines = console::send(r.console_port, &["memory resident".to_owned()]).ok()?;
-        sim_core::memory::parse_resident_line(lines.first()?)
+        emu_proto::memory::parse_resident_line(lines.first()?)
     }
 
     /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
@@ -730,8 +734,7 @@ impl Android {
     ) -> Result<Vec<BootOutcome>, String> {
         let locks = emu_avd::port_lock_dir();
         let free = |p: u16| port_usable(locks.as_deref(), p, port_free);
-        // A farm stays silent: N devices would open N host audio streams.
-        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.launch_command(Some(port), false), hook)
+        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.farm_launch_command(port), hook)
     }
 
     #[cfg(all(test, unix))]
@@ -1377,15 +1380,16 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
         _ => return Some(why),
     };
     match api {
-        Some(api @ 29..) => {
-            Some(format!("{why}; fetch one that runs here with `emu -provision {api} -tag {} -abi {abi}`", tag.unwrap_or("google_apis")))
-        }
+        Some(api @ 29..) => Some(format!(
+            "{why}; `emu -provision {api} -tag {} -abi {abi}` tries to fetch one that runs here (if Google publishes it)",
+            tag.unwrap_or("google_apis")
+        )),
         _ => Some(why),
     }
 }
 
 /// The boots ([`Device::boot_key`]) whose guest this process has run
-/// [`sim_core::memory::LOAD_DRIVER`] on, and so set the reporting order of.
+/// [`emu_proto::memory::LOAD_DRIVER`] on, and so set the reporting order of.
 fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
     static BOOTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     BOOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1448,12 +1452,12 @@ impl Device {
     }
 
     /// What its AVD tells its 3D body: its profile and its own hinge (an unlisted foldable folds
-    /// the way `hw.sensor.hinge.*` says). Read through [`sim_core::body::for_listed`], by the
+    /// the way `hw.sensor.hinge.*` says). Read through [`sim_body::body::for_listed`], by the
     /// desktop's 3D view and `device_finish` alike (#1515).
-    pub fn body_live(&self) -> Result<sim_core::body::Live, String> {
+    pub fn body_live(&self) -> Result<sim_body::body::Live, String> {
         let avd = self.avd()?;
         let hinge = sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned));
-        Ok(sim_core::body::Live { profile: avd.profile(), hinge })
+        Ok(sim_body::body::Live { profile: avd.profile(), hinge })
     }
 
     /// Sends console commands in one session; returns the reply lines.
@@ -1472,7 +1476,7 @@ impl Device {
     /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
     /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
     /// adb and nothing in the guest. The stock emulator keeps no such counters.
-    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_core::frames::Rollup, String> {
+    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_trace::frames::Rollup, String> {
         let port = self.running_simee("the frame monitor")?.console_port;
         let lines = console::send(port, &[format!("frames stats {window_s}")])?;
         let line = lines.first().ok_or("emu's `frames stats` answered nothing")?;
@@ -1480,7 +1484,7 @@ impl Device {
         if line.trim().parse::<u64>().is_ok() {
             return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
         }
-        sim_core::frames::Rollup::parse_line(line)
+        sim_trace::frames::Rollup::parse_line(line)
     }
 
     /// The device's memory as emu sees it (#776): the emu process's resident memory and, when
@@ -1490,14 +1494,14 @@ impl Device {
     ///
     /// A balloon still waiting for its driver gets one (#914): stock images never load
     /// `virtio_balloon` themselves, so this loads it over adb as root
-    /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
+    /// ([`emu_proto::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
     /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
     /// shell, no module) reports `no_driver` rather than waiting for good. A balloon that is
     /// active already gets the same command once per boot, for the reporting order (#997).
-    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
-        use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
+    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<emu_proto::memory::Report, String> {
+        use emu_proto::memory::{Balloon, DriverLoad, LOAD_DRIVER};
         let command = match target_mib {
-            Some(mib) => sim_core::memory::target_command(mib)?,
+            Some(mib) => emu_proto::memory::target_command(mib)?,
             None => "memory".to_owned(),
         };
         let mut report = self.memory_report(command)?;
@@ -1541,7 +1545,7 @@ impl Device {
     }
 
     /// One console `memory` (or `memory target`) and its report.
-    fn memory_report(&self, command: String) -> Result<sim_core::memory::Report, String> {
+    fn memory_report(&self, command: String) -> Result<emu_proto::memory::Report, String> {
         let port = self.running_simee("the memory report")?.console_port;
         let lines = console::send(port, &[command]).map_err(|e| {
             if e.contains("'memory' is not implemented") {
@@ -1551,7 +1555,7 @@ impl Device {
             }
         })?;
         let line = lines.first().ok_or("emu's `memory` answered nothing")?;
-        sim_core::memory::Report::parse_line(line)
+        emu_proto::memory::Report::parse_line(line)
     }
 
     /// Screen size in pixels (the AVD's LCD).
@@ -1706,6 +1710,17 @@ impl Device {
                 cmd.arg(format!("-camera-{facing}")).arg(camera_arg(&avd.dir, &facing, &source));
             }
         }
+        cmd
+    }
+
+    /// How [`Android::boot_many`] starts a device on `port`. A farm stays silent (N devices would
+    /// open N host audio streams), and its sensors send on enable and change, not every
+    /// `set-delay` tick (`-sensors-on-change`, #2722): an idle device's sensor feed then costs no
+    /// host wakeups. emu keeps stock's every-tick feed below API 31, whose sensors HAL needs it;
+    /// a lone `boot` keeps stock's feed everywhere.
+    fn farm_launch_command(&self, port: u16) -> Command {
+        let mut cmd = self.launch_command(Some(port), false);
+        cmd.arg("-sensors-on-change");
         cmd
     }
 
@@ -2087,6 +2102,26 @@ impl Device {
                 result => return result,
             }
         }
+    }
+
+    /// Whether touch can be played over the display socket (`tap`, `swipe`'s native path): a touch
+    /// screen under simee's emu. Looks only, so a refusal lets `auto` fall back before any input.
+    pub fn check_display_input(&self) -> Result<(), String> {
+        self.check_touch_screen()?;
+        self.running_simee("input over the display socket").map(drop)
+    }
+
+    /// Whether the device takes touch at all (an SDK TV's `hw.screen=no-touch` doesn't): the
+    /// refusal both paths of `tap` and `swipe` share, so `auto` never turns it into an adb touch.
+    pub fn check_touch_screen(&self) -> Result<(), String> {
+        self.touch_screen().map(drop)
+    }
+
+    /// Whether the console can press hardware buttons (`button`'s native path): the device is
+    /// running and the button exists on Android. Stock emulators take them too.
+    pub fn check_button(&self, button: Button) -> Result<(), String> {
+        self.running()?;
+        button.android_key().map(drop).ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))
     }
 
     /// The AVD, if its screen takes touch (an SDK TV's says `hw.screen=no-touch`).
@@ -3540,6 +3575,8 @@ mod tests {
                 assert_eq!(d.head_unit(), Ok(None));
             }
             assert!(gone(p.pid), "{name}: the DHU (PID {}) was stopped", p.pid);
+            // The script's `cat` is a child, not the recorded PID: it must not outlive it.
+            assert!(!dhu::group_alive(p.pid), "{name}: nothing the DHU started survives (group {})", p.pid);
             assert!(fake.forwards().is_empty(), "{name}: its forward was removed: {:?}", fake.forwards());
         }
         std::fs::remove_dir_all(&f.root).ok();
@@ -4320,7 +4357,7 @@ esac
         balloon_adb(&f, "loaded");
         let d = f.android.device("phone").expect("running");
         let r = d.memory(&f.android, None).expect("memory");
-        assert_eq!(r.balloon, sim_core::memory::Balloon::Active, "{r:?}");
+        assert_eq!(r.balloon, emu_proto::memory::Balloon::Active, "{r:?}");
         assert_eq!(r.guest_total_bytes, Some(crate::testing::FAKE_GUEST_TOTAL), "the driver's statistics");
         let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran");
         assert_eq!(log.lines().count(), 1, "{log}");
@@ -4335,7 +4372,7 @@ esac
 
     #[test]
     fn memory_says_no_driver_when_the_guest_cant_load_one() {
-        use sim_core::memory::Balloon;
+        use emu_proto::memory::Balloon;
         let f = fixture("balloonnone");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let fake = fake_emulator(&f.android, "phone");
@@ -4362,7 +4399,7 @@ esac
         balloon_adb(&f, "bound");
         let d = f.android.device("phone").expect("running");
         for _ in 0..3 {
-            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, emu_proto::memory::Balloon::Active);
         }
         let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran for the order");
         assert_eq!(log.lines().count(), 1, "{log}");
@@ -4639,6 +4676,23 @@ esac
         assert_eq!(Path::new(&args[at + 1]), emu_avd::state_dir(&d.avd.as_ref().expect("avd").dir).join(LOGCAT_FILE));
         let at = args.iter().position(|a| a == "-logcat").expect("-logcat");
         assert_eq!(args[at + 1], LOGCAT_FILTER);
+    }
+
+    /// A farm's devices get the on-change sensor feed (no idle wakeups, #2722); a lone boot keeps
+    /// stock's every-tick feed.
+    #[test]
+    fn farm_launches_send_sensors_on_change_and_lone_boots_do_not() {
+        let f = fixture("farm-sensors");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        let args = |c: Command| -> Vec<String> { c.get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
+        let farm = args(d.farm_launch_command(5600));
+        assert!(farm.iter().any(|a| a == "-sensors-on-change"), "{farm:?}");
+        assert!(farm.iter().any(|a| a == "-no-audio"), "a farm stays silent: {farm:?}");
+        assert_eq!(farm[farm.iter().position(|a| a == "-port").expect("-port") + 1], "5600");
+        for audio in [false, true] {
+            assert!(!args(d.launch_command(None, audio)).iter().any(|a| a == "-sensors-on-change"));
+        }
     }
 
     #[test]

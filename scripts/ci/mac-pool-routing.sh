@@ -13,27 +13,31 @@
 # main.
 #
 # A runner is free when, with SIMEE_MAC_RUNNER_READ_TOKEN (fine-grained, Administration: read),
-# a `simee-mac` runner is online and idle. When every online one is busy the job still waits for
-# the Mac if few jobs already do: a job there takes about 7 minutes and on hosted `macos-26` 20 to
-# 30, so waiting behind one is faster. With MAC_QUEUE_READ_TOKEN (the run's token, Actions: read)
-# it counts the `simee-mac` jobs queued in this workflow's running pull request runs, and waits
-# while they number fewer than MAC_POOL_MAX_WAITING_PER_RUNNER per online runner. Without the
-# token the job is hosted, as it is for a token whose API call fails or an unreadable answer, and
-# with no runner online: a sleeping Mac never holds a run.
+# a `simee-mac` runner is online and idle. When every online one is busy the job waits for the Mac
+# unless the wait would cost as much as hosted: a job there takes about 7.5 minutes (measured) and
+# on hosted `macos-26` about 38 including its cold caches, so it waits while
+# waiting / online * MAC_POOL_JOB_MINUTES (the queue ahead) plus MAC_POOL_JOB_MINUTES (its own run)
+# stays under MAC_POOL_HOSTED_MINUTES. With
+# MAC_QUEUE_READ_TOKEN (the run's token, Actions: read) it counts the `simee-mac` jobs queued in
+# this workflow's running pull request runs. Without the token the job is hosted, as it is for a
+# token whose API call fails or an unreadable answer, and with no runner online: a sleeping Mac
+# never holds a run.
 #
 # Usage: bash scripts/ci/mac-pool-routing.sh
 # Env:   SIMEE_MAC_POOL_ENABLED and ELIGIBLE (both `true`, or every job is hosted: a second check
 #        of the workflow's expression), SIMEE_MAC_RUNNER_READ_TOKEN; GITHUB_REPOSITORY,
 #        GITHUB_OUTPUT, GITHUB_STEP_SUMMARY (Actions); MAC_POOL_LABEL (default simee-mac);
 #        MAC_POOL_ROUTING_TIMEOUT_SECONDS (default 30); MAC_QUEUE_READ_TOKEN, GITHUB_RUN_ID,
-#        MAC_POOL_WORKFLOW (default ci.yml), MAC_POOL_MAX_WAITING_PER_RUNNER (default 1, 0: never
-#        wait for a busy runner), MAC_POOL_MAX_RUNS_SCANNED (default 30).
+#        MAC_POOL_WORKFLOW (default ci.yml), MAC_POOL_JOB_MINUTES (default 7.5, one decimal at
+#        most: a job's time on the Mac), MAC_POOL_HOSTED_MINUTES (default 38: a job's time on
+#        hosted; a job time at or over it never waits), MAC_POOL_MAX_RUNS_SCANNED (default 30).
 # Outputs (stdout and GITHUB_OUTPUT): lint_test=<self-hosted|hosted>, written at the end.
 set -euo pipefail
 
 label="${MAC_POOL_LABEL:-simee-mac}"
 timeout_seconds="${MAC_POOL_ROUTING_TIMEOUT_SECONDS:-30}"
-max_waiting="${MAC_POOL_MAX_WAITING_PER_RUNNER:-1}"
+job_minutes="${MAC_POOL_JOB_MINUTES:-7.5}"
+hosted_minutes="${MAC_POOL_HOSTED_MINUTES:-38}"
 max_runs="${MAC_POOL_MAX_RUNS_SCANNED:-30}"
 workflow="${MAC_POOL_WORKFLOW:-ci.yml}"
 jobs=(lint_test)
@@ -72,7 +76,8 @@ all_hosted() {
 
 [[ -n ${GITHUB_REPOSITORY:-} ]] || all_hosted 'GITHUB_REPOSITORY is not set, so the runners could not be listed.'
 [[ $timeout_seconds =~ ^[1-9][0-9]*$ ]] || all_hosted 'MAC_POOL_ROUTING_TIMEOUT_SECONDS is not a positive integer.'
-[[ $max_waiting =~ ^[0-9]+$ ]] || all_hosted 'MAC_POOL_MAX_WAITING_PER_RUNNER is not a whole number.'
+[[ $job_minutes =~ ^[0-9]+(\.[0-9])?$ ]] || all_hosted 'MAC_POOL_JOB_MINUTES is not a number of minutes (one decimal at most).'
+[[ $hosted_minutes =~ ^[0-9]+(\.[0-9])?$ ]] || all_hosted 'MAC_POOL_HOSTED_MINUTES is not a number of minutes (one decimal at most).'
 [[ $max_runs =~ ^[1-9][0-9]*$ ]] || all_hosted 'MAC_POOL_MAX_RUNS_SCANNED is not a positive integer.'
 [[ $workflow =~ ^[A-Za-z0-9._-]+$ ]] || all_hosted 'MAC_POOL_WORKFLOW is not a workflow file name.'
 for command in gh jq timeout; do
@@ -127,13 +132,24 @@ waiting_jobs() { # limit
   echo "$count"
 }
 
+# Tenths of a minute, so the estimate stays integer arithmetic.
+tenths() { # minutes
+  local whole=${1%%.*} frac=0
+  [[ $1 == *.* ]] && frac=${1#*.}
+  echo $((10#$whole * 10 + 10#$frac))
+}
+job_t=$(tenths "$job_minutes")
+hosted_t=$(tenths "$hosted_minutes")
+
 source="$free idle of $online online \`$label\` runner(s)"
 if ((free >= 1)); then
   lint_test=self-hosted
-elif ((online >= 1 && max_waiting >= 1)) && [[ -n ${MAC_QUEUE_READ_TOKEN:-} ]]; then
-  limit=$((online * max_waiting))
+elif ((online >= 1 && job_t > 0 && job_t < hosted_t)) && [[ -n ${MAC_QUEUE_READ_TOKEN:-} ]]; then
+  # Hosted once waiting * job + online * job >= hosted * online, that is from
+  # ceil((hosted - job) * online / job) jobs in the queue on. Counting stops there.
+  limit=$((((hosted_t - job_t) * online + job_t - 1) / job_t))
   if waiting="$(waiting_jobs "$limit")"; then
-    source="$source, $waiting job(s) already waiting for one (at most $limit wait)"
+    source="$source, $waiting job(s) already waiting for one (at most $limit wait: $job_minutes min a job here, $hosted_minutes on hosted)"
     if ((waiting < limit)); then lint_test=self-hosted; else lint_test=hosted; fi
   else
     printf '::warning title=Mac pool routing::%s\n' 'Counting the jobs waiting for a Mac failed or timed out (can MAC_QUEUE_READ_TOKEN read Actions?); lint-test runs hosted.'

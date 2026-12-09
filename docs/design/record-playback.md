@@ -1,6 +1,6 @@
 # Record and play back a device
 
-Epic [#1031](https://github.com/kaeawc/simee/issues/1031). Research:
+Epic [#1031](https://github.com/auto-mobile-oss/simee/issues/1031). Research:
 [research/record-playback.md](../research/record-playback.md) (what simee captures today, prior
 art, the open questions). This is the design that research leads to. Nothing here is built.
 
@@ -677,7 +677,7 @@ canvas into **playback mode**:
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
   software path) is the first thing the decoder issue checks; its fallback is a persistent ffmpeg
   decode pipe (the same host tool), and a libvpx FFI crate only with the owner's approval of
-  a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/kaeawc/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
+  a new `unsafe` crate. Linux: the ffmpeg pipe. The spike ([#1063](https://github.com/auto-mobile-oss/simee/issues/1063)) judges each decode path by its p95 click-to-frame at 1280 px: 100 ms or less passes, up to 250 ms passes with the nearest-earlier-frame rule, above that fails (one-shot `recording_frame`: 1 s). The decoder keeps the decoded GOP, so scrubbing
   within it is a copy, and steps forward decode only the next frame.
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
   previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
@@ -826,40 +826,40 @@ merge in; an issue lists what it needs.
 
 | # | Issue | Labels | Needs |
 | --- | --- | --- | --- |
-| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
-| 1 | [#1034](https://github.com/kaeawc/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
-| 2 | [#1035](https://github.com/kaeawc/simee/issues/1035) record: recording manifest and directory store (sim_recording::recording) | cloud-ready | #1034 |
-| 3 | [#1036](https://github.com/kaeawc/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |
-| 4 | [#1037](https://github.com/kaeawc/simee/issues/1037) record: fragmented-MP4 muxer for live H.264 segments (sim_recording::fmp4) | cloud-ready | - |
-| 5 | [#1038](https://github.com/kaeawc/simee/issues/1038) record: move the audit redactor to sim_core::redact and add row redaction | cloud-ready | - |
-| 6 | [#1039](https://github.com/kaeawc/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | needs-local:device | - |
-| 7 | [#1040](https://github.com/kaeawc/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) (serialized) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
-| 8 | [#1064](https://github.com/kaeawc/simee/issues/1064) record: the owner process: owner.lock, owner.sock, record_feed, transcode lock and startup scan, quota (serialized) | cloud-ready | #1040 |
-| 9 | [#1041](https://github.com/kaeawc/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input (serialized) | cloud-ready | #1040 |
-| 10 | [#1042](https://github.com/kaeawc/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
-| 11 | [#1043](https://github.com/kaeawc/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
-| 12 | [#1044](https://github.com/kaeawc/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
-| 13 | [#1045](https://github.com/kaeawc/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
-| 14 | [#1046](https://github.com/kaeawc/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
-| 15 | [#1047](https://github.com/kaeawc/simee/issues/1047) record: find and probe the host's ffmpeg, optional (was: provision a pinned one) | cloud-ready | #1063 |
-| 16 | [#1048](https://github.com/kaeawc/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic (serialized) | cloud-ready | #1047, #1046, #1040 |
-| 17 | [#1049](https://github.com/kaeawc/simee/issues/1049) record: the always-on ring: record_ring, record_save, memory budget, admission (serialized) | cloud-ready | #1040, #1041, #1042, #1044, #1045, #1036, #1064 |
-| 18 | [#1050](https://github.com/kaeawc/simee/issues/1050) record: recording_events and recording_frame (serialized) | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
-| 19 | [#1051](https://github.com/kaeawc/simee/issues/1051) record: recording_export: the method, the bundle format and redaction (formats are separate issues) (serialized) | cloud-ready | #1038, #1050, #1045 |
-| 20 | [#1067](https://github.com/kaeawc/simee/issues/1067) record: recording_export format webm (trim, keyframe-aligned copy) | cloud-ready | #1051, #1046 |
-| 21 | [#1068](https://github.com/kaeawc/simee/issues/1068) record: recording_export format perfetto | cloud-ready | #1051, #1045 |
-| 22 | [#1069](https://github.com/kaeawc/simee/issues/1069) record: recording_export format har | cloud-ready | #1051, #1044 |
-| 23 | [#1070](https://github.com/kaeawc/simee/issues/1070) record: recording_export format automobile_plan | cloud-ready | #1051, #1041 |
-| 24 | [#1052](https://github.com/kaeawc/simee/issues/1052) record: the shared-cursor model (sim_recording::timeline) | cloud-ready | - |
-| 25 | [#1053](https://github.com/kaeawc/simee/issues/1053) desktop: the record button, ring indicator and per-device ring setting | cloud-ready | #1040, #1049, #1041, #1064 |
-| 26 | [#1065](https://github.com/kaeawc/simee/issues/1065) desktop: the Recordings pane (list, open, rename, keep, delete) | cloud-ready | #1040, #1035 |
-| 27 | [#1054](https://github.com/kaeawc/simee/issues/1054) desktop: playback mode, transport and the decoder | cloud-ready | #1040, #1050, #1052, #1048, #1065 |
-| 28 | [#1066](https://github.com/kaeawc/simee/issues/1066) desktop: the timeline: lanes, hover, range select, zoom | cloud-ready | #1050, #1052 |
-| 29 | [#1055](https://github.com/kaeawc/simee/issues/1055) desktop: VideoToolbox decode for the player (H.264 and VP9) and the VP9 availability check | needs-local:device | #1063, #1054 |
-| 30 | [#1056](https://github.com/kaeawc/simee/issues/1056) desktop: Events pane and Logs/Network panes that follow and move the shared cursor | cloud-ready | #1054, #1050, #1052 |
-| 31 | [#1057](https://github.com/kaeawc/simee/issues/1057) record: iOS device audio track (host-timestamped tap, PCM segments) | needs-local:device | #1040, #1048 |
-| 32 | [#1058](https://github.com/kaeawc/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
-| 33 | [#1059](https://github.com/kaeawc/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055, #1063 |
+| 0 | [#1063](https://github.com/auto-mobile-oss/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
+| 1 | [#1034](https://github.com/auto-mobile-oss/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
+| 2 | [#1035](https://github.com/auto-mobile-oss/simee/issues/1035) record: recording manifest and directory store (sim_recording::recording) | cloud-ready | #1034 |
+| 3 | [#1036](https://github.com/auto-mobile-oss/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |
+| 4 | [#1037](https://github.com/auto-mobile-oss/simee/issues/1037) record: fragmented-MP4 muxer for live H.264 segments (sim_recording::fmp4) | cloud-ready | - |
+| 5 | [#1038](https://github.com/auto-mobile-oss/simee/issues/1038) record: move the audit redactor to sim_core::redact and add row redaction | cloud-ready | - |
+| 6 | [#1039](https://github.com/auto-mobile-oss/simee/issues/1039) record: one encoder per device, shared by WHIP streams and recorders (sim_encode::hub) | needs-local:device | - |
+| 7 | [#1040](https://github.com/auto-mobile-oss/simee/issues/1040) record: record_start, record_stop, record_status, record_mark, recordings, recording, recording_delete (video + manifest) (serialized) | cloud-ready | #1034, #1035, #1036, #1037, #1039 |
+| 8 | [#1064](https://github.com/auto-mobile-oss/simee/issues/1064) record: the owner process: owner.lock, owner.sock, record_feed, transcode lock and startup scan, quota (serialized) | cloud-ready | #1040 |
+| 9 | [#1041](https://github.com/auto-mobile-oss/simee/issues/1041) record: events track: the dispatcher hook and desktop-direct input (serialized) | cloud-ready | #1040 |
+| 10 | [#1042](https://github.com/auto-mobile-oss/simee/issues/1042) record: log parsers (logcat monotonic, unified-log ndjson) and the log tap | cloud-ready | #1036, #1034 |
+| 11 | [#1043](https://github.com/auto-mobile-oss/simee/issues/1043) record: live log sources, the guest clock calibration and emu's published vtimer offset | needs-local:device | #1042, #1040 |
+| 12 | [#1044](https://github.com/auto-mobile-oss/simee/issues/1044) record: network flows track with monotonic stamps (serialized) | cloud-ready | #1036, #1034, #1040, #1064 |
+| 13 | [#1045](https://github.com/auto-mobile-oss/simee/issues/1045) record: perf window copy and attachments (recording_attach, automatic perf records) (serialized) | cloud-ready | #1040, #1034 |
+| 14 | [#1046](https://github.com/auto-mobile-oss/simee/issues/1046) record: WebM reader in sim-core (EBML, Cues, duration check) | cloud-ready | - |
+| 15 | [#1047](https://github.com/auto-mobile-oss/simee/issues/1047) record: find and probe the host's ffmpeg, optional (was: provision a pinned one) | cloud-ready | #1063 |
+| 16 | [#1048](https://github.com/auto-mobile-oss/simee/issues/1048) record: background VP9 + Opus WebM transcode, low priority, atomic (serialized) | cloud-ready | #1047, #1046, #1040 |
+| 17 | [#1049](https://github.com/auto-mobile-oss/simee/issues/1049) record: the always-on ring: record_ring, record_save, memory budget, admission (serialized) | cloud-ready | #1040, #1041, #1042, #1044, #1045, #1036, #1064 |
+| 18 | [#1050](https://github.com/auto-mobile-oss/simee/issues/1050) record: recording_events and recording_frame (serialized) | cloud-ready | #1036, #1040, #1046, #1047, #1038 |
+| 19 | [#1051](https://github.com/auto-mobile-oss/simee/issues/1051) record: recording_export: the method, the bundle format and redaction (formats are separate issues) (serialized) | cloud-ready | #1038, #1050, #1045 |
+| 20 | [#1067](https://github.com/auto-mobile-oss/simee/issues/1067) record: recording_export format webm (trim, keyframe-aligned copy) | cloud-ready | #1051, #1046 |
+| 21 | [#1068](https://github.com/auto-mobile-oss/simee/issues/1068) record: recording_export format perfetto | cloud-ready | #1051, #1045 |
+| 22 | [#1069](https://github.com/auto-mobile-oss/simee/issues/1069) record: recording_export format har | cloud-ready | #1051, #1044 |
+| 23 | [#1070](https://github.com/auto-mobile-oss/simee/issues/1070) record: recording_export format automobile_plan | cloud-ready | #1051, #1041 |
+| 24 | [#1052](https://github.com/auto-mobile-oss/simee/issues/1052) record: the shared-cursor model (sim_recording::timeline) | cloud-ready | - |
+| 25 | [#1053](https://github.com/auto-mobile-oss/simee/issues/1053) desktop: the record button, ring indicator and per-device ring setting | cloud-ready | #1040, #1049, #1041, #1064 |
+| 26 | [#1065](https://github.com/auto-mobile-oss/simee/issues/1065) desktop: the Recordings pane (list, open, rename, keep, delete) | cloud-ready | #1040, #1035 |
+| 27 | [#1054](https://github.com/auto-mobile-oss/simee/issues/1054) desktop: playback mode, transport and the decoder | cloud-ready | #1040, #1050, #1052, #1048, #1065 |
+| 28 | [#1066](https://github.com/auto-mobile-oss/simee/issues/1066) desktop: the timeline: lanes, hover, range select, zoom | cloud-ready | #1050, #1052 |
+| 29 | [#1055](https://github.com/auto-mobile-oss/simee/issues/1055) desktop: VideoToolbox decode for the player (H.264 and VP9) and the VP9 availability check | needs-local:device | #1063, #1054 |
+| 30 | [#1056](https://github.com/auto-mobile-oss/simee/issues/1056) desktop: Events pane and Logs/Network panes that follow and move the shared cursor | cloud-ready | #1054, #1050, #1052 |
+| 31 | [#1057](https://github.com/auto-mobile-oss/simee/issues/1057) record: iOS device audio track (host-timestamped tap, PCM segments) | needs-local:device | #1040, #1048 |
+| 32 | [#1058](https://github.com/auto-mobile-oss/simee/issues/1058) record: Android device audio (virtio-snd tee in emu) | needs-local:device | #1040, #1048 |
+| 33 | [#1059](https://github.com/auto-mobile-oss/simee/issues/1059) record: benchmarks for the recorder and the ring, and the default-on decision | needs-local:device | #1049, #1048, #1055, #1063 |
 
 The ring's default stays off until the benchmarks issue's rows exist and the owner decides. Everything else merges in the order above, each on its own. The nine issues marked *serialized* edit `crates/sim-api/src/record/`, `catalog.rs`, `schema.rs` and the `docs/api.md` / `docs/mcp.md` tables together: they merge one at a time, each rebased on the last, with the tables and snapshots regenerated, never hand-merged.
 

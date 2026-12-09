@@ -233,3 +233,55 @@ no memory type gfxstream accepts for color buffers. The Linux numbers in
   recurs without load.
 - Why KosmicKrisp + SwANGLE's warm boot on API 36 took 9.5 s once at load 9.7 and 10.8 s at
   load 20.6 (footnote 1). It is unexplained, and a quiet host is the first thing to try.
+
+## Why not wgpu, naga or Venus as the guest renderer
+
+The question comes back whenever the desktop's renderer comes up: Rune draws with wgpu or its own
+Metal backend, so could the guest's Vulkan run on that instead of gfxstream over MoltenVK or
+KosmicKrisp? No. This records why (research of 2026-12-08, issue #2732), so it is reopened only
+with new evidence: a WebGPU feature or a host extension that closes one of the gaps below.
+
+**wgpu (and Rune's Metal backend) implement WebGPU, and the guest needs Vulkan 1.3.** Devices
+that launch with Android 13 or later must support Vulkan 1.3 (Android 16 and later: 1.4), and the
+guest's HWUI, ANGLE and apps are written against that API, through gfxstream's guest driver
+(`vulkan.ranchu`). WebGPU is a safe subset built for browsers; what the guest uses and it lacks:
+
+- **Memory.** No `vkAllocateMemory` with resources bound at offsets, no aliasing and no
+  persistently mapped coherent memory. The guest maps host-visible blobs directly and keeps them
+  mapped.
+- **Synchronization.** No user barriers or image layouts, no timeline or external semaphores,
+  and no `sync_fd` handoff to SurfaceFlinger and the hardware composer.
+- **Render passes.** No multi-subpass render passes or input attachments.
+- **Command buffers.** No secondary command buffers.
+- **Descriptors.** Descriptor indexing only in part.
+- **External images.** No YCbCr sampler conversion and no external-format AHardwareBuffer
+  import (camera and video frames).
+- **Shaders.** naga's SPIR-V front end accepts a subset: a module that declares a capability
+  outside its `SUPPORTED_CAPABILITIES` list is refused.
+
+Each gap would be a translation layer of our own on top of WebGPU, which is the job MoltenVK and
+KosmicKrisp already do directly on Metal.
+
+**Venus does not fit an Android guest on macOS.** Mesa's Venus documentation lists, for the
+Android platform, host support for `VK_EXT_external_memory_dma_buf`,
+`VK_EXT_image_drm_format_modifier` and `VK_EXT_queue_family_foreign`: Linux DRM interfaces that
+no Vulkan driver on macOS offers. The SDK's system images also ship gfxstream's guest driver, not
+Venus's, so switching would mean rebuilding the images. Venus runs on macOS today only for Linux
+guests (krunkit, over MoltenVK).
+
+**naga stays a host tool.** It is useful for simee's own host shaders (blit, swizzle, compose).
+Guest shaders are translated by the host Vulkan driver: SPIRV-Cross inside MoltenVK, and
+KosmicKrisp emits MSL itself.
+
+**What Rune does give the renderer path:** presentation (a `NativeSurface` on all three hosts,
+which the desktop's iOS view already pushes frames to; [desktop and display](../design/desktop-and-display.md))
+and its pipeline cache for those host shaders.
+
+Sources:
+
+- Mesa, [Venus](https://docs.mesa3d.org/drivers/venus.html): "Requirements", Android platform.
+- Android, [Implement Vulkan](https://source.android.com/docs/core/graphics/implement-vulkan):
+  "Vulkan API versions and capabilities" (the Vulkan version each Android release requires), and
+  the [Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile).
+- naga, [`SUPPORTED_CAPABILITIES`](https://github.com/gfx-rs/wgpu/blob/trunk/naga/src/front/spv/mod.rs)
+  in its SPIR-V front end.

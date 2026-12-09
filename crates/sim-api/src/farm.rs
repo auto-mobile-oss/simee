@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
-use sim_host::admission::{Admission, Item, verdict_name};
+use sim_host::admission::{Admission, Item, Profile, verdict_name};
 use sim_host::farm::{Farm, MAX_CEILING, Queued, Ticket};
 use std::io;
 
@@ -158,7 +158,7 @@ fn status(s: &mut Session) -> Result<Value, String> {
     let headroom: Vec<Value> = platforms
         .iter()
         .map(|&platform| {
-            let item = Item { platform, form_factor: Some(FormFactor::Phone) };
+            let item = Item { platform, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
             let mut one = crate::methods::host_admission(s, &[item], 1);
             let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
             if let Some(c) = ceiling {
@@ -207,7 +207,7 @@ mod tests {
             now: Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 },
             basis: None,
         };
-        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone) }];
+        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default }];
         admit(&host, &items, 1, seed, &Limits::default())
     }
 

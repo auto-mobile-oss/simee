@@ -4,7 +4,7 @@ How simee could keep the tools it depends on current: the Android SDK packages (
 the emulator package's renderer, system images), Xcode and its simulator runtimes. It covers
 finding updates, a two-step flow (stage, then apply) where each step can wait for a person's
 approval, and keeping track of and cleaning up tools, images and devices nobody uses. Issue
-[#834](https://github.com/kaeawc/simee/issues/834).
+[#834](https://github.com/auto-mobile-oss/simee/issues/834).
 
 - Written 2026-11-29 from simee's sources (paths and line numbers are for `origin/main` at
   `69f444a3`) and from listing commands on one Mac (Apple M3 Max, 128 GB, macOS 26.6.2, Xcode

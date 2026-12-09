@@ -1,4 +1,24 @@
+dependencyResolutionManagement {
+  @Suppress("UnstableApiUsage") repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+  // Use Maven Central as the default repository (where Gradle will download dependencies) in all
+  // subprojects.
+  @Suppress("UnstableApiUsage")
+  repositories {
+    google()
+    // Google's Maven Central mirror first (Maven Central rate-limits CI); mavenCentral() stays the
+    // fallback.
+    maven {
+      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+      mavenContent { releasesOnly() }
+    }
+    mavenCentral()
+  }
+}
+
 pluginManagement {
+  // Convention plugins (e.g. automobile.kotlin-common) live in the build-logic
+  // included build.
+  includeBuild("build-logic")
   repositories {
     google {
       content {
@@ -7,21 +27,25 @@ pluginManagement {
         includeGroupByRegex("androidx.*")
       }
     }
+    maven {
+      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+      mavenContent { releasesOnly() }
+    }
     mavenCentral()
     gradlePluginPortal()
   }
 }
 
-dependencyResolutionManagement {
-  repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-  repositories {
-    google()
-    mavenCentral()
-  }
-}
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+
+// One line per module, the directory name is the module name (imported from AutoMobile, UPSTREAM.md).
+include(":control-proxy")
+include(":control-proxy-baselineprofile")
+include(":auto-mobile-sdk")
+include(":protocol")
+include(":prototype-compose")
+include(":prototype-saved")
+include(":junit-runner")
+include(":test-plan-validation")
 
 rootProject.name = "simee-ondevice"
-
-// One line per module, the directory name is the module name. Planned (#2453; imports in #2454):
-// control-proxy, protocol, the prototype renderers, the SDK parts, junit-runner and the fixtures.
-include(":placeholder")

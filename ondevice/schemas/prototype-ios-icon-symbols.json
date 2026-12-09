@@ -1,0 +1,1142 @@
+{
+  "minimumIOS": "17.0",
+  "placeholder": "questionmark.square",
+  "mapped": {
+    "ac_unit": {
+      "symbol": "snowflake"
+    },
+    "access_alarm": {
+      "symbol": "alarm",
+      "filled": "alarm.fill",
+      "outlined": "alarm"
+    },
+    "access_time": {
+      "symbol": "clock",
+      "filled": "clock.fill",
+      "outlined": "clock"
+    },
+    "accessibility": {
+      "symbol": "figure.arms.open"
+    },
+    "accessible": {
+      "symbol": "figure.roll"
+    },
+    "account_balance": {
+      "symbol": "building.columns",
+      "filled": "building.columns.fill",
+      "outlined": "building.columns"
+    },
+    "account_balance_wallet": {
+      "symbol": "wallet.pass",
+      "filled": "wallet.pass.fill",
+      "outlined": "wallet.pass"
+    },
+    "account_box": {
+      "symbol": "person.crop.square",
+      "filled": "person.crop.square.fill",
+      "outlined": "person.crop.square"
+    },
+    "account_circle": {
+      "symbol": "person.crop.circle",
+      "filled": "person.crop.circle.fill",
+      "outlined": "person.crop.circle"
+    },
+    "add": {
+      "symbol": "plus"
+    },
+    "add_a_photo": {
+      "symbol": "camera.badge.ellipsis"
+    },
+    "add_alarm": {
+      "symbol": "alarm"
+    },
+    "add_box": {
+      "symbol": "plus.square.fill",
+      "filled": "plus.square.fill",
+      "outlined": "plus.square"
+    },
+    "add_circle": {
+      "symbol": "plus.circle.fill",
+      "filled": "plus.circle.fill",
+      "outlined": "plus.circle"
+    },
+    "add_circle_outline": {
+      "symbol": "plus.circle",
+      "outlined": "plus.circle"
+    },
+    "add_photo_alternate": {
+      "symbol": "photo.badge.plus",
+      "filled": "photo.badge.plus.fill",
+      "outlined": "photo.badge.plus"
+    },
+    "add_shopping_cart": {
+      "symbol": "cart.badge.plus",
+      "filled": "cart.fill.badge.plus",
+      "outlined": "cart.badge.plus"
+    },
+    "airplay": {
+      "symbol": "airplayvideo"
+    },
+    "alarm": {
+      "symbol": "alarm",
+      "filled": "alarm.fill",
+      "outlined": "alarm"
+    },
+    "alarm_add": {
+      "symbol": "alarm"
+    },
+    "album": {
+      "symbol": "opticaldisc",
+      "filled": "opticaldisc.fill",
+      "outlined": "opticaldisc"
+    },
+    "analytics": {
+      "symbol": "chart.bar",
+      "filled": "chart.bar.fill",
+      "outlined": "chart.bar"
+    },
+    "apps": {
+      "symbol": "square.grid.3x3",
+      "filled": "square.grid.3x3.fill",
+      "outlined": "square.grid.3x3"
+    },
+    "archive": {
+      "symbol": "archivebox",
+      "filled": "archivebox.fill",
+      "outlined": "archivebox"
+    },
+    "arrow_back": {
+      "symbol": "arrow.left"
+    },
+    "arrow_back_ios": {
+      "symbol": "chevron.left"
+    },
+    "arrow_downward": {
+      "symbol": "arrow.down"
+    },
+    "arrow_drop_down": {
+      "symbol": "arrowtriangle.down.fill",
+      "filled": "arrowtriangle.down.fill",
+      "outlined": "arrowtriangle.down"
+    },
+    "arrow_forward": {
+      "symbol": "arrow.right"
+    },
+    "arrow_forward_ios": {
+      "symbol": "chevron.right"
+    },
+    "arrow_left": {
+      "symbol": "arrowtriangle.left.fill",
+      "filled": "arrowtriangle.left.fill",
+      "outlined": "arrowtriangle.left"
+    },
+    "arrow_right": {
+      "symbol": "arrowtriangle.right.fill",
+      "filled": "arrowtriangle.right.fill",
+      "outlined": "arrowtriangle.right"
+    },
+    "arrow_upward": {
+      "symbol": "arrow.up"
+    },
+    "article": {
+      "symbol": "doc.text",
+      "filled": "doc.text.fill",
+      "outlined": "doc.text"
+    },
+    "assignment": {
+      "symbol": "clipboard",
+      "filled": "clipboard.fill",
+      "outlined": "clipboard"
+    },
+    "attach_file": {
+      "symbol": "paperclip"
+    },
+    "attach_money": {
+      "symbol": "dollarsign"
+    },
+    "audiotrack": {
+      "symbol": "music.note"
+    },
+    "autorenew": {
+      "symbol": "arrow.triangle.2.circlepath"
+    },
+    "backspace": {
+      "symbol": "delete.left",
+      "filled": "delete.left.fill",
+      "outlined": "delete.left"
+    },
+    "bar_chart": {
+      "symbol": "chart.bar",
+      "filled": "chart.bar.fill",
+      "outlined": "chart.bar"
+    },
+    "battery_alert": {
+      "symbol": "battery.0percent"
+    },
+    "battery_charging_full": {
+      "symbol": "battery.100percent.bolt"
+    },
+    "battery_full": {
+      "symbol": "battery.100percent"
+    },
+    "battery_std": {
+      "symbol": "battery.100percent"
+    },
+    "bedtime": {
+      "symbol": "moon",
+      "filled": "moon.fill",
+      "outlined": "moon"
+    },
+    "block": {
+      "symbol": "nosign"
+    },
+    "book": {
+      "symbol": "book",
+      "filled": "book.fill",
+      "outlined": "book"
+    },
+    "bookmark": {
+      "symbol": "bookmark",
+      "filled": "bookmark.fill",
+      "outlined": "bookmark"
+    },
+    "bookmark_border": {
+      "symbol": "bookmark",
+      "outlined": "bookmark"
+    },
+    "bookmarks": {
+      "symbol": "bookmark"
+    },
+    "brush": {
+      "symbol": "paintbrush",
+      "filled": "paintbrush.fill",
+      "outlined": "paintbrush"
+    },
+    "build": {
+      "symbol": "wrench.and.screwdriver",
+      "filled": "wrench.and.screwdriver.fill",
+      "outlined": "wrench.and.screwdriver"
+    },
+    "cached": {
+      "symbol": "arrow.triangle.2.circlepath"
+    },
+    "calendar_month": {
+      "symbol": "calendar"
+    },
+    "calendar_today": {
+      "symbol": "calendar"
+    },
+    "call": {
+      "symbol": "phone",
+      "filled": "phone.fill",
+      "outlined": "phone"
+    },
+    "call_end": {
+      "symbol": "phone.down",
+      "filled": "phone.down.fill",
+      "outlined": "phone.down"
+    },
+    "camera": {
+      "symbol": "camera.aperture"
+    },
+    "camera_alt": {
+      "symbol": "camera",
+      "filled": "camera.fill",
+      "outlined": "camera"
+    },
+    "campaign": {
+      "symbol": "megaphone",
+      "filled": "megaphone.fill",
+      "outlined": "megaphone"
+    },
+    "cancel": {
+      "symbol": "xmark.circle",
+      "filled": "xmark.circle.fill",
+      "outlined": "xmark.circle"
+    },
+    "category": {
+      "symbol": "square.grid.2x2"
+    },
+    "chat": {
+      "symbol": "bubble.left"
+    },
+    "chat_bubble": {
+      "symbol": "bubble.left",
+      "filled": "bubble.left.fill",
+      "outlined": "bubble.left"
+    },
+    "chat_bubble_outline": {
+      "symbol": "bubble.left",
+      "outlined": "bubble.left"
+    },
+    "check": {
+      "symbol": "checkmark"
+    },
+    "check_box": {
+      "symbol": "checkmark.square.fill",
+      "filled": "checkmark.square.fill",
+      "outlined": "checkmark.square"
+    },
+    "check_box_outline_blank": {
+      "symbol": "square",
+      "outlined": "square"
+    },
+    "check_circle": {
+      "symbol": "checkmark.circle",
+      "filled": "checkmark.circle.fill",
+      "outlined": "checkmark.circle"
+    },
+    "chevron_left": {
+      "symbol": "chevron.left"
+    },
+    "chevron_right": {
+      "symbol": "chevron.right"
+    },
+    "circle": {
+      "symbol": "circle.fill",
+      "filled": "circle.fill",
+      "outlined": "circle"
+    },
+    "clear": {
+      "symbol": "xmark"
+    },
+    "close": {
+      "symbol": "xmark"
+    },
+    "cloud": {
+      "symbol": "cloud",
+      "filled": "cloud.fill",
+      "outlined": "cloud"
+    },
+    "code": {
+      "symbol": "chevron.left.forwardslash.chevron.right"
+    },
+    "collections": {
+      "symbol": "photo.on.rectangle"
+    },
+    "color_lens": {
+      "symbol": "paintpalette",
+      "filled": "paintpalette.fill",
+      "outlined": "paintpalette"
+    },
+    "comment": {
+      "symbol": "bubble.left",
+      "filled": "bubble.left.fill",
+      "outlined": "bubble.left"
+    },
+    "compare_arrows": {
+      "symbol": "arrow.left.arrow.right"
+    },
+    "computer": {
+      "symbol": "desktopcomputer"
+    },
+    "contacts": {
+      "symbol": "person.crop.rectangle",
+      "filled": "person.crop.rectangle.fill",
+      "outlined": "person.crop.rectangle"
+    },
+    "content_copy": {
+      "symbol": "doc.on.doc",
+      "filled": "doc.on.doc.fill",
+      "outlined": "doc.on.doc"
+    },
+    "content_cut": {
+      "symbol": "scissors"
+    },
+    "content_paste": {
+      "symbol": "clipboard",
+      "filled": "clipboard.fill",
+      "outlined": "clipboard"
+    },
+    "create": {
+      "symbol": "pencil"
+    },
+    "credit_card": {
+      "symbol": "creditcard",
+      "filled": "creditcard.fill",
+      "outlined": "creditcard"
+    },
+    "crop": {
+      "symbol": "crop"
+    },
+    "crop_free": {
+      "symbol": "viewfinder"
+    },
+    "dark_mode": {
+      "symbol": "moon",
+      "filled": "moon.fill",
+      "outlined": "moon"
+    },
+    "dashboard": {
+      "symbol": "square.grid.2x2",
+      "filled": "square.grid.2x2.fill",
+      "outlined": "square.grid.2x2"
+    },
+    "date_range": {
+      "symbol": "calendar"
+    },
+    "delete": {
+      "symbol": "trash",
+      "filled": "trash.fill",
+      "outlined": "trash"
+    },
+    "delete_forever": {
+      "symbol": "trash"
+    },
+    "delete_outline": {
+      "symbol": "trash",
+      "outlined": "trash"
+    },
+    "description": {
+      "symbol": "doc.text",
+      "filled": "doc.text.fill",
+      "outlined": "doc.text"
+    },
+    "dialpad": {
+      "symbol": "circle.grid.3x3",
+      "filled": "circle.grid.3x3.fill",
+      "outlined": "circle.grid.3x3"
+    },
+    "directions": {
+      "symbol": "arrow.triangle.turn.up.right.diamond",
+      "filled": "arrow.triangle.turn.up.right.diamond.fill",
+      "outlined": "arrow.triangle.turn.up.right.diamond"
+    },
+    "directions_bike": {
+      "symbol": "bicycle"
+    },
+    "directions_bus": {
+      "symbol": "bus",
+      "filled": "bus.fill",
+      "outlined": "bus"
+    },
+    "directions_car": {
+      "symbol": "car",
+      "filled": "car.fill",
+      "outlined": "car"
+    },
+    "directions_run": {
+      "symbol": "figure.run"
+    },
+    "directions_walk": {
+      "symbol": "figure.walk"
+    },
+    "done": {
+      "symbol": "checkmark.circle",
+      "filled": "checkmark.circle.fill",
+      "outlined": "checkmark.circle"
+    },
+    "download": {
+      "symbol": "arrow.down.to.line"
+    },
+    "drag_handle": {
+      "symbol": "equal"
+    },
+    "drag_indicator": {
+      "symbol": "line.3.horizontal"
+    },
+    "eco": {
+      "symbol": "leaf",
+      "filled": "leaf.fill",
+      "outlined": "leaf"
+    },
+    "edit": {
+      "symbol": "pencil"
+    },
+    "edit_note": {
+      "symbol": "square.and.pencil"
+    },
+    "email": {
+      "symbol": "envelope",
+      "filled": "envelope.fill",
+      "outlined": "envelope"
+    },
+    "emoji_emotions": {
+      "symbol": "face.smiling",
+      "filled": "face.smiling.fill",
+      "outlined": "face.smiling"
+    },
+    "equalizer": {
+      "symbol": "slider.vertical.3"
+    },
+    "error": {
+      "symbol": "exclamationmark.circle",
+      "filled": "exclamationmark.circle.fill",
+      "outlined": "exclamationmark.circle"
+    },
+    "error_outline": {
+      "symbol": "exclamationmark.circle",
+      "outlined": "exclamationmark.circle"
+    },
+    "event": {
+      "symbol": "calendar"
+    },
+    "event_available": {
+      "symbol": "calendar.badge.checkmark"
+    },
+    "event_busy": {
+      "symbol": "calendar.badge.minus"
+    },
+    "event_note": {
+      "symbol": "calendar"
+    },
+    "exit_to_app": {
+      "symbol": "rectangle.portrait.and.arrow.right",
+      "filled": "rectangle.portrait.and.arrow.right.fill",
+      "outlined": "rectangle.portrait.and.arrow.right"
+    },
+    "expand_less": {
+      "symbol": "chevron.up"
+    },
+    "expand_more": {
+      "symbol": "chevron.down"
+    },
+    "fast_forward": {
+      "symbol": "forward",
+      "filled": "forward.fill",
+      "outlined": "forward"
+    },
+    "fast_rewind": {
+      "symbol": "backward",
+      "filled": "backward.fill",
+      "outlined": "backward"
+    },
+    "favorite": {
+      "symbol": "heart",
+      "filled": "heart.fill",
+      "outlined": "heart"
+    },
+    "favorite_border": {
+      "symbol": "heart",
+      "outlined": "heart"
+    },
+    "feedback": {
+      "symbol": "exclamationmark.bubble",
+      "filled": "exclamationmark.bubble.fill",
+      "outlined": "exclamationmark.bubble"
+    },
+    "file_copy": {
+      "symbol": "doc.on.doc",
+      "filled": "doc.on.doc.fill",
+      "outlined": "doc.on.doc"
+    },
+    "file_download": {
+      "symbol": "arrow.down.to.line"
+    },
+    "file_upload": {
+      "symbol": "arrow.up.to.line"
+    },
+    "filter_alt": {
+      "symbol": "line.3.horizontal.decrease"
+    },
+    "filter_list": {
+      "symbol": "line.3.horizontal.decrease"
+    },
+    "fitness_center": {
+      "symbol": "dumbbell",
+      "filled": "dumbbell.fill",
+      "outlined": "dumbbell"
+    },
+    "flag": {
+      "symbol": "flag",
+      "filled": "flag.fill",
+      "outlined": "flag"
+    },
+    "flight": {
+      "symbol": "airplane"
+    },
+    "folder": {
+      "symbol": "folder",
+      "filled": "folder.fill",
+      "outlined": "folder"
+    },
+    "folder_open": {
+      "symbol": "folder"
+    },
+    "format_align_left": {
+      "symbol": "text.alignleft"
+    },
+    "format_bold": {
+      "symbol": "bold"
+    },
+    "format_list_bulleted": {
+      "symbol": "list.bullet"
+    },
+    "format_list_numbered": {
+      "symbol": "list.number"
+    },
+    "forum": {
+      "symbol": "bubble.left.and.bubble.right",
+      "filled": "bubble.left.and.bubble.right.fill",
+      "outlined": "bubble.left.and.bubble.right"
+    },
+    "fullscreen": {
+      "symbol": "arrow.up.left.and.arrow.down.right"
+    },
+    "fullscreen_exit": {
+      "symbol": "arrow.down.right.and.arrow.up.left"
+    },
+    "gps_fixed": {
+      "symbol": "scope"
+    },
+    "graphic_eq": {
+      "symbol": "waveform"
+    },
+    "grid_view": {
+      "symbol": "square.grid.2x2",
+      "filled": "square.grid.2x2.fill",
+      "outlined": "square.grid.2x2"
+    },
+    "group": {
+      "symbol": "person.2",
+      "filled": "person.2.fill",
+      "outlined": "person.2"
+    },
+    "groups": {
+      "symbol": "person.3",
+      "filled": "person.3.fill",
+      "outlined": "person.3"
+    },
+    "headphones": {
+      "symbol": "headphones"
+    },
+    "headset": {
+      "symbol": "headphones"
+    },
+    "help": {
+      "symbol": "questionmark.circle",
+      "filled": "questionmark.circle.fill",
+      "outlined": "questionmark.circle"
+    },
+    "help_outline": {
+      "symbol": "questionmark.circle",
+      "outlined": "questionmark.circle"
+    },
+    "highlight_off": {
+      "symbol": "xmark.circle",
+      "filled": "xmark.circle.fill",
+      "outlined": "xmark.circle"
+    },
+    "history": {
+      "symbol": "clock.arrow.circlepath"
+    },
+    "home": {
+      "symbol": "house",
+      "filled": "house.fill",
+      "outlined": "house"
+    },
+    "hotel": {
+      "symbol": "bed.double",
+      "filled": "bed.double.fill",
+      "outlined": "bed.double"
+    },
+    "hourglass_empty": {
+      "symbol": "hourglass"
+    },
+    "hourglass_full": {
+      "symbol": "hourglass"
+    },
+    "house": {
+      "symbol": "house",
+      "filled": "house.fill",
+      "outlined": "house"
+    },
+    "image": {
+      "symbol": "photo",
+      "filled": "photo.fill",
+      "outlined": "photo"
+    },
+    "inbox": {
+      "symbol": "tray",
+      "filled": "tray.fill",
+      "outlined": "tray"
+    },
+    "info": {
+      "symbol": "info.circle",
+      "filled": "info.circle.fill",
+      "outlined": "info.circle"
+    },
+    "keyboard_arrow_down": {
+      "symbol": "chevron.down"
+    },
+    "keyboard_arrow_left": {
+      "symbol": "chevron.left"
+    },
+    "keyboard_arrow_right": {
+      "symbol": "chevron.right"
+    },
+    "keyboard_arrow_up": {
+      "symbol": "chevron.up"
+    },
+    "layers": {
+      "symbol": "square.3.layers.3d"
+    },
+    "library_add": {
+      "symbol": "rectangle.stack.badge.plus",
+      "filled": "rectangle.stack.fill.badge.plus",
+      "outlined": "rectangle.stack.badge.plus"
+    },
+    "library_music": {
+      "symbol": "music.note.list"
+    },
+    "light_mode": {
+      "symbol": "sun.max",
+      "filled": "sun.max.fill",
+      "outlined": "sun.max"
+    },
+    "link": {
+      "symbol": "link"
+    },
+    "list": {
+      "symbol": "list.bullet"
+    },
+    "local_hospital": {
+      "symbol": "cross.case",
+      "filled": "cross.case.fill",
+      "outlined": "cross.case"
+    },
+    "local_movies": {
+      "symbol": "film",
+      "filled": "film.fill",
+      "outlined": "film"
+    },
+    "location_on": {
+      "symbol": "mappin.and.ellipse"
+    },
+    "lock": {
+      "symbol": "lock",
+      "filled": "lock.fill",
+      "outlined": "lock"
+    },
+    "logout": {
+      "symbol": "rectangle.portrait.and.arrow.right",
+      "filled": "rectangle.portrait.and.arrow.right.fill",
+      "outlined": "rectangle.portrait.and.arrow.right"
+    },
+    "mail": {
+      "symbol": "envelope",
+      "filled": "envelope.fill",
+      "outlined": "envelope"
+    },
+    "mail_outline": {
+      "symbol": "envelope",
+      "outlined": "envelope"
+    },
+    "menu": {
+      "symbol": "line.3.horizontal"
+    },
+    "mic": {
+      "symbol": "mic",
+      "filled": "mic.fill",
+      "outlined": "mic"
+    },
+    "mic_off": {
+      "symbol": "mic.slash",
+      "filled": "mic.slash.fill",
+      "outlined": "mic.slash"
+    },
+    "monitor_heart": {
+      "symbol": "waveform.path.ecg.rectangle",
+      "filled": "waveform.path.ecg.rectangle.fill",
+      "outlined": "waveform.path.ecg.rectangle"
+    },
+    "more_horiz": {
+      "symbol": "ellipsis"
+    },
+    "more_vert": {
+      "symbol": "ellipsis"
+    },
+    "music_note": {
+      "symbol": "music.note"
+    },
+    "notifications": {
+      "symbol": "bell",
+      "filled": "bell.fill",
+      "outlined": "bell"
+    },
+    "notifications_off": {
+      "symbol": "bell.slash",
+      "filled": "bell.slash.fill",
+      "outlined": "bell.slash"
+    },
+    "pause": {
+      "symbol": "pause.fill",
+      "filled": "pause.fill",
+      "outlined": "pause"
+    },
+    "person": {
+      "symbol": "person",
+      "filled": "person.fill",
+      "outlined": "person"
+    },
+    "phone": {
+      "symbol": "phone",
+      "filled": "phone.fill",
+      "outlined": "phone"
+    },
+    "photo": {
+      "symbol": "photo",
+      "filled": "photo.fill",
+      "outlined": "photo"
+    },
+    "photo_album": {
+      "symbol": "photo.on.rectangle"
+    },
+    "photo_camera": {
+      "symbol": "camera",
+      "filled": "camera.fill",
+      "outlined": "camera"
+    },
+    "place": {
+      "symbol": "mappin.and.ellipse"
+    },
+    "play_arrow": {
+      "symbol": "play.fill",
+      "filled": "play.fill",
+      "outlined": "play"
+    },
+    "play_circle": {
+      "symbol": "play.circle",
+      "filled": "play.circle.fill",
+      "outlined": "play.circle"
+    },
+    "psychology": {
+      "symbol": "brain.head.profile",
+      "filled": "brain.head.profile.fill",
+      "outlined": "brain.head.profile"
+    },
+    "public": {
+      "symbol": "globe"
+    },
+    "push_pin": {
+      "symbol": "pin",
+      "filled": "pin.fill",
+      "outlined": "pin"
+    },
+    "qr_code_scanner": {
+      "symbol": "qrcode.viewfinder"
+    },
+    "radio_button_checked": {
+      "symbol": "largecircle.fill.circle"
+    },
+    "radio_button_unchecked": {
+      "symbol": "circle",
+      "outlined": "circle"
+    },
+    "redo": {
+      "symbol": "arrow.uturn.forward"
+    },
+    "refresh": {
+      "symbol": "arrow.clockwise"
+    },
+    "remove": {
+      "symbol": "minus"
+    },
+    "repeat": {
+      "symbol": "repeat"
+    },
+    "replay": {
+      "symbol": "arrow.counterclockwise"
+    },
+    "reply": {
+      "symbol": "arrowshape.turn.up.left",
+      "filled": "arrowshape.turn.up.left.fill",
+      "outlined": "arrowshape.turn.up.left"
+    },
+    "report_problem": {
+      "symbol": "exclamationmark.triangle",
+      "filled": "exclamationmark.triangle.fill",
+      "outlined": "exclamationmark.triangle"
+    },
+    "restaurant": {
+      "symbol": "fork.knife"
+    },
+    "save": {
+      "symbol": "square.and.arrow.down",
+      "filled": "square.and.arrow.down.fill",
+      "outlined": "square.and.arrow.down"
+    },
+    "save_alt": {
+      "symbol": "arrow.down.to.line"
+    },
+    "schedule": {
+      "symbol": "clock",
+      "filled": "clock.fill",
+      "outlined": "clock"
+    },
+    "school": {
+      "symbol": "graduationcap",
+      "filled": "graduationcap.fill",
+      "outlined": "graduationcap"
+    },
+    "science": {
+      "symbol": "testtube.2"
+    },
+    "search": {
+      "symbol": "magnifyingglass"
+    },
+    "security": {
+      "symbol": "shield",
+      "filled": "shield.fill",
+      "outlined": "shield"
+    },
+    "sell": {
+      "symbol": "tag",
+      "filled": "tag.fill",
+      "outlined": "tag"
+    },
+    "send": {
+      "symbol": "paperplane",
+      "filled": "paperplane.fill",
+      "outlined": "paperplane"
+    },
+    "sensors": {
+      "symbol": "sensor",
+      "filled": "sensor.fill",
+      "outlined": "sensor"
+    },
+    "settings": {
+      "symbol": "gearshape",
+      "filled": "gearshape.fill",
+      "outlined": "gearshape"
+    },
+    "share": {
+      "symbol": "square.and.arrow.up",
+      "filled": "square.and.arrow.up.fill",
+      "outlined": "square.and.arrow.up"
+    },
+    "shopping_bag": {
+      "symbol": "bag",
+      "filled": "bag.fill",
+      "outlined": "bag"
+    },
+    "shopping_basket": {
+      "symbol": "basket",
+      "filled": "basket.fill",
+      "outlined": "basket"
+    },
+    "shopping_cart": {
+      "symbol": "cart",
+      "filled": "cart.fill",
+      "outlined": "cart"
+    },
+    "shuffle": {
+      "symbol": "shuffle"
+    },
+    "skip_next": {
+      "symbol": "forward.end.fill",
+      "filled": "forward.end.fill",
+      "outlined": "forward.end"
+    },
+    "skip_previous": {
+      "symbol": "backward.end.fill",
+      "filled": "backward.end.fill",
+      "outlined": "backward.end"
+    },
+    "slideshow": {
+      "symbol": "play.rectangle",
+      "filled": "play.rectangle.fill",
+      "outlined": "play.rectangle"
+    },
+    "sms": {
+      "symbol": "bubble.left",
+      "filled": "bubble.left.fill",
+      "outlined": "bubble.left"
+    },
+    "sort": {
+      "symbol": "arrow.up.arrow.down"
+    },
+    "speaker": {
+      "symbol": "speaker"
+    },
+    "speed": {
+      "symbol": "speedometer"
+    },
+    "star": {
+      "symbol": "star",
+      "filled": "star.fill",
+      "outlined": "star"
+    },
+    "star_border": {
+      "symbol": "star",
+      "outlined": "star"
+    },
+    "star_half": {
+      "symbol": "star.leadinghalf.filled"
+    },
+    "stop": {
+      "symbol": "stop.fill",
+      "filled": "stop.fill",
+      "outlined": "stop"
+    },
+    "storage": {
+      "symbol": "externaldrive"
+    },
+    "store": {
+      "symbol": "storefront",
+      "filled": "storefront.fill",
+      "outlined": "storefront"
+    },
+    "storefront": {
+      "symbol": "storefront",
+      "filled": "storefront.fill",
+      "outlined": "storefront"
+    },
+    "support": {
+      "symbol": "lifepreserver",
+      "filled": "lifepreserver.fill",
+      "outlined": "lifepreserver"
+    },
+    "swap_horiz": {
+      "symbol": "arrow.left.arrow.right"
+    },
+    "swap_vert": {
+      "symbol": "arrow.up.arrow.down"
+    },
+    "sync": {
+      "symbol": "arrow.triangle.2.circlepath"
+    },
+    "system_update_alt": {
+      "symbol": "arrow.down.square"
+    },
+    "thumb_down": {
+      "symbol": "hand.thumbsdown",
+      "filled": "hand.thumbsdown.fill",
+      "outlined": "hand.thumbsdown"
+    },
+    "thumb_up": {
+      "symbol": "hand.thumbsup",
+      "filled": "hand.thumbsup.fill",
+      "outlined": "hand.thumbsup"
+    },
+    "timer": {
+      "symbol": "timer"
+    },
+    "today": {
+      "symbol": "calendar"
+    },
+    "toggle_off": {
+      "symbol": "switch.2"
+    },
+    "toggle_on": {
+      "symbol": "switch.2"
+    },
+    "touch_app": {
+      "symbol": "hand.tap",
+      "filled": "hand.tap.fill",
+      "outlined": "hand.tap"
+    },
+    "translate": {
+      "symbol": "character.bubble",
+      "filled": "character.bubble.fill",
+      "outlined": "character.bubble"
+    },
+    "trending_down": {
+      "symbol": "arrow.down.right"
+    },
+    "trending_up": {
+      "symbol": "arrow.up.right"
+    },
+    "tune": {
+      "symbol": "slider.horizontal.3"
+    },
+    "undo": {
+      "symbol": "arrow.uturn.backward"
+    },
+    "update": {
+      "symbol": "clock.arrow.circlepath"
+    },
+    "upload": {
+      "symbol": "arrow.up.to.line"
+    },
+    "verified": {
+      "symbol": "checkmark.seal",
+      "filled": "checkmark.seal.fill",
+      "outlined": "checkmark.seal"
+    },
+    "verified_user": {
+      "symbol": "checkmark.shield",
+      "filled": "checkmark.shield.fill",
+      "outlined": "checkmark.shield"
+    },
+    "visibility": {
+      "symbol": "eye",
+      "filled": "eye.fill",
+      "outlined": "eye"
+    },
+    "visibility_off": {
+      "symbol": "eye.slash",
+      "filled": "eye.slash.fill",
+      "outlined": "eye.slash"
+    },
+    "volume_down": {
+      "symbol": "speaker.wave.1",
+      "filled": "speaker.wave.1.fill",
+      "outlined": "speaker.wave.1"
+    },
+    "volume_off": {
+      "symbol": "speaker.slash",
+      "filled": "speaker.slash.fill",
+      "outlined": "speaker.slash"
+    },
+    "volume_up": {
+      "symbol": "speaker.wave.3",
+      "filled": "speaker.wave.3.fill",
+      "outlined": "speaker.wave.3"
+    },
+    "wallet": {
+      "symbol": "wallet.pass",
+      "filled": "wallet.pass.fill",
+      "outlined": "wallet.pass"
+    },
+    "warning": {
+      "symbol": "exclamationmark.triangle",
+      "filled": "exclamationmark.triangle.fill",
+      "outlined": "exclamationmark.triangle"
+    },
+    "wifi": {
+      "symbol": "wifi"
+    },
+    "work": {
+      "symbol": "briefcase",
+      "filled": "briefcase.fill",
+      "outlined": "briefcase"
+    },
+    "work_outline": {
+      "symbol": "briefcase",
+      "outlined": "briefcase"
+    },
+    "zoom_in": {
+      "symbol": "plus.magnifyingglass"
+    },
+    "zoom_out": {
+      "symbol": "minus.magnifyingglass"
+    }
+  },
+  "unmapped": [
+    "android",
+    "backup",
+    "bluetooth",
+    "bluetooth_connected",
+    "bluetooth_disabled",
+    "broken_image",
+    "calculate",
+    "cloud_done",
+    "cloud_download",
+    "cloud_upload",
+    "crop_169",
+    "delivery_dining",
+    "devices",
+    "explore",
+    "exposure_neg_1",
+    "face",
+    "group_add",
+    "phone_iphone",
+    "receipt",
+    "receipt_long",
+    "rocket_launch",
+    "satellite",
+    "videocam",
+    "videocam_off"
+  ]
+}

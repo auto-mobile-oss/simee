@@ -895,10 +895,10 @@ pub(crate) mod tests {
 
     static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-    /// The CA directory tests use: one per test process, under the system's temp directory.
+    /// The CA directory tests use: one per test process, inside the tests' private state directory (removed with it).
     pub(crate) fn ca_dir() -> Option<PathBuf> {
         let mut d = DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Some(d.get_or_insert_with(|| std::env::temp_dir().join(format!("sa-inspect-ca-{}", std::process::id()))).clone())
+        Some(d.get_or_insert_with(|| crate::isolate_for_tests().join("inspect-ca")).clone())
     }
 
     #[test]
@@ -929,7 +929,7 @@ pub(crate) mod tests {
     #[test]
     fn mock_rules_are_set_listed_and_cleared() {
         use serde_json::json;
-        let dir = std::env::temp_dir().join(format!("sa-inspect-mock-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-mock");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
         super::with_proxies(|m| m.insert("mock-dev".into(), px));
@@ -986,7 +986,6 @@ pub(crate) mod tests {
             assert!(err.contains("not a regular file"), "{err}");
         }
         super::with_proxies(|m| m.remove("mock-dev"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `network_breakpoints` checks and sets rules, `network_paused` lists them with what is held,
@@ -994,7 +993,7 @@ pub(crate) mod tests {
     #[test]
     fn breakpoints_are_set_listed_released_and_cleared() {
         use serde_json::json;
-        let dir = std::env::temp_dir().join(format!("sa-inspect-bp-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-bp");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
         super::with_proxies(|m| m.insert("bp-dev".into(), px));
@@ -1020,7 +1019,6 @@ pub(crate) mod tests {
         assert_eq!(out["rules"], 0);
         assert_eq!(super::paused("bp-dev", "no proxy").expect("list")["breakpoints"], json!([]));
         super::with_proxies(|m| m.remove("bp-dev"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A listing redacts credential headers and leaves bodies out; `reveal: true` returns them.
@@ -1029,7 +1027,7 @@ pub(crate) mod tests {
         use serde_json::json;
         use sim_netshape::capture::Body;
         use sim_netshape::proxy::{Flow, Proxy};
-        let dir = std::env::temp_dir().join(format!("sa-inspect-redact-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-redact");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = Proxy::start(dir.join("p.conf")).expect("proxy");
         let mut f = Flow::connection("GET", "api.test", 443);
@@ -1051,7 +1049,6 @@ pub(crate) mod tests {
         let all = super::flows("redact", &json!({"bodies": true, "reveal": true}), "none").expect("bodies");
         assert!(all[0].get("response_body").is_some());
         super::with_proxies(|m| m.remove("redact"));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// `network_har` writes a HAR 1.2 file only its owner can read: requests without bodies or
@@ -1061,7 +1058,7 @@ pub(crate) mod tests {
         use serde_json::{Value, json};
         use sim_netshape::capture::Body;
         use sim_netshape::proxy::{Flow, MAX_FLOWS, Proxy};
-        let dir = std::env::temp_dir().join(format!("sa-inspect-har-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-har");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = Proxy::start(dir.join("p.conf")).expect("proxy");
         // One tunnel, then more requests than the log keeps: the oldest go.
@@ -1113,7 +1110,6 @@ pub(crate) mod tests {
             std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
         super::with_proxies(|m| m.remove("har"));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// `network_replay` sends a logged request again through the device's proxy and answers with
@@ -1144,7 +1140,7 @@ pub(crate) mod tests {
                 let _ = c.write_all(reply.as_bytes());
             }
         });
-        let dir = std::env::temp_dir().join(format!("sa-inspect-replay-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-replay");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = Proxy::start(dir.join("p.conf")).expect("proxy");
         let mut f = Flow::connection("POST", "127.0.0.1", port);
@@ -1174,7 +1170,6 @@ pub(crate) mod tests {
         assert!(err(json!({"flow": 1, "timeout_s": 0})).contains("timeout_s"));
         assert_eq!(super::replay("none-such", &json!({"flow": 1}), "no proxy"), Err("no proxy".into()));
         super::with_proxies(|m| m.remove("replay"));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A clock step between the record and the check moves a live owner's start time by what
@@ -1197,7 +1192,7 @@ pub(crate) mod tests {
     fn listings_redact_what_is_secret_and_show_what_is_not() {
         use serde_json::json;
         use sim_netshape::proxy::{Flow, Proxy};
-        let dir = std::env::temp_dir().join(format!("sa-inspect-precise-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("sa-inspect-precise");
         std::fs::create_dir_all(&dir).expect("dir");
         let px = Proxy::start(dir.join("p.conf")).expect("proxy");
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln";
@@ -1215,7 +1210,6 @@ pub(crate) mod tests {
         );
         assert_eq!(listed[0]["request_headers"], json!([["X-Goog-AuthUser", "1"], ["WWW-Authenticate", "Bearer"]]));
         super::with_proxies(|m| m.remove("precise"));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A record is written, merged with what an older one still lists, read back by any

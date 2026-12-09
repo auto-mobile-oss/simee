@@ -58,6 +58,16 @@ cd desktop && cargo clippy --target aarch64-apple-darwin \
 `scripts/check.sh` and `cargo xtask check` run both from Linux (the desktop's when it changed)
 and print a `skipped:` line saying what to install when the target or clang is missing.
 
+CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenever `lint` or
+`desktop` is in scope: the workspace clippy above, `cargo doc` with the same flags and
+`RUSTDOCFLAGS='-D warnings'`, and the desktop's clippy. A macOS compile error or a broken
+rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
+(main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
+`ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
+(three files combine them with a macOS cfg: sim-api's `inspect.rs` and `record/mod.rs`,
+sim-netshape's `mock.rs`), so `lint-test`'s native clippy stays. Its rust-cache entry is
+`mac-cross`, saved only by main.
+
 These lint the code but don't run it. The desktop builds the menu bar's items as data on every host
 (`panes::MenuEntry`, the pop-out's menu), and the watch bodies' pins hash their fields on the
 shared fingerprint's grid, so those tests run on Linux too (#1557). What still runs only on a Mac,
@@ -153,7 +163,7 @@ touches your own.
 the release window in `desktop\target\app` (its own target directory, so a `--features tooling`
 build in `desktop\target\release` survives), puts `simee-desktop.exe` and a `README.txt` in
 `desktop\target\app\release\simee-desktop-windows\` and prints that folder. The icon is part of
-the executable once the Windows resources land ([#2011](https://github.com/kaeawc/simee/issues/2011)).
+the executable once the Windows resources land ([#2011](https://github.com/auto-mobile-oss/simee/issues/2011)).
 On macOS the same command runs `scripts/desktop-app.sh`; on Linux it says nothing packages the
 desktop there yet.
 
@@ -165,7 +175,7 @@ its 3D view, and Accessibility Insights reads its UI Automation tree.
 
 Not yet verified on a clean Windows 11 machine: the steps above follow what CI's Windows jobs run,
 but no one has walked them end to end, and the PIX or RenderDoc capture is untried. Record the date
-and Windows build here when someone does ([#2012](https://github.com/kaeawc/simee/issues/2012)).
+and Windows build here when someone does ([#2012](https://github.com/auto-mobile-oss/simee/issues/2012)).
 
 The install path a user takes ([install.md](install.md#windows-the-installer)) is checked on a
 fresh runner by `.github/workflows/windows-install.yml` (#2252), after every release and by hand
@@ -194,7 +204,7 @@ The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
 (`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
 `clippy -D warnings` and runs its tests. Its `from-source` job, a `cargo install` with none of
 CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
-[#243](https://github.com/kaeawc/simee/issues/243): the target for Windows is Android devices
+[#243](https://github.com/auto-mobile-oss/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
 compiled to a clear "not on Windows yet" answer instead of being left out of the build.
 
@@ -217,21 +227,21 @@ equal to the script's.
 | --- | --- | --- |
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
 | `emu-sparse` | builds and tests; `punch_hole` marks the file sparse and takes `FSCTL_SET_ZERO_DATA` (NTFS, ReFS), and `allocated_bytes(&File)` reads the allocation size (`tooling_cleanup`'s compaction measures with it; `hostfs::allocated_bytes` still reports the length there); FAT and shares answer `Unsupported`, which callers treat as a filesystem without holes | |
-| `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/kaeawc/simee/issues/245) |
-| `sim-encode` | with `--features openh264` (CI's `windows` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/kaeawc/simee/issues/250), [#2024](https://github.com/kaeawc/simee/issues/2024) |
-| `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/kaeawc/simee/issues/247) |
-| `emu-vmm` | the device models build and test; disks use `sim_core::hostfs` positional I/O; the NAT (`net::Nat`) and the adb bridge (`pipe::adb`) run on WinSock (`WSAPoll` through rustix) with `notify`'s loopback wakeup in place of a socket pair; the NAT drops ICMP echo to outside addresses (no unprivileged ICMP socket) and has no system resolver (`Dns::System` finds none), `net-segment` stays `Unsupported` (Unix datagram sockets), and no machine runs; the eventfd doorbells of `vhost_user`, `vfio_user` and KVM stay Linux-only (no Windows peer) | [#247](https://github.com/kaeawc/simee/issues/247), [#248](https://github.com/kaeawc/simee/issues/248) |
-| `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/kaeawc/simee/issues/245) |
-| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`); the camera feed (`sim_camera::feed`) doesn't use them there but an owner-only named pipe, `\\.\pipe\simee-camera-<hash of the device directory>-<name>` (`sim-camera`'s `link.rs`, over `sim_winpipe::pipe`), and its tests that need a closed-peer poll, a socket file or the unix permission bits stay unix only. The display link is a named pipe there too (`emu_avd::display_link`, over `sim_winpipe::pipe`, the types `sim-api`'s transport uses): `emu`'s display server listens on `\\.\pipe\simee-display-<hash of the AVD's path>` (`sim_core::pipe::display_endpoint`), open to its owner only, and `sim-android`'s `display::Display` connects to it after the same checks of the server's account as the API's client; its frames go through a `frames-<pid>-<n>.ring` file in `<avd>/simee/` that `emu` maps and the client reads by position (Windows has no POSIX shared memory, so the file is the ring, written to the page cache and not synced; a ring's file is removed as soon as the server drops its mapping). A pipe has no read deadline, so the tests that rely on one stay unix only, and `display_server/windows_tests.rs` runs the client against the server over the pipe. The tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). A directory unix makes 0700 for simee's private state (`<avd>/simee/` and the other directories `emu_avd::private::private_dir` makes, and `sim-api`'s `private_state_dir`) is made with its own protected access list instead, `sim_core::hostfs::PRIVATE_DIR_SDDL` (SYSTEM, Administrators and its owner; `sim-winpipe`'s `create_dir_with_sddl`), which the files made in it inherit, as CPython's `os.mkdir(path, 0o700)` does since 3.12.4: `%TEMP%` is per-user for a user but `C:\Windows\Temp` for a service, and an AVD home can be shared. One that was already there is left as it is. Other files made with a unix mode (`0o600`, `0o700`) elsewhere get no ACL of their own and rely on the directory they are made in | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
-| `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
+| `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
+| `sim-encode` | with `--features openh264` (CI's `windows` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
+| `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
+| `emu-vmm` | the device models build and test; disks use `sim_core::hostfs` positional I/O; the NAT (`net::Nat`) and the adb bridge (`pipe::adb`) run on WinSock (`WSAPoll` through rustix) with `notify`'s loopback wakeup in place of a socket pair; the NAT drops ICMP echo to outside addresses (no unprivileged ICMP socket) and has no system resolver (`Dns::System` finds none), `net-segment` stays `Unsupported` (Unix datagram sockets), and no machine runs; the eventfd doorbells of `vhost_user`, `vfio_user` and KVM stay Linux-only (no Windows peer) | [#247](https://github.com/auto-mobile-oss/simee/issues/247), [#248](https://github.com/auto-mobile-oss/simee/issues/248) |
+| `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
+| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`); the camera feed (`sim_camera::feed`) doesn't use them there but an owner-only named pipe, `\\.\pipe\simee-camera-<hash of the device directory>-<name>` (`sim-camera`'s `link.rs`, over `sim_winpipe::pipe`), and its tests that need a closed-peer poll, a socket file or the unix permission bits stay unix only. The display link is a named pipe there too (`emu_avd::display_link`, over `sim_winpipe::pipe`, the types `sim-api`'s transport uses): `emu`'s display server listens on `\\.\pipe\simee-display-<hash of the AVD's path>` (`sim_core::pipe::display_endpoint`), open to its owner only, and `sim-android`'s `display::Display` connects to it after the same checks of the server's account as the API's client; its frames go through a `frames-<pid>-<n>.ring` file in `<avd>/simee/` that `emu` maps and the client reads by position (Windows has no POSIX shared memory, so the file is the ring, written to the page cache and not synced; a ring's file is removed as soon as the server drops its mapping). A pipe has no read deadline, so the tests that rely on one stay unix only, and `display_server/windows_tests.rs` runs the client against the server over the pipe. The tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). A directory unix makes 0700 for simee's private state (`<avd>/simee/` and the other directories `emu_avd::private::private_dir` makes, and `sim-api`'s `private_state_dir`) is made with its own protected access list instead, `sim_core::hostfs::PRIVATE_DIR_SDDL` (SYSTEM, Administrators and its owner; `sim-winpipe`'s `create_dir_with_sddl`), which the files made in it inherit, as CPython's `os.mkdir(path, 0o700)` does since 3.12.4: `%TEMP%` is per-user for a user but `C:\Windows\Temp` for a service, and an AVD home can be shared. One that was already there is left as it is. Other files made with a unix mode (`0o600`, `0o700`) elsewhere get no ACL of their own and rely on the directory they are made in | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
+| `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/auto-mobile-oss/simee/issues/245), [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
 | `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list, cancelling a blocked read) and its safe `pipe::{Stream, Listener}`; Windows only, empty elsewhere | |
-| `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/kaeawc/simee/issues/247) |
-| `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/kaeawc/simee/issues/249) |
+| `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
+| `emu-gfxstream` | builds, lints and tests: the loader (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so neither the current directory nor `PATH` is searched), `pe.rs` (an import-table reader that orders the preloads; its tests, fuzz-style ones included, run on every host), `vulkan-1.dll` (the renderer's, else `System32`'s) and ANGLE on Direct3D 11. Not yet run against a real Windows renderer: the archive's layout (`DLOPENED`) and the MSVC-mangled `FrameBuffer` exports (readback, post callback) are unverified, so no guest draws through it yet | [#249](https://github.com/auto-mobile-oss/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
-| `desktop/` | builds, lints, documents and runs its headless tests in CI's `desktop-windows` job (`ci.yml`, its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/kaeawc/simee/issues/247)), so no device shows | [#2009](https://github.com/kaeawc/simee/issues/2009), [#250](https://github.com/kaeawc/simee/issues/250) |
+| `desktop/` | builds, lints, documents and runs its headless tests in CI's `desktop-windows` job (`ci.yml`, its own `rust-cache` entry saved by `main`), and `cargo xtask check` runs the same steps on Windows when `desktop/` changed; Inspect HTTPS is in (aws-lc builds on the MSVC runner as it does for `simee`); Ctrl+C and Ctrl+Break in its console quit it like ⌘Q (`desktop/src/signals.rs`), and a logoff or shutdown runs every window's quit through Rune's session window; the tests that need a Unix socket (a fake emulator's display socket) are unix only, and the window-drag tests are macOS only (the table above); the state directory is `%LOCALAPPDATA%\simee`, or `SIMEE_STATE_DIR`. Its headless scenes and the 3D view render on WARP (D3D12's software rasterizer, which Rune falls back to with no GPU) in the same job: `environment_snaps` and `sheet_snaps` with `SIMEE_REQUIRE_GPU` set, then `scripts/ci/windows-scenes.ps1` renders a fixed set of scenes (15 scenes at 800x870 points, 1600x1740 pixels: window scenes, settings, playback and four 3D scenes) and fails one that is blank, black or the wrong size, uploading the PNGs as the `desktop-windows-scenes` artifact; no per-host references (the tests compare regions, with wide bounds). The frame path from `emu` to `sim-android`'s client is in (above); no guest boots on Windows yet ([#247](https://github.com/auto-mobile-oss/simee/issues/247)), so no device shows | [#2009](https://github.com/auto-mobile-oss/simee/issues/2009), [#250](https://github.com/auto-mobile-oss/simee/issues/250) |
 
-A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/kaeawc/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
+A file other processes rewrite by rename (the console's `.emulator_console_auth_token`) can fail to open on Windows with `Access is denied` while the rename lands, because the old file is pending deletion. Readers use `sim_core::hostfs::read_to_string_rewritten`, which retries that denial for about 100 ms on Windows ([#1747](https://github.com/auto-mobile-oss/simee/issues/1747)); `emu` also never replaces a token file over a read error other than a missing file, and refuses a console session when the file cannot be read (it fails closed, never to "no authentication").
 
 Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional file I/O,
 `stat` fields, permission modes, process groups) and `sim_core::net` (Unix sockets) name the type
@@ -244,7 +254,7 @@ with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026
 
 ### The exploration matrix on `windows-latest`
 
-`.github/workflows/windows-matrix.yml` ([#2251](https://github.com/kaeawc/simee/issues/2251)) runs by
+`.github/workflows/windows-matrix.yml` ([#2251](https://github.com/auto-mobile-oss/simee/issues/2251)) runs by
 hand (`workflow_dispatch`) and every Monday, never on a pull request. One cell per (image tag, API
 level) with an x86_64 image provisions it with `emu -provision` and boots its `kernel-ranchu` on
 emu's x86 board under the Windows Hypervisor Platform, as `windows-x86-boot.yml` does for one image
@@ -258,7 +268,7 @@ XR `android-xr`.
 It reports and never fails on a cell that doesn't boot yet; a cell that hits its step's 20-minute limit (the job's is 30) is recorded as `timed out`, with whether provisioning or the boot hung, and a failed build says so in the summary. What it doesn't do, and why: run Android's
 userspace, the stock emulator on the same cell or the AutoMobile harness (`scripts/automobile-harness-android.sh`),
 all of which need an x86 AVD that boots to `sys.boot_completed`
-([#2250](https://github.com/kaeawc/simee/issues/2250)); "no x86_64 image published" cells (some
+([#2250](https://github.com/auto-mobile-oss/simee/issues/2250)); "no x86_64 image published" cells (some
 tag and level pairs have none) are an expected gap, not a bug. The workflow caches nothing new: images
 are provisioned each run, and the binaries are built once, with `windows-x86-boot`'s `rust-cache` entry
 read and never saved (`save-if: false`; "CI cache" below). What it can't tell yet, until it has run:
@@ -269,7 +279,7 @@ and each failing cell becomes its own issue with its log then.
 
 The `desktop-windows` job renders headless scenes, but nothing there opens the window. The
 `Windows desktop smoke` workflow ([`windows-desktop-smoke.yml`](../.github/workflows/windows-desktop-smoke.yml),
-[#2071](https://github.com/kaeawc/simee/issues/2071)) does: on a push to main that can reach the
+[#2071](https://github.com/auto-mobile-oss/simee/issues/2071)) does: on a push to main that can reach the
 desktop's build (`desktop/`, the crates it builds, `scripts/windows/`), a pull request that changes
 `scripts/windows/` or the workflow, or a manual run, it builds
 `simee-desktop.exe` in the `ci` profile (restoring `desktop-windows`' cache entry, saving none)
@@ -289,7 +299,7 @@ output folder, so it shows no devices. The script then:
    screenshot and a tree after each;
 6. posts `WM_CLOSE` and asserts the process exits 0 within 20 s.
 
-The workflow passes `-RequireMenuBar` (the menu bar, [#2018](https://github.com/kaeawc/simee/issues/2018)),
+The workflow passes `-RequireMenuBar` (the menu bar, [#2018](https://github.com/auto-mobile-oss/simee/issues/2018)),
 so a window whose tree has no menu bar fails. Without the switch (a local run against an older
 build) the keys are still sent and the trees recorded, but the key checks only report (a warning
 annotation). F10 is asserted to start from focus outside the bar, and the smoke step has a
@@ -328,8 +338,8 @@ prints a line for each optional feature that is off. The table is `sim_core::sup
 test fails if a row here goes missing.
 
 **Chips.** Apple silicon, M1 and later, is supported. Intel Macs are not yet: iOS on Intel is
-planned in [#241](https://github.com/kaeawc/simee/issues/241) and Android on Intel (x86_64 images)
-in [#242](https://github.com/kaeawc/simee/issues/242). Every macOS release that runs on Apple
+planned in [#241](https://github.com/auto-mobile-oss/simee/issues/241) and Android on Intel (x86_64 images)
+in [#242](https://github.com/auto-mobile-oss/simee/issues/242). Every macOS release that runs on Apple
 silicon runs on M1, so a feature's floor is the same on every Apple silicon chip.
 
 | Feature | Id | macOS | What sets the floor | Below it |
@@ -404,9 +414,10 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 ## On-device projects
 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
-`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Today each has one placeholder
-(`dev.simee.ondevice.placeholder`: an empty debug APK, a host app with an empty UI-test bundle); the
-control proxies and the rest are imported into them later (#2454, #2455). Cargo does not build either.
+`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
+AutoMobile with its protocol, prototype renderer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
+commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
+UI-test bundle) until #2455. Cargo does not build either.
 
 Prerequisites:
 
@@ -419,15 +430,16 @@ Prerequisites:
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
+scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
-`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug`, and `cd ondevice/ios && xcodegen
-generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
+`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
+`cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
-`ondevice-android` job (in `ci-ok`) builds the APKs, and the `lint-test` macOS job runs the iOS build as one of its
+`ondevice-android` job (in `ci-ok`) builds the APKs and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
 steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one
 macOS job.
 
@@ -469,10 +481,10 @@ cargo install --locked simee-emu   # `emu`, the Android emulator; simee finds it
 codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 ```
 
-Or a binary archive from the [GitHub releases](https://github.com/kaeawc/simee/releases):
+Or a binary archive from the [GitHub releases](https://github.com/auto-mobile-oss/simee/releases):
 `simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` for `aarch64-apple-darwin` (emu already
 signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
-unverified, [#241](https://github.com/kaeawc/simee/issues/241); `emu` lists, creates and
+unverified, [#241](https://github.com/auto-mobile-oss/simee/issues/241); `emu` lists, creates and
 provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
 `aarch64-unknown-linux-gnu`.
 
@@ -485,7 +497,7 @@ writes `simee-core = "0.1"` and `use simee_core::...`. Workspace code keeps the 
 `[workspace.dependencies]` maps the key `sim-core` to the `simee-core` package, so a dependent
 says `use sim_core::...`, while a crate's own tests and examples use its package name
 (`simee_core::`) and cargo's `-p` takes the package name (`cargo test -p simee-core`). Every
-crate ships the MIT text through a `LICENSE` symlink to the root one. The desktop app
+crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The desktop app
 (`desktop/`) is not published.
 
 1. Add what changed as a fragment, `changelog.d/<issue-or-pr>-<slug>.md` with a `kind:` front
@@ -509,7 +521,7 @@ and an existing release gets its assets replaced. Dry runs: `scripts/publish.sh 
 Trusted publishing (no long-lived token in the repository): the `publish` job runs in the
 `crates-io` GitHub environment with `id-token: write`, and `rust-lang/crates-io-auth-action`
 trades the job's OIDC token for a short-lived crates.io token. Each crate's settings on crates.io
-name the trusted publisher: repository `kaeawc/simee`, workflow `release.yml`, environment
+name the trusted publisher: repository `auto-mobile-oss/simee`, workflow `release.yml`, environment
 `crates-io`. crates.io only offers that once a crate exists, so a new crate's first version is
 published with a personal token and gets its trusted publisher added afterwards.
 
@@ -712,13 +724,19 @@ ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the
 `website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
 tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build.
 
-**Hive environment** (`.hive/environment.yml`). Hive runs that script once on a fresh worker VM,
-saves the machine as a Snapshot and starts every later simee worker from it; a change to the file
-rebuilds it (Settings → Computers → Repository environments, where **Build environment** builds it
-ahead of a worker). A Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and
-`/var/lib` but never the checkout, so the file puts the toolchain under `/root`, skips the warm
-build and fetches the three workspaces' crates into `$CARGO_HOME` instead. Workers still build under
-the low-disk mode: the Snapshot saves setup time, not disk.
+**Hive environment** (`.hive/environment.yml`). Hive's docs say it runs that setup once on a fresh
+worker VM and saves the machine as a Snapshot, but for simee it has never run (no environment row,
+no launch notice; reported to Hive on 2026-12-09). Until it does, the Snapshot is built by hand: a
+worker launched on the plain base runs the file's `setup` by hand and prints each tool's version,
+`hive_create_snapshot` captures it as `simee-<date>`, and Settings → Computers → Snapshots →
+**Repositories…** sets it to start every `auto-mobile-oss/simee` worker (the account default stays
+the plain base). A fresh worker launched without `environmentSnapshotId` then has the toolchain and
+builds `simee-core` offline. Rebuild it when the setup file or the pinned toolchain changes. A restore is not always whole: on 2026-12-09 restored workers lacked rustup's proxies (`cargo`, `rustc`), `$CARGO_HOME/config.toml` or the `/usr/local/bin` links, no hard link survived, and the `~/.bashrc` block named the source worker's checkout. `scripts/hive-repair.sh` puts those back in about a second, along with the toolchain wrappers setup writes into `/usr/local/bin` (`scripts/rust-wrappers.sh`, shared by both) and any dangling proxy link, so a worker runs it before its first build. A
+Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and `/var/lib` but never the
+checkout, so the file puts the toolchain under `/root`, skips the warm build and fetches the three
+workspaces' crates into `$CARGO_HOME` instead. Workers still build under the low-disk mode: the
+Snapshot saves setup time, not disk. Each task gets a fresh worker from the Snapshot, archived when
+it finishes; an idle worker is never handed new work.
 
 ## Recovering a corrupted target dir
 
@@ -759,11 +777,33 @@ Linux build can compile, what that code names or includes, the scripts `ci.yml` 
 lockfile and `.config/`). Docs, other workflows, `.github/` files other than `ci.yml` and the
 actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
 `fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
+"Linting macOS code from Linux") runs when `lint` or `desktop` does.
 `fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
-runs run everything. Scoping fails safe: a path or name it can't resolve runs every job, and
+runs run everything.
+
+**macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
+crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
+true. Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
+routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
+online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
+fails, the `nightly-red` job opens one issue labeled `nightly-macos-red` titled "Nightly full
+macOS run failed on main", or comments on the open one: the first failing step, the commits since
+the last green nightly and the run link (`scripts/ci/nightly-red-issue.sh`). It never closes an
+issue; the owner does. Only a `schedule` run on `auto-mobile-oss/simee` may use the pool besides
+the owner's pull requests; forks and every other event stay hosted. Scoping fails safe: a path or name it can't resolve runs every job, and
 `ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
-as `scripts/target` did that from late November to 2026-12-08). `scripts/test-ci-scope.sh` pins
+as `scripts/target` did that from late November to 2026-12-08).
+A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
+(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
+`docs-scripts`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
+permissions), `changes`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+(their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
+a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
+scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
 
@@ -843,8 +883,8 @@ dependencies (#1768). The rules:
   `actions/cache/usage`, which is refreshed only every few minutes: measured right after the
   prune, it can still count the entries just deleted (it read 12.73 GB on 2026-12-06 after a
   Rune bump changed every desktop key). Run them by hand with
-  `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-usage.sh`; give
-  either script a saved `GITHUB_REPOSITORY=kaeawc/simee scripts/ci/cache-list.sh` answer to see
+  `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=auto-mobile-oss/simee scripts/ci/cache-usage.sh`; give
+  either script a saved `GITHUB_REPOSITORY=auto-mobile-oss/simee scripts/ci/cache-list.sh` answer to see
   what it would count or delete without deleting.
 
 ## Self-hosted macOS runners
@@ -862,17 +902,21 @@ all of these hold; otherwise it runs hosted:
 
 - the repository variable `SIMEE_MAC_POOL_ENABLED` is `true` (unset or anything else: every
   macOS job hosted, as before the pool existed);
-- the run is a pull request from a branch of this repository opened by `kaeawc`, and `kaeawc` is
-  both the run's actor (who pushed) and its triggering actor (who started or re-ran it). A fork's
-  pull request, another author's, a run started by someone else's push or re-run onto an owner's
-  branch, the nightly run and a manual run always run hosted. Main never waits on the Mac, and
-  the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
-  `rustup-*` cache entries every hosted job restores;
+- the run is the nightly `schedule` run on `auto-mobile-oss/simee`, or a pull request from a branch
+  of this repository opened by `kaeawc`, where `kaeawc` is both the run's actor (who pushed) and
+  its triggering actor (who started or re-ran it). A fork's pull request, another author's, a run
+  started by someone else's push or re-run onto an owner's branch, a push to main, a merge queue
+  group and a manual run always run hosted. Main never waits on the Mac. The nightly run's
+  `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
+  skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
+  fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
+  hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
-  `simee-mac` runner, or every online one is busy and fewer jobs already wait for one than
-  `MAC_POOL_MAX_WAITING_PER_RUNNER` (1) per online runner. The job then waits for the Mac: about
-  7 minutes there against 20 to 30 on hosted `macos-26`, so waiting behind one job still finishes
-  first. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
+  `simee-mac` runner, or every online one is busy and the estimated wait is shorter than a hosted
+  run: `waiting / online × MAC_POOL_JOB_MINUTES + MAC_POOL_JOB_MINUTES` (the queue ahead plus its own run, 7.5 each, measured) under
+  `MAC_POOL_HOSTED_MINUTES` (38, measured on hosted `macos-26` with its cold caches). One busy
+  runner takes up to 4 queued jobs, two take up to 8. A busy Mac is merely slower, so the job
+  waits for it. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
   running pull request runs. No runner online sends the job hosted, and so do no secret, a failed
   or slow API call or an unreadable answer, so a Mac that is asleep or off never holds a run.
 
@@ -948,15 +992,15 @@ checkout and at the end):
 1. Fork pull requests must not run workflows unapproved: Settings, Actions, General, "Approval
    for running fork pull request workflows from contributors": **require approval for all
    external contributors**
-   (`gh api -X PUT repos/kaeawc/simee/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`).
+   (`gh api -X PUT repos/auto-mobile-oss/simee/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`).
    Do this while the runners are online, whether or not the pool is on. Never approve a fork's
    run that changes `.github/**`, `scripts/ci/**` or `scripts/ci-scope.py`, or adds a workflow.
-2. Create a fine-grained personal access token for `kaeawc/simee` only, with repository
+2. Create a fine-grained personal access token for `auto-mobile-oss/simee` only, with repository
    permission **Administration: read**, and store it:
-   `gh secret set SIMEE_MAC_RUNNER_READ_TOKEN --repo kaeawc/simee`. Check it with
-   `GH_TOKEN=<token> gh api repos/kaeawc/simee/actions/runners --jq .total_count`. Without it
+   `gh secret set SIMEE_MAC_RUNNER_READ_TOKEN --repo auto-mobile-oss/simee`. Check it with
+   `GH_TOKEN=<token> gh api repos/auto-mobile-oss/simee/actions/runners --jq .total_count`. Without it
    every job stays hosted.
-3. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
+3. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo auto-mobile-oss/simee --body true`.
    Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
    queued for the Mac stay queued until their run is canceled or all its jobs are re-run.
 4. Optional: keep the target directories out of Time Machine
@@ -967,26 +1011,26 @@ it), or in a throwaway VM, would keep a job away from the owner's login, keys an
 then the approval rule in step 1 is what keeps other people's code off this machine.
 
 **Adding a runner.** Get a registration token (valid for an hour):
-`gh api -X POST repos/kaeawc/simee/actions/runners/registration-token --jq .token`. Unpack the
+`gh api -X POST repos/auto-mobile-oss/simee/actions/runners/registration-token --jq .token`. Unpack the
 runner release into `~/actions-runner-simee-<n>`, copy `.path` and `.env` from
 `~/actions-runner-simee-1`, then
-`./config.sh --unattended --url https://github.com/kaeawc/simee --token <token> --name simee-mac-<n> --labels simee-mac --work _work`
+`./config.sh --unattended --url https://github.com/auto-mobile-oss/simee --token <token> --name simee-mac-<n> --labels simee-mac --work _work`
 and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled exactly
 `simee-mac`. Check them all with
-`gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
+`gh api repos/auto-mobile-oss/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
 
 **Stopping a runner (drain first).** Stopping a runner service ends the job it is running: the
 listener logs `Received Ctrl-C signal` and `Runner will be shutdown for UserCancelled`, the step's
 process gets SIGINT and then SIGTERM (exit 143), no step is marked failed, and the job log is
-never uploaded (`gh api repos/kaeawc/simee/actions/jobs/<id>/logs` answers 404 BlobNotFound). Two
+never uploaded (`gh api repos/auto-mobile-oss/simee/actions/jobs/<id>/logs` answers 404 BlobNotFound). Two
 runners stopped in the same second took down `lint-test` and the job then beside it that way (#1662). So
 before `./svc.sh stop`, `launchctl bootout`, a runner update, a logout, a reboot or closing the
 laptop:
 
 1. Set `SIMEE_MAC_POOL_ENABLED` to `false` (`gh variable set SIMEE_MAC_POOL_ENABLED --repo
-   kaeawc/simee --body false`), so new runs route hosted. A run reads it once, when it starts.
+   auto-mobile-oss/simee --body false`), so new runs route hosted. A run reads it once, when it starts.
 2. Wait until the runner is idle: `pgrep -f Runner.Worker` prints nothing, or
-   `gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`
+   `gh api repos/auto-mobile-oss/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`
    shows `false` for the runner. Stop each runner only then.
 3. Afterwards, set the variable back to `true` once the runners are online again.
 
@@ -998,6 +1042,6 @@ cancelled the run. It never cancels anything and always passes; rerun the job.
 
 **Removing a runner.** `./svc.sh stop && ./svc.sh uninstall`, then
 `./config.sh remove --token <token>` with a removal token
-(`gh api -X POST repos/kaeawc/simee/actions/runners/remove-token --jq .token`), then delete its
+(`gh api -X POST repos/auto-mobile-oss/simee/actions/runners/remove-token --jq .token`), then delete its
 directory (its `simee-ci.noindex` goes with it). To take the Mac out of CI for a
 while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.

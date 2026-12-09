@@ -182,6 +182,138 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
     }
 }
 
+/// `display_profile` (#2484) on a real guest: a cutout and navigation mode set and read back, a
+/// persona's facets applied, force dark, `rotate`'s lock; then what was there is put back. Stock
+/// only: `backend: native` is refused until the guest channel path exists.
+#[test]
+fn display_profile_sets_and_reads_back_over_stock() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    if before["cutout"].is_null() {
+        return; // below API 29: no overlay categories
+    }
+    assert_eq!(before["backend_used"], "stock", "{before}");
+    let tall = run(&["--cutout", "tall", "--force-dark", "true"]);
+    assert_eq!((&tall["cutout"], &tall["force_dark"]), (&serde_json::json!("tall"), &serde_json::json!(true)), "{tall}");
+    let one_ui = run(&["--oem", "samsung-oneui"]);
+    assert_eq!((&one_ui["cutout"], &one_ui["nav_mode"]), (&serde_json::json!("hole"), &serde_json::json!("threebutton")), "{one_ui}");
+    assert!(!sim(&["display-profile", &avd, "--cutout", "hole", "--backend", "native"]).status.success(), "no native path yet");
+    let locked: serde_json::Value = serde_json::from_str(&ok(&["rotate", &avd, "--lock", "true", "--user-rotation", "1"])).expect("json");
+    assert_eq!((&locked["locked"], &locked["user_rotation"]), (&serde_json::json!(true), &serde_json::json!(1)), "{locked}");
+    ok(&["rotate", &avd, "--user-rotation", "0", "--lock", "false"]);
+    run(&[
+        "--cutout",
+        before["cutout"].as_str().expect("cutout"),
+        "--nav-mode",
+        before["nav_mode"].as_str().expect("nav"),
+        "--force-dark",
+        "false",
+    ]);
+}
+
+/// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
+/// native is refused), and the original values are put back.
+#[test]
+fn system_and_clock_set_and_read_back() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let before = json(&["system", &avd, "--json"]);
+    let set = json(&[
+        "system",
+        &avd,
+        "--dnd",
+        "alarms",
+        "--animation-scale",
+        "0.5",
+        "--brightness",
+        "77",
+        "--screen-timeout-ms",
+        "120000",
+        "--json",
+    ]);
+    assert_eq!(
+        (&set["dnd"], &set["animation_scale"], &set["brightness"], &set["screen_timeout_ms"], &set["backend_used"]),
+        (
+            &serde_json::json!("alarms"),
+            &serde_json::json!(0.5),
+            &serde_json::json!(77),
+            &serde_json::json!(120_000),
+            &serde_json::json!("stock")
+        ),
+        "{set}"
+    );
+    let off = json(&["system", &avd, "--dnd", "off", "--json"]);
+    assert_eq!(off["dnd"], "off");
+    let restore = |field: &str, key: &str| {
+        if let Some(v) = before[key].as_f64() {
+            ok(&["system", &avd, field, &v.to_string()]);
+        }
+    };
+    restore("--animation-scale", "animation_scale");
+    restore("--brightness", "brightness");
+    restore("--screen-timeout-ms", "screen_timeout_ms");
+    if let Some(dnd) = before["dnd"].as_str() {
+        ok(&["system", &avd, "--dnd", dnd]);
+    }
+    let read = json(&["clock", &avd, "--json"]);
+    let was = read["epoch_s"].as_i64().expect("epoch_s");
+    let moved = json(&["clock", &avd, "--offset-s", "3600", "--json"]);
+    assert!((moved["epoch_s"].as_i64().expect("epoch_s") - (was + 3600)).abs() <= 10, "{moved}");
+    let back = json(&["clock", &avd, "--time-s", &was.to_string(), "--json"]);
+    assert!((back["epoch_s"].as_i64().expect("epoch_s") - was).abs() <= 10, "{back}");
+    assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `content` (#2476) on a real guest through adb's `content` command (auto runs stock; native is
+/// refused): a query reads the settings provider's rows, a failure `content` prints under exit 0
+/// is an error, and a settings row inserted, updated and deleted through the provider round-trips.
+#[test]
+fn content_queries_and_writes_a_provider() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let key = format!("simee_e2e_content_{}", std::process::id());
+    let uri = "content://settings/system";
+    let q = |extra: &[&str]| {
+        let mut args = vec!["content", avd.as_str(), "query", uri, "--projection", "name", "--projection", "value"];
+        args.extend_from_slice(extra);
+        args.push("--json");
+        json(&args)
+    };
+    let selection = format!("name='{key}'");
+    assert_eq!(q(&["--where", &selection])["count"], 0);
+    let put = json(&["content", &avd, "insert", uri, "--values", &format!(r#"{{"name": "{key}", "value": "one"}}"#), "--json"]);
+    assert_eq!(put["backend_used"], "stock", "{put}");
+    assert_eq!(q(&["--where", &selection])["rows"][0], serde_json::json!({"name": key, "value": "one"}));
+    ok(&["content", &avd, "update", uri, "--values", r#"{"value": "two"}"#, "--where", &selection]);
+    assert_eq!(q(&["--where", &selection])["rows"][0]["value"], "two");
+    ok(&["content", &avd, "delete", uri, "--where", &selection]);
+    assert_eq!(q(&["--where", &selection])["count"], 0);
+    let denied = sim(&["content", &avd, "query", "content://com.android.providers.settings.nope/x"]);
+    assert!(!denied.status.success(), "a provider that isn't there is an error, not an empty result");
+    assert!(!sim(&["content", &avd, "query", uri, "--backend", "native"]).status.success(), "no native path yet");
+}
+
+/// `ime` (#2438): the installed methods are listed, the default is set to an enabled one and read
+/// back with the previous one, and the original default is put back. Native is refused.
+#[test]
+fn ime_lists_and_sets_the_default() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let list = json(&["ime", &avd, "list", "--json"]);
+    assert_eq!(list["backend_used"], "stock", "{list}");
+    let Some(was) = list["current"].as_str().map(str::to_owned) else { return };
+    assert!(list["installed"].as_array().is_some_and(|i| i.iter().any(|m| m == was.as_str())), "{list}");
+    let set = json(&["ime", &avd, "set", &was, "--json"]);
+    assert_eq!((&set["current"], &set["previous"]), (&serde_json::json!(was), &serde_json::json!(was)), "{set}");
+    assert!(!sim(&["ime", &avd, "set", "no.such/.Ime"]).status.success(), "an unknown method is refused");
+    assert!(!sim(&["ime", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -212,8 +344,8 @@ fn logs_stream_reads_the_guests_logcat() {
 fn observe_and_watch_read_every_window() {
     use std::time::{Duration, Instant};
 
+    use sim_a11y::wire::{Frame, ObserveFrame, window_hash};
     use sim_android::ui::Update;
-    use sim_core::a11y::wire::{Frame, ObserveFrame, window_hash};
 
     let Some(avd) = avd() else { return };
     let android = sim_android::Android::from_env();
@@ -338,7 +470,7 @@ fn observe_and_watch_read_every_window() {
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
     use serde_json::Value;
-    use sim_core::a11y::wire::{Node, ObserveFrame};
+    use sim_a11y::wire::{Node, ObserveFrame};
 
     let Some(avd) = avd() else { return };
     let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");
@@ -504,28 +636,60 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
 #[test]
 fn intents_and_app_links_reach_the_guest() {
     let Some(avd) = avd() else { return };
-    let sent: serde_json::Value = serde_json::from_str(&ok(&[
-        "intent",
-        &avd,
-        "--kind",
-        "broadcast",
-        "--action",
-        "com.example.simee.PING",
-        "--extras",
-        r#"{"n": 3, "s": "x", "a": [1, 2]}"#,
-    ]))
-    .expect("json");
-    assert_eq!(
-        (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
-        (Some("broadcast"), Some(0), Some("stock"))
-    );
-    let view: serde_json::Value =
-        serde_json::from_str(&ok(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/"]))
-            .expect("json");
-    assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
-    let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone"]);
-    assert!(!refused.status.success(), "a service that doesn't exist is an error");
-    // The settings app declares no autoVerify domains, so its links read back with none.
-    let links: serde_json::Value = serde_json::from_str(&ok(&["app-links", &avd, "com.android.settings", "get"])).expect("json");
-    assert_eq!(links["links"]["package"], "com.android.settings", "{links}");
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    // Each path (#2440 stock, #2617 native, the guest agent from API 30): the same answers.
+    // From API 34 a broadcast's result can't be read natively: native refuses, auto runs stock.
+    let auto = json(&["intent", &avd, "--kind", "broadcast", "--action", "com.example.simee.PING"]);
+    let broadcast_native = auto["backend_used"] == "native";
+    if !broadcast_native {
+        assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("API 34")), "{auto}");
+    }
+    for backend in ["native", "stock"] {
+        let args = [
+            "intent",
+            &avd,
+            "--kind",
+            "broadcast",
+            "--action",
+            "com.example.simee.PING",
+            "--extras",
+            r#"{"n": 3, "s": "it's; x", "a": [1, 2]}"#,
+            "--backend",
+            backend,
+        ];
+        if backend == "native" && !broadcast_native {
+            let refused = sim(&args);
+            assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("API 34"), "{refused:?}");
+        } else {
+            let sent = json(&args);
+            assert_eq!(
+                (sent["kind"].as_str(), sent["result"].as_i64(), sent["backend_used"].as_str()),
+                (Some("broadcast"), Some(0), Some(backend)),
+                "{sent}"
+            );
+            assert_eq!(sent["intent"], "Intent { act=com.example.simee.PING flg=0x400000 (has extras) }", "{sent}");
+        }
+        let view =
+            json(&["intent", &avd, "--action", "android.intent.action.VIEW", "--data", "https://example.com/", "--backend", backend]);
+        assert!(view["intent"].as_str().is_some_and(|i| i.contains("example.com")), "{view}");
+        let refused = sim(&["intent", &avd, "--kind", "service", "--component", "com.example.nope/.Gone", "--backend", backend]);
+        assert!(!refused.status.success(), "a service that doesn't exist is an error");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("no service started"), "{refused:?}");
+    }
+    let auto = json(&["intent", &avd, "--component", "com.android.settings/.Settings"]);
+    assert_eq!(auto["backend_used"], "native", "auto prefers the agent: {auto}");
+    // Messages declares autoVerify domains on Google images; another image may lack it. App
+    // links start at API 31, which both paths say on an older image.
+    let messages = "com.google.android.apps.messaging";
+    let installed = ok(&["apps", &avd, "--all"]).contains(messages);
+    let old = String::from_utf8_lossy(&sim(&["app-links", &avd, messages, "get"]).stderr).contains("need API 31");
+    if installed && !old {
+        let native = json(&["app-links", &avd, messages, "get", "--user", "0", "--backend", "native"]);
+        let stock = json(&["app-links", &avd, messages, "get", "--user", "0", "--backend", "stock"]);
+        assert_eq!(native["links"], stock["links"], "both paths read the same links");
+        assert!(native["links"]["domains"].as_array().is_some_and(|d| !d.is_empty()), "{native}");
+        let sel = json(&["app-links", &avd, messages, "set", "--domain", "all", "--state", "unselected", "--user", "0"]);
+        assert_eq!(sel["backend_used"], "stock", "a user's selection is pm's alone: {sel}");
+        assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
+    }
 }

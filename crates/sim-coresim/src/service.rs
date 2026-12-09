@@ -601,6 +601,24 @@ pub struct Device {
     kit: Library,
 }
 
+/// A device handed to another thread ([`Device::sendable`]), to run a call there that may not
+/// return, such as `shutdown --force`'s steps before its sweep (#2800).
+pub struct SendDevice {
+    obj: SendObj,
+    kit: Library,
+}
+
+// SAFETY: the device object is a `SendObj` (retained and messaged from any thread, see its note);
+// `kit` is a `dlopen` handle that is never closed, and `dlsym` on it is thread-safe.
+unsafe impl Send for SendDevice {}
+
+impl SendDevice {
+    /// The device again, on the thread that received it.
+    pub fn into_device(self) -> Device {
+        Device { obj: self.obj.0, kit: self.kit }
+    }
+}
+
 /// A registered state handler ([`Device::watch_state`]); dropping it unregisters the handler.
 pub struct StateWatch {
     device: Obj,
@@ -781,6 +799,11 @@ macro_rules! device_call {
 }
 
 impl Device {
+    /// This device, to hand to another thread ([`SendDevice`]): its own retain of the device.
+    pub fn sendable(&self) -> SendDevice {
+        SendDevice { obj: SendObj(self.obj.clone()), kit: self.kit }
+    }
+
     /// The device's UDID.
     pub fn udid(&self) -> String {
         rt::object_prop(&self.obj, sel!(UDID)).map(|u| rt::string_prop(&u, sel!(UUIDString))).unwrap_or_default()

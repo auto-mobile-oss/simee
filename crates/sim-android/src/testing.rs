@@ -305,7 +305,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
-                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
+                        ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
@@ -460,7 +460,7 @@ impl Hardware {
     /// free page reporting: what the balloon holds comes out of the guest's free memory and the
     /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
     fn memory(&mut self, line: &str, waiting: bool) -> String {
-        use sim_core::memory::{Balloon, Report, target_refusal};
+        use emu_proto::memory::{Balloon, Report, target_refusal};
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
             ["memory", "target", mib] => match mib.parse::<u64>() {
@@ -862,6 +862,12 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
     }
 
+    /// Makes adb itself fail every call with `message` (exit 1, on stderr), as for a device that
+    /// is offline, not found or unauthorized.
+    pub fn adb_error(&self, message: &str) {
+        std::fs::write(self.log.with_file_name("adb_error"), format!("{message}\n")).expect("adb_error");
+    }
+
     /// Makes the guest have no root shell (`su`), as a google_play image.
     pub fn no_root(&self) {
         self.image("noroot");
@@ -995,6 +1001,8 @@ ca_pem() {
 }
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
+# `adb_error` beside the script: adb itself fails, as for an offline or unauthorized device.
+if [ -s "$(dirname "$0")/adb_error" ]; then cat "$(dirname "$0")/adb_error" >&2; exit 1; fi
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
 ps_rows() {
   printf '%s\n' \
@@ -1297,7 +1305,11 @@ push) touch "$d/wear.pushed.$serial"; echo "$2: 1 file pushed, 0 skipped.";;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
+    *downgrade.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install downgrade.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]" >&2; exit 1;;
   esac
+  echo "Performing Streamed Install"
+  echo "Success";;
+install-multiple)
   echo "Performing Streamed Install"
   echo "Success";;
 shell)
@@ -1340,7 +1352,7 @@ shell)
       if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
       else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
     "su 0 id -u")
-      if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     # sim_android::vm_profile: kallsyms read as root with kptr_restrict lowered for the read.
@@ -1387,6 +1399,8 @@ shell)
       if [ -e "$d/wear.noactivity.$serial" ]; then
         printf 'Error type 3\nError: Activity class {%s/%s.EmulatorActivity} does not exist.\n' "$comp" "$comp"
       elif [ -e "$d/wear.logcat.listening.$serial" ]; then touch "$d/wear.logcat.go.$serial"; fi;;
+    "pm install-existing com.missing.app") echo "Error: java.lang.IllegalArgumentException: Unknown package: com.missing.app";;
+    "pm install-existing "*) echo "Package ${2##* } installed for user: 0";;
     "pm uninstall com.missing.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
@@ -1430,7 +1444,11 @@ shell)
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
     # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
     # no keyguard showing.
-    "dumpsys activity activities; echo @@simee-foreground:policy"*)
+    "dumpsys -t 3 activity activities; echo @@simee-foreground:policy"*)
+      # The file `foreground.fail` beside the script (a count) fails that many questions first.
+      if [ -s "$d/foreground.fail" ]; then
+        k=$(cat "$d/foreground.fail"); [ "$k" -gt 0 ] && { echo $((k - 1)) > "$d/foreground.fail"; echo "error: closed" >&2; exit 1; }
+      fi
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
@@ -1446,6 +1464,112 @@ shell)
     "cmd jobscheduler run "*) echo "Package not found";;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding
+    # its package mode, and `uidops.<OP>` per op set for its uid, printed first as AppOpsService's
+    # shell does on API 36 (`Uid mode: ` before the first only); `NOPE` is an op the device doesn't know (an error on a
+    # zero exit, as `appops` does it). `notification_policy`: `notif.listeners` and `notif.dnd`
+    # hold one entry a line, joined by the secure settings that read them; `notif.log` lists the
+    # commands run; `perm.post` is POST_NOTIFICATIONS' grant once `pm` set it (a revoke also sets
+    # the uid's op to ignore and the app's importance to NONE, as an API 36 device does);
+    # `notif.importance` overrides that importance; `notif.broken` fails the dump.
+    "appops get 'com.example.app'")
+      ls "$d" | grep -Eq '^(appops\.[A-Z]|uidops\.)' || { echo "No operations."; exit 0; }
+      pre="Uid mode: "; for f in "$d"/uidops.*; do [ -e "$f" ] && { echo "$pre${f##*uidops.}: $(cat "$f")"; pre=; }; done
+      for f in "$d"/appops.[A-Z]*; do [ -e "$f" ] && echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done; true;;
+    "appops get 'com.example.app' "*)
+      op=$(echo "${2##* }" | tr -d "'" | sed 's/^android://' | tr a-z A-Z)
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      [ -e "$d/uidops.$op" ] && echo "Uid mode: $op: $(cat "$d/uidops.$op")"
+      if [ -e "$d/appops.$op" ]; then echo "$op: $(cat "$d/appops.$op"); time=+1m ago"
+      elif [ ! -e "$d/uidops.$op" ]; then echo "No operations."; fi; true;;
+    "appops set 'com.example.app' "*)
+      rest=${2#appops set \'com.example.app\' }
+      op=$(echo "${rest%% *}" | tr -d "'" | sed 's/^android://' | tr a-z A-Z); mode=$(echo "${rest##* }" | tr -d "'")
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      if [ -e "$d/appops.stuck" ]; then exit 0; fi
+      echo "$2" >> "$d/appops.log"; echo "$mode" > "$d/appops.$op";;
+    "appops "*) printf 'Package com.missing.app not found\n';;
+    "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;
+    "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo false > "$d/perm.post"; echo ignore > "$d/uidops.POST_NOTIFICATION";;
+    "dumpsys package 'com.example.app'")
+      printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n'
+      [ -e "$d/perm.post" ] && printf '    User 0: ceDataInode=1 installed=true\n      runtime permissions:\n        android.permission.POST_NOTIFICATIONS: granted=%s, flags=[ USER_SET ]\n' "$(cat "$d/perm.post")"; true;;
+    "cmd notification allow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      case "$c" in *Gone*) printf 'java.lang.IllegalArgumentException: Unknown component\n'; exit 0;; esac
+      echo "$c" >> "$d/notif.listeners";;
+    "cmd notification disallow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.listeners" ] && { grep -vx "$c" "$d/notif.listeners" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.listeners"; }; true;;
+    "cmd notification allow_dnd "*) echo "$2" >> "$d/notif.log"; echo "${2##* }" | tr -d "'" >> "$d/notif.dnd";;
+    "cmd notification disallow_dnd "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.dnd" ] && { grep -vx "$c" "$d/notif.dnd" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.dnd"; }; true;;
+    "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
+    "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    "dumpsys notification --noredact")
+      [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
+      imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
+      [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' \
+        'Current Notification Manager state:' \
+        "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
+        "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
+        '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
+        "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
+    # `users` and `getprop` (#2474): `users.list` beside the script is `pm list users`' answer (user 0 and
+    # a work profile without it), `users.current` the current user (0), `users.broken` makes `pm` print
+    # an error on a zero exit and `users.nocurrent` makes `am` print its usage; `getprop` lists a few
+    # properties, an `ro.build.type` of `user` with `noroot` beside the script.
+    "pm list users")
+      if [ -e "$d/users.broken" ]; then echo "Error: java.lang.IllegalStateException: system server is dead"; exit 0; fi
+      if [ -e "$d/users.list" ]; then cat "$d/users.list"; else printf 'Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Work:1030}\n'; fi;;
+    "am get-current-user")
+      if [ -e "$d/users.nocurrent" ]; then printf 'usage: am [subcommand] [options]\n'; exit 0; fi
+      cat "$d/users.current" 2>/dev/null || echo 0;;
+    "getprop")
+      t=userdebug; dbg=1; if [ -e "$d/noroot" ]; then t=user; dbg=0; fi
+      printf '[dalvik.vm.heapsize]: [512m]\n[persist.sys.empty]: []\n[ro.build.type]: [%s]\n[ro.build.version.sdk]: [36]\n[ro.debuggable]: [%s]\n' "$t" "$dbg";;
+    # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
+    # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
+    # windowing state copies the file named for it over the dump when there is one:
+    # `activities.mode<n>` for `am start --windowingMode <n>`, `activities.resized` for `am task
+    # resize`, `activities.split` for the WM Shell's moveToSideStage (the module-prefixed form
+    # only when `wmshell.prefixed` is there, else the bare one), `activities.pip` for Home.
+    # `wm.refuse` makes `am start` print an error; `wm.log` lists the commands run.
+    "dumpsys activity activities")
+      if [ -e "$d/activities.dump" ]; then cat "$d/activities.dump"; else printf '%s\n' \
+        'ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)' \
+        'Display #0 (activities from top to bottom):' \
+        '  * Task{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 visible=true mode=fullscreen translucent=false sz=2}' \
+        '    mBounds=Rect(0, 0 - 0, 0)' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #1: ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}' \
+        '    * Hist  #0: ActivityRecord{9e8f7a6 u0 com.example.app/.MainActivity t12}' \
+        '  * Task{b7e1a90 #3 type=home I=com.android.launcher3/.Launcher U=0 visible=false mode=fullscreen translucent=false sz=1}' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #0: ActivityRecord{1c2d3e4 u0 com.android.launcher3/.Launcher t3}' \
+        'ActivityTaskSupervisor state:' \
+        '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}'; fi;;
+    "am start "*" --windowingMode "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wm.refuse" ]; then printf 'Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n'; exit 0; fi
+      [ -e "$d/activities.mode${2##* }" ] && cp "$d/activities.mode${2##* }" "$d/activities.dump"
+      printf 'Starting: Intent { act=android.intent.action.MAIN cmp=com.example.app/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n';;
+    "am task resize "*) echo "$2" >> "$d/wm.log"; [ -e "$d/activities.resized" ] && cp "$d/activities.resized" "$d/activities.dump"; true;;
+    "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
+    "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
+    "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
+      k=${2#settings put global }; echo "$2" >> "$d/wm.log"; echo "${k#* }" > "$d/wm.setting.${k%% *}";;
     # `intent` (#2440): a broadcast to `x.FAIL` is refused as a protected one; a
     # service named `.Gone` isn't found.
     "am broadcast "*"x.FAIL"*) echo "java.lang.SecurityException: Permission Denial: not allowed to send broadcast x.FAIL from pid=1, uid=2000";;
@@ -1774,6 +1898,13 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_api's `ime` (#2438): one installed, enabled and default method; `settings get secure
+    # default_input_method` below says the same.
+    "ime 'list' '-s'"|"ime 'list' '-a' '-s'") echo com.example.ime/.Service;;
+    "ime 'set' 'com.example.ime/.Service'"|"ime 'enable' 'com.example.ime/.Service'") echo "Input method com.example.ime/.Service: done";;
+    "settings get secure default_input_method") echo com.example.ime/.Service;;
+    # sim_api's `system` reads keys no test set: no row.
+    "settings get "*) echo null;;
     # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
     # guest refuses it (exit 255).
     "settings list bogus") echo "Invalid namespace 'bogus'"; exit 255;;
@@ -1809,12 +1940,30 @@ shell)
     "r='simee_start() "*)
       [ -e "$(dirname "$0")/exec.slow" ] && sleep 1
       /bin/sh -c "$2" & wait $!; exit $?;;
+    # `exec {root: true}` (#2474): the same line under `su 0 sh -c`, logged as `root.log` beside the
+    # script (the stop line too), and run as the shell would run what `su` hands it.
+    "su 0 sh -c "*"simee_start() "*)
+      echo "$2" >> "$(dirname "$0")/root.log"
+      /bin/sh -c "${2#su 0 }" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # sim_api's `content` (#2476): a settings query lists two rows, any other provider is empty; a
+    # write prints nothing; a call answers a Bundle; a provider the shell can't open throws (exit 0,
+    # as the real command does).
+    "'content' 'query' '--uri' 'content://secret'"*)
+      printf 'java.lang.SecurityException: Permission Denial: opening provider\n\tat android.os.Binder.execTransact(Binder.java:1)\n';;
+    "'content' 'query' '--uri' 'content://settings/system'"*)
+      printf 'Row: 0 name=accelerometer_rotation, value=1\nRow: 1 name=font_scale, value=NULL\n';;
+    "'content' 'query'"*) echo "No result found.";;
+    "'content' 'call'"*) echo 'Result: Bundle[{success=true, result=[]}]';;
+    "'content' "*) ;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
+    # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
+    # (`input` prints its failures and still exits 0).
+    "input touchscreen "*) [ -e "$here/input.error" ] && cat "$here/input.error"; true;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)
@@ -1991,8 +2140,68 @@ impl FakeSettingsAgent {
                     rows.iter().filter(|((u, n, _), _)| *u == user && *n == ns).map(|((_, _, k), v)| format!("{k}={v}")).collect();
                 json!({"ok": true, "rows": listed})
             }
+            "intent" => Self::intent(req),
+            "links" => Self::links(req),
             other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
         }
+    }
+
+    /// An intent as the agent answers it (#2617): echoed as `Intent { act=.. cmp=.. }`; a
+    /// broadcast's result 0 (a `com.example.FAIL` action is refused as a protected broadcast); a
+    /// start's code 0 (a component whose class ends in `Gone` doesn't exist, -92); a service's
+    /// component (none for one ending in `Gone`).
+    fn intent(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let mut parts = Vec::new();
+        if let Some(a) = req["action"].as_str() {
+            parts.push(format!("act={a}"));
+        }
+        if let Some(d) = req["data"].as_str() {
+            parts.push(format!("dat={d}"));
+        }
+        let kind = req["kind"].as_str().unwrap_or_default();
+        if kind == "broadcast" {
+            parts.push("flg=0x400000".into());
+        }
+        let cmp = req["component"].as_str();
+        if let Some(c) = cmp {
+            parts.push(format!("cmp={c}"));
+        }
+        let intent = format!("Intent {{ {} }}", parts.join(" "));
+        let gone = cmp.is_some_and(|c| c.ends_with("Gone"));
+        match kind {
+            "broadcast" if req["action"] == "com.example.FAIL" => json!({"ok": false, "code": "failed",
+                "error": "broadcast: java.lang.SecurityException: Permission Denial: not allowed to send broadcast com.example.FAIL"}),
+            "broadcast" => json!({"ok": true, "intent": intent, "sent": intent, "result": 0, "resultFrom": "enqueue"}),
+            "start" => {
+                let mut r = json!({"ok": true, "intent": intent, "sent": intent, "code": if gone { -92 } else { 0 }, "cmp": cmp.map(|c| format!("{{{c}}}"))});
+                if req["wait"] == true {
+                    r["wait"] = json!({"timeout": false, "activity": cmp, "total_time": 812, "launch_state": 1});
+                }
+                r
+            }
+            _ => {
+                let component = cmp.filter(|_| !gone).and_then(|c| c.split_once('/')).map(|(p, c)| json!([p, c]));
+                json!({"ok": true, "intent": intent, "sent": intent, "component": component})
+            }
+        }
+    }
+
+    /// `com.example.app`'s app links as the agent reads them (#2617): `example.com` verified,
+    /// `none.example` declared but not autoVerify; any other package is unknown.
+    fn links(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        if req["package"] != "com.example.app" {
+            return json!({"ok": false, "code": "failed", "error": format!("unknown package {}", req["package"].as_str().unwrap_or_default())});
+        }
+        let mut r = json!({"ok": true, "id": "01234567-89ab-cdef-0123-456789abcdef", "signatures": ["1A:2B"], "system": false,
+            "info": [["example.com", 1]],
+            "user": {"user": req["user"].as_i64().unwrap_or(0), "asked": !req["user"].is_null(), "allowed": true,
+                "hosts": [["example.com", 2], ["none.example", 0]]}});
+        if req["call"] == "status" {
+            r["set"] = json!(0);
+        }
+        r
     }
 }
 

@@ -1,6 +1,6 @@
 //! The native client against a fake adbd on a loopback port: the device side of the handshake
 //! (the token's signature checked with the test key), `shell,v2`, `exec:` and `sync:`, written
-//! from adbd's protocol rather than from the client, with `sim_core::adb_wire`'s framing.
+//! from adbd's protocol rather than from the client, with `emu_proto::adb_wire`'s framing.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use emu_proto::adb_wire::{self as wire, Decoder, Message, ShellPacket, shell_id};
 use rsa::pkcs8::DecodePrivateKey;
-use sim_core::adb_wire::{self as wire, Decoder, Message, ShellPacket, shell_id};
 
 use super::*;
 

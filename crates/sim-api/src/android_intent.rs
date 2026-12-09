@@ -1,24 +1,76 @@
-//! `intent` and `app_links` on Android (#2440): an intent sent with typed extras (`am start`,
-//! `am broadcast`, `am startservice`) and a package's app links read, set, verified and reset
-//! (`pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`,
-//! `reset-app-links`). Both are stock-path methods today (adb's shell, through simee's own adb
-//! client where the device has one): the native path, `Context` and `DomainVerificationManager`
-//! calls from an app_process server, is declared missing in `backend::DECLARED` and says so in
-//! `help`. The command lines and the reading of what they print are `sim_core::intent`'s and
+//! `intent` and `app_links` on Android (#2440): an intent sent with typed extras and a package's
+//! app links read, set, verified and reset. Two backends (#2428). Stock is adb's shell (through
+//! simee's own adb client where the device has one): `am start|broadcast|startservice` and `pm
+//! get-app-links|set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
+//! Native (#2617) is simee's guest agent (`sim_android::settings_agent`, the one `settings` uses):
+//! the intent as typed fields, sent through the binder calls `am` makes (from API 30), and
+//! `DomainVerificationManager` for get and set (from API 31). Both answer the same shape; the
+//! request, the command lines and the reading of each path's answer are `sim_core::intent`'s and
 //! `sim_core::app_links`'.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb};
 use sim_core::app_links::{self, Call, Request};
-use sim_core::intent::{Intent, parse_output};
+use sim_core::intent::{Intent, agent_outcome, parse_output};
 
-/// The native path of `method`, which is missing: its check says so (`backend::DECLARED`'s
-/// `Support::Missing` answers `native` and `auto` before this runs, so only `help` and the tests meet it).
-#[allow(clippy::type_complexity)]
-pub(crate) fn native(
-    method: &'static str,
-) -> (impl FnOnce(&mut ()) -> Result<(), String>, impl FnOnce(&mut (), ()) -> Result<Value, String>) {
-    (move |_: &mut ()| Err(format!("`{method}` has no native path yet")), |_: &mut (), ()| Ok(Value::Null))
+/// `intent`'s native check: the request reads, the device has adb, and this host can supply the
+/// agent. Touches no device.
+pub(crate) fn intent_native_check(d: &Device, android: &Android, p: &Value) -> Result<(Intent, Adb), String> {
+    let intent = Intent::parse(p)?;
+    broadcast_result_native(intent.kind, d.api_level(android))?;
+    let adb = d.adb(android)?;
+    sim_android::settings_agent::available(android)?;
+    Ok((intent, adb))
+}
+
+/// From API 34 the system drops an ordered broadcast's result for a caller with no app, so a
+/// native broadcast would answer the enqueue status (0) before any receiver runs, where `am
+/// broadcast` waits and reports the receivers' code. Refused there, so `auto` runs stock and says
+/// why. An unknown level is let through: the agent's own reply still says what it got.
+pub(crate) fn broadcast_result_native(kind: sim_core::intent::Kind, api: Option<u32>) -> Result<(), String> {
+    if kind == sim_core::intent::Kind::Broadcast && api.is_some_and(|a| a >= 34) {
+        return Err("a broadcast's receivers' result can't be read natively from API 34 (the system drops it for a \
+                    caller with no app): stock `am broadcast` waits for them"
+            .into());
+    }
+    Ok(())
+}
+
+/// How long an intent's answer may take: a launch waited for gets the start deadline.
+fn intent_limit(adb: &Adb, intent: &Intent) -> Duration {
+    if intent.wait { adb.deadlines.start } else { adb.deadlines.query }
+}
+
+/// Sends `intent` through the agent and reads its reply as `am`'s output is read.
+pub(crate) fn send_native(adb: &Adb, android: &Android, intent: &Intent) -> Result<Value, String> {
+    let call = intent.agent_call();
+    let reply = adb
+        .agent_request(&|| sim_android::settings_agent::local_dex(android), &intent.agent_request(), intent_limit(adb, intent))
+        .map_err(|e| format!("{call}: {e}"))?;
+    let outcome = agent_outcome(intent.kind, &reply).map_err(|e| format!("{call}: {e}"))?;
+    Ok(outcome.to_json(intent.kind, call))
+}
+
+/// `app_links`' native check: the request reads, the API has a native path for its action, the
+/// device has adb, and this host can supply the agent. Touches no device.
+pub(crate) fn links_native_check(d: &Device, android: &Android, p: &Value) -> Result<(Call, Value, Adb), String> {
+    let call = Call::parse(p)?;
+    let request = call.agent_request()?;
+    let adb = d.adb(android)?;
+    sim_android::settings_agent::available(android)?;
+    Ok((call, request, adb))
+}
+
+/// Carries out `call` through the agent and answers with the package's app links as they read
+/// afterwards, in the report `pm get-app-links` gives.
+pub(crate) fn links_native(adb: &Adb, android: &Android, call: &Call, request: &Value) -> Result<Value, String> {
+    let reply = adb
+        .agent_request(&|| sim_android::settings_agent::local_dex(android), request, adb.deadlines.query)
+        .map_err(|e| format!("DomainVerificationManager: {e}"))?;
+    let report = app_links::Report::from_agent(call, &reply).map_err(|e| format!("DomainVerificationManager: {e}"))?;
+    Ok(json!({"links": report.to_json(), "commands": call.agent_calls()}))
 }
 
 /// `intent`'s stock check: the request reads and the device has adb.
@@ -72,4 +124,19 @@ pub(crate) fn links(adb: &Adb, api: Option<u32>, call: &Call) -> Result<Value, S
     let report = app_links::parse_report(&pm(adb, &read)?)?;
     ran.push(read);
     Ok(json!({"links": report.to_json(), "commands": ran}))
+}
+
+#[cfg(test)]
+mod broadcast_api_tests {
+    use super::broadcast_result_native;
+    use sim_core::intent::Kind;
+
+    #[test]
+    fn a_broadcast_is_stock_only_from_api_34() {
+        assert!(broadcast_result_native(Kind::Broadcast, Some(34)).is_err());
+        assert!(broadcast_result_native(Kind::Broadcast, Some(36)).is_err());
+        assert!(broadcast_result_native(Kind::Broadcast, Some(33)).is_ok());
+        assert!(broadcast_result_native(Kind::Broadcast, None).is_ok());
+        assert!(broadcast_result_native(Kind::Start, Some(36)).is_ok());
+    }
 }

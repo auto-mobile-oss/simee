@@ -1,5 +1,5 @@
 //! Running `xctrace` (Instruments' command line) with a deadline: a recording on one process of
-//! one device, and the export of its tables. `sim_core::xctrace` has the arguments, the pairs it
+//! one device, and the export of its tables. `sim_trace::xctrace` has the arguments, the pairs it
 //! refuses and the parser; this file only starts the tool and reads what it wrote.
 //!
 //! Every run has a deadline, because a recording that never finishes saving is a known failure
@@ -11,8 +11,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sim_core::agtrace::Summary;
-use sim_core::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
+use sim_trace::agtrace::Summary;
+use sim_trace::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
 
 use crate::memtools;
 use crate::perf::RawTrace;
@@ -137,19 +137,18 @@ mod tests {
 
     use super::*;
 
-    const UPDATES: &str = include_str!("../../sim-core/testdata/xctrace-swiftui-updates-xcode27.2.xml");
-    const GROUPS: &str = include_str!("../../sim-core/testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
+    const UPDATES: &str = include_str!("../../sim-trace/testdata/xctrace-swiftui-updates-xcode27.2.xml");
+    const GROUPS: &str = include_str!("../../sim-trace/testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
 
     /// A stand-in `xctrace`: a shell script that answers `version`, `record` and `export` as
     /// `behavior` says, and logs its arguments.
     struct Fake {
-        dir: PathBuf,
+        dir: sim_core::scratch::Scratch,
     }
 
     impl Fake {
         fn new(name: &str, behavior: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("simee-fake-xctrace-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = sim_core::scratch::Scratch::new(&format!("simee-fake-xctrace-{name}"));
             std::fs::create_dir_all(&dir).expect("dir");
             std::fs::write(dir.join("updates.xml"), UPDATES).expect("fixture");
             std::fs::write(dir.join("groups.xml"), GROUPS).expect("fixture");
@@ -192,12 +191,6 @@ esac
         }
     }
 
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
     #[test]
     fn records_exports_and_sums_then_removes_the_recording() {
         let fake = Fake::new("ok", "");
@@ -228,8 +221,7 @@ esac
         let trace = record.split(' ').nth(10).expect("output path").to_owned();
         let scratch = Path::new(&trace).parent().expect("dir").to_owned();
         assert!(Path::new(&trace).is_dir(), "{trace}");
-        let root = std::env::temp_dir().join(format!("simee-xctrace-keep-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("simee-xctrace-keep-store");
         let store = sim_core::perf::store::Store::new(&root);
         let mut r = crate::ui_trace::result("instruments", "a", &summary, 2000.0, 3, LIMITS);
         let now = sim_core::perf::store::wall_ms();
@@ -239,7 +231,6 @@ esac
         assert!(!scratch.exists(), "{} is left", scratch.display());
         let m = store.records().get(r["record"].as_str().expect("record")).expect("index").expect("listed");
         assert_eq!(m.summary["trace_file"], serde_json::json!("ui_updates.trace"));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

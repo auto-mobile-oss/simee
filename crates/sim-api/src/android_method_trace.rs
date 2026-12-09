@@ -1,5 +1,5 @@
 //! `method_trace` on Android: ART's method tracing over a short window of a running app
-//! (`sim_android::method_trace`, read by `sim_core::art_trace`, docs/research/compose-method-trace.md).
+//! (`sim_android::method_trace`, read by `sim_trace::art_trace`, docs/research/compose-method-trace.md).
 //! Every method entry is counted, so the calls are exact, and each method has a wall time and the
 //! threads that ran it; the composable functions (the methods that take the Compose compiler's
 //! `Composer`) are listed apart. A debuggable app or one with `<profileable android:shell="true"/>`.
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::art_trace::{End, MethodStat, Profile, Rank};
+use sim_trace::art_trace::{End, MethodStat, Profile, Rank};
 
 use crate::params::need_str;
 
@@ -129,7 +129,7 @@ fn result(app: &str, pid: u32, profile: &Profile, bytes: u64, cut: bool, top: us
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sim_android::testing::{FAKE_METHOD_TRACE_ADB, FakeEmulator, fake_emulator, write_script};
 
@@ -137,15 +137,14 @@ mod tests {
 
     /// A running AVD whose adb is the method-trace fake, answering with the tiny synthetic trace.
     struct Rig {
-        root: PathBuf,
+        root: sim_core::scratch::Scratch,
         android: Android,
         _emulator: FakeEmulator,
     }
 
     impl Rig {
         fn new(tag: &str) -> Rig {
-            let root = PathBuf::from("/tmp").join(format!("sa-mtrace-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let root = sim_core::scratch::Scratch::short(&format!("sa-mtrace-{tag}"));
             let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -157,7 +156,7 @@ mod tests {
             std::fs::create_dir_all(&tools).expect("platform-tools");
             write_script(&tools.join("adb"), FAKE_METHOD_TRACE_ADB);
             std::fs::write(tools.join("pid"), "4321\n").expect("pid");
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/art-trace/compose-tiny.trace");
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/art-trace/compose-tiny.trace");
             std::fs::copy(fixture, tools.join("trace")).expect("fixture");
             let emulator = fake_emulator(&android, "phone");
             Rig { root, android, _emulator: emulator }
@@ -165,12 +164,6 @@ mod tests {
 
         fn run(&self, p: Value) -> Result<Value, String> {
             call(&self.android, &self.android.device("phone")?, &p)
-        }
-    }
-
-    impl Drop for Rig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

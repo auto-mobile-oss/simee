@@ -1,5 +1,5 @@
 //! `ui_updates`' `file` and `line` on iOS (#734): where each of the app's SwiftUI views declares
-//! `body`, from the app's debug symbols. `sim_core::swift_symbols` parses and matches; this file
+//! `body`, from the app's debug symbols. `sim_trace::swift_symbols` parses and matches; this file
 //! finds the symbols and runs the tools, each with a deadline:
 //!
 //! 1. the app's executable (the traced process's own path; a simulator app is a host process) and
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use sim_core::swift_symbols::{self, BodyGetter, SourceLine};
+use sim_trace::swift_symbols::{self, BodyGetter, SourceLine};
 
 use crate::memtools;
 
@@ -253,15 +253,14 @@ mod tests {
     /// Stand-in `xcrun` and `mdfind`: shell scripts that answer as a debug build of the research
     /// note's sample would, and log their arguments.
     struct Fake {
-        dir: PathBuf,
+        dir: sim_core::scratch::Scratch,
     }
 
     impl Fake {
         /// `dsym_uuid` is the UUID the dSYM's DWARF file reports; `nm` is what `nm` prints for any file;
         /// `spotlight` is whether mdfind finds the dSYM.
         fn new(name: &str, dsym_uuid: &str, nm: &str, spotlight: bool) -> Self {
-            let dir = std::env::temp_dir().join(format!("simee-fake-symbols-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = sim_core::scratch::Scratch::new(&format!("simee-fake-symbols-{name}"));
             let app = dir.join("Build/UpdatesSample.app");
             std::fs::create_dir_all(&app).expect("dir");
             std::fs::write(app.join("UpdatesSample"), "").expect("exec");
@@ -336,12 +335,6 @@ esac
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default().lines().map(str::to_owned).collect()
-        }
-    }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -436,8 +429,7 @@ esac
     #[test]
     #[ignore = "builds Swift with the host's Xcode"]
     fn real_tools_find_body_lines_in_a_debug_build() {
-        let dir = std::env::temp_dir().join(format!("simee-ui-symbols-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-ui-symbols-real");
         let app = dir.join("Sample.app");
         std::fs::create_dir_all(&app).expect("dir");
         let source = dir.join("Sample.swift");
@@ -485,7 +477,6 @@ esac
         for (node, line) in [(0, 3), (1, 5), (2, 7), (3, 9), (4, 11), (5, 14)] {
             assert_eq!(at(node), (Some("Sample.swift".into()), Some(line)), "node {node}: {result}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

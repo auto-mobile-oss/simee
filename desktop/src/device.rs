@@ -100,7 +100,7 @@ pub struct Shared {
     /// that display has rendered): the size, touches and body are CarPlay's.
     pub showing_carplay: AtomicBool,
     /// The window wants each frame's blank verdict ([`Shared::blank`]): set while a foldable's
-    /// posture change is under way in the 3D view (`sim_core::screen_hold`), so the capture
+    /// posture change is under way in the 3D view (`sim_body::screen_hold`), so the capture
     /// thread reads the screen's pixels only then.
     pub watch_blank: AtomicBool,
     /// The frame presented last shows nothing (the screen shown reads black on a sparse grid),

@@ -453,7 +453,7 @@ impl VcpuThread<'_> {
     /// The vtimer's armed deadline in guest ticks, read on this vCPU's thread.
     fn armed(vcpu: &Vcpu) -> Option<u64> {
         let ctl = vcpu.sys_reg(SysReg::CNTV_CTL_EL0).ok()?;
-        sim_core::guest_time::vtimer_deadline(ctl, vcpu.sys_reg(SysReg::CNTV_CVAL_EL0).ok()?)
+        emu_proto::guest_time::vtimer_deadline(ctl, vcpu.sys_reg(SysReg::CNTV_CVAL_EL0).ok()?)
     }
 
     fn advance_pc(vcpu: &Vcpu) -> Result<(), Error> {

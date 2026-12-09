@@ -2,7 +2,7 @@
 //! every method entry and exit, so call counts are exact and each method has a wall time
 //! (docs/research/compose-method-trace.md). The file is written on the device, read back over one
 //! `adb exec-out cat` into memory (never kept on the host) and removed from the device whatever
-//! happens. `sim_core::art_trace` reads it.
+//! happens. `sim_trace::art_trace` reads it.
 //!
 //! The app must be debuggable or profileable by the shell: on any other app `am profile` writes a
 //! header-sized file of nothing and says nothing, so an empty trace is how that is told.
@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
-use sim_core::art_trace::{self, Profile};
 use sim_core::perf::store::wall_ms;
+use sim_trace::art_trace::{self, Profile};
 
 use crate::apps::{Adb, capture, failure, package_name, shell_quote};
 

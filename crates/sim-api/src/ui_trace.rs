@@ -1,5 +1,5 @@
 //! `ui_updates` on iOS, source `trace`: SwiftUI's dependency graph (AttributeGraph) traces its own
-//! updates for a window, and `sim_core::agtrace` reads the file into per-view body counts.
+//! updates for a window, and `sim_trace::agtrace` reads the file into per-view body counts.
 //!
 //! Tracing has to be asked for from inside the app, so `launch {ui_trace: true}` inserts a small
 //! library (`native/uitrace.c`, built on first use for the device's simulator SDK). It does nothing
@@ -32,10 +32,10 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::agtrace::{self, Modules, Summary};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::signpost;
+use sim_trace::agtrace::{self, Modules, Summary};
 
 use crate::perf::RawTrace;
 
@@ -859,8 +859,7 @@ mod tests {
     /// device, the app, the platform, the source and the tool, and `record` is its id.
     #[test]
     fn a_window_is_kept_as_an_ios_record() {
-        let root = std::env::temp_dir().join(format!("simee-uitrace-perf-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("simee-uitrace-perf");
         let store = Store::new(&root);
         let summary = agtrace::summarize(std::io::Cursor::new(TRACE), None).expect("summary");
         let mut r = trace_result("dev.simee.research.updates", &summary, 3);
@@ -896,11 +895,10 @@ mod tests {
         assert!(
             r["limits"].as_array().expect("limits").last().and_then(Value::as_str).is_some_and(|l| l.ends_with("no performance store"))
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
-    /// A trace the library made in the sample app (`sim_core::agtrace`'s window fixture).
-    const TRACE: &[u8] = include_bytes!("../../sim-core/testdata/agtrace-updates-sample-window-ios27.2.ag-trace");
+    /// A trace the library made in the sample app (`sim_trace::agtrace`'s window fixture).
+    const TRACE: &[u8] = include_bytes!("../../sim-trace/testdata/agtrace-updates-sample-window-ios27.2.ag-trace");
 
     /// Plays the library for `pid` in `dir`: answers command files the way `native/uitrace.c` does,
     /// and writes `TRACE` when a trace is stopped. `loaded` is whether the process has SwiftUI.
@@ -969,10 +967,8 @@ mod tests {
         }
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-uitrace-test-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    fn temp(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-uitrace-test-{name}"))
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -1188,7 +1184,7 @@ mod tests {
         let held = relaunch_lock(&dir).expect("lock");
         let (tx, rx) = mpsc::channel();
         let waiter = std::thread::spawn({
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             move || {
                 let mut device = fake_device(&dir, 92, true);
                 device.running = Some(91);
@@ -1487,7 +1483,7 @@ mod tests {
             last_s: Some(10.5),
             updates: 3,
             skips: Some(4),
-            views: vec![sim_core::agtrace::View {
+            views: vec![sim_trace::agtrace::View {
                 name: t("X"),
                 updates: 3,
                 total_ms: 1.0,
@@ -1498,10 +1494,10 @@ mod tests {
                 app: None,
             }],
             timeline: vec![
-                sim_core::agtrace::Pass { t_s: 10.001, updates: 1, update_ms: 1.0 },
+                sim_trace::agtrace::Pass { t_s: 10.001, updates: 1, update_ms: 1.0 },
                 // 12 ms after the first: the gap rule would make two frames; one commit makes one.
-                sim_core::agtrace::Pass { t_s: 10.013, updates: 1, update_ms: 1.0 },
-                sim_core::agtrace::Pass { t_s: 10.100, updates: 1, update_ms: 1.0 },
+                sim_trace::agtrace::Pass { t_s: 10.013, updates: 1, update_ms: 1.0 },
+                sim_trace::agtrace::Pass { t_s: 10.100, updates: 1, update_ms: 1.0 },
             ],
             ..Summary::default()
         };
@@ -1776,7 +1772,7 @@ mod tests {
     }
 
     /// The sample app's module list, as the tracer wrote it on an iOS 27.2 simulator.
-    const MODULES: &str = include_str!("../../sim-core/testdata/agtrace-updates-sample-ios27.2.modules");
+    const MODULES: &str = include_str!("../../sim-trace/testdata/agtrace-updates-sample-ios27.2.modules");
 
     /// A library that lists the app's modules at `stop`: the rows say whose each view is, the list
     /// is removed with the trace, and the limits say how names were classed.

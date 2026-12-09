@@ -16,6 +16,11 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `a11y`, `vhal`, `grpc`, `guest_time`, `segment`, `frame_trace`, `adb_wire` and `memory` live below this crate.
+sim-a11y.workspace = true
+emu-proto.workspace = true
+# The trace and profile formats, re-exported under their old paths (`pub use` in lib.rs).
+sim-trace.workspace = true
 # `cert`: PEM bodies and certificate fingerprints.
 base64.workspace = true
 # `screenshot`: JPEG screenshots.
@@ -29,7 +34,7 @@ serde.workspace = true
 # the nearest value, not within one ULP of it.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde-saphyr = { workspace = true }
-# `xctrace`: an exported table is a small read-only XML tree.
+# `xctrace` and `plist`: an exported table and a property list are small read-only XML trees.
 roxmltree.workspace = true
 # `paste`: grapheme clusters, so typed and pasted runs never split one.
 unicode-segmentation.workspace = true

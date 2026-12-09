@@ -1,6 +1,6 @@
 # 3D device-view media: stills, loops, and live Rune against recorded video
 
-Research for [#584](https://github.com/kaeawc/simee/issues/584): stills of the desktop's
+Research for [#584](https://github.com/auto-mobile-oss/simee/issues/584): stills of the desktop's
 [3D device view](../desktop.md#3d-device-view) for every form factor, scripted 15 s loops, and a
 comparison of ways to show the motion on simee.dev. Run on an Apple M3 Max (Mac15,9), macOS 26.6,
 2026-11-28, while the host's 1-minute load was 16 to 43, so none of the timings below is a

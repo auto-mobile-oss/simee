@@ -180,7 +180,7 @@ pub enum Action {
     /// and type again ([`vision_nav`]).
     ToggleLookAround,
     /// Vision Pro: turn or move the head ([`vision_nav::step`]).
-    Head(sim_core::headnav::Step),
+    Head(sim_body::headnav::Step),
     /// Vision Pro: put the head back where it booted.
     Recenter,
     /// Android XR: the speed of held keys, slow, normal or fast ([`vision_nav::cycle_speed`]).
@@ -554,7 +554,8 @@ impl State {
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
-        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
+        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
+        self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
         // name doesn't open with it.
@@ -1301,7 +1302,7 @@ fn auto_3d_angle_scene(s: &mut State) {
 /// [`carplay_3d_face_scene`] at the low level of detail: what many devices or software rendering get.
 fn carplay_3d_low_scene(s: &mut State) {
     carplay_3d_face_scene(s);
-    s.scene.view3d.detail = Some(sim_core::body::Detail::Low);
+    s.scene.view3d.detail = Some(sim_body::body::Detail::Low);
 }
 
 /// A headless scene's CarPlay display on (the synthetic car display) or off (the iPhone's
@@ -2735,6 +2736,17 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         Action::View3d(c)
     } else {
+        // Typing with no control holding it goes to the shown device (#1959).
+        let shown = s.screen.is_some() || s.live.is_some();
+        let focus = match (tx.text_focused(), tx.focused()) {
+            (true, _) => keys::KeyFocus::Text,
+            (false, None) => keys::KeyFocus::Nothing,
+            (false, Some(_)) => keys::KeyFocus::Other,
+        };
+        if shown && keys::reaches_device(k, focus) && view::device_key(s, k, tx) {
+            tx.request_poll();
+            return true;
+        }
         return false;
     };
     s.actions.push(action);
@@ -3279,11 +3291,11 @@ fn main() {
     #[cfg(target_os = "macos")]
     relaunch_disclaimed();
     // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
-    sim_core::frame_trace::enable_from_env("desktop", sim_hostclock::mono_ns);
+    emu_proto::frame_trace::enable_from_env("desktop", sim_hostclock::mono_ns);
     // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
     // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
     if std::env::args().any(|a| a == "--list-environments") {
-        sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
+        sim_body::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
         return;
     }
     // A headless run reads and writes a private state directory, never the user's saved looks
@@ -3428,6 +3440,8 @@ fn main() {
 fn on_main_close(s: &mut State, tx: &mut Tx) {
     popout::on_main_close(s, tx);
     keyboard_follow::quit();
+    // The `adb logcat` of each Android log this process streams (#2844).
+    sim_api::end_android_log_streams();
 }
 
 /// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal` (Rune's native Metal backend,
@@ -3666,7 +3680,7 @@ mod tests {
     /// move while the line is busy; Esc stops it, the pointer then gazes, and Recenter recenters.
     #[test]
     fn a_vision_pro_looks_around_walks_gazes_and_recenters() {
-        use sim_core::headnav::MOVE_STEP;
+        use sim_body::headnav::MOVE_STEP;
         let mut rt = polled_runtime(vision_pro_scene);
         rt.state.bezel = bezel::Bezel::with_call(recording_nav_call);
         let s = &mut rt.state;
@@ -3680,7 +3694,7 @@ mod tests {
         assert!(vision_nav::input(s, &Input::Up(236.6, 100.0)));
         assert!(!vision_nav::input(s, &Input::Hover(5.0, 5.0)), "no gaze in Look around");
         // Looking up 45° while the line is busy must not lift the walk that follows.
-        vision_nav::step(s, sim_core::headnav::Step { pitch: 45.0, ..Default::default() });
+        vision_nav::step(s, sim_body::headnav::Step { pitch: 45.0, ..Default::default() });
         for _ in 0..2 {
             assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
         }
@@ -3709,7 +3723,7 @@ mod tests {
         assert_eq!((calls[2]["action"].as_str(), calls[2]["x"].as_f64(), calls[2]["y"].as_f64()), (Some("gaze"), Some(1365.0), Some(30.0)));
 
         let s = &mut rt.state;
-        s.nav.head.add(sim_core::headnav::NavKey::Forward.step());
+        s.nav.head.add(sim_body::headnav::NavKey::Forward.step());
         vision_nav::recenter(s);
         assert!(s.nav.head.is_empty(), "a recenter drops the steps waiting");
         assert_eq!(nav_calls(&rt, 4)[3]["action"], "recenter");
@@ -3876,7 +3890,7 @@ mod tests {
         // ? shows the help, speed cycles, Esc is Interact again.
         assert!(vision_nav::key(s, &text("?")) && s.nav.help);
         vision_nav::cycle_speed(s);
-        assert_eq!(s.nav.speed, sim_core::headnav::Speed::Fast);
+        assert_eq!(s.nav.speed, sim_body::headnav::Speed::Fast);
         assert!(vision_nav::key(s, &KeyEvent::from(Key::Escape)));
         assert!(!s.nav.look_around && !s.nav.help);
         assert!(!vision_nav::input(s, &Input::Down(5.0, 5.0)) && !vision_nav::wheel(s, 10.0));
@@ -3903,7 +3917,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.find(vision_nav::HELP_PANEL).is_some());
         act(&mut rt, Action::CycleHeadSpeed);
-        assert_eq!(rt.state.nav.speed, sim_core::headnav::Speed::Fast);
+        assert_eq!(rt.state.nav.speed, sim_body::headnav::Speed::Fast);
         act(&mut rt, Action::ToggleLookAround);
         assert!(!rt.state.nav.look_around && rt.find(vision_nav::MODE_BADGE).is_none() && rt.find(vision_nav::HELP_PANEL).is_none());
     }
@@ -3916,7 +3930,7 @@ mod tests {
         let mut rt = polled_runtime(android_xr_scene);
         let s = &mut rt.state;
         vision_nav::toggle(s);
-        s.nav.held.press(sim_core::headnav::NavKey::Forward);
+        s.nav.held.press(sim_body::headnav::NavKey::Forward);
         s.nav.forget();
         assert!(!s.nav.look_around && s.nav.held.is_idle());
         let phone = &mut polled_runtime(demo).state;
@@ -3943,7 +3957,7 @@ mod tests {
         let mut rt = polled_runtime(android_xr_scene);
         let s = &mut rt.state;
         vision_nav::toggle(s);
-        s.nav.held.press(sim_core::headnav::NavKey::Forward);
+        s.nav.held.press(sim_body::headnav::NavKey::Forward);
         vision_nav::tick(s, 1.0 / 60.0);
         assert!(!s.nav.head.is_empty() && !s.nav.held.is_idle());
         s.nav.head.clear();
@@ -4059,12 +4073,12 @@ mod tests {
     fn taps_and_overlays_work_through_the_environments_glass() {
         fn lit(s: &mut State) {
             iphone_3d(s);
-            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.fix(&sim_body::environment::Settings { name: "daylight".into(), ..Default::default() });
             s.scene.envfx.started = Some(std::time::Instant::now());
         }
         fn lit_overlays(s: &mut State) {
             overlays::scene(s);
-            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.fix(&sim_body::environment::Settings { name: "daylight".into(), ..Default::default() });
         }
         let mut rt = runtime(lit);
         assert!(rt.state.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
@@ -4448,7 +4462,7 @@ mod tests {
         fn lit(scene: fn(&mut State)) -> impl Fn(&mut State) {
             move |s| {
                 scene(s);
-                s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+                s.scene.envfx.fix(&sim_body::environment::Settings { name: "daylight".into(), ..Default::default() });
                 s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             }
         }
@@ -4763,7 +4777,7 @@ mod tests {
                     kept.push(live);
                 }
                 for s in &body.screens {
-                    let source = scene::face_source(sim_core::body::Role::Screen(s.display), live, &kept);
+                    let source = scene::face_source(sim_body::body::Role::Screen(s.display), live, &kept);
                     assert_eq!(source, Some(s.display), "{name} at {angle}: the {:?} face shows its own frame", s.display);
                 }
             }
@@ -4775,9 +4789,9 @@ mod tests {
     /// and are lit, on the Duo and the Pixel Fold, with the device on either screen.
     #[test]
     fn mid_fold_the_cover_and_the_inner_faces_are_both_lit() {
-        use sim_core::body::{Display, Role};
+        use sim_body::body::{Display, Role};
         for id in ["iPhone-Duo", "pixel_fold"] {
-            let body = sim_core::body::get(id).expect("body");
+            let body = sim_body::body::get(id).expect("body");
             let range = body.fold.expect("folds").hinge.range;
             let open = scene::hinge::opened(scene::hinge::profile(id), range);
             for angle in [17.0, 45.0, 90.0] {
@@ -4950,7 +4964,7 @@ mod tests {
     fn the_no_body_status_names_every_form_factor_now_that_each_has_a_body() {
         // No form factor lacks a body, so no scene can show the flat fallback; the status that a
         // future one would get lists them all.
-        assert!(sim_core::form_factor::FormFactor::ALL.into_iter().all(sim_core::body::has_body));
+        assert!(sim_core::form_factor::FormFactor::ALL.into_iter().all(sim_body::body::has_body));
         for name in ["phones", "tablets", "foldables", "watches", "TVs", "car head units", "XR headsets and glasses"] {
             assert!(scene::NO_BODY.contains(name), "{name}: {}", scene::NO_BODY.as_str());
         }
@@ -4984,7 +4998,7 @@ mod tests {
             assert!(s.showing_screen(), "{}", d.name);
             // A body once its form factor has one; until then the flat screen and the reason.
             let body = scene::body_for(&s);
-            assert_eq!(body.is_some(), sim_core::body::has_body(kind.form_factor), "{}", d.name);
+            assert_eq!(body.is_some(), sim_body::body::has_body(kind.form_factor), "{}", d.name);
             let status = if body.is_none() { Some(scene::NO_BODY.as_str()) } else { None };
             assert_eq!(s.status.as_deref(), status, "{}", d.name);
             if let Some(b) = body {
@@ -5055,7 +5069,7 @@ mod tests {
             scene_fn(&mut s);
             let b = scene::body_for(&s).unwrap_or_else(|| panic!("{id}: a body"));
             assert_eq!(b.id, id);
-            assert!(matches!(b.source, sim_core::body::Source::Published(_)), "{id}: a published row");
+            assert!(matches!(b.source, sim_body::body::Source::Published(_)), "{id}: a published row");
             // The scene's frame goes on the row's front screen, upright.
             let placed = scene::place(&b, s.screen_size(), sim_core::rotation::Rotation::Deg0).expect("placed");
             assert_eq!((placed.face, placed.quarters), (sim_core::screen_spec::Face::Front, 0), "{id}");
@@ -5063,7 +5077,7 @@ mod tests {
         // An AVD with a hardware definition the table doesn't list still gets a generic body.
         let mut s = init();
         watch_scene(&mut s);
-        assert!(matches!(scene::body_for(&s).expect("a watch").source, sim_core::body::Source::Generic(_)));
+        assert!(matches!(scene::body_for(&s).expect("a watch").source, sim_body::body::Source::Generic(_)));
     }
 
     fn text_of(rt: &Runtime<State>, key: &str) -> String {
@@ -5163,7 +5177,7 @@ mod tests {
     }
 
     /// The body a state draws, as a pointer: two states pick the same row or the same nothing.
-    fn body_ptr(s: &State) -> Option<*const sim_core::body::Body> {
+    fn body_ptr(s: &State) -> Option<*const sim_body::body::Body> {
         scene::body_for(s).as_ref().map(Arc::as_ptr)
     }
 
@@ -5198,7 +5212,7 @@ mod tests {
         let iphone = runtime(demo);
         let carplay = runtime(carplay_scene);
         assert!(body_ptr(&iphone.state).is_some(), "the iPhone has a body");
-        assert_eq!(body_ptr(&carplay.state), sim_core::body::get(scene::CARPLAY_BODY).as_ref().map(Arc::as_ptr));
+        assert_eq!(body_ptr(&carplay.state), sim_body::body::get(scene::CARPLAY_BODY).as_ref().map(Arc::as_ptr));
         assert_ne!(body_ptr(&carplay.state), body_ptr(&iphone.state), "never the iPhone's body on the car display");
         let mut rt = polled_runtime(carplay_scene);
         rt.on_key = Some(on_key);
@@ -5206,7 +5220,7 @@ mod tests {
         rt.key(cmd('3'));
         rt.frame(1.0 / 60.0);
         assert!(rt.state.scene.view3d.on);
-        if sim_core::body::get(scene::CARPLAY_BODY).is_none() {
+        if sim_body::body::get(scene::CARPLAY_BODY).is_none() {
             assert_eq!(rt.state.status.as_deref(), Some(scene::NO_BODY.as_str()));
             assert!(rt.find("scene-3d").is_none(), "no head unit body yet: flat");
             assert!(rt.find("device-screen").is_some());
@@ -6085,7 +6099,7 @@ mod tests {
     fn a_saved_environment_is_read_from_the_state_dir_the_window_resolves() {
         let dir = std::env::temp_dir().join(format!("simee-desktop-saved-env-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let forest = sim_core::environment::Settings { name: "forest".into(), ..Default::default() };
+        let forest = sim_body::environment::Settings { name: "forest".into(), ..Default::default() };
         sim_api::EnvironmentStore::at(dir.join("environment")).write("pixel_9", &forest).expect("saved");
         let state = state_dir::for_test(&dir);
         let mut rt = polled_runtime(turned_scene);
@@ -6769,7 +6783,7 @@ mod tests {
         for size in [(1340.0, 870.0), (1000.0, 700.0), (360.0, 700.0)] {
             let mut s = init();
             iphone_3d(&mut s);
-            s.scene.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.scene.envfx.fix(&sim_body::environment::Settings { name: "daylight".into(), ..Default::default() });
             s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
             rt.poll = Some(poll);
@@ -6788,7 +6802,7 @@ mod tests {
         for (cover, word) in [(0.0, ", clear,"), (0.5, ", partly cloudy,"), (0.9, ", overcast,")] {
             let mut s = init();
             iphone_3d(&mut s);
-            s.scene.envfx.fix(&sim_core::environment::Settings { name: "sunlight".into(), cloud_cover: Some(cover), ..Default::default() });
+            s.scene.envfx.fix(&sim_body::environment::Settings { name: "sunlight".into(), cloud_cover: Some(cover), ..Default::default() });
             s.scene.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
             let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
             rt.frame(0.0);
@@ -6951,6 +6965,63 @@ mod tests {
             let keys: Vec<String> = lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).cloned().collect();
             assert_eq!(keys, ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"], "{case}");
             assert_eq!(rt.state.list.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// #1959, as seen on an API 36 AVD: a click on the device's row in the list (how a device is
+    /// picked) left focus on the row, and what was typed next reached nothing (Space and Return
+    /// pressed the row). Now it reaches the shown Android device from the row and with nothing
+    /// focused, while the search field still keeps what is typed into it.
+    #[test]
+    #[cfg(unix)]
+    fn typing_after_picking_the_device_in_the_list_reaches_it() {
+        for case in ["row", "nothing", "search"] {
+            let (dir, _lines) = recording_display(&format!("row-{case}"));
+            let mut rt = runtime(android_scene);
+            rt.on_key = Some(on_key);
+            rt.update(|s, _| {
+                let console = work::Worker::start(
+                    "test-console",
+                    android::lookup(sim_android::Android::default(), "pixel_9".into()),
+                    s.outbox.clone(),
+                );
+                s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            });
+            rt.frame(1.0 / 60.0);
+            match case {
+                "row" => press(&mut rt, "device-row:pixel_9"),
+                "search" => {
+                    rt.key(cmd('k'));
+                    rt.frame(1.0 / 60.0);
+                }
+                _ => {}
+            }
+            rt.state.inputs.clear();
+            let text = "9235552418 hello, World!";
+            for c in text.chars() {
+                rt.key(KeyEvent::from(Key::Text(c.to_string())));
+            }
+            rt.key(KeyEvent::from(Key::Enter));
+            rt.frame(1.0 / 60.0);
+            let typed: Vec<_> = rt
+                .state
+                .inputs
+                .iter()
+                .filter_map(|i| match i {
+                    Input::Key(KeyAction::Strokes(s)) => Some(s[0].usage),
+                    _ => None,
+                })
+                .collect();
+            if case == "search" {
+                assert!(typed.is_empty(), "{case}: {typed:?}");
+                assert_eq!(rt.state.list.search.text, text, "{case}: the query takes the typing");
+            } else {
+                let mut want: Vec<_> = text.chars().map(|c| sim_core::hid::keystroke(c).expect("US key").usage).collect();
+                want.push(sim_core::hid::KEY_RETURN);
+                assert_eq!(typed, want, "{case}: the space and Return too");
+                assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "{case}: the device stays picked");
+            }
             let _ = std::fs::remove_dir_all(dir);
         }
     }

@@ -6,7 +6,7 @@
         "readOnlyHint": true,
         "title": "devices"
       },
-      "description": "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices with platform, form factor, sub-platform and links; an Android AVD this host can't boot (another architecture, or API 28 and older) also has `boot_blocker`, the reason and an `emu -provision <api>` to try (API 28 and older boot with EMU_ALLOW_OLD_IMAGES=1, which clears it). Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {
@@ -23,7 +23,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -203,7 +202,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless admitted, wait waits. Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -220,15 +219,12 @@
           },
           "audio": {
             "default": false,
-            "description": "Android only",
             "type": "boolean"
           },
           "camera_back": {
-            "description": "Android only",
             "type": "string"
           },
           "camera_front": {
-            "description": "Android only",
             "type": "string"
           },
           "companions": {
@@ -243,7 +239,6 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "iOS only",
             "type": "object"
           },
           "platform": {
@@ -254,19 +249,19 @@
             "type": "string"
           },
           "profile": {
-            "description": "iOS only",
             "enum": [
               "slim",
               "automobile"
             ],
             "type": "string"
           },
+          "ready": {
+            "type": "string"
+          },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "settle": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "settle_cpu_pct": {
@@ -275,7 +270,6 @@
           },
           "settle_foreground": {
             "default": true,
-            "description": "iOS only",
             "type": "boolean"
           },
           "settle_timeout_s": {
@@ -284,7 +278,6 @@
           },
           "settle_trace": {
             "default": false,
-            "description": "iOS only",
             "type": "boolean"
           },
           "settle_window_s": {
@@ -292,7 +285,6 @@
             "type": "number"
           },
           "shaped": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "timeout_s": {
@@ -488,7 +480,7 @@
         "readOnlyHint": false,
         "title": "shutdown"
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the service's call) and killed (of those, the ones that needed SIGKILL). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true records that device's own launchd_sim and its process tree, asks the service whatever the state, then stops each recorded process still running, re-parented ones too (up to about 42 s); returns swept (processes stopped after the service's call) and killed (of those, the ones that needed SIGKILL). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Can take a while: a tasks-capable client gets a task to poll. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "confirm": {
@@ -500,7 +492,6 @@
             "type": "string"
           },
           "force": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "platform": {
@@ -511,7 +502,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -540,7 +530,7 @@
         "readOnlyHint": true,
         "title": "screen"
       },
-      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
+      "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -558,7 +548,6 @@
             "type": "string"
           },
           "panel": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "platform": {
@@ -569,7 +558,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -602,7 +590,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the scanned-out outer screen. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the scanned-out outer screen. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -653,7 +641,6 @@
             "type": "number"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "severity": {
@@ -710,9 +697,18 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels (not points): iOS, as `screenshot` and `screen` give them; Android, on the display `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -732,7 +728,6 @@
             "type": "integer"
           },
           "panel": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "platform": {
@@ -743,11 +738,9 @@
             "type": "string"
           },
           "repair": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "x": {
@@ -768,10 +761,12 @@
       },
       "name": "tap",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
-            "type": "boolean"
+          "backend_used": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -786,9 +781,18 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device each time it is called. Coordinates are upright device pixels (not points): iOS, as `screenshot` and `screen` give them; Android, on the display `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -817,7 +821,6 @@
             ]
           },
           "panel": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "platform": {
@@ -828,11 +831,9 @@
             "type": "string"
           },
           "repair": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "settle": {
@@ -866,10 +867,12 @@
       },
       "name": "swipe",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
-            "type": "boolean"
+          "backend_used": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -884,9 +887,18 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "button": {
             "enum": [
               "home",
@@ -925,11 +937,9 @@
             "type": "string"
           },
           "repair": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -941,10 +951,12 @@
       },
       "name": "button",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
-            "type": "boolean"
+          "backend_used": {
+            "type": "string"
+          },
+          "fallback_reason": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -959,9 +971,18 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); clear first empties the focused field with key presses; below API 34 (no Ctrl) it reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "clear": {
             "type": "boolean"
           },
@@ -989,14 +1010,12 @@
             "type": "string"
           },
           "repair": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "restore_clipboard": {
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "text": {
@@ -1031,7 +1050,7 @@
         "readOnlyHint": false,
         "title": "key"
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "android_keycode": {
@@ -1056,11 +1075,9 @@
             "type": "integer"
           },
           "long_press": {
-            "description": "Android only",
             "type": "boolean"
           },
           "modifiers": {
-            "description": "Android only",
             "items": {
               "type": "string"
             },
@@ -1074,11 +1091,9 @@
             "type": "string"
           },
           "repair": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "usage": {
@@ -1135,7 +1150,7 @@
         "readOnlyHint": false,
         "title": "open_url"
       },
-      "description": "Open a URL (Android: `am start -a VIEW`). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: set?. Toolsets: core, apps.",
+      "description": "Open a URL (Android: `am start -a VIEW`). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1150,7 +1165,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "url": {
@@ -1183,15 +1197,41 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool on the PATH). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path; iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native; Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
           },
-          "path": {
+          "downgrade": {
+            "type": "boolean"
+          },
+          "existing": {
+            "description": "give one of `path`, `existing`",
             "type": "string"
+          },
+          "grant_all": {
+            "type": "boolean"
+          },
+          "path": {
+            "description": "give one of `path`, `existing`",
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "platform": {
             "enum": [
@@ -1201,24 +1241,22 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
+            "type": "string"
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "user": {
             "type": "string"
           }
         },
         "required": [
-          "device",
-          "path"
+          "device"
         ],
         "type": "object"
       },
       "name": "install",
       "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "unparked": {
-            "type": "boolean"
-          }
-        },
         "type": "object"
       },
       "title": "install"
@@ -1257,7 +1295,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1287,11 +1324,13 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?. Toolsets: core, apps.",
+      "description": "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; wait_foreground: 30 s at most. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "activity": {
+            "type": "string"
+          },
           "args": {
-            "description": "iOS only",
             "items": {
               "type": "string"
             },
@@ -1309,7 +1348,6 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "iOS only",
             "type": "object"
           },
           "malloc_stack_logging": {
@@ -1329,15 +1367,15 @@
             "type": "boolean"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "shaped": {
-            "description": "iOS only",
             "type": "boolean"
           },
           "ui_trace": {
-            "description": "iOS only",
+            "type": "boolean"
+          },
+          "wait_foreground": {
             "type": "boolean"
           }
         },
@@ -1397,7 +1435,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1425,11 +1462,10 @@
         "readOnlyHint": true,
         "title": "apps"
       },
-      "description": "Installed bundle ids (Android: third-party packages; all adds the system's). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (Android: third-party packages; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
-            "description": "Android only",
             "type": "boolean"
           },
           "device": {
@@ -1444,7 +1480,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1470,7 +1505,7 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI. Sets a value; repeating it changes nothing more.\n\nPlatforms: Android, iOS. Parameters: device, mode; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1488,7 +1523,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1518,7 +1552,7 @@
         "readOnlyHint": false,
         "title": "location"
       },
-      "description": "Simulated location. Sets a value; repeating it changes nothing more.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1539,7 +1573,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1568,7 +1601,7 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). Read-only: changes nothing. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1593,11 +1626,9 @@
             "type": "integer"
           },
           "lines": {
-            "description": "Android only",
             "type": "integer"
           },
           "min_level": {
-            "description": "Android only",
             "type": "string"
           },
           "package": {
@@ -1611,16 +1642,13 @@
             "type": "string"
           },
           "predicate": {
-            "description": "iOS only",
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           },
           "stop_stream": {
             "default": false,
-            "description": "iOS only",
             "type": "boolean"
           },
           "stream": {
@@ -1628,7 +1656,6 @@
             "type": "boolean"
           },
           "tag": {
-            "description": "Android only",
             "type": "string"
           }
         },
@@ -1703,7 +1730,7 @@
         "readOnlyHint": true,
         "title": "info"
       },
-      "description": "Paths and identity, with the device's links. Read-only: changes nothing.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "Paths and identity, with the device's links. Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1718,7 +1745,6 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
           }
         },
@@ -1939,12 +1965,15 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "lock": {
+            "type": "boolean"
           },
           "orientation": {
             "description": "iOS",
@@ -1964,8 +1993,12 @@
             "type": "string"
           },
           "set": {
-            "description": "iOS only",
             "type": "string"
+          },
+          "user_rotation": {
+            "maximum": 3,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -1976,6 +2009,12 @@
       "name": "rotate",
       "outputSchema": {
         "properties": {
+          "locked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "note": {
             "type": "string"
           },
@@ -1983,6 +2022,12 @@
             "type": "string"
           },
           "rotation": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_rotation": {
             "type": [
               "number",
               "null"
@@ -2004,7 +2049,7 @@
         "readOnlyHint": true,
         "title": "Device view"
       },
-      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only: changes nothing.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
+      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {

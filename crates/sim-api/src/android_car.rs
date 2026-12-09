@@ -139,7 +139,7 @@ mod tests {
 /// on `screen`, `screenshot`, `tap` and `swipe`, `vehicle`, `car_stop`.
 #[cfg(all(test, unix))]
 mod path {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
@@ -159,14 +159,14 @@ done
 
     struct Fixture {
         s: Session,
-        root: PathBuf,
+        root: sim_core::scratch::Scratch,
         adb: FakeAdb,
         _emulator: FakeEmulator,
     }
 
     /// A running AVD `phone` with the fake adb; the DHU is installed only with `dhu`.
     fn fixture(tag: &str, dhu: bool) -> Fixture {
-        let root = PathBuf::from("/tmp").join(format!("sa-car-{tag}-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short(&format!("sa-car-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

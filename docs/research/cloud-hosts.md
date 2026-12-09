@@ -1,7 +1,7 @@
 # Cloud agent VMs as simee hosts (no KVM, no GPU)
 
-Research for [#454](https://github.com/kaeawc/simee/issues/454), part of the benchmark epic
-[#456](https://github.com/kaeawc/simee/issues/456): agents run simee inside cloud VMs (Hive workers,
+Research for [#454](https://github.com/auto-mobile-oss/simee/issues/454), part of the benchmark epic
+[#456](https://github.com/auto-mobile-oss/simee/issues/456): agents run simee inside cloud VMs (Hive workers,
 Claude cloud sessions). Such a VM has no `/dev/kvm` and no GPU, so Android runs in software mode
 (QEMU's TCG with emu's devices and a software Vulkan renderer). This page says what one of those
 hosts is, what simee measured there, how noisy it was, and what it is good for.
@@ -11,7 +11,7 @@ Two scripts produce everything below, and `scripts/bench/encode-linux.sh` the en
 
 - `scripts/bench/host-profile.sh` writes the host fingerprint as one JSON object. Its first fields
   are the host record itself, taken from `scripts/bench/summarize.py host` (the record every
-  benchmark writes, with `thermal` and `power` from `quiet.sh`: [#468](https://github.com/kaeawc/simee/pull/468)),
+  benchmark writes, with `thermal` and `power` from `quiet.sh`: [#468](https://github.com/auto-mobile-oss/simee/pull/468)),
   not a copy of it. It adds the kernel, CPU flags, disk (size, free, filesystem, device, the
   kernel's rotational flag), whether a VM can actually be made on `/dev/kvm`, render nodes and
   Vulkan ICDs (`vulkaninfo --summary` when installed), the cgroup CPU and memory limits (the
@@ -266,7 +266,7 @@ profile at the end shows the same steal and 2.8 GB of free disk.
   there (it detects `GITHUB_ACTIONS`) and add a column.
 - **A publishable Claude-session result.** Both runs were noisy (above); the screenshot and
   screencap rows need more calls per round or budgets fitted to quiet runs (#451).
-- **The software-lite profile** ([#385](https://github.com/kaeawc/simee/pull/385)): not merged.
+- **The software-lite profile** ([#385](https://github.com/auto-mobile-oss/simee/pull/385)): not merged.
 - **`stream_start` through OpenH264 on this host** (#390, #263) and **the container backend**
   (#210): no binderfs here, so the backend can't run; the encoder was not exercised.
 - **A larger VM**, to test whether memory explains the boot times, and **more rounds**: three do not

@@ -1,0 +1,25 @@
+[package]
+name = "simee-emu-proto"
+description = "The emulator side's protocols and formats: the vehicle HAL, gRPC, the guest clock, trace segments, frame traces, the adb wire protocol and guest memory reports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "emulator", "adb", "grpc"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
+
+[lib]
+doctest = false
+
+[dependencies]
+# `adb_wire`: the `adbkey.pub` structure.
+base64.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

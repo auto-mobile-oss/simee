@@ -24,10 +24,10 @@ use sim_android::compose_inspector::Capture;
 use sim_android::compose_trace::Request;
 use sim_android::{Android, Device};
 use sim_core::compose_inspector::{self, Node};
-use sim_core::compose_trace::Summary;
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
 use sim_core::r8::Mapping;
+use sim_trace::compose_trace::Summary;
 
 use crate::params::{need_str, str_param};
 
@@ -35,7 +35,7 @@ use crate::params::{need_str, str_param};
 const DEFAULT_SECONDS: f64 = 5.0;
 const MAX_SECONDS: f64 = 300.0;
 /// The longest `trace` window: the capture's buffer is sized for 128 s of an app recomposing every
-/// frame (`sim_core::compose_trace::config`).
+/// frame (`sim_trace::compose_trace::config`).
 const TRACE_MAX_SECONDS: f64 = 120.0;
 /// Names `libtracing_perfetto.so` (or the `jni` directory of `tracing-perfetto-binary`) for an
 /// app that bundles Compose up to 1.12's runtime-tracing without it (source `trace`). Unset, the
@@ -166,8 +166,9 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
 fn store() -> Result<Store, String> {
     #[cfg(test)]
     {
-        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-        Ok(Store::new(ROOT.get_or_init(|| std::path::PathBuf::from("/tmp").join(format!("sa-uiupd-perf-{}", std::process::id()))).clone()))
+        static ROOT: std::sync::OnceLock<crate::PrivateStateDir> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| crate::private_state_dir("uiupd-perf").expect("a private dir for the test"));
+        Ok(Store::new(root.path().to_owned()))
     }
     #[cfg(not(test))]
     crate::perf::host_store()
@@ -312,9 +313,8 @@ mod tests {
     }
 
     /// A session with one booted AVD, `phone`, whose adb is the inspector's guest.
-    fn session(tag: &str, flags: &[&str]) -> (Session, std::path::PathBuf, sim_android::testing::FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-uiupd-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn session(tag: &str, flags: &[&str]) -> (Session, sim_core::scratch::Scratch, sim_android::testing::FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-uiupd-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -497,8 +497,7 @@ mod tests {
         assert_eq!(r, whole, "the measurement is all there");
 
         // A store whose `records_gb` is 0 refuses every record, and keeps nothing.
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-uiupd-refused-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short("sa-uiupd-refused");
         let refusing = Store::new(&root);
         refusing.set_retention(&sim_core::perf::tier::Retention { records_gb: 0.0, ..Default::default() }).expect("retention");
         let mut r = result();
@@ -508,7 +507,6 @@ mod tests {
         assert!(why.starts_with("record: this window wasn't kept in the performance store: ") && why.contains("records_gb"), "{why}");
         assert!(refusing.records().all().expect("all").is_empty());
         assert!(std::fs::read_dir(root.join("records/phone")).map_or(true, |mut d| d.next().is_none()), "nothing left behind");
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -620,7 +618,7 @@ mod tests {
 
     /// Source `trace` (#721): recorded Perfetto captures behind a fake adb.
     mod trace {
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
 
         use serde_json::{Value, json};
         use sim_android::testing::{FAKE_COMPOSE_ADB, FakeEmulator, fake_emulator, write_script};
@@ -628,17 +626,16 @@ mod tests {
         use super::super::*;
 
         /// A running AVD whose adb is the compose-trace fake (`sim_android::testing`), answering a
-        /// capture with a recorded one from `sim-core/testdata/compose-trace`.
+        /// capture with a recorded one from `sim-trace/testdata/compose-trace`.
         struct Rig {
-            root: PathBuf,
+            root: sim_core::scratch::Scratch,
             android: sim_android::Android,
             _emulator: FakeEmulator,
         }
 
         impl Rig {
             fn new(tag: &str, pid: u32, capture: &str) -> Rig {
-                let root = PathBuf::from("/tmp").join(format!("sa-uiupd-trace-{tag}-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&root);
+                let root = sim_core::scratch::Scratch::short(&format!("sa-uiupd-trace-{tag}"));
                 let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
                 std::fs::create_dir_all(&image).expect("image dir");
                 std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -658,7 +655,7 @@ mod tests {
                 ] {
                     std::fs::write(tools.join(name), text).expect("answer");
                 }
-                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/compose-trace");
+                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/compose-trace");
                 std::fs::copy(fixtures.join(capture), tools.join("trace")).expect("fixture");
                 let emulator = fake_emulator(&android, "phone");
                 Rig { root, android, _emulator: emulator }
@@ -670,12 +667,6 @@ mod tests {
 
             fn ui_updates(&self, p: Value) -> Result<Value, String> {
                 call(&self.android, &self.android.device("phone")?, &p)
-            }
-        }
-
-        impl Drop for Rig {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.root);
             }
         }
 

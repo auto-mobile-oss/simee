@@ -1,6 +1,6 @@
 //! `frames` and `frame_stats` (#665): the always-on frame monitor and an app's own frame report.
 //!
-//! **`frames`** (Tier A) reads a device's [`sim_core::frames::FrameMonitor`] rollup: on Android emu's, over its
+//! **`frames`** (Tier A) reads a device's [`sim_trace::frames::FrameMonitor`] rollup: on Android emu's, over its
 //! console (`frames stats`, [`sim_android::Device::frame_rollup`]), stamped as the guest posts;
 //! on iOS this process's own, fed by the framebuffer's frame callback. An iOS monitor starts on
 //! the first `frames` call for a device (the call then waits a second for frames to count) and
@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::frames::{AppFrameStats, DEFAULT_WINDOW_S, MAX_WINDOW_S, Rollup, SeriesSink};
 use sim_core::platform::Platform;
+use sim_trace::frames::{AppFrameStats, DEFAULT_WINDOW_S, MAX_WINDOW_S, Rollup, SeriesSink};
 
 use crate::params::str_param;
 
@@ -55,9 +55,9 @@ pub fn window(p: &Value) -> Result<f64, String> {
 pub fn rollup_json(device: &str, platform: Platform, source: &str, r: &Rollup) -> Value {
     let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
     let jank = match r.jank() {
-        sim_core::frames::Jank::Smooth => "none",
-        sim_core::frames::Jank::Some => "some",
-        sim_core::frames::Jank::Bad => "bad",
+        sim_trace::frames::Jank::Smooth => "none",
+        sim_trace::frames::Jank::Some => "some",
+        sim_trace::frames::Jank::Bad => "bad",
     };
     if let Value::Object(o) = &mut v {
         o.insert("device".into(), json!(device));
@@ -75,7 +75,7 @@ pub const IOS_SOURCE: &str = "framebuffer frame callback";
 /// `frame_stats` on iOS: the `refresh_hz` the display runs at (default 60).
 pub fn refresh_hz(p: &Value) -> Result<f64, String> {
     match p.get("refresh_hz") {
-        None | Some(Value::Null) => Ok(sim_core::frames::DEFAULT_VSYNC_HZ),
+        None | Some(Value::Null) => Ok(sim_trace::frames::DEFAULT_VSYNC_HZ),
         Some(v) => match v.as_f64() {
             Some(h) if (1.0..=240.0).contains(&h) => Ok(h),
             _ => Err(format!("`refresh_hz` must be a number in [1, 240], not {v}")),
@@ -228,7 +228,7 @@ pub mod ios {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use sim_core::frames::{DEFAULT_VSYNC_HZ, FrameMonitor, Rollup, now_ns};
+    use sim_trace::frames::{DEFAULT_VSYNC_HZ, FrameMonitor, Rollup, now_ns};
 
     use super::lock;
 
@@ -393,7 +393,6 @@ pub mod ios {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
     use crate::Session;
@@ -402,11 +401,10 @@ mod tests {
 
     /// A session over one AVD `phone` in a fresh SDK under /tmp (a unix socket's path must fit),
     /// with `fake` standing in for its emulator.
-    fn phone(tag: &str, fake: Fake) -> (Session, PathBuf, sim_android::testing::FakeEmulator) {
-        let root = PathBuf::from("/tmp").join(format!("sa-frames-{tag}-{}", std::process::id()));
+    fn phone(tag: &str, fake: Fake) -> (Session, sim_core::scratch::Scratch, sim_android::testing::FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-frames-{tag}"));
         // A self-hosted runner keeps /tmp: an earlier run whose process had this pid may have left
         // its SDK, AVDs and running-instance files here (#1256).
-        let _ = std::fs::remove_dir_all(&root);
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -484,7 +482,7 @@ mod tests {
         let (device, at, samples) = &got[0];
         assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
         let names: Vec<&str> = samples.iter().map(|(n, _)| *n).collect();
-        let mut expected = sim_core::frames::METRICS.to_vec();
+        let mut expected = sim_trace::frames::METRICS.to_vec();
         expected.push("host.load_per_cpu");
         assert_eq!(names, expected, "the host's load rides with each device's samples");
         assert_eq!(samples.last().map(|s| s.1), Some(2.5));

@@ -1,13 +1,10 @@
-name: macOS lint and feature builds
+name: macOS lint
 description: >-
-  The macOS clippy runs, rustdoc and the off-by-default feature builds with their tests (simee-mcp's `tls`,
-  simee-api's `inspect`), on the `ci` profile and the `macos` rust-cache entry. `lint-test` runs
-  it, and its nightly run saves the `macos` entry, so the entry holds what these steps build. The clippy runs are always the whole
-  workspace's; the feature tests run for a change that can reach their crates.
-inputs:
-  tests:
-    description: "The `changes` job's `tests` output: `all`, or the crates whose tests the change can reach."
-    default: all
+  The macOS clippy runs, and rustdoc on every event but a pull request, on the `ci` profile and the
+  `macos` rust-cache entry. `lint-test` runs it, and its nightly run saves the `macos` entry, so the
+  entry holds what these steps build. The clippy runs are always the whole workspace's. The
+  off-by-default features' tests (simee-mcp's `tls`, simee-api's `inspect`) are not a step of
+  their own: `lint-test`'s test step selects `simee`, whose default features turn both on (#2856).
 runs:
   using: composite
   steps:
@@ -18,14 +15,9 @@ runs:
     # `simee-api` alone keeps compiling with them on.
     - shell: bash
       run: cargo clippy --locked --workspace --all-targets --features simee-mcp/tls,simee-api/inspect --profile ci -- -D warnings
-    # Rustdoc on macOS too: the macOS-only crates' docs aren't built on Linux (#637, #1386). The
-    # same step as `scripts/check.sh`'s rustdoc.
-    - shell: bash
-      run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
-    # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-    - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-      with:
-        tool: cargo-nextest
-    - if: inputs.tests == 'all' || contains(format(' {0} ', inputs.tests), ' simee-mcp ') || contains(format(' {0} ', inputs.tests), ' simee-netshape ') || contains(format(' {0} ', inputs.tests), ' simee-api ')
+    # Rustdoc on macOS too: the macOS-only crates' docs aren't built by the `linux` job (#637, #1386).
+    # A pull request's rustdoc is `mac-cross-lint`'s, on Linux with the same `-D warnings`; this
+    # one runs on main's and the nightly run, which see the build with aws-lc's C and CryptoKit.
+    - if: github.event_name != 'pull_request'
       shell: bash
-      run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
+      run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci

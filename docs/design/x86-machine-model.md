@@ -1,13 +1,13 @@
 # The x86_64 machine model and its hypervisor seam
 
-Status: first boot in progress ([#247](https://github.com/kaeawc/simee/issues/247),
-[#2249](https://github.com/kaeawc/simee/issues/2249)). The backend-neutral pieces in
+Status: first boot in progress ([#247](https://github.com/auto-mobile-oss/simee/issues/247),
+[#2249](https://github.com/auto-mobile-oss/simee/issues/2249)). The backend-neutral pieces in
 `crates/emu-vmm/src/x86/`, the x86 machine (`x86/machine.rs`) and its WHPX backend (`hv/whpx.rs`
 over `crates/emu-whpx`) exist; the `Windows x86 boot` workflow boots an Android x86_64 kernel with
 a probe initramfs on hosted runners. This document says what the rest is and in what order it lands.
 
 Owner decision (2026-12-01, #247): a native WHPX backend in `emu-vmm` for x86_64 guests, with the
-x86 machine model built backend-neutral so Intel Macs ([#242](https://github.com/kaeawc/simee/issues/242))
+x86 machine model built backend-neutral so Intel Macs ([#242](https://github.com/auto-mobile-oss/simee/issues/242))
 reuse it on Hypervisor.framework's VMX. First milestone: a minimal guest (a kernel to a console
 prompt) boots under WHPX on Windows, with the boot time measured.
 

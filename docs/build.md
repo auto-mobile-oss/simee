@@ -234,8 +234,8 @@ change to CI's build:
 1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
    the run that saved the new cache entries (warm against warm). A pull request's own runs are
    cold when the change moves rust-cache's key; compare those only against cold main runs.
-2. Per job, per run: `gh run view <id> --repo kaeawc/simee --json jobs` gives `startedAt` and
-   `completedAt`; per step, `gh api repos/kaeawc/simee/actions/runs/<id>/jobs` gives the steps'
+2. Per job, per run: `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives `startedAt` and
+   `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
    `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
    step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
@@ -330,3 +330,17 @@ it, its cycle, and the leaves; `scripts/test-sim-core-modules.sh` checks it on a
 The scan reads `crate::x`, `crate::{x, ...}` and a top-level file's `super::x`, with comments and
 strings blanked. It does not follow `#[cfg(test)] use` lines outside a `mod` block (they count as
 library edges) or macro-generated paths.
+
+## Split step: 3D bodies and scenes (#2638)
+
+`body`, `scene`, `environment`, `finish`, `headnav`, `hinge`, `mark` and `screen_hold` (21,307
+lines with their tests) moved from `simee-core` to `simee-body`, above it. `hinge_relay` stayed:
+`simee-coresim` uses it and doesn't draw bodies. Counted from `cargo metadata` (normal and build dependencies), 20 crates besides `simee-body`
+depend on `simee-core` and still do; only 6 depend on `simee-body` (`simee`, `simee-android`,
+`simee-api`, `simee-mcp`, `simee-encode`, `simee-whep-tests`), and the desktop. `simee-emu`, `simee-emu-vmm`, `simee-coresim`, `simee-camera`, `simee-recording` and the rest no
+longer compile the body table, the meshes or the scene, and `body::tests` (meshes and sculpts, most
+of `simee-core`'s slowest tests) is its own test binary, `simee-body`'s: 321 tests, 52.6 s in a
+4-CPU Linux VM, beside `simee-core`'s 1,941 in 26.3 s (one run each, not quiet-host, not
+comparable with the macOS rows above; `cargo test -p simee-body -p simee-core -j2`). Wall and CPU
+times for the one-line-change rows are not yet remeasured for this step: they wait for the quiet-host
+rerun the baseline above asks for.
