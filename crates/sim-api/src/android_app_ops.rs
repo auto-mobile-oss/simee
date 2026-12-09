@@ -31,8 +31,8 @@ const POST_OP: &str = "POST_NOTIFICATION";
 
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     let api = d.api_level(android);
-    if method == "app_ops" {
-        crate::backend::run(
+    match method {
+        "app_ops" => crate::backend::run(
             "app_ops",
             Platform::Android,
             p,
@@ -43,9 +43,8 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 |_: &mut ()| Ok((ops_request(p)?, d.adb_stock(android)?)),
                 |_: &mut (), (req, adb): (OpsRequest, Adb)| app_ops_stock(&adb, &req),
             ),
-        )
-    } else {
-        crate::backend::run(
+        ),
+        "notification_policy" => crate::backend::run(
             "notification_policy",
             Platform::Android,
             p,
@@ -56,7 +55,8 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
                 |_: &mut ()| Ok((policy_request(p)?, d.adb_stock(android)?)),
                 |_: &mut (), (req, adb): (PolicyRequest, Adb)| policy_stock(&adb, &req),
             ),
-        )
+        ),
+        other => Err(format!("{other} isn't an app ops method")),
     }
 }
 

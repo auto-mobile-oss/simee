@@ -1446,12 +1446,12 @@ shell)
       ls "$d"/appops.* >/dev/null 2>&1 || { echo "No operations."; exit 0; }
       for f in "$d"/appops.*; do echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done;;
     "appops get 'com.example.app' "*)
-      op=$(echo "${2##* }" | tr -d "'")
+      op=$(echo "${2##* }" | tr -d "'" | sed 's/^android://' | tr a-z A-Z)
       [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
       if [ -e "$d/appops.$op" ]; then echo "$op: $(cat "$d/appops.$op"); time=+1m ago"; else echo "No operations."; fi;;
     "appops set 'com.example.app' "*)
       rest=${2#appops set \'com.example.app\' }
-      op=$(echo "${rest%% *}" | tr -d "'"); mode=$(echo "${rest##* }" | tr -d "'")
+      op=$(echo "${rest%% *}" | tr -d "'" | sed 's/^android://' | tr a-z A-Z); mode=$(echo "${rest##* }" | tr -d "'")
       [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
       if [ -e "$d/appops.stuck" ]; then exit 0; fi
       echo "$2" >> "$d/appops.log"; echo "$mode" > "$d/appops.$op";;

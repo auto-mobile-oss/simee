@@ -214,7 +214,12 @@ mod tests {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
                 Platform::Android => {
-                    concat!(include_str!("android.rs"), include_str!("android_connectivity.rs"), include_str!("android_display_profile.rs"))
+                    concat!(
+                        include_str!("android.rs"),
+                        include_str!("android_connectivity.rs"),
+                        include_str!("android_display_profile.rs"),
+                        include_str!("android_app_ops.rs")
+                    )
                 }
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
