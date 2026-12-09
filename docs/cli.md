@@ -69,6 +69,12 @@ simee --set ~/farm/sims list
 simee --set ~/farm/sims shutdown farm-1 && simee --set ~/farm/sims delete farm-1
 ```
 
+**Leasing a device (`device-lease`).** `simee --owner ci device-lease <device> acquire --ttl 300` gives the owner
+`ci` the device for 5 minutes (`renew`, `release`, `force` and `status` are the other actions; every action but `status` needs `simee serve` and fails without it,
+as a lease lives in the server). While it is held, other owners' mutating commands fail with `device_owned_by_other`
+naming the holder, and reads still work. A command acts as the holder with `--owner ci` (or `SIMEE_LEASE_OWNER=ci`).
+See docs/api.md "Device leases and ordering".
+
 ## Android
 
 ```bash

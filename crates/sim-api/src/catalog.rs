@@ -37,9 +37,9 @@ impl Effect {
     /// One sentence for a description an agent reads.
     pub fn sentence(self) -> &'static str {
         match self {
-            Effect::Read => "Read-only: changes nothing.",
-            Effect::Set => "Sets a value; repeating it changes nothing more.",
-            Effect::Act => "Acts on the device each time it is called.",
+            Effect::Read => "Read-only.",
+            Effect::Set => "Sets a value; repeating it is harmless.",
+            Effect::Act => "Acts on the device.",
             Effect::Danger => "Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.",
             Effect::Destroy => "Destructive: deletes, stops or overwrites something; deleted data is not recovered.",
         }
@@ -125,6 +125,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
         "farm_ceiling" => Set,
+        // The lease table (#2461): taking, renewing, releasing and forcing change who may act; a
+        // status reads (`call_effect`).
+        "device_lease" => Set,
         // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
         "scene_get" => Read,
         "scene_set" => Set,
@@ -232,6 +235,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
         "display_profile" => Set,
+        // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
+        "screen_lock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
@@ -308,6 +313,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // With no ceiling given, `farm_ceiling` only reads it.
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    // A lease's status changes nothing: only it reads.
+    if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
     // With nothing to change, the tooling policy and pins only read.
@@ -485,7 +494,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_rollback"
         | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark"
+        | "device_lease" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
@@ -534,6 +544,7 @@ pub fn group(method: &str) -> Option<Group> {
         "content" => Settings,
         "connectivity" => Settings,
         "display_profile" => Settings,
+        "screen_lock" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

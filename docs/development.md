@@ -404,9 +404,10 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 ## On-device projects
 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
-`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Today each has one placeholder
-(`dev.simee.ondevice.placeholder`: an empty debug APK, a host app with an empty UI-test bundle); the
-control proxies and the rest are imported into them later (#2454, #2455). Cargo does not build either.
+`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
+AutoMobile with its protocol, prototype renderer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
+commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
+UI-test bundle) until #2455. Cargo does not build either.
 
 Prerequisites:
 
@@ -419,15 +420,16 @@ Prerequisites:
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
+scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
-`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug`, and `cd ondevice/ios && xcodegen
-generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
+`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
+`cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
-`ondevice-android` job (in `ci-ok`) builds the APKs, and the `lint-test` macOS job runs the iOS build as one of its
+`ondevice-android` job (in `ci-ok`) builds the APKs and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
 steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one
 macOS job.
 

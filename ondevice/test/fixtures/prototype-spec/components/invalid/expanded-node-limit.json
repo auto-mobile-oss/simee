@@ -1,0 +1,726 @@
+{
+  "spec": {
+    "id": "prototype",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "components": {
+      "block": {
+        "root": {
+          "type": "column",
+          "children": [
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "spacer"
+            }
+          ]
+        }
+      }
+    },
+    "root": {
+      "type": "column",
+      "children": [
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        },
+        {
+          "type": "use",
+          "component": "block"
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.children[99] (use block) \u2192 components.block.root",
+  "expectedMessage": "Expanded node limit exceeded"
+}

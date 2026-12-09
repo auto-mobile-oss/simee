@@ -56,6 +56,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
         "from" | "to" if method == "drag_and_drop" => Obj,
+        // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
+        "icon_drags" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
@@ -152,6 +154,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
+        // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
+        // Every method takes `owner` too: the holder a call acts as.
+        "owner" => Str,
+        "ttl_s" if method == "device_lease" => Num,
+        "persist" if method == "device_lease" => Bool,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
@@ -236,6 +243,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
+        // screen_lock (#2473): the credentials are strings; `none` clears the lock.
+        "pin" | "password" | "old" if method == "screen_lock" => Str,
+        "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,

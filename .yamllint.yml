@@ -3,7 +3,7 @@
 # lines and comments stay on one line, `on:` is a key, and a trailing comment needs one space.
 extends: default
 
-ignore-from-file: .gitignore
+ignore-from-file: [.gitignore, .yamllint-ignore]
 
 rules:
   document-start: disable

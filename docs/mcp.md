@@ -259,6 +259,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `park`
   - `unpark`
   - `admission_check`
+  - `device_lease`
   - `settle`
   - `profile`
   - `clone`
@@ -363,6 +364,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `ime`
   - `connectivity`
   - `display_profile`
+  - `screen_lock`
   - `locale`
   - `add_media`
   - `increase_contrast`
