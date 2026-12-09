@@ -774,7 +774,8 @@ test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 and prints one true/false per scoped job: `lint` (the macOS `lint-test`), `desktop`, `emu`,
 `streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
 Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
-lockfile and `.config/`). Docs, other workflows, `.github/` files other than `ci.yml` and the
+lockfile and `.config/`). Two more, `desktop_mac` and `streaming_mac`, are the narrow reads of
+`desktop` and `streaming` for the Mac (below). Docs, other workflows, `.github/` files other than `ci.yml` and the
 actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
 `fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
@@ -784,7 +785,18 @@ runs run everything.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
-true. Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+true, and those scopes are narrower than the Linux jobs' scopes: `desktop_mac` (the desktop's clippy,
+rustdoc and tests) is true for a change under `desktop/`, to code the desktop's closure compiles
+only on macOS, or to what every job reads (the lockfile, `ci.yml`, the actions, scripts the jobs
+run); a shared file `desktop-linux` also builds doesn't reach it. `streaming_mac` (the Chromium
+WHEP tests) is true for the crates the tests are about (`sim-encode`, `sim-rtc`,
+`sim-whep-tests`), for the modules of the other crates in their closure that the tests name
+(`ci-scope.py` reads them from the test crate's sources: `sim_api::video`, `sim_mcp::http`,
+`sim_core::stream`), for code only macOS compiles there, for `tests/mediamtx/`, the MediaMTX and
+Chrome scripts and the lockfile; the Linux `mediamtx` job still follows the wider `streaming`.
+The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
+own workspace's file), so a flaky test retries once instead of failing the job.
+Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
 online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
