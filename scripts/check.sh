@@ -118,6 +118,7 @@ if stub_tests; then
   # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
   if command -v jq >/dev/null 2>&1; then
     step "mac pool test" bash scripts/ci/test-mac-pool.sh
+    step "nightly red issue test" bash scripts/ci/test-nightly-red-issue.sh
   else
     printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
   fi

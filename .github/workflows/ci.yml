@@ -9,8 +9,8 @@ on:
   merge_group:
   workflow_dispatch:
   # Nightly, on main: the macOS jobs a pull request doesn't run (`lint-intel`, `emu-release`) and
-  # the full-scope `lint-test`, which saves the macOS cache entries pull requests read (a push to
-  # main runs no macOS job).
+  # the full-scope `lint-test` (the full macOS safety net: a push to main runs no macOS job), on
+  # the owner's Mac, hosted when none is online; a red one opens an issue (`nightly-red`).
   schedule:
     - cron: "23 9 * * *"
 
@@ -94,14 +94,14 @@ jobs:
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
-  # Picks the runner for a pull request's one macOS job, `lint-test`: the owner's Mac (`simee-mac`
+  # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
   # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
   # still wins unless the queue ahead costs more than hosted's 38 minutes. Whether a run
   # may use the Mac at all is this workflow's expression, evaluated by GitHub, written twice below
   # (the `route` step's `if` and the `mac_lint_test` output; scripts/ci/test-mac-pool.sh checks they
-  # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is a pull request from a branch of this
-  # repository, opened, pushed and started by the owner. Pushes to main, merge queue groups (their
-  # payload names no pull request author to check), forks and anyone else's runs always run hosted (the nightly run also keeps the hosted caches fresh that way). Only then the
+  # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is this repository's nightly `schedule` run or a
+  # pull request from a branch of this repository, opened, pushed and started by the owner. Pushes to main, merge queue groups (their
+  # payload names no pull request author to check), forks and anyone else's runs always run hosted. Only then the
   # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
   # runner-listing secret. This job runs none of the pull request's code: it checks out only
   # that script, from the base commit, and so the token never reaches a job that does (the PR's
@@ -115,7 +115,7 @@ jobs:
       contents: read
       actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
-      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')) && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
       # The base branch's routing script and nothing else, so the pull request can't change the
       # script, its environment or its outputs. Neither step can fail the run: a failed step
@@ -128,7 +128,7 @@ jobs:
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')
         continue-on-error: true
         env:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
@@ -190,6 +190,7 @@ jobs:
       - run: bash scripts/test-cargo-recover.sh
       - run: bash scripts/test-hive-repair.sh
       - run: bash scripts/ci/test-mac-pool.sh
+      - run: bash scripts/ci/test-nightly-red-issue.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
@@ -761,6 +762,29 @@ jobs:
         uses: ./.github/actions/self-hosted-mac
         with:
           phase: cleanup
+
+  # The nightly run's red alert: when the full macOS `lint-test` of a scheduled run fails, opens one
+  # issue (or comments on the open one with the same title) naming the first failing step, the
+  # commits since the last green nightly and the run. Never closes one. The only job allowed to
+  # write issues; it runs this repository's script from the run's own commit (main).
+  nightly-red:
+    needs: lint-test
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/nightly-red-issue.sh
+          sparse-checkout-cone-mode: false
+      - run: bash scripts/ci/nightly-red-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   # Intel Macs (#240): the iOS backend, the CLI and the API build and lint there; `emu` has no
   # hypervisor backend for x86_64 macOS yet, so it builds its "not supported on this Mac" path

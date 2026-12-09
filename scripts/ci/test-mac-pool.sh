@@ -402,6 +402,11 @@ for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone 
   check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
 done
 
+mac GITHUB_EVENT_NAME=schedule HEAD_REPO= PR_AUTHOR= GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone setup
+check "setup: the nightly run on this repository is accepted" "$(is test "$status" -eq 0)"
+mac GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY=someone/simee setup
+check "setup: refuses a nightly run on another repository" "$(is test "$status" -ne 0)"
+
 kept="$work/runner-work/simee-ci.noindex/target/lint-test/release/kept"
 stale="$work/runner-work/simee-ci.noindex/target/lint-test/doc/trait.impl/core/marker/trait.Send.js"
 mkdir -p "$(dirname "$kept")" "$(dirname "$stale")"
@@ -495,7 +500,9 @@ changes_job=$(job changes)
 eligible=$(sed -n "s/^ *if: \(vars.SIMEE_MAC_POOL_ENABLED == 'true' .*\)$/\1/p" "$ci")
 check "ci.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$eligible")" = 1)"
 check "ci.yml: the mac_lint_test output applies the same expression" "$(is test "$(grep -cF "\${{ ($eligible) && " "$ci")" = 1)"
-check "ci.yml: only the owner's same-repository pull requests are eligible" "$(is grep -qF "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: only the owner's same-repository pull requests and the nightly run are eligible" "$(is grep -qF "(github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc'" <<<"$eligible")"
+check "ci.yml: the nightly run is eligible on this repository only" "$(is grep -qF "github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule'" <<<"$eligible")"
+check "ci.yml: only nightly-red can write issues" "$(is test "$(grep -c 'issues: write' "$ci")" = 1 -a -n "$(job nightly-red | grep 'issues: write')")"
 check "ci.yml: only runs the owner pushed and started are eligible" "$(is grep -qF "github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'" <<<"$eligible")"
 check "ci.yml: pushes (main included) are never eligible" "$(is test -z "$(grep -F "'push'" <<<"$eligible")")"
 # shellcheck disable=SC2016 # a workflow expression, matched literally
