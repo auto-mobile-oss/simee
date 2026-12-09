@@ -81,6 +81,7 @@
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
+- `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
 - `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)
