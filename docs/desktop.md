@@ -334,9 +334,10 @@ sent. A `fold` call that never
 returns holds for 15 s at most, counted from the latest call (each new call restarts the count,
 so a run of folds holds as long as it runs). Outside a change a black screen
 shows black. The angle goes to the device through the API's `fold`: an
-Android foldable gets angles as a drag goes (one call in flight, at most one per 50 ms); an
-iPhone Duo, whose display tool sweeps only to postures and holds a 10 s lock per sweep, gets the
-nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its
+Android foldable, and an iPhone Duo on iOS 27.2 (through its hinge relay, `fold {continuous:
+true}`), gets angles as a drag goes (one call in flight, at most one per 50 ms), and the hinge
+stays where it is let go; an iPhone Duo on an earlier runtime, whose display tool sweeps only to
+postures and holds a 10 s lock per sweep, gets the nearest posture when the slider is let go; an arrow-key or VoiceOver step moves one posture its
 way (closed, book, open), and a run of presses sends the last once they pause for 0.4 s. A Duo
 whose posture isn't known when 3D comes on (inner screen: the book or open) gets the first release
 whatever it is. The drawn hinge sweeps to that posture (closed at 0°, the book

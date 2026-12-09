@@ -357,8 +357,9 @@ framebuffer holds a quarter turn from upright). SpringBoard shows the device on 
 leaves the other black. Xcode 26.6's Simulator.app has no fold control, and the simulator has no
 hinge sensor: the guest boots closed, on the outer screen. The `iOS-27-2-iPhone19-4` runtime does
 take a continuous hinge angle through `locationd`'s device-state relay, the route Xcode 27.2's
-hinge slider uses ([the spike](research/duo-continuous-hinge.md); simee has a prototype, not yet
-an API).
+hinge slider uses ([the spike](research/duo-continuous-hinge.md)): simee sends one with
+`fold {angle, continuous: true}` (`simee fold <duo> --angle 60 --continuous`), and the desktop's
+hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 
 - **Fold and unfold.** SpringBoard's display tool service (`SBSDisplayToolService`, which its
   internal `suiatool display swap` drives) sweeps a synthetic hinge to a position and moves the

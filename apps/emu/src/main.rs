@@ -290,6 +290,10 @@ impl Exiting for Forced<'_> {
 }
 
 fn main() -> ExitCode {
+    // First, before any thread is classed: a farm of headless devices runs one class lower (#2721).
+    if farm_qos(std::env::var(QOS_VAR).ok().as_deref()) {
+        emu_hvf::host::set_farm_profile();
+    }
     // Before any thread starts: a shell-started process has no role, and the kernel flattens
     // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
     if switch_on(std::env::var(ROLE_VAR).ok().as_deref()) {
@@ -322,6 +326,16 @@ const ROLE_VAR: &str = "SIMEE_EMU_ROLE";
 /// Turns off the user-initiated start class for threads emu doesn't create when `0`, `off` or
 /// `false` (#1645).
 const RENDER_QOS_VAR: &str = "SIMEE_EMU_RENDER_QOS";
+
+/// `farm` runs every thread emu classes one class lower (`emu_hvf::host::set_farm_profile`):
+/// vCPUs and the frame path at UserInitiated, device workers and the renderer's threads at
+/// Utility (#2721). Unset or anything else: the classes of one watched device.
+const QOS_VAR: &str = "SIMEE_EMU_QOS";
+
+/// Whether [`QOS_VAR`] asks for the farm profile.
+fn farm_qos(var: Option<&str>) -> bool {
+    var.is_some_and(|v| v.trim().eq_ignore_ascii_case("farm"))
+}
 
 /// Whether a startup switch ([`ROLE_VAR`], [`RENDER_QOS_VAR`]) is on: on unless its variable is
 /// `0`, `off` or `false`.
@@ -851,6 +865,18 @@ mod tests {
         assert!(switch_on(Some("")));
         for off in ["0", "off", "false", " 0 "] {
             assert!(!switch_on(Some(off)), "{off}");
+        }
+    }
+
+    /// Only `farm` picks the farm profile (#2721); unset, empty or another word keeps one watched
+    /// device's classes.
+    #[test]
+    fn the_farm_qos_profile_is_opt_in() {
+        for farm in ["farm", "FARM", " farm "] {
+            assert!(farm_qos(Some(farm)), "{farm}");
+        }
+        for not in [None, Some(""), Some("1"), Some("interactive"), Some("farms")] {
+            assert!(!farm_qos(not), "{not:?}");
         }
     }
 

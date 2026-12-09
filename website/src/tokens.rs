@@ -65,8 +65,12 @@ pub const MONO: &str = "IBM Plex Mono";
 pub const BODY: TextStyle = TextStyle::new(17.0, 400.0).lh(26.0);
 pub const SMALL: TextStyle = TextStyle::new(15.0, 400.0).lh(22.0);
 pub const BOLD: TextStyle = TextStyle::new(17.0, 700.0).lh(26.0);
-pub const MONO_12: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).mono();
 pub const MONO_13: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0).mono();
+/// The install line in the home page's hero.
+pub const MONO_15: TextStyle = TextStyle::new(15.0, 400.0).lh(22.0).mono();
+/// A headline measurement's figure on the home page, and on a phone.
+pub const STAT: TextStyle = TextStyle::new(40.0, 700.0).lh(46.0);
+pub const STAT_PHONE: TextStyle = TextStyle::new(32.0, 700.0).lh(38.0);
 
 /// The page's breakpoints, read from its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,10 +96,6 @@ impl Bp {
     }
     pub fn gutter(self) -> f32 {
         if self.phone() { 16.0 } else { 32.0 }
-    }
-    /// The home page's one-word name: "simee".
-    pub fn display(self) -> TextStyle {
-        if self.phone() { TextStyle::new(44.0, 700.0).lh(52.0) } else { TextStyle::new(64.0, 700.0).lh(72.0) }
     }
     /// The paper's title.
     pub fn title(self) -> TextStyle {
