@@ -76,6 +76,7 @@
 - `notification_policy.rs` (Android's notification policy, #2472: listeners and do-not-disturb access read from their secure settings, the shell-quoted `cmd notification allow_listener|allow_dnd` commands and their refusals, and an app's channels read from `dumpsys notification`)
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
+- `pixels.rs` (framebuffer pixel conversion shared by the iOS framebuffer (BGRA `IOSurface`) and the Android scanout (virtio-gpu formats): `PixelFormat`, conversion to RGBA, red/blue swaps and downscaling; not the screenshot diff, which is `diff/pixels.rs`)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)
 - `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere)
 - `platform.rs` (Android vs iOS, Apple and Android sub-platforms)

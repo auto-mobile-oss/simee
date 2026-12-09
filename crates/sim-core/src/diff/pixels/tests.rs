@@ -72,16 +72,48 @@ fn a_small_color_step_under_the_threshold_is_not_a_difference() {
 fn a_faint_change_that_clears_the_threshold_is_noise_by_ssim() {
     let a = striped(40, 40);
     let mut b = a.clone();
-    // The same stripes, slightly lighter where they were black: over the YIQ threshold on a
+    // The same stripes, a hair lighter where they were black: over the YIQ threshold on a
     // tight setting, structurally identical.
     for y in (0..40).step_by(4) {
-        fill(&mut b, 0, y, 40, 2, [40, 40, 40, 255]);
+        fill(&mut b, 0, y, 40, 2, [8, 8, 8, 255]);
     }
-    let d = diff(&a, &b, &Options { threshold: 0.05, ..Options::default() }).unwrap();
+    let d = diff(&a, &b, &Options { threshold: 0.02, ..Options::default() }).unwrap();
     assert_eq!(d.regions.len(), 1);
     assert_eq!(d.regions[0].class, Class::Noise);
     assert!(d.regions[0].ssim >= DEFAULT_CONTENT_SSIM);
     assert_eq!(d.content().count(), 0);
+}
+
+#[test]
+fn an_equal_brightness_hue_change_is_content() {
+    // Red to green at the same luminance: luminance SSIM alone scores it 1.
+    let mut a = solid(40, 40, WHITE);
+    let mut b = a.clone();
+    fill(&mut a, 8, 8, 24, 24, [255, 0, 0, 255]);
+    fill(&mut b, 8, 8, 24, 24, [0, 130, 0, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.content().count(), 1, "{d:?}");
+}
+
+#[test]
+fn a_large_flat_tint_is_content() {
+    let a = solid(40, 40, WHITE);
+    let b = solid(40, 40, [215, 215, 215, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!(d.regions[0].class, Class::Content, "{d:?}");
+}
+
+#[test]
+fn a_huge_gap_is_clamped_and_equal_frames_skip_the_scan() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 0, 0, 2, 2, [255, 0, 0, 255]);
+    fill(&mut b, 38, 38, 2, 2, [255, 0, 0, 255]);
+    let d = diff(&a, &b, &Options { gap: u32::MAX, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 2);
+    let masks = vec![Bounds { x: 0, y: 0, width: 10, height: 10 }];
+    assert_eq!(diff(&a, &a.clone(), &Options { masks, ..Options::default() }).unwrap().compared, 1500);
 }
 
 #[test]
@@ -181,11 +213,8 @@ fn a_region_is_named_by_the_deepest_node_containing_it() {
     assert!(d.regions[0].node.is_none());
     name_regions(&mut d, &obs);
     let named = d.regions[0].node.as_ref().expect("named");
-    // Nothing deeper than the leaf contains the box; a node of equal depth may come first.
-    let found = obs.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(|r| r.walk()).find(|n| n.id == named.id).unwrap();
-    assert!(found.children.is_empty() || found.bounds.unwrap().area() >= 9);
-    assert!(found.bounds.unwrap().contains(b.x + 1, b.y + 1));
-    assert!(found.bounds.unwrap().area() <= obs.windows.iter().map(|w| w.bounds.area()).max().unwrap());
+    // The leaf, not one of the ancestors that also contain the box.
+    assert_eq!(named.id, target.id);
 }
 
 #[test]
@@ -197,7 +226,17 @@ fn a_region_outside_every_node_stays_unnamed() {
         compared: 1,
         differing: 1,
         antialiased: 0,
-        regions: vec![Region { x: 99_000, y: 99_000, width: 2, height: 2, pixels: 4, ssim: 0.0, class: Class::Content, node: None }],
+        regions: vec![Region {
+            x: 99_000,
+            y: 99_000,
+            width: 2,
+            height: 2,
+            pixels: 4,
+            ssim: 0.0,
+            shift: 0.0,
+            class: Class::Content,
+            node: None,
+        }],
     };
     name_regions(&mut d, &obs);
     assert!(d.regions[0].node.is_none());

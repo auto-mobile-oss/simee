@@ -19,8 +19,14 @@ use super::tree::{NodeRef, ident, node_ref};
 pub const DEFAULT_THRESHOLD: f64 = 0.1;
 /// Differing pixels this close (in pixels, per axis) belong to one region.
 pub const DEFAULT_GAP: u32 = 4;
-/// A region whose mean SSIM is below this is content; at or above it, rendering noise.
+/// A region whose lowest per-channel (Y, I, Q) mean SSIM is below this is content; at or above it,
+/// and with a mean shift under [`NOISE_SHIFT`], rendering noise.
 pub const DEFAULT_CONTENT_SSIM: f64 = 0.95;
+/// The most a region's box may shift on average, in YIQ units (0-255 like a color channel), and
+/// still be noise: GPU rounding is a level or two. SSIM alone forgives a flat tint, which this does not.
+pub const NOISE_SHIFT: f64 = 6.0;
+/// The largest `gap` honored: the grouping scan costs about `gap`² per differing pixel.
+pub const MAX_GAP: u32 = 32;
 /// Pixels around a region's box that its SSIM is computed over, for context.
 const SSIM_PAD: u32 = 4;
 const SSIM_WINDOW: u32 = 8;
@@ -63,8 +69,11 @@ pub struct Region {
     pub height: u32,
     /// Differing pixels inside the box.
     pub pixels: u32,
-    /// Mean SSIM of the box (with a little context) over luminance, 1 for identical.
+    /// Lowest mean SSIM of the box (with a little context) over the Y, I and Q planes, 1 for
+    /// identical. Chroma counts: a red button turned green at the same brightness is content.
     pub ssim: f64,
+    /// Mean absolute difference of the box over the worst of Y, I and Q (0-255 units).
+    pub shift: f64,
     pub class: Class,
     /// The deepest node containing the box, once [`name_regions`] ran.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +113,12 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     }
     let (w, h) = (a.width as usize, a.height as usize);
     let masked = mask_grid(w, h, &opts.masks);
+    let gap = opts.gap.min(MAX_GAP) as usize;
+    if a.rgba == b.rgba {
+        // Nothing differs: skip the per-pixel buffers below.
+        let compared = masked.iter().filter(|m| !**m).count() as u64;
+        return Ok(PixelDiff { width: a.width, height: a.height, compared, differing: 0, antialiased: 0, regions: Vec::new() });
+    }
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
     let mut hit = vec![false; w * h];
@@ -130,25 +145,30 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         }
     }
 
-    let la = luma_plane(&a.rgba);
-    let mut lb = luma_plane(&b.rgba);
-    // A masked pixel is the same on both sides, so it adds no structure difference.
+    // Per call, three f64 planes per frame (24 bytes a pixel each) and the hit and mask grids;
+    // a 1080x2400 pair is about 125 MB, held until the regions are scored.
+    let pa = yiq_planes(&a.rgba);
+    let mut pb = yiq_planes(&b.rgba);
+    // A masked pixel is the same on both sides, so it adds no difference.
     for (i, m) in masked.iter().enumerate() {
         if *m {
-            lb[i] = la[i];
+            for c in 0..3 {
+                pb[c][i] = pa[c][i];
+            }
         }
     }
-    let regions = group(&hit, w, h, opts.gap as usize)
+    let regions = group(&hit, w, h, gap)
         .into_iter()
         .map(|g| {
-            let ssim = region_ssim(&la, &lb, w, h, &g);
-            let class = if ssim < opts.content_ssim { Class::Content } else { Class::Noise };
+            let (ssim, shift) = region_score(&pa, &pb, w, h, &g);
+            let class = if ssim < opts.content_ssim || shift > NOISE_SHIFT { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
                 y: g.y0 as u32,
                 width: (g.x1 - g.x0 + 1) as u32,
                 height: (g.y1 - g.y0 + 1) as u32,
                 pixels: g.pixels,
+                shift,
                 ssim,
                 class,
                 node: None,
@@ -159,6 +179,9 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
 }
 
 fn check(f: &Frame) -> Result<(), String> {
+    if u64::from(f.width) * u64::from(f.height) > u64::from(u32::MAX) {
+        return Err(format!("a {}x{} frame is too large to compare", f.width, f.height));
+    }
     let want = (f.width as usize).checked_mul(f.height as usize).and_then(|n| n.checked_mul(4));
     if want != Some(f.rgba.len()) {
         return Err(format!("a {}x{} frame holds {} bytes, not {:?}", f.width, f.height, f.rgba.len(), want));
@@ -334,16 +357,45 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     out
 }
 
-fn luma_plane(rgba: &[u8]) -> Vec<f64> {
-    (0..rgba.len() / 4).map(|i| yiq(blended(rgba, i)).0).collect()
+fn yiq_planes(rgba: &[u8]) -> [Vec<f64>; 3] {
+    let mut out = [Vec::new(), Vec::new(), Vec::new()];
+    for p in &mut out {
+        p.reserve(rgba.len() / 4);
+    }
+    for i in 0..rgba.len() / 4 {
+        let (y, ci, q) = yiq(blended(rgba, i));
+        out[0].push(y);
+        out[1].push(ci);
+        out[2].push(q);
+    }
+    out
+}
+
+/// The lowest per-plane mean SSIM and the largest per-plane mean absolute difference over the
+/// region's box plus context.
+fn region_score(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3], w: usize, h: usize, g: &Group) -> (f64, f64) {
+    let (mut ssim, mut shift) = (1.0f64, 0.0f64);
+    for c in 0..3 {
+        let (s, d) = plane_score(&a[c], &b[c], w, h, g);
+        ssim = ssim.min(s);
+        shift = shift.max(d);
+    }
+    (ssim, shift)
 }
 
 /// Mean SSIM (Wang et al., 2004) over 8x8 windows of the region's box plus a little context.
-fn region_ssim(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> f64 {
+fn plane_score(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> (f64, f64) {
     let pad = SSIM_PAD as usize;
     let (x0, y0) = (g.x0.saturating_sub(pad), g.y0.saturating_sub(pad));
     let (x1, y1) = ((g.x1 + pad).min(w - 1), (g.y1 + pad).min(h - 1));
     let (rw, rh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let mut abs = 0.0;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            abs += (a[y * w + x] - b[y * w + x]).abs();
+        }
+    }
+    let shift = abs / (rw * rh) as f64;
     let win = (SSIM_WINDOW as usize).min(rw).min(rh);
     let step = (win / 2).max(1);
     let (c1, c2) = ((0.01f64 * 255.0).powi(2), (0.03f64 * 255.0).powi(2));
@@ -379,7 +431,7 @@ fn region_ssim(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> f64 {
         }
         wy = (wy + step).min(rh - win);
     }
-    (sum / f64::from(n)).clamp(-1.0, 1.0)
+    ((sum / f64::from(n)).clamp(-1.0, 1.0), shift)
 }
 
 /// The rectangles a frame's pixels should be blanked in: its `system` and `status_bar` windows
