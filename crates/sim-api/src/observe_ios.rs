@@ -24,6 +24,10 @@
 //! not two; once the holder lets go, the next read that finds the mode off (a default `observe`
 //! or the feed's), or an idle feed's probe, takes the mode (#2706). The helper is built for the device's simulator SDK on first use and
 //! cached (`sim_netshape::objc_tool`).
+//!
+//! The same kept helper answers the device's `defaults` for `locale`, `accessibility`,
+//! `keyboard_layout` and `defaults_read`/`defaults_write` ([`defaults`], #2744), started reporting
+//! when no read started it, so a preference is a socket round trip instead of an in-device spawn.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -269,6 +273,15 @@ pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, 
         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
         Ok(Ok(o))
     })
+}
+
+/// What `udid`'s own `defaults` prints for `args` (#2744: `locale`, `accessibility`,
+/// `keyboard_layout`, `defaults_read` and `defaults_write`), answered by the device's helper (kept,
+/// or started reporting and kept, as `on_screen` reads) through CFPreferences in one round trip:
+/// `Defaults::Stock` for a form it leaves to the device's `defaults`. A helper that doesn't answer is
+/// restarted once, as for a read.
+pub(crate) fn defaults(set: Option<String>, udid: &str, args: &[String]) -> Result<sim_a11y::ios_ax::Defaults, String> {
+    IosReader { set }.with(udid, Automation::Off, |_, server| Ok(Ok(server.defaults(args).map_err(ios_error)?)))
 }
 
 /// How a restarted helper asserts: as the one it replaces wanted to (a feed's assert outlives a

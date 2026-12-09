@@ -461,3 +461,28 @@ fn an_app_whose_read_failed_keeps_its_rank() {
     order.apply(&mut returned);
     assert_eq!(pids(&returned), [1, 10, 11]);
 }
+
+#[test]
+fn a_defaults_request_carries_the_arguments_as_given() {
+    let args: Vec<String> = ["write", "-g", "AppleLanguages", "-array", "en-US", "fr \"x\""].iter().map(|s| (*s).to_owned()).collect();
+    let body: serde_json::Value = serde_json::from_slice(&defaults_request(&args)).expect("json");
+    assert_eq!(body["op"], "defaults");
+    assert_eq!(body["argv"], serde_json::json!(args));
+}
+
+#[test]
+fn a_defaults_answer_is_what_was_printed_or_left_to_the_stock_tool() {
+    assert_eq!(
+        parse_defaults(br#"{"t":"defaults","out":"(\n    en,\n    fr\n)\n","err":""}"#).expect("printed"),
+        Defaults::Printed { out: "(\n    en,\n    fr\n)\n".into(), err: String::new() }
+    );
+    assert_eq!(
+        parse_defaults(br#"{"t":"defaults","stock":true,"why":"an empty domain"}"#).expect("stock"),
+        Defaults::Stock("an empty domain".into())
+    );
+    // An older helper that doesn't know the op refuses it.
+    let e = parse_defaults(br#"{"t":"error","code":"bad_request","message":"unknown op"}"#).expect_err("refused");
+    assert!(e.contains("bad_request") && e.contains("unknown op"), "{e}");
+    assert!(parse_defaults(br#"{"t":"pong"}"#).is_err());
+    assert!(parse_defaults(b"not json").is_err());
+}

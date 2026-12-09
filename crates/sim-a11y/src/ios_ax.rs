@@ -72,6 +72,48 @@ pub fn ping_request() -> Vec<u8> {
     br#"{"op":"ping"}"#.to_vec()
 }
 
+/// The `defaults` request (#2744): what the device's `defaults` would do with `args` (its arguments,
+/// `read <domain> <key>` and the like), answered by the helper through CFPreferences.
+pub fn defaults_request(args: &[String]) -> Vec<u8> {
+    json!({"op": "defaults", "argv": args}).to_string().into_bytes()
+}
+
+/// What the device's `defaults` printed, as the helper answers it for a `defaults` request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Defaults {
+    /// Its stdout and stderr.
+    Printed { out: String, err: String },
+    /// A form the helper leaves to the device's own `defaults` (it says why): run that instead.
+    Stock(String),
+}
+
+/// Parses the helper's answer to a `defaults` request. An `error` answer (a helper that doesn't
+/// know the request) is an error.
+pub fn parse_defaults(body: &[u8]) -> Result<Defaults, String> {
+    #[derive(Deserialize)]
+    struct DefaultsAnswer {
+        t: String,
+        #[serde(default)]
+        stock: bool,
+        why: Option<String>,
+        out: Option<String>,
+        err: Option<String>,
+        code: Option<String>,
+        message: Option<String>,
+    }
+    let a: DefaultsAnswer = serde_json::from_slice(body).map_err(|e| format!("the helper's answer isn't its JSON: {e}"))?;
+    match a.t.as_str() {
+        "defaults" if a.stock => Ok(Defaults::Stock(a.why.unwrap_or_default())),
+        "defaults" => Ok(Defaults::Printed { out: a.out.unwrap_or_default(), err: a.err.unwrap_or_default() }),
+        "error" => Err(format!(
+            "the helper refused the request ({}): {}",
+            a.code.as_deref().unwrap_or("error"),
+            a.message.as_deref().unwrap_or("no message")
+        )),
+        other => Err(format!("the helper answered `{other}` to defaults")),
+    }
+}
+
 // ---- The helper's answer ---------------------------------------------------------------------
 
 /// Any answer: `observe`, `pong` or `error`.

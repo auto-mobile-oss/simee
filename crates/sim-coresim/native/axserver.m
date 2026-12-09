@@ -18,8 +18,21 @@
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     frames until the client closes the connection (Watching, below)
+//   {"op":"defaults","argv":[<defaults' arguments>]} -> {"t":"defaults","out":..,"err":..} or
+//                     {"t":"defaults","stock":true,"why":..} (Preferences, below)
 // Anything else answers {"t":"error","code":"bad_request","message":...}. Each connection is
-// served on its own thread; requests run one at a time.
+// served on its own thread; requests run one at a time (a `defaults` doesn't wait for them).
+//
+// Preferences (#2744). `defaults` answers what the device's own `defaults` prints for the forms
+// simee's locale, accessibility, keyboard_layout and defaults_read/defaults_write run, through
+// CFPreferences (public API) in the current user's domain on any host, as `defaults` reads and
+// writes: `read <domain>`, `read <domain> <key>`, `write <domain> <key> -string|-int|-integer|-float|
+// -bool|-boolean|-array <value...>` and `delete <domain> <key>`, the domain a name or -g /
+// NSGlobalDomain. A read synchronizes the domain first, so it sees another process's write. A
+// string reads as itself, anything else as its description (a boolean as 1 or 0, an array as its
+// old-style plist); a missing key's stderr is iOS 26's words. Every other form, a value that
+// doesn't parse, a domain with nothing in it and a write cfprefsd refused answer "stock": the host
+// runs the device's `defaults` for it, so its words are the stock tool's.
 //
 // An observation reads one tree per process (one call each; pid 0, the system-wide element, gives
 // nothing): SpringBoard (its pid comes from the host, which knows the device's process tree), then
@@ -794,6 +807,104 @@ static NSDictionary *settle(NSDictionary *req) {
              @"ms": @(now_ms() - t0)};
 }
 
+// ---- Preferences ----------------------------------------------------------------------------
+
+static NSDictionary *stock(NSString *why) {
+    return @{@"t": @"defaults", @"stock": @YES, @"why": why};
+}
+
+static NSDictionary *printedAs(NSString *out, NSString *err) {
+    return @{@"t": @"defaults", @"out": out, @"err": err};
+}
+
+// The CFPreferences application id `defaults` means by `d`; nil for a form left to it (a path, a
+// flag such as -currentHost).
+static NSString *prefsDomain(NSString *d) {
+    if ([d isEqual:@"-g"] || [d isEqual:@"-globalDomain"] || [d isEqual:@"NSGlobalDomain"]) {
+        return (__bridge NSString *)kCFPreferencesAnyApplication;
+    }
+    if (!d.length || [d hasPrefix:@"-"] || [d hasPrefix:@"/"] || [d hasPrefix:@"~"]) return nil;
+    return d;
+}
+
+static NSString *printed(id v) {
+    return [v isKindOfClass:NSString.class] ? v : [v description];
+}
+
+// A whole-string number, or nil.
+static NSNumber *parsedNumber(NSString *s, BOOL real) {
+    NSScanner *scan = [NSScanner scannerWithString:s];
+    scan.charactersToBeSkipped = nil;
+    if (real) {
+        double d;
+        return [scan scanDouble:&d] && scan.isAtEnd && isfinite(d) ? @((float)d) : nil;
+    }
+    long long n;
+    return [scan scanLongLong:&n] && scan.isAtEnd ? @(n) : nil;
+}
+
+// The value `defaults write` stores for `type` and `values`; nil for one left to it.
+static id typedValue(NSString *type, NSArray<NSString *> *values) {
+    if ([type isEqual:@"-array"]) {
+        for (NSString *v in values) {
+            if ([v hasPrefix:@"-"]) return nil;
+        }
+        return values;
+    }
+    if (values.count != 1) return nil;
+    NSString *v = values[0];
+    if ([type isEqual:@"-string"]) return v;
+    if ([type isEqual:@"-int"] || [type isEqual:@"-integer"]) return parsedNumber(v, NO);
+    if ([type isEqual:@"-float"]) return parsedNumber(v, YES);
+    if ([type isEqual:@"-bool"] || [type isEqual:@"-boolean"]) {
+        NSString *l = v.lowercaseString;
+        if ([l isEqual:@"yes"] || [l isEqual:@"true"] || [l isEqual:@"1"]) return @YES;
+        if ([l isEqual:@"no"] || [l isEqual:@"false"] || [l isEqual:@"0"]) return @NO;
+    }
+    return nil;
+}
+
+static NSString *noKey(NSString *domain, NSString *key) {
+    return [NSString stringWithFormat:@"\nThe domain/default pair of (%@, %@) does not exist\n", domain, key];
+}
+
+static NSDictionary *preferences(NSDictionary *req) {
+    NSArray *argv = req[@"argv"];
+    if (![argv isKindOfClass:NSArray.class] || argv.count < 2) return stock(@"not a form the helper answers");
+    for (id a in argv) {
+        if (![a isKindOfClass:NSString.class]) return stock(@"an argument isn't a string");
+    }
+    NSString *verb = argv[0], *given = argv[1];
+    NSString *domain = prefsDomain(given);
+    if (!domain) return stock(@"a domain the helper doesn't name");
+    CFStringRef d = (__bridge CFStringRef)domain, user = kCFPreferencesCurrentUser, host = kCFPreferencesAnyHost;
+    if ([verb isEqual:@"read"] && argv.count <= 3) {
+        CFPreferencesSynchronize(d, user, host);
+        if (argv.count == 2) {
+            NSDictionary *all = CFBridgingRelease(CFPreferencesCopyMultiple(NULL, d, user, host));
+            if (!all.count) return stock(@"an empty domain");
+            return printedAs([printed(all) stringByAppendingString:@"\n"], @"");
+        }
+        id v = CFBridgingRelease(CFPreferencesCopyValue((__bridge CFStringRef)argv[2], d, user, host));
+        return v ? printedAs([printed(v) stringByAppendingString:@"\n"], @"") : printedAs(@"", noKey(given, argv[2]));
+    }
+    if ([verb isEqual:@"delete"] && argv.count == 3) {
+        CFStringRef key = (__bridge CFStringRef)argv[2];
+        CFPreferencesSynchronize(d, user, host);
+        id v = CFBridgingRelease(CFPreferencesCopyValue(key, d, user, host));
+        if (!v) return printedAs(@"", noKey(given, argv[2]));
+        CFPreferencesSetValue(key, NULL, d, user, host);
+        return CFPreferencesSynchronize(d, user, host) ? printedAs(@"", @"") : stock(@"cfprefsd refused the delete");
+    }
+    if ([verb isEqual:@"write"] && argv.count >= 5) {
+        id value = typedValue(argv[3], [argv subarrayWithRange:NSMakeRange(4, argv.count - 4)]);
+        if (!value) return stock(@"a type or value the helper leaves to defaults");
+        CFPreferencesSetValue((__bridge CFStringRef)argv[2], (__bridge CFPropertyListRef)value, d, user, host);
+        return CFPreferencesSynchronize(d, user, host) ? printedAs(@"", @"") : stock(@"cfprefsd refused the write");
+    }
+    return stock(@"not a form the helper answers");
+}
+
 // ---- Transport -----------------------------------------------------------------------------
 
 static BOOL readAll(int fd, void *buf, size_t n) {
@@ -848,6 +959,11 @@ static void serve(int fd) {
             if ([op isEqual:@"watch"]) {
                 watchOn(fd);
                 return;
+            }
+            // CFPreferences is thread safe: a preference doesn't wait behind an observation.
+            if ([op isEqual:@"defaults"]) {
+                if (!answer(fd, preferences(req))) return;
+                continue;
             }
             NSDictionary *msg;
             pthread_mutex_lock(&gRequestLock);

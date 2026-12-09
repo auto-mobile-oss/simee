@@ -40,7 +40,7 @@ use std::time::Duration;
 
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
-use sim_core::a11y::ios_ax::{self, Observation, Reply, Screen};
+use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
 use sim_core::a11y::watch::{self, IosWatchMessage, Settled, pokes::Event};
 
 use crate::{Device, Error, Result};
@@ -385,6 +385,14 @@ impl AxServer {
             Reply::Pong => Ok(()),
             Reply::Observation(_) => Err(service("the helper answered an observation to ping".into())),
         }
+    }
+
+    /// What the device's `defaults` would print for `args` (#2744), answered by the helper through
+    /// CFPreferences in one round trip instead of a spawn: [`Defaults::Stock`] for a form it leaves
+    /// to the device's own `defaults`. A helper that refuses the request is [`Error::Service`].
+    pub fn defaults(&mut self, args: &[String]) -> Result<Defaults> {
+        let body = self.request_raw(&ios_ax::defaults_request(args), Duration::ZERO)?;
+        ios_ax::parse_defaults(&body).map_err(service)
     }
 
     /// Settles the screen before a read (owner decision C on #2119): when the device's automation
@@ -844,6 +852,23 @@ mod tests {
         assert_eq!(seen[1]["op"], "observe");
         assert_eq!(seen[1]["wait_ms"], ios_ax::DEFAULT_WAIT_MS);
         assert!(!socket.exists(), "the socket is removed");
+    }
+
+    #[test]
+    fn defaults_is_one_round_trip_and_says_what_it_leaves_to_the_stock_tool() {
+        let (mut server, helper) = stand_in(|req| match req["argv"][0].as_str() {
+            Some("read") => r#"{"t":"defaults","out":"1\n","err":""}"#.into(),
+            _ => r#"{"t":"defaults","stock":true,"why":"not a form the helper answers"}"#.into(),
+        });
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let read = server.defaults(&args(&["read", "com.apple.Accessibility", "InvertColorsEnabled"])).expect("read");
+        assert_eq!(read, Defaults::Printed { out: "1\n".into(), err: String::new() });
+        let other = server.defaults(&args(&["import", "a", "b"])).expect("answered");
+        assert_eq!(other, Defaults::Stock("not a form the helper answers".into()));
+        drop(server);
+        let seen = helper.join().expect("helper");
+        assert_eq!(seen[0]["op"], "defaults");
+        assert_eq!(seen[0]["argv"], serde_json::json!(["read", "com.apple.Accessibility", "InvertColorsEnabled"]));
     }
 
     #[test]
@@ -1392,6 +1417,12 @@ mod tests {
         ] {
             assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
         }
+        // Preferences go through public CFPreferences, in the domain `defaults` uses, and don't
+        // wait behind a read (#2744).
+        for needed in ["CFPreferencesCopyValue(", "CFPreferencesCopyMultiple(", "CFPreferencesSetValue(", "kCFPreferencesAnyHost"] {
+            assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
+        }
+        assert!(!AXSERVER_SOURCE.contains("CFPreferencesCopyAppValue"), "an app value falls back to the global domain; defaults doesn't");
         // Retried while a process's accessibility server loads.
         assert!(AXSERVER_SOURCE.contains("c == -25215 || c == -25218"));
         assert!(AXSERVER_ENTITLEMENTS.contains("com.apple.runningboard.process-state"));
