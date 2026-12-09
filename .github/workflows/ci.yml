@@ -49,6 +49,10 @@ jobs:
   # a merge and the nightly run cover the rest. `kvm` and `arm64` are the two KVM jobs' crates:
   # `kvm-x86` builds simee-emu-kvm's tests, and `kvm-arm64-smoke` covers the crates whose Linux
   # build depends on the architecture (the x86_64 `linux` job covers the rest on every change).
+  # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
+  # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
+  # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
+  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `changes` wanted it.
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
@@ -59,6 +63,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
+      mac: ${{ steps.scope.outputs.mac }}
       desktop: ${{ steps.scope.outputs.desktop }}
       desktop_mac: ${{ steps.scope.outputs.desktop_mac }}
       emu: ${{ steps.scope.outputs.emu }}
@@ -95,7 +100,7 @@ jobs:
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
+            printf '%s\n' lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -651,7 +656,7 @@ jobs:
 
   lint-test:
     needs: [changes, mac-route]
-    if: github.event_name != 'push' && (needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true')
+    if: github.event_name != 'push' && (needs.changes.outputs.mac == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -1056,10 +1061,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A skipped `lint-test` passes only when `changes` said no macOS job was needed: a push to
+      # main runs none, and any other event runs it when one of these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          MAC_RESULT: ${{ needs.lint-test.result }}
+          MAC_WANTED: ${{ github.event_name != 'push' && (needs.changes.outputs.mac == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
+          if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
+            echo "::error::lint-test was skipped but ci-scope said the change reaches the Mac"
+            exit 1
+          fi
           for r in $RESULTS; do
             case $r in success | skipped) ;; *) exit 1 ;; esac
           done
