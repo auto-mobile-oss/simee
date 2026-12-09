@@ -1,0 +1,1358 @@
+[
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "subscribe_storage",
+   "requestId": "sub-1",
+   "packageName": "com.example.app",
+   "fileName": "settings.xml"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "unsubscribe_storage",
+   "requestId": "unsub-1",
+   "subscriptionId": "com.example.app:settings.xml"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r2",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "reset": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "dismiss_prototype",
+   "requestId": "r4",
+   "id": "panel"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "dismiss_prototype",
+   "requestId": "r5",
+   "all": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "displayId": null
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "displayId": 2
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "replaceOthers": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "replaceOthers": false
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r1",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     },
+     "opacity": 90
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "appearance": "sepia"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "inspect_prototypes",
+   "requestId": "r8"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "inspect_prototypes",
+   "requestId": "r9",
+   "includeLocation": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset",
+   "requestId": "r6",
+   "id": "hero",
+   "mimeType": "image/png",
+   "dataBase64": "iVBORw0KGgo="
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "remove_prototype_asset",
+   "requestId": "r7",
+   "id": "hero"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset",
+   "requestId": "r",
+   "mimeType": "image/png",
+   "dataBase64": "AA=="
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset",
+   "requestId": "r",
+   "id": "a",
+   "dataBase64": "AA=="
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset",
+   "requestId": "r",
+   "id": "a",
+   "mimeType": "image/png"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "remove_prototype_asset",
+   "requestId": "r"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_chunk",
+   "requestId": "c",
+   "id": "clip",
+   "offset": 1048576,
+   "dataBase64": "AAAA"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_commit",
+   "requestId": "m",
+   "id": "clip"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_abort",
+   "requestId": "a",
+   "id": "clip"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_begin",
+   "requestId": "r",
+   "id": "a",
+   "mimeType": "video/mp4",
+   "size": 1
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_chunk",
+   "requestId": "r",
+   "id": "a",
+   "dataBase64": "AA=="
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_commit",
+   "requestId": "r"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_asset_abort",
+   "requestId": "r"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "show_prototype",
+   "requestId": "r",
+   "spec": {
+    "id": "panel",
+    "extra": true,
+    "window": {
+     "placement": {
+      "type": "fullscreen",
+      "future": true
+     }
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello",
+     "unknown": 1
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_list_keyboard_profiles",
+   "requestId": "profiles-1",
+   "supportedCatalogVersions": [
+    1
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_hierarchy",
+   "requestId": "test-2",
+   "disableAllFiltering": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_hierarchy",
+   "requestId": "bounded",
+   "maxDepth": 8,
+   "maxNodes": 128
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_tap_coordinates",
+   "requestId": "tap-1",
+   "x": 100,
+   "y": 200
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_tap_coordinates",
+   "requestId": "double",
+   "x": 100,
+   "y": 200,
+   "doubleTap": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_tap_coordinates",
+   "requestId": "tap-frac",
+   "x": 100.5,
+   "y": 200.25
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_swipe",
+   "requestId": "swipe-1",
+   "x1": 0,
+   "y1": 100,
+   "x2": 0,
+   "y2": 500,
+   "duration": 400
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_swipe",
+   "requestId": "swipe-frac",
+   "x1": 0.5,
+   "y1": 100.25,
+   "x2": 10.75,
+   "y2": 500.125,
+   "duration": 400
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_two_finger_swipe",
+   "requestId": "tfs-frac",
+   "x1": 0.5,
+   "y1": 0.25,
+   "x2": 10.75,
+   "y2": 20.125,
+   "duration": 300,
+   "offset": 50
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_drag",
+   "requestId": "drag-1",
+   "x1": 50,
+   "y1": 50,
+   "x2": 150,
+   "y2": 150,
+   "holdTime": 800,
+   "duration": 500
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_drag",
+   "requestId": "drag-frac",
+   "x1": 50.5,
+   "y1": 50.25,
+   "x2": 150.75,
+   "y2": 150.125
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_pinch",
+   "requestId": "pinch-1",
+   "centerX": 540,
+   "centerY": 960,
+   "distanceStart": 100,
+   "distanceEnd": 300,
+   "rotationDegrees": 45.0,
+   "duration": 500
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_pinch",
+   "requestId": "pinch-frac",
+   "centerX": 100.5,
+   "centerY": 200.25,
+   "distanceStart": 80.5,
+   "distanceEnd": 120.75,
+   "rotationDegrees": 45.0,
+   "duration": 500
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_pinch",
+   "requestId": "pinch-missing",
+   "centerX": 100.0,
+   "centerY": 200.0,
+   "distanceStart": 80.0,
+   "rotationDegrees": 45.0,
+   "duration": 500
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_set_text",
+   "requestId": "text-1",
+   "text": "Hello World",
+   "resourceId": "input_field"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text_state",
+   "requestId": "before"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text",
+   "text": "\ud83d\ude00",
+   "precedingState": {
+    "text": "\u00e9x",
+    "selectionStart": 2,
+    "selectionEnd": 2
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text",
+   "text": "\ud83d\ude00"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text",
+   "requestId": "id",
+   "text": "t",
+   "expectedSuffix": "ab"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text",
+   "text": "t",
+   "acceptsCaretNotPlaced": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_insert_text",
+   "requestId": "insert-1",
+   "text": "Hello World"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestDeviceTest.kt",
+  "json": {
+   "type": "request_ime_action",
+   "requestId": "ime-1",
+   "action": "search"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_clipboard",
+   "requestId": "clip-1",
+   "action": "copy",
+   "text": "Copied text"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "add_highlight",
+   "requestId": "hl-1",
+   "id": "highlight-1",
+   "shape": {
+    "type": "box",
+    "bounds": {
+     "x": 0,
+     "y": 0,
+     "width": 100,
+     "height": 50
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_action",
+   "requestId": "a1",
+   "action": "click",
+   "resourceId": "com.app:id/name",
+   "boundsLeft": 10,
+   "boundsTop": 20,
+   "boundsRight": 100,
+   "boundsBottom": 80
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_action",
+   "action": "click",
+   "selector": {
+    "resourceId": "com.app:id/name"
+   },
+   "boundsLeft": 10,
+   "boundsTop": 20,
+   "boundsRight": 100,
+   "boundsBottom": 80,
+   "allowInvisible": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_action",
+   "requestId": "b2",
+   "action": "click",
+   "resourceId": null,
+   "boundsLeft": 10,
+   "boundsTop": 20,
+   "boundsRight": 100,
+   "boundsBottom": 80
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_action",
+   "requestId": "selector-1",
+   "action": "long_click",
+   "selector": {
+    "testTag": "message_row_42",
+    "uniqueId": "android-node-7",
+    "collectionRow": 4,
+    "collectionColumn": 0
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_hit_test",
+   "requestId": "ht-1",
+   "x": 320,
+   "y": 720
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "get_preferences",
+   "requestId": "pref-1",
+   "packageName": "com.example.app",
+   "fileName": "settings.xml"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "list_data_stores",
+   "requestId": "lds-1",
+   "packageName": "com.example.app",
+   "adapterName": "settings"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "get_data_store",
+   "requestId": "gds-1",
+   "packageName": "com.example.app",
+   "adapterName": "settings",
+   "storeName": "user_prefs"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_settings_get",
+   "requestId": "sg-1",
+   "namespace": "system",
+   "key": "user_rotation"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_settings_put",
+   "requestId": "sp-1",
+   "namespace": "system",
+   "key": "user_rotation",
+   "value": "1",
+   "valueType": "int"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_settings_put",
+   "requestId": "sp-2",
+   "namespace": "secure",
+   "key": "enabled_accessibility_services",
+   "value": null
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_settings_list",
+   "requestId": "sl-1",
+   "namespace": "global"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_installed_packages",
+   "requestId": "pkg-1",
+   "includeSystem": false,
+   "userId": 10
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_installed_packages",
+   "requestId": "pkg-2"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_package_info",
+   "requestId": "pi-1",
+   "packageName": "com.example.app",
+   "includePermissions": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "request_launch_intent",
+   "requestId": "li-1",
+   "packageName": "com.example.app"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "set_accessibility_flags",
+   "includeNotImportantViews": false,
+   "reportViewIds": true,
+   "retrieveInteractiveWindows": false,
+   "occlusionEnabled": false
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "set_accessibility_flags"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "start_recording"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestInteractionTest.kt",
+  "json": {
+   "type": "stop_recording"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "pin_saved_prototype",
+   "requestId": "pin",
+   "id": "panel",
+   "icon": "icon"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "pin_saved_prototype",
+   "id": "panel"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "save_prototype",
+   "requestId": "save",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "label": "Panel",
+   "icon": "hero"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "save_prototype",
+   "spec": {
+    "id": "panel",
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "root": {
+     "type": "text",
+     "text": "Hello"
+    }
+   },
+   "label": "Panel"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "list_saved_prototypes",
+   "requestId": "list"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "list_saved_prototypes"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "delete_saved_prototype",
+   "requestId": "delete",
+   "id": "panel"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "delete_saved_prototype",
+   "id": "panel"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "save_prototype",
+   "label": "Panel"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "save_prototype",
+   "spec": {}
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "delete_saved_prototype"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "delete_saved_prototype",
+   "id": null
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "save_prototype",
+   "spec": null,
+   "label": "Panel"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "patch_prototype",
+   "requestId": "r9",
+   "id": "orders",
+   "baseRevision": 12,
+   "ops": [
+    {
+     "op": "replace",
+     "path": "/data/cartCount",
+     "value": 2
+    }
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "patch_prototype",
+   "id": "orders",
+   "ops": []
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "patch_prototype",
+   "ops": []
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "patch_prototype",
+   "id": "orders"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_commit_text",
+   "text": "value"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_commit_text",
+   "text": "value",
+   "timeoutMs": 1500,
+   "trace": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_commit_text",
+   "requestId": "clear-1",
+   "text": "",
+   "delivery": "clearField"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_commit_text",
+   "requestId": "commit-1",
+   "text": "long text",
+   "timeoutMs": 14500
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_commit_text",
+   "requestId": "commit-1",
+   "text": "long text"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestTest.kt",
+  "json": {
+   "type": "request_hierarchy",
+   "requestId": "test-1"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r1",
+   "success": true,
+   "error": null,
+   "missingAssets": [
+    "hero",
+    "logo"
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r1",
+   "success": true
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r1",
+   "success": true,
+   "error": null,
+   "appearance": {
+    "mode": "dark",
+    "source": "override",
+    "deviceDark": false
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r2",
+   "success": true,
+   "error": null,
+   "prototypes": [
+    {
+     "id": "panel",
+     "persistent": false,
+     "state": {},
+     "pages": {},
+     "lastSequence": 3,
+     "appearance": {
+      "mode": "dark",
+      "source": "override",
+      "deviceDark": false
+     }
+    }
+   ],
+   "droppedEvents": 0
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_event",
+   "timestamp": 42,
+   "id": "panel",
+   "sequence": 4,
+   "kind": "appearance_changed",
+   "name": null,
+   "payload": {
+    "mode": "light",
+    "source": "system"
+   },
+   "state": {},
+   "pages": {}
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r2",
+   "success": true,
+   "prototypes": [
+    {
+     "id": "panel",
+     "persistent": false,
+     "state": {},
+     "lastSequence": 3
+    }
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_result",
+   "timestamp": 42,
+   "requestId": "r1",
+   "success": false,
+   "error": "prototype host not wired"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseObservationTest.kt",
+  "json": {
+   "type": "prototype_event",
+   "timestamp": 42,
+   "id": "panel",
+   "sequence": 1,
+   "kind": "emit",
+   "name": "next",
+   "payload": {
+    "nested": [
+     true,
+     null
+    ]
+   },
+   "state": {
+    "label": "Next",
+    "enabled": true
+   },
+   "pages": {
+    "pager": 0
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseTest.kt",
+  "json": {
+   "type": "patch_prototype",
+   "requestId": "patch",
+   "id": "panel",
+   "baseRevision": 7,
+   "ops": [
+    {
+     "op": "replace",
+     "path": "/state/query",
+     "value": "typed"
+    }
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseTest.kt",
+  "json": {
+   "type": "crash_event",
+   "timestamp": 1700000000000,
+   "event": {
+    "exceptionClass": "java.lang.NullPointerException",
+    "message": null,
+    "stackTrace": "at com.example.Main.run(Main.java:42)",
+    "threadName": "main",
+    "currentScreen": null,
+    "packageName": "com.example.app",
+    "appVersion": null,
+    "deviceInfo": {
+     "model": "Pixel 7",
+     "manufacturer": "Google",
+     "osVersion": "14",
+     "sdkInt": 34
+    },
+    "applicationId": null
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseTest.kt",
+  "json": {
+   "type": "anr_event",
+   "timestamp": 1700000000500,
+   "event": {
+    "pid": 12345,
+    "processName": "com.example.app",
+    "importance": "FOREGROUND",
+    "trace": null,
+    "reason": "Input dispatching timed out",
+    "packageName": "com.example.app",
+    "appVersion": null,
+    "deviceInfo": {
+     "model": "Pixel 7",
+     "manufacturer": "Google",
+     "osVersion": "14",
+     "sdkInt": 34
+    }
+   }
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketResponseTest.kt",
+  "json": {
+   "type": "handled_exception_event",
+   "timestamp": 1700000001000,
+   "event": {
+    "exceptionClass": "java.lang.IllegalStateException",
+    "message": "cart is empty",
+    "stackTrace": "at com.example.Main.run(Main.java:42)",
+    "customMessage": null,
+    "currentScreen": null,
+    "packageName": "com.example.app",
+    "appVersion": null,
+    "deviceInfo": {
+     "model": "Pixel 7",
+     "manufacturer": "Google",
+     "osVersion": "14",
+     "sdkInt": 34
+    },
+    "applicationId": null
+   }
+  },
+  "accepted": true
+ }
+]

@@ -1,5 +1,5 @@
 //! CtrlProxy's WebSocket protocol, as pure logic: the request envelope, the replies and push events
-//! that come back, and which message types exist (`spec`, generated from the Kotlin protocol module).
+//! that come back, and which message types exist (`spec`, generated from the Kotlin protocol module by `scripts/gen-ctrlproxy-spec.py`).
 //!
 //! A request is a JSON object with a `type`, an optional `requestId` and the type's own fields;
 //! a reply echoes the `requestId`. The transport lives in `sim-android`'s `ctrlproxy`.
@@ -25,6 +25,10 @@ pub enum Kind {
     Bool,
     Array,
     Object,
+    /// Any JSON value, `null` included: a nullable Kotlin parameter without a default (present, maybe
+    /// `null`), a Kotlin `String` with a custom serializer (`perfTiming`, an interaction's
+    /// `event`) travels as an embedded object, and an enum or class from another file as its own shape.
+    Any,
 }
 
 impl Kind {
@@ -36,6 +40,7 @@ impl Kind {
             Kind::Bool => v.is_boolean(),
             Kind::Array => v.is_array(),
             Kind::Object => v.is_object(),
+            Kind::Any => true,
         }
     }
 }
@@ -153,6 +158,13 @@ impl Request {
     }
 }
 
+/// Whether the response or event in `text` has the fields its Kotlin class requires. A type this
+/// build doesn't know passes.
+pub fn check_response(text: &str) -> Result<(), ProtocolError> {
+    let (kind, body) = split(text)?;
+    response_spec(&kind).map_or(Ok(()), |spec| spec.check(&body))
+}
+
 /// A message from CtrlProxy.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
@@ -166,13 +178,12 @@ pub enum Incoming {
 
 impl Incoming {
     /// Parses one text frame. Types this client doesn't know still parse as [`Incoming::Message`],
-    /// so a newer APK's events don't break an older client.
+    /// and so does a known type missing a field (see [`check_response`]): a newer or older APK's
+    /// message never fails the call that is waiting on another reply. Only a frame that isn't a JSON
+    /// object with a string `type` is an error.
     pub fn parse(text: &str) -> Result<Incoming, ProtocolError> {
         let (kind, mut body) = split(text)?;
         let request_id = body.get("requestId").and_then(Value::as_str).map(str::to_owned);
-        if let Some(spec) = response_spec(&kind) {
-            spec.check(&body)?;
-        }
         Ok(match kind.as_str() {
             "connected" => Incoming::Connected {
                 id: body.get("id").and_then(Value::as_i64).unwrap_or_default(),

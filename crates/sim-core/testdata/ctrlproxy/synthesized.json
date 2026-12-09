@@ -1,0 +1,607 @@
+{
+ "requests": {
+  "request_hierarchy_if_stale": {
+   "type": "request_hierarchy_if_stale",
+   "requestId": "r1",
+   "sinceTimestamp": 1
+  },
+  "set_hierarchy_interval": {
+   "type": "set_hierarchy_interval",
+   "requestId": "r1"
+  },
+  "request_screenshot": {
+   "type": "request_screenshot",
+   "requestId": "r1"
+  },
+  "request_gesture_start": {
+   "type": "request_gesture_start",
+   "requestId": "r1",
+   "gestureId": "x",
+   "x": 1.5,
+   "y": 1.5
+  },
+  "request_gesture_move": {
+   "type": "request_gesture_move",
+   "requestId": "r1",
+   "gestureId": "x",
+   "x": 1.5,
+   "y": 1.5
+  },
+  "request_gesture_end": {
+   "type": "request_gesture_end",
+   "requestId": "r1",
+   "gestureId": "x",
+   "x": 1.5,
+   "y": 1.5
+  },
+  "request_cancel_ime_commit": {
+   "type": "request_cancel_ime_commit",
+   "requestId": "r1",
+   "targetRequestId": "x"
+  },
+  "request_set_keyboard_profile": {
+   "type": "request_set_keyboard_profile",
+   "requestId": "r1",
+   "profileId": "x"
+  },
+  "request_select_all": {
+   "type": "request_select_all",
+   "requestId": "r1"
+  },
+  "request_click_focused_input": {
+   "type": "request_click_focused_input",
+   "requestId": "r1"
+  },
+  "request_activate_accessibility_link": {
+   "type": "request_activate_accessibility_link",
+   "requestId": "r1",
+   "text": "x"
+  },
+  "install_ca_cert": {
+   "type": "install_ca_cert",
+   "requestId": "r1",
+   "certificate": "x"
+  },
+  "install_ca_cert_from_path": {
+   "type": "install_ca_cert_from_path",
+   "requestId": "r1",
+   "devicePath": "x"
+  },
+  "remove_ca_cert": {
+   "type": "remove_ca_cert",
+   "requestId": "r1"
+  },
+  "get_device_owner_status": {
+   "type": "get_device_owner_status",
+   "requestId": "r1"
+  },
+  "get_permission": {
+   "type": "get_permission",
+   "requestId": "r1",
+   "permission": {}
+  },
+  "get_current_focus": {
+   "type": "get_current_focus",
+   "requestId": "r1"
+  },
+  "get_traversal_order": {
+   "type": "get_traversal_order",
+   "requestId": "r1"
+  },
+  "clear_prototype_storage": {
+   "type": "clear_prototype_storage",
+   "requestId": "r1",
+   "id": "x"
+  },
+  "put_prototype_asset_begin": {
+   "type": "put_prototype_asset_begin",
+   "requestId": "r1",
+   "id": "x",
+   "mimeType": "x",
+   "size": 1,
+   "sha256": "x"
+  },
+  "list_preference_files": {
+   "type": "list_preference_files",
+   "requestId": "r1",
+   "packageName": "x"
+  },
+  "reset_keystore": {
+   "type": "reset_keystore",
+   "requestId": "r1",
+   "packageName": "x"
+  },
+  "export_attestation": {
+   "type": "export_attestation",
+   "requestId": "r1"
+  },
+  "discover_keystore": {
+   "type": "discover_keystore",
+   "requestId": "r1",
+   "packageName": "x"
+  },
+  "get_sdk_capabilities": {
+   "type": "get_sdk_capabilities",
+   "requestId": "r1",
+   "packageName": "x"
+  },
+  "get_preference": {
+   "type": "get_preference",
+   "requestId": "r1",
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x"
+  },
+  "set_preference": {
+   "type": "set_preference",
+   "requestId": "r1",
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x",
+   "value": {},
+   "valueType": "x"
+  },
+  "remove_preference": {
+   "type": "remove_preference",
+   "requestId": "r1",
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x"
+  },
+  "clear_preferences": {
+   "type": "clear_preferences",
+   "requestId": "r1",
+   "packageName": "x",
+   "fileName": "x"
+  },
+  "request_global_action": {
+   "type": "request_global_action",
+   "requestId": "r1",
+   "action": "x"
+  },
+  "validate_frame_context": {
+   "type": "validate_frame_context",
+   "requestId": "r1",
+   "frameContext": "x"
+  },
+  "request_device_info": {
+   "type": "request_device_info",
+   "requestId": "r1"
+  },
+  "set_recomposition_tracking": {
+   "type": "set_recomposition_tracking",
+   "requestId": "r1",
+   "enabled": true
+  },
+  "set_network_mock_rules": {
+   "type": "set_network_mock_rules",
+   "requestId": "r1",
+   "rules": []
+  },
+  "set_network_error_simulation": {
+   "type": "set_network_error_simulation",
+   "requestId": "r1",
+   "enabled": true
+  },
+  "advance_prototype_clock": {
+   "type": "advance_prototype_clock",
+   "requestId": "r1",
+   "id": "x",
+   "advanceTimeMs": 1
+  },
+  "simulate_prototype_platform": {
+   "type": "simulate_prototype_platform",
+   "requestId": "r1",
+   "id": "x",
+   "event": "x",
+   "data": {}
+  },
+  "queue_prototype_call_outcome": {
+   "type": "queue_prototype_call_outcome",
+   "requestId": "r1",
+   "id": "x",
+   "call": "x",
+   "outcome": {}
+  }
+ },
+ "responses": {
+  "connected": {
+   "type": "connected",
+   "id": 1
+  },
+  "error": {
+   "type": "error",
+   "requestId": "r1",
+   "error": "x"
+  },
+  "hierarchy_update": {
+   "type": "hierarchy_update",
+   "requestId": "r1",
+   "timestamp": 1,
+   "data": {}
+  },
+  "interaction_event": {
+   "type": "interaction_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "package_event": {
+   "type": "package_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "display_transition": {
+   "type": "display_transition",
+   "timestamp": 1,
+   "change": "x",
+   "displayId": 1
+  },
+  "navigation_event": {
+   "type": "navigation_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "network_event": {
+   "type": "network_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "websocket_frame_event": {
+   "type": "websocket_frame_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "log_event": {
+   "type": "log_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "broadcast_event": {
+   "type": "broadcast_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "lifecycle_event": {
+   "type": "lifecycle_event",
+   "timestamp": 1,
+   "event": {}
+  },
+  "frame_metrics_event": {
+   "type": "frame_metrics_event",
+   "timestamp": 1,
+   "frameMetrics": {}
+  },
+  "storage_changed": {
+   "type": "storage_changed",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x"
+  },
+  "screenshot": {
+   "type": "screenshot",
+   "requestId": "r1",
+   "timestamp": 1,
+   "data": "x"
+  },
+  "screenshot_error": {
+   "type": "screenshot_error",
+   "requestId": "r1",
+   "timestamp": 1,
+   "error": "x"
+  },
+  "swipe_result": {
+   "type": "swipe_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "tap_coordinates_result": {
+   "type": "tap_coordinates_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "drag_result": {
+   "type": "drag_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "pinch_result": {
+   "type": "pinch_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "set_text_result": {
+   "type": "set_text_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "commit_text_result": {
+   "type": "commit_text_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "insert_text_result": {
+   "type": "insert_text_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "insert_text_state_result": {
+   "type": "insert_text_state_result",
+   "requestId": "r1",
+   "timestamp": 1
+  },
+  "cancel_ime_commit_result": {
+   "type": "cancel_ime_commit_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "targetRequestId": "x",
+   "partialApplication": true
+  },
+  "set_network_mock_rules_result": {
+   "type": "set_network_mock_rules_result",
+   "requestId": "r1",
+   "timestamp": 1
+  },
+  "set_keyboard_profile_result": {
+   "type": "set_keyboard_profile_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true
+  },
+  "keyboard_profiles_result": {
+   "type": "keyboard_profiles_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "catalogId": "x"
+  },
+  "ime_action_result": {
+   "type": "ime_action_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "select_all_result": {
+   "type": "select_all_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "action_result": {
+   "type": "action_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "clipboard_result": {
+   "type": "clipboard_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "action": "x",
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "settings_get_result": {
+   "type": "settings_get_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "namespace": "x",
+   "key": "x",
+   "totalTimeMs": 1
+  },
+  "settings_put_result": {
+   "type": "settings_put_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "namespace": "x",
+   "key": "x",
+   "totalTimeMs": 1
+  },
+  "settings_list_result": {
+   "type": "settings_list_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "namespace": "x",
+   "totalTimeMs": 1
+  },
+  "ca_cert_result": {
+   "type": "ca_cert_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "action": "x",
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "device_owner_status_result": {
+   "type": "device_owner_status_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1,
+   "isDeviceOwner": true,
+   "isAdminActive": true
+  },
+  "permission_result": {
+   "type": "permission_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "permission": "x",
+   "granted": true,
+   "totalTimeMs": 1
+  },
+  "global_action_result": {
+   "type": "global_action_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "action": "x",
+   "totalTimeMs": 1
+  },
+  "frame_context_validation_result": {
+   "type": "frame_context_validation_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "device_info_result": {
+   "type": "device_info_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "totalTimeMs": 1
+  },
+  "current_focus_result": {
+   "type": "current_focus_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "totalTimeMs": 1
+  },
+  "traversal_order_result": {
+   "type": "traversal_order_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "totalTimeMs": 1
+  },
+  "highlight_response": {
+   "type": "highlight_response",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true
+  },
+  "keystore_reset": {
+   "type": "keystore_reset",
+   "requestId": "r1",
+   "timestamp": 1,
+   "state": {}
+  },
+  "attestation_chain": {
+   "type": "attestation_chain",
+   "requestId": "r1",
+   "timestamp": 1,
+   "certificateChainBase64": []
+  },
+  "keystore_discovery": {
+   "type": "keystore_discovery",
+   "requestId": "r1",
+   "timestamp": 1,
+   "state": {}
+  },
+  "sdk_capabilities": {
+   "type": "sdk_capabilities",
+   "requestId": "r1",
+   "timestamp": 1,
+   "state": {}
+  },
+  "preference_files": {
+   "type": "preference_files",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "success": true
+  },
+  "preferences": {
+   "type": "preferences",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "success": true
+  },
+  "subscribe_storage_result": {
+   "type": "subscribe_storage_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "success": true
+  },
+  "unsubscribe_storage_result": {
+   "type": "unsubscribe_storage_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "success": true
+  },
+  "get_preference_result": {
+   "type": "get_preference_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x",
+   "success": true
+  },
+  "set_preference_result": {
+   "type": "set_preference_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x",
+   "success": true
+  },
+  "remove_preference_result": {
+   "type": "remove_preference_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "key": "x",
+   "success": true
+  },
+  "clear_preferences_result": {
+   "type": "clear_preferences_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "packageName": "x",
+   "fileName": "x",
+   "success": true
+  },
+  "installed_packages_result": {
+   "type": "installed_packages_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "userId": 1,
+   "totalTimeMs": 1
+  },
+  "package_info_result": {
+   "type": "package_info_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "packageName": "x",
+   "totalTimeMs": 1
+  },
+  "launch_intent_result": {
+   "type": "launch_intent_result",
+   "requestId": "r1",
+   "timestamp": 1,
+   "success": true,
+   "packageName": "x",
+   "totalTimeMs": 1
+  }
+ }
+}

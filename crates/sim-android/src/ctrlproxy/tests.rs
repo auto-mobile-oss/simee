@@ -50,7 +50,7 @@ fn request_and_response_with_an_event_between() {
     let (port, server) = fake(|ws| {
         let req = next_request(ws);
         assert_eq!(req["type"], "request_tap_coordinates");
-        send(ws, json!({"type": "interaction_event", "timestamp": 2, "event": "{}"}));
+        send(ws, json!({"type": "interaction_event", "timestamp": 2, "event": {"kind": "tap", "x": 1}}));
         send(
             ws,
             json!({"type": "tap_coordinates_result", "requestId": req["requestId"], "success": true, "totalTimeMs": 4, "timestamp": 3}),
@@ -62,7 +62,24 @@ fn request_and_response_with_an_event_between() {
     assert_eq!(reply.kind, "tap_coordinates_result");
     assert_eq!(reply.body["success"], true);
     let events = client.take_events();
-    assert!(matches!(&events[..], [Incoming::Message { kind, .. }] if kind == "interaction_event"));
+    assert!(matches!(&events[..], [Incoming::Message { kind, body, .. }] if kind == "interaction_event" && body["event"]["kind"] == "tap"));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_frame_that_is_not_a_message_does_not_fail_the_call() {
+    let (port, server) = fake(|ws| {
+        let req = next_request(ws);
+        ws.send(Message::text("not json")).unwrap();
+        ws.send(Message::text(r#"["an","array"]"#)).unwrap();
+        // A known type missing its required field is still a message, kept for the caller.
+        send(ws, json!({"type": "interaction_event", "timestamp": 2}));
+        send(ws, json!({"type": "tap_coordinates_result", "requestId": req["requestId"], "success": true, "timestamp": 3}));
+    });
+    let mut client = Client::connect(port, quick()).unwrap();
+    assert_eq!(client.call(tap()).unwrap().kind, "tap_coordinates_result");
+    assert_eq!(client.skipped_frames(), 2);
+    assert_eq!(client.take_events().len(), 1);
     server.join().unwrap();
 }
 

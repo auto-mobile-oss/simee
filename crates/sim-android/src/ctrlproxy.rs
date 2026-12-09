@@ -38,7 +38,7 @@ impl Default for Timeouts {
 /// Why a call failed.
 #[derive(Debug)]
 pub enum Error {
-    /// The request was refused before it was sent, or a message made no sense.
+    /// The request was refused before it was sent.
     Protocol(ProtocolError),
     /// CtrlProxy answered with an error (`error` message or `success: false`).
     Remote { request_id: Option<String>, message: String },
@@ -85,6 +85,7 @@ pub struct Client {
     next_id: u64,
     supported: Vec<String>,
     events: VecDeque<Incoming>,
+    skipped: u64,
 }
 
 impl Client {
@@ -99,7 +100,7 @@ impl Client {
         stream.set_write_timeout(Some(timeouts.call)).map_err(|e| Error::Io(e.to_string()))?;
         let url = format!("ws://{addr}{PATH}");
         let (socket, _) = tungstenite::client(url.as_str(), stream).map_err(|e| Error::Io(format!("handshake with {url}: {e}")))?;
-        let mut client = Client { socket, port, timeouts, next_id: 1, supported: Vec::new(), events: VecDeque::new() };
+        let mut client = Client { socket, port, timeouts, next_id: 1, supported: Vec::new(), events: VecDeque::new(), skipped: 0 };
         match client.read(Instant::now() + timeouts.connect)? {
             Some(Incoming::Connected { supported_commands, .. }) => client.supported = supported_commands,
             Some(other) => client.keep(other),
@@ -130,6 +131,12 @@ impl Client {
     /// Push events that arrived while a call waited, oldest first.
     pub fn take_events(&mut self) -> Vec<Incoming> {
         self.events.drain(..).collect()
+    }
+
+    /// How many text frames were dropped because they weren't a JSON object with a `type`. A call
+    /// waiting on its reply goes on past one; it never fails the call.
+    pub fn skipped_frames(&self) -> u64 {
+        self.skipped
     }
 
     /// Sends `request` (given an id if it has none) and waits for the reply that echoes it.
@@ -179,7 +186,11 @@ impl Client {
             // A zero read timeout is an error on some platforms, and `left` is not zero here.
             self.socket.get_ref().set_read_timeout(Some(left)).map_err(|e| Error::Io(e.to_string()))?;
             match self.socket.read() {
-                Ok(Message::Text(text)) => return Ok(Some(Incoming::parse(text.as_str())?)),
+                Ok(Message::Text(text)) => match Incoming::parse(text.as_str()) {
+                    Ok(message) => return Ok(Some(message)),
+                    // Not a reply to anything we can match: keep waiting for the awaited one.
+                    Err(_) => self.skipped += 1,
+                },
                 Ok(Message::Close(frame)) => {
                     return Err(Error::Closed(
                         frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "no reason given".into()),
