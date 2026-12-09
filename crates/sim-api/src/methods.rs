@@ -1719,10 +1719,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
          (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
          the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
-         verified (false with a warning when the field holds something else after 3 s); it waits at most 10 s in all \
+         verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all \
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
          don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
-         typing answers value: null, verified: false and a warning, and a failure partway is ambiguous. A secure field's \
+         typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
          pasted text is taken off the pasteboard after. No stock path. Its other actions answer unsupported (#2429). \
          Android: no backend, and append_text is iOS's",
     ),
