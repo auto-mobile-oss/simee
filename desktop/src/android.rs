@@ -22,8 +22,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use emu_proto::frame_trace::{self, Stage};
 use rune::Pixels;
-use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::hid::{KeyStroke, linux_keycode};
 use sim_core::rotation::Rotation;

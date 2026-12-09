@@ -1,7 +1,7 @@
 use std::net::TcpListener;
 use std::thread;
 
-use sim_core::a11y::wire::encode_frame;
+use sim_a11y::wire::encode_frame;
 
 use super::*;
 
@@ -117,7 +117,7 @@ const PONG: &str = r#"{"t":"pong","up":1}"#;
 
 #[test]
 fn an_action_answers_whether_the_framework_accepted_it() {
-    use sim_core::a11y::act::{Act, Acted, Global};
+    use sim_a11y::act::{Act, Acted, Global};
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         "act" => vec![r#"{"t":"unwatched"}"#.into(), r#"{"t":"acted","accepted":true,"offered":true}"#.into()],
@@ -138,7 +138,7 @@ fn an_action_answers_whether_the_framework_accepted_it() {
 
 #[test]
 fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         _ => vec![r#"{"t":"error","code":"stale","msg":"window 3 has no node `k` now"}"#.into()],
@@ -157,7 +157,7 @@ fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
 /// never `not sent`: the caller doesn't send it again.
 #[test]
 fn a_close_after_the_action_is_read_may_have_run_and_is_not_retryable() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let acts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = acts.clone();
     let stream = fake_server(move |op| match op {
@@ -177,7 +177,7 @@ fn a_close_after_the_action_is_read_may_have_run_and_is_not_retryable() {
 
 #[test]
 fn an_expect_guard_goes_to_the_server_with_the_action() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         _ => vec![r#"{"t":"error","code":"stale","msg":"node `k` of window 3 no longer matches `expect`"}"#.into()],
@@ -191,7 +191,7 @@ fn an_expect_guard_goes_to_the_server_with_the_action() {
 #[test]
 fn the_server_knows_every_action_the_client_sends() {
     // The Rust table checks names; the server resolves them through its own `ACTIONS` table.
-    for (name, _) in sim_core::a11y::act::NODE_ACTIONS {
+    for (name, _) in sim_a11y::act::NODE_ACTIONS {
         assert!(SOURCE.contains(&format!("\"{name}\")")), "SimeeUi.java has no action `{name}`");
     }
     for kind in ["\"chars\"", "\"string\"", "\"int\"", "\"float\"", "\"bool\""] {

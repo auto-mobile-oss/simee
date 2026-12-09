@@ -23,6 +23,7 @@ rsa.workspace = true
 # `adbkey`: the host's entropy for a new adb key (`SysRng`, the RNG rsa takes).
 getrandom = { workspace = true, features = ["sys_rng"] }
 sim-bundle.workspace = true
+emu-proto.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true
 

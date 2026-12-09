@@ -305,7 +305,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
-                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
+                        ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
@@ -460,7 +460,7 @@ impl Hardware {
     /// free page reporting: what the balloon holds comes out of the guest's free memory and the
     /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
     fn memory(&mut self, line: &str, waiting: bool) -> String {
-        use sim_core::memory::{Balloon, Report, target_refusal};
+        use emu_proto::memory::{Balloon, Report, target_refusal};
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
             ["memory", "target", mib] => match mib.parse::<u64>() {
@@ -1430,7 +1430,7 @@ shell)
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
     # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
     # no keyguard showing.
-    "dumpsys activity activities; echo @@simee-foreground:policy"*)
+    "dumpsys -t 3 activity activities; echo @@simee-foreground:policy"*)
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
@@ -1438,6 +1438,44 @@ shell)
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
+    # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
+    # windowing state copies the file named for it over the dump when there is one:
+    # `activities.mode<n>` for `am start --windowingMode <n>`, `activities.resized` for `am task
+    # resize`, `activities.split` for the WM Shell's moveToSideStage (the module-prefixed form
+    # only when `wmshell.prefixed` is there, else the bare one), `activities.pip` for Home.
+    # `wm.refuse` makes `am start` print an error; `wm.log` lists the commands run.
+    "dumpsys activity activities")
+      if [ -e "$d/activities.dump" ]; then cat "$d/activities.dump"; else printf '%s\n' \
+        'ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)' \
+        'Display #0 (activities from top to bottom):' \
+        '  * Task{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 visible=true mode=fullscreen translucent=false sz=2}' \
+        '    mBounds=Rect(0, 0 - 0, 0)' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #1: ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}' \
+        '    * Hist  #0: ActivityRecord{9e8f7a6 u0 com.example.app/.MainActivity t12}' \
+        '  * Task{b7e1a90 #3 type=home I=com.android.launcher3/.Launcher U=0 visible=false mode=fullscreen translucent=false sz=1}' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #0: ActivityRecord{1c2d3e4 u0 com.android.launcher3/.Launcher t3}' \
+        'ActivityTaskSupervisor state:' \
+        '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}'; fi;;
+    "am start "*" --windowingMode "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wm.refuse" ]; then printf 'Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n'; exit 0; fi
+      [ -e "$d/activities.mode${2##* }" ] && cp "$d/activities.mode${2##* }" "$d/activities.dump"
+      printf 'Starting: Intent { act=android.intent.action.MAIN cmp=com.example.app/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n';;
+    "am task resize "*) echo "$2" >> "$d/wm.log"; [ -e "$d/activities.resized" ] && cp "$d/activities.resized" "$d/activities.dump"; true;;
+    "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
+    "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
+    "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
+      k=${2#settings put global }; echo "$2" >> "$d/wm.log"; echo "${k#* }" > "$d/wm.setting.${k%% *}";;
     # `intent` (#2440): a broadcast to `x.FAIL` is refused as a protected one; a
     # service named `.Gone` isn't found.
     "am broadcast "*"x.FAIL"*) echo "java.lang.SecurityException: Permission Denial: not allowed to send broadcast x.FAIL from pid=1, uid=2000";;

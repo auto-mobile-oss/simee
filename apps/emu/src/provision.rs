@@ -308,7 +308,12 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         return Ok(());
     }
     println!("installing renderer r{} (lib64 of the {} package)", d.revision, renderer::PACKAGE);
-    let inst = sdk.install_renderer(&d)?;
+    // Asked again under the renderer's lock: a concurrent install may have finished meanwhile.
+    let present = || installed_and_current(&renderer::installed(root), renderer::current_revision(root), d.revision).is_some();
+    let Some(inst) = sdk.install_renderer_new(&d, present)? else {
+        println!("have renderer r{} (installed by another run)", d.revision);
+        return Ok(());
+    };
     println!(
         "installed renderer r{} at {} ({} on disk, from a {} archive)",
         d.revision,

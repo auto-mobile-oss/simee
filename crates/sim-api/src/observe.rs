@@ -40,7 +40,7 @@
 //! - **`act {device, window, key, action, args?, expect?}`** and **`global_action {device, action}`**
 //!   (#2115) run an accessibility action on one node, addressed by the wire format's window id and
 //!   node key, or a global action (back, home, recents...), through the same reader and kept
-//!   connection as `observe`, checked first by `sim_core::a11y::act`. They answer whether the
+//!   connection as `observe`, checked first by `sim_a11y::act`. They answer whether the
 //!   framework accepted the action. A key the window no longer holds, or a node that no longer
 //!   shows `expect`'s label, value or identifier (a recycled row), is refused with the code
 //!   `stale`, and nothing is performed. An action is sent once: a `ping` checks the kept connection
@@ -48,7 +48,7 @@
 //!   once written, any failure says it may have run (`sim_android::ui::MAY_HAVE_RUN`) and it is
 //!   never sent again.
 //! - **`hit_test {device, x, y, display?}`** reads the screen as `observe` does and answers the
-//!   node at the pixel (`sim_core::a11y::act::hit_test`): its window, key and fields.
+//!   node at the pixel (`sim_a11y::act::hit_test`): its window, key and fields.
 //!
 //! No fallbacks: when the reader can't run, both answer an error whose message starts with a code
 //! and a colon, `docs/observe.md` "Errors": `busy`, `not_booted`, `not_built`, `unsupported` or
@@ -61,9 +61,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_a11y::act::{Act, Acted, Global};
+use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
-use sim_core::a11y::act::{Act, Acted, Global};
-use sim_core::a11y::wire::{Frame, ObserveFrame};
 use sim_core::platform::Platform;
 
 use crate::params::{need_str, opt_bool};
@@ -721,7 +721,7 @@ fn call_with(
             };
             let observed = reader.observe(device, Automation::Off)?;
             let frame = ObserveFrame::from_value(&observed).map_err(|e| coded(code::EXTRACT, e))?;
-            Ok(match sim_core::a11y::act::hit_test(&frame, display, x, y) {
+            Ok(match sim_a11y::act::hit_test(&frame, display, x, y) {
                 Some((window, node)) => {
                     let mut node = node.clone();
                     node.children.clear();

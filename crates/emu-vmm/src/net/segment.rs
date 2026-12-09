@@ -2,7 +2,7 @@
 //!
 //! A segment is a directory of Unix datagram sockets, one per member (`m<k>.sock`), and every
 //! datagram is one Ethernet frame. A member's frames go straight to the member that owns the
-//! destination MAC (the addresses are derived, `sim_core::segment`); broadcast, multicast and
+//! destination MAC (the addresses are derived, `emu_proto::segment`); broadcast, multicast and
 //! unicast to a MAC nobody owns go to every other member, so mDNS and Nearby's Wi-Fi LAN medium
 //! cross between guests. There is no central process: a member that isn't running is a cable
 //! that isn't plugged in, and its frames are dropped, as on a hub. Nothing is learned and
@@ -21,7 +21,7 @@
 //! writable by group or others, a root-owned sticky directory like `/tmp` excepted), refuses a
 //! segment directory that isn't this user's, is a link or a file, or that others can write to
 //! (anything they planted while it was open stays), refuses entries that aren't this user's, and
-//! uses the resolved path from then on. `sim_core::segment::default_root` puts segments in a
+//! uses the resolved path from then on. `emu_proto::segment::default_root` puts segments in a
 //! per-user private directory, where none of this has anything to refuse.
 use std::collections::VecDeque;
 use std::io;
@@ -34,7 +34,7 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
-use sim_core::segment::{self, SegmentSpec};
+use emu_proto::segment::{self, SegmentSpec};
 
 use crate::virtio::net::{Backend, RxReady};
 

@@ -19,10 +19,10 @@ use serde_json::{Map, Value, json};
 
 use super::*;
 
-const ANDROID: &str = include_str!("../../testdata/observe/android-settings-api36.json");
-const IOS: &str = include_str!("../../testdata/observe/ios-settings-26.5.json");
-const IOS_AFTER: &str = include_str!("../../testdata/observe/ios-settings-26.5-search.json");
-const IOS_DIFF: &str = include_str!("../../testdata/observe/ios-settings-26.5-search.diff.json");
+const ANDROID: &str = include_str!("../../sim-core/testdata/observe/android-settings-api36.json");
+const IOS: &str = include_str!("../../sim-core/testdata/observe/ios-settings-26.5.json");
+const IOS_AFTER: &str = include_str!("../../sim-core/testdata/observe/ios-settings-26.5-search.json");
+const IOS_DIFF: &str = include_str!("../../sim-core/testdata/observe/ios-settings-26.5-search.diff.json");
 
 /// Classes CtrlProxy leaves out of a node (`ViewHierarchyExtractor.kt:282-288`).
 const OMITTED_CLASSES: [&str; 4] =

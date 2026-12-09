@@ -1,11 +1,11 @@
 use super::*;
-use crate::a11y::ios_ax::{Reply, parse};
-use crate::a11y::wire::{Frame, ObserveFrame};
+use crate::ios_ax::{Reply, parse};
+use crate::wire::{Frame, ObserveFrame};
 
 // The helper's captures (`ios_ax_tests.rs`): Settings with the keyboard up (iOS 27.2) and Maps
 // behind SpringBoard's location prompt (iOS 26.5).
-const KEYBOARD: &str = include_str!("../../testdata/a11y-axserver-keyboard-ios27.2.json");
-const ALERT: &str = include_str!("../../testdata/a11y-axserver-alert-ios26.5.json");
+const KEYBOARD: &str = include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json");
+const ALERT: &str = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
 
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 

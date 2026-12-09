@@ -1093,6 +1093,9 @@ mod tests {
             deletable: true,
             bytes: None,
             last_used_unix: None,
+            supported_architectures: vec![],
+            mount_path: None,
+            parent_mount_path: None,
         }
     }
 
