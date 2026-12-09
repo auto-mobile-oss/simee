@@ -255,7 +255,7 @@ pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Result<Option<Cho
     let mut skipped = Vec::new();
     if let Some(dir) = override_dir {
         check_override(dir)?;
-        let reason = "named by -renderer or SIMEE_RENDERER".to_string();
+        let reason = "named by the renderer override".to_string();
         return Ok(Some(Choice { lib64: dir.to_path_buf(), source: Source::Override, reason, skipped }));
     }
     let mut sdk = sdk_emulator_lib64(sdk_root).map(|p| {
@@ -284,7 +284,8 @@ pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Result<Option<Cho
 }
 
 /// An override must be a directory holding the backend library, and (when its header says) one
-/// built for this host: a bad one is an error, never a quiet fall back to another renderer.
+/// built for this host: a bad one is an error, never a quiet fall back to another renderer. A
+/// fat (universal) Mach-O or a big-endian one reads as unknown architecture and passes.
 pub fn check_override(dir: &Path) -> Result<(), String> {
     let backend = dir.join(BACKEND);
     if !dir.is_dir() {
@@ -303,25 +304,68 @@ pub fn check_override(dir: &Path) -> Result<(), String> {
 
 static FLAG_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Sets the override from `emu -renderer <dir>`, which wins over [`OVERRIDE_ENV`]. Validates it.
-pub fn set_override(dir: &Path) -> Result<(), String> {
-    check_override(dir)?;
-    FLAG_OVERRIDE.set(dir.to_path_buf()).map_err(|_| "-renderer was given twice".to_string())
+/// Records `emu -renderer <dir>`, which wins over [`OVERRIDE_ENV`]. Doesn't validate it: a mode
+/// that never loads the renderer (`-help`, `-provision-renderer`) must not fail on a bad one;
+/// [`check_env_override`] runs where a boot is about to pick a renderer.
+pub fn set_override(dir: &Path) {
+    // A second call keeps the first: `emu` parses one `-renderer`.
+    let _ = FLAG_OVERRIDE.set(dir.to_path_buf());
+}
+
+/// The override in force and where it came from: `-renderer`, else [`OVERRIDE_ENV`].
+pub fn override_source() -> Option<(PathBuf, &'static str)> {
+    if let Some(dir) = FLAG_OVERRIDE.get() {
+        return Some((dir.clone(), "-renderer"));
+    }
+    std::env::var_os(OVERRIDE_ENV).filter(|v| !v.is_empty()).map(|v| (PathBuf::from(v), OVERRIDE_ENV))
 }
 
 /// The override in force: `-renderer`, else [`OVERRIDE_ENV`].
 pub fn override_dir() -> Option<PathBuf> {
-    FLAG_OVERRIDE.get().cloned().or_else(|| std::env::var_os(OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from))
+    override_source().map(|(dir, _)| dir)
 }
 
-/// [`choose`] with [`override_dir`] as the override.
+/// Validates the override in force, if any ([`check_override`]); the error names where it came from.
+pub fn check_env_override() -> Result<(), String> {
+    match override_source() {
+        Some((dir, from)) => check_override(&dir).map_err(|e| format!("{e} (named by {from})")),
+        None => Ok(()),
+    }
+}
+
+/// [`choose`] with the override in force ([`override_source`]) as the override.
 pub fn choose_from_env(sdk_root: &Path) -> Result<Option<Choice>, String> {
-    choose(sdk_root, override_dir().as_deref())
+    choose_named(sdk_root, override_source())
 }
 
-/// The `lib64` to load the renderer from ([`choose_from_env`]); none when the override is invalid.
+/// [`choose`] with `source` (a directory and what named it) as the override.
+pub fn choose_named(sdk_root: &Path, source: Option<(PathBuf, &str)>) -> Result<Option<Choice>, String> {
+    let mut choice = choose(sdk_root, source.as_ref().map(|(d, _)| d.as_path())).map_err(|e| match &source {
+        Some((_, from)) => format!("{e} (named by {from})"),
+        None => e,
+    })?;
+    if let (Some(c), Some((_, from))) = (choice.as_mut(), &source)
+        && c.source == Source::Override
+    {
+        c.reason = format!("named by {from}");
+    }
+    Ok(choice)
+}
+
+/// What would load for an inventory or a warm-up that must not stop at a bad override: the
+/// override's choice, else (invalid override) the choice without one.
+pub fn choose_lenient(sdk_root: &Path) -> Option<Choice> {
+    choose_lenient_named(sdk_root, override_source())
+}
+
+/// [`choose_lenient`] with `source` as the override.
+pub fn choose_lenient_named(sdk_root: &Path, source: Option<(PathBuf, &str)>) -> Option<Choice> {
+    choose_named(sdk_root, source).or_else(|_| choose(sdk_root, None)).ok().flatten()
+}
+
+/// The `lib64` to load the renderer from ([`choose_lenient`]): an invalid override falls back.
 pub fn find_lib64(sdk_root: &Path) -> Option<PathBuf> {
-    choose_from_env(sdk_root).ok().flatten().map(|c| c.lib64)
+    choose_lenient(sdk_root).map(|c| c.lib64)
 }
 
 /// Bytes on disk under `path`, symlinks counted as themselves.

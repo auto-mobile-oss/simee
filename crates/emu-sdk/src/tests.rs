@@ -429,6 +429,14 @@ fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() 
     std::fs::write(foreign.join(renderer::BACKEND), elf(other)).expect("write");
     let err = renderer::choose(&sdk, Some(&foreign)).expect_err("wrong arch");
     assert!(err.contains("is built for"), "{err}");
+    // Named, the error and the plan line say which of the flag and the variable it was; the
+    // lenient choice (inventories, warm-ups) falls back to what loads without the override.
+    let err = renderer::choose_named(&sdk, Some((empty.to_path_buf(), "SIMEE_RENDERER"))).expect_err("no backend");
+    assert!(err.ends_with("(named by SIMEE_RENDERER)"), "{err}");
+    let c = renderer::choose_named(&sdk, Some((custom.to_path_buf(), "-renderer"))).expect("valid").expect("choice");
+    assert_eq!(c.reason, "named by -renderer");
+    let c = renderer::choose_lenient_named(&sdk, Some((empty.to_path_buf(), "SIMEE_RENDERER"))).expect("falls back");
+    assert_eq!((c.lib64, c.source), (sdk.join("emulator/lib64"), renderer::Source::SdkPackage));
     let _ = std::fs::remove_dir_all(empty);
     let _ = std::fs::remove_dir_all(foreign);
     let _ = std::fs::remove_dir_all(sdk);

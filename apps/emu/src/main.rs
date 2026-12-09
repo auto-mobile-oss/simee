@@ -411,14 +411,10 @@ fn real_main() -> Result<ExitCode> {
         }
     }
     let opts = args::parse(std::env::args().skip(1))?;
-    // An override that can't work is an error, before anything else, never a quiet other renderer.
-    match &opts.renderer {
-        Some(dir) => emu_sdk::renderer::set_override(std::path::Path::new(dir)).map_err(anyhow::Error::msg)?,
-        None => {
-            if let Some(dir) = emu_sdk::renderer::override_dir() {
-                emu_sdk::renderer::check_override(&dir).map_err(anyhow::Error::msg)?;
-            }
-        }
+    // Recorded now, validated where a boot picks a renderer: `-help` and `-provision-renderer`
+    // must work with a bad one.
+    if let Some(dir) = &opts.renderer {
+        emu_sdk::renderer::set_override(std::path::Path::new(dir));
     }
     let env = emu_avd::Env::from_env();
 
@@ -482,6 +478,8 @@ fn real_main() -> Result<ExitCode> {
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
+    // An override that can't work is an error, never a quiet other renderer.
+    emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
     if opts.dry_run {
         return dry_run(&env, &name, &opts);
     }

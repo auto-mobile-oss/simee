@@ -1033,7 +1033,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
-    let loaded = emu_sdk::renderer::choose_from_env(sdk).ok().flatten().is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
+    let loaded = emu_sdk::renderer::choose_lenient(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
     let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
     let mut item = Item {
         kind: "sdk_emulator",

@@ -253,7 +253,7 @@ pub fn host_have(sdk: &Sdk, item: &str, o: &InstallOptions) -> Option<String> {
             sdk.is_installed(&emu_sdk::install_dir(&image)).then_some(image)
         }
         PLATFORM_TOOLS => sdk.is_installed(&emu_sdk::install_dir(PLATFORM_TOOLS)).then(|| "platform-tools".to_owned()),
-        _ => emu_sdk::renderer::choose_from_env(root).ok().flatten().map(|c| c.lib64.display().to_string()),
+        _ => emu_sdk::renderer::choose_lenient(root).map(|c| c.lib64.display().to_string()),
     }
 }
 
