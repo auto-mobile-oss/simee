@@ -1027,6 +1027,51 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          wait_foreground: 30 s at most",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
+    // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
+    (
+        "app_state",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "An app's state: {bundle_id, state (foreground|background|suspended|terminated), running, pid, suspended}. \
+         foreground: in front (Android: its activity is resumed on display 0; iOS: foreground names it); suspended: \
+         running but held off the CPU (Android: the cached-app freezer froze it; iOS: its process is stopped by a \
+         signal, as on a parked device; RunningBoard's own suspension can't be read from the host, so such an app \
+         reads background with suspended null); background: running otherwise. backend: Android's two paths run one `adb shell` of pidof, the \
+         process's cgroup.freeze and dumpsys activity activities, native over simee's own adb client, stock the adb binary; \
+         iOS native finds the process by its launchd label (libproc) and reads foreground natively, stock reads `simctl \
+         spawn launchctl list`, the host's `ps -o stat=` and foreground's stock path",
+    ),
+    (
+        "wait_for_app_state",
+        "device, bundle_id, state(running|foreground|background|suspended|terminated), timeout_ms?(5000, at most 60000), \
+         backend?(auto|native|stock); iOS: set?",
+        "Wait until an app is in `state` (running: any but terminated; background: background or suspended), reading as \
+         app_state does every 100 ms (a read that fails, as one can mid-transition, is read again): app_state's answer with \
+         matched (false when timeout_ms passed first, with the last state read; the last read's error when none worked) \
+         and waited_ms. iOS native: a cold first call starts observe's helper (seconds, up to about 35 s), which can run \
+         past the 5 s default timeout_ms",
+    ),
+    (
+        "background_app",
+        "device, bundle_id, kill?(false), backend?(auto|native|stock); iOS: set?",
+        "Send a running app to the background: Home when it is in front, then a wait (up to 5 s) for it to leave the front; \
+         kill: then kill it (Android: `am kill`, which stops only a process Android considers safe to; iOS: SIGKILL) and \
+         wait for it to go. Answers app_state's fields with was (the state before), pressed_home, killed and waited_ms; \
+         note when the app outlived the kill. An app that isn't running is an error. Android: Home is `input keyevent 3` \
+         over simee's adb client (native) or the adb binary (stock); iOS: native only (the HID's Home; simctl has none)",
+    ),
+    (
+        "crash_app",
+        "device, bundle_id, signal?(SIGABRT|SIGSEGV|SIGBUS|SIGILL|SIGFPE|SIGTRAP), timeout_ms?(60000, at most 180000), \
+         backend?(auto|native|stock); iOS: set?",
+        "Crash a running app with a signal (default SIGABRT) and wait for its crash report: {bundle_id, pid, signal, crashed \
+         (the process went, or the system started another), state, report, waited_ms}; report is the one naming the \
+         crashed pid (Android: the DropBox report's text, as crash_reports gives it; iOS: the .ips path on the host), null \
+         with a note when none came within timeout_ms (the host's ReportCrash can take a minute on a loaded Mac). An app that isn't running is an error. The signal goes only to a pid \
+         still the app's: Android checks it with pidof and signals in the same `adb shell`, as the shell user, else as \
+         root (`su 0`, google_apis images; without su, no crash_app); iOS native checks the pid's launchd label again \
+         right before kill(2), stock signals the app's job with `simctl spawn launchctl kill`; a pid that is no longer \
+         the app's is an error and nothing is signaled",
+    ),
     (
         "startup_time",
         "device, bundle_id, kind?(cold|warm|hot, default cold), runs?(5, at most 50); iOS: settle_ms?(500), timeout_ms?(15000), set?",
@@ -1719,10 +1764,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
          (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
          the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
-         verified (false with a warning when the field holds something else after 3 s); it waits at most 10 s in all \
+         verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all \
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
          don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
-         typing answers value: null, verified: false and a warning, and a failure partway is ambiguous. A secure field's \
+         typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
          pasted text is taken off the pasteboard after. No stock path. Its other actions answer unsupported (#2429). \
          Android: no backend, and append_text is iOS's",
     ),
@@ -2522,6 +2567,11 @@ const ALL_PLATFORMS: &[&str] = &[
     "uninstall",
     "launch",
     "terminate",
+    // An app's lifecycle (#2442): its state, a wait for one, Home and a kill, a crash with its report.
+    "app_state",
+    "wait_for_app_state",
+    "background_app",
+    "crash_app",
     "startup_time",
     "apps",
     // One app's version, signing, filters and deep links (#2443).

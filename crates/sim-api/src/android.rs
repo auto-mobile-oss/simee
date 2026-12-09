@@ -1179,6 +1179,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),
         "crash_reports" => crate::android_crash::crash_reports(&android, &d, p),
+        // An app's lifecycle (#2442): its state, a wait for one, Home and a kill, a crash.
+        m if crate::app_state::METHODS.contains(&m) => crate::android_app_state::call(&android, &d, m, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         "audio_capture_start" => audio_capture_start(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
@@ -1522,6 +1524,8 @@ mod tests {
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
             "app_links" => json!({"bundle_id": "com.example.app", "action": "get"}),
+            "app_state" | "background_app" | "crash_app" => json!({"bundle_id": "com.example.app"}),
+            "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
     }
@@ -1558,7 +1562,8 @@ mod tests {
             // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
             // for: `connectivity_answers_by_either_backend` and
             // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
-            // `android_display_profile.rs`; `wake_and_unlock` reads the keyguard with dumpsys, which the
+            // `android_display_profile.rs`, an app's lifecycle (#2442) in `android_app_state.rs`;
+            // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
             // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
             // backends on a fake reader.
@@ -1574,6 +1579,7 @@ mod tests {
                         | "wake_and_unlock"
                         | "observe"
                 )
+                || crate::app_state::METHODS.contains(method)
             {
                 continue;
             }

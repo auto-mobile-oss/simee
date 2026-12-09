@@ -19,6 +19,7 @@ pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
+pub mod app_state;
 pub mod apple_runtime;
 pub use sim_trace::art_trace;
 pub mod audio_tee;

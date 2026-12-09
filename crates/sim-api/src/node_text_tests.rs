@@ -24,6 +24,8 @@ struct Fake {
     /// Reads fail once keys are sent (`after_keys`) or text is typed (`after_type`).
     fail_reads_after_keys: bool,
     fail_reads_after_type: bool,
+    /// What a failed read says.
+    read_error: &'static str,
     /// Typing fails (a HID worker that died mid-text).
     type_fails: bool,
     typed: bool,
@@ -47,6 +49,7 @@ impl Fake {
             gone_after_type: false,
             fail_reads_after_keys: false,
             fail_reads_after_type: false,
+            read_error: "stale: the reader's connection closed",
             type_fails: false,
             typed: false,
             keyed: false,
@@ -67,7 +70,7 @@ impl Fake {
 impl Editor for Fake {
     fn observe(&mut self) -> Result<Value, String> {
         if (self.fail_reads_after_keys && self.keyed) || (self.fail_reads_after_type && self.typed) {
-            return Err("stale: the reader's connection closed".into());
+            return Err(self.read_error.into());
         }
         if self.gone_after_type && self.typed {
             return Ok(json!({"focus": null, "windows": [{"id": 5, "root": {"key": "w", "role": "group", "children": []}}]}));
@@ -277,6 +280,18 @@ fn a_read_that_fails_after_typing_answers_unverified() {
 }
 
 #[test]
+fn a_device_gone_at_the_read_back_answers_the_device_error_never_success_or_stale() {
+    let mut fake = Fake::new("");
+    fake.fail_reads_after_type = true;
+    fake.read_error = "not_booted: iPhone 17 isn't booted; boot it first";
+    let e = edit(&mut fake, &req("set_text", json!({"text": "a"}))).expect_err("the device is gone");
+    assert!(e.starts_with("not_booted: "), "{e}");
+    assert!(e.contains("keys may have been sent") && e.contains("observe"), "{e}");
+    assert!(!e.contains("stale"), "{e}");
+    assert_eq!(fake.log.iter().filter(|l| l.starts_with("type")).count(), 1, "typed once: {:?}", fake.log);
+}
+
+#[test]
 fn a_failure_after_keys_were_sent_is_ambiguous_not_stale() {
     let mut fake = Fake::new("abc");
     fake.fail_reads_after_keys = true;
@@ -311,8 +326,10 @@ fn the_worst_case_waits_within_the_documented_bound() {
     assert_eq!(out["verified"], false);
     let waited = fake.now() - start;
     assert!(waited <= super::MAX_WAIT, "{waited:?} > {:?}", super::MAX_WAIT);
-    // `act`'s help states the bound in whole seconds.
+    // `act`'s help states the bound to a tenth of a second, which is exact (10200 ms).
     let help = crate::methods::METHODS.iter().find(|m| m.0 == "act").expect("act").2;
-    let said = format!("at most {} s in all", super::MAX_WAIT.as_secs());
+    let ms = super::MAX_WAIT.as_millis();
+    assert_eq!(ms % 100, 0, "the bound has to be a whole number of tenths");
+    let said = format!("at most {}.{} s in all", ms / 1000, ms % 1000 / 100);
     assert!(help.contains(&said), "act's help should say `{said}`");
 }
