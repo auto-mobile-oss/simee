@@ -157,9 +157,16 @@ impl Contract {
         self.definitions.get(name)
     }
 
-    /// A named pattern from the contract; absent names never match.
+    /// A named pattern from the contract; absent names never match, and so does a pattern that
+    /// gave up (`pattern_too_expensive` tells the two apart).
     pub fn pattern_matches(&self, name: &str, text: &str) -> bool {
         self.patterns.get(name).is_some_and(|re| re.is_match(text).unwrap_or(false))
+    }
+
+    /// Whether the named pattern hit fancy-regex's backtrack limit on `text`, which reads as no
+    /// match in `pattern_matches` but is not the same failure.
+    pub fn pattern_too_expensive(&self, name: &str, text: &str) -> bool {
+        self.patterns.get(name).is_some_and(|re| re.is_match(text).is_err())
     }
 }
 
@@ -203,4 +210,63 @@ fn js_pattern(source: &str) -> String {
 pub fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(load)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_contract_pattern_compiles() {
+        let raw = contract().raw.get("patterns").and_then(Value::as_object).expect("contract has patterns");
+        for (name, source) in raw {
+            let source = source.as_str().expect("pattern is a string");
+            assert!(Regex::new(&js_pattern(source)).is_ok(), "pattern {name} does not compile");
+            assert!(contract().patterns.contains_key(name), "pattern {name} was dropped at load");
+        }
+    }
+
+    #[test]
+    fn every_pattern_a_rule_names_exists() {
+        fn visit(rule: &Rule, missing: &mut Vec<String>) {
+            let names = rule.pattern.iter().chain(rule.key_pattern.iter());
+            missing.extend(names.filter(|n| !contract().patterns.contains_key(*n)).cloned());
+            rule.item.iter().for_each(|r| visit(r, missing));
+            rule.options.iter().for_each(|r| visit(r, missing));
+            rule.fields.values().for_each(|f| visit(&f.rule, missing));
+        }
+        let mut missing = Vec::new();
+        contract().definitions.values().for_each(|r| visit(r, &mut missing));
+        assert!(missing.is_empty(), "rules name patterns the contract lacks: {missing:?}");
+    }
+
+    #[test]
+    fn the_worst_pattern_over_a_megabyte_is_cheap_or_reported() {
+        let text = "a".repeat(1 << 20);
+        for name in contract().patterns.keys() {
+            let started = std::time::Instant::now();
+            let _ = contract().pattern_too_expensive(name, &text);
+            assert!(started.elapsed().as_secs() < 5, "pattern {name} took {:?} over 1 MiB", started.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_pattern_over_the_backtrack_limit_is_reported_apart_from_a_mismatch() {
+        let hard = Regex::new(r"^(a+)+(?=b)\z").expect("compiles");
+        let text = "a".repeat(64);
+        assert!(hard.is_match(&text).is_err(), "the fixture must exceed the backtrack limit");
+        let mut patterns = HashMap::new();
+        patterns.insert("hard".to_owned(), hard);
+        let contract = Contract {
+            definitions: HashMap::new(),
+            limits: Limits(HashMap::new()),
+            large_budget: Limits(HashMap::new()),
+            patterns,
+            raw: Value::Null,
+        };
+        assert!(contract.pattern_too_expensive("hard", &text));
+        assert!(!contract.pattern_matches("hard", &text));
+        assert!(!contract.pattern_too_expensive("hard", "ab"));
+        assert!(!contract.pattern_too_expensive("absent", "ab"));
+    }
 }
