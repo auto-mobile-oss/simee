@@ -462,7 +462,7 @@ pub(crate) mod tests {
         let mut bad_inode = inode(0o100644, 1, BS, &[(100, 1)], 0).expect("inode");
         put16(&mut bad_inode, 0x2A, 200);
         file.write_all_at(&bad_inode, inode_offset(&file, 14)).expect("bad");
-        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok(), "unparseable and unrelated: skipped");
+        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok(), "unparsable and unrelated: skipped");
         let _ = std::fs::remove_file(path);
     }
 
