@@ -1,6 +1,6 @@
 A 64K-entry TCG jump cache that a flush clears by bumping a generation.
 
-Research for kaeawc/simee#1654. QEMU 11.1.3's per-vCPU jump cache has 4,096 entries (64 KiB at 16
+Research for auto-mobile-oss/simee#1654. QEMU 11.1.3's per-vCPU jump cache has 4,096 entries (64 KiB at 16
 bytes each). Raising TB_JMP_CACHE_BITS to 16 makes every
 tcg_flush_jmp_cache() clear 1 MiB, which measured slower (docs/research/software-mode-profile.md).
 Here each entry's tb carries the cache's 16-bit generation in its top bits (host pointers are

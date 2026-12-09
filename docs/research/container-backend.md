@@ -1,6 +1,6 @@
 # A container backend for Android on Linux (Redroid-style)
 
-Research for [#210](https://github.com/kaeawc/simee/issues/210): run Android's userspace in a
+Research for [#210](https://github.com/auto-mobile-oss/simee/issues/210): run Android's userspace in a
 container on the host's kernel instead of translating a whole guest under QEMU's TCG, on Linux
 hosts that have binder and no usable KVM. This is a research and feasibility pass with no product
 code. Every claim carries one tag:

@@ -1,6 +1,6 @@
 # Home-screen icon drags: XCUITest against simee
 
-Issue [#1841](https://github.com/kaeawc/simee/issues/1841): `drag_path` with a hold and
+Issue [#1841](https://github.com/auto-mobile-oss/simee/issues/1841): `drag_path` with a hold and
 `drag_and_drop` pick up an item in an app but did not lift a home-screen icon. The owner asked for
 a baseline: does XCUITest's own `press(forDuration:thenDragTo:)` move an icon, what does that
 gesture look like at the HID level, and how does simee's differ.

@@ -1,8 +1,8 @@
 # Pairing a Wear OS emulator with a phone
 
 How the stock tools pair a Wear OS emulator with a phone, what emu has to provide, and a plan for
-`pair`, `unpair` and `pairs` on Android. Issue [#424](https://github.com/kaeawc/simee/issues/424),
-part of the device pairing epic [#429](https://github.com/kaeawc/simee/issues/429).
+`pair`, `unpair` and `pairs` on Android. Issue [#424](https://github.com/auto-mobile-oss/simee/issues/424),
+part of the device pairing epic [#429](https://github.com/auto-mobile-oss/simee/issues/429).
 
 Evidence: Android Studio's pairing assistant source (the `wear-pairing` module of the
 [JetBrains/android mirror](https://github.com/JetBrains/android/tree/fb4934312e94/wear-pairing/src/com/android/tools/idea/wearpairing),
@@ -30,7 +30,7 @@ it, or from the closed-source companion app and Google Play services, is marked 
 - Recommendation: **option 1, port forwarding driven by simee** (below). A virtual Bluetooth link
   between emu instances is a large piece of work that the stock Wear OS emulator doesn't use for
   pairing; a shared virtual network belongs to the link model
-  ([#427](https://github.com/kaeawc/simee/issues/427)), not to this pairing.
+  ([#427](https://github.com/auto-mobile-oss/simee/issues/427)), not to this pairing.
 
 ## How stock pairs
 
@@ -186,7 +186,7 @@ GMS to dial the phone instead of `localhost:5601` (which would still need the re
 rewrite in the guest). Alone it doesn't pair anything.
 
 It is still worth building for the `network` link kind in
-[#427](https://github.com/kaeawc/simee/issues/427) (two devices that talk to each other: Nearby,
+[#427](https://github.com/auto-mobile-oss/simee/issues/427) (two devices that talk to each other: Nearby,
 local servers, device-to-device apps). Track it there.
 
 ### Recommendation
@@ -199,8 +199,8 @@ shows the companion needs one, or when Bluetooth peers are wanted for their own 
 ## Plan for `pair`, `unpair` and `pairs` on Android
 
 The names and shapes follow the iOS pairing issue
-([#423](https://github.com/kaeawc/simee/issues/423): `pair {watch, phone}`, `unpair {pair|watch}`,
-`pairs`, `pair_activate`) and the link model ([#427](https://github.com/kaeawc/simee/issues/427):
+([#423](https://github.com/auto-mobile-oss/simee/issues/423): `pair {watch, phone}`, `unpair {pair|watch}`,
+`pairs`, `pair_activate`) and the link model ([#427](https://github.com/auto-mobile-oss/simee/issues/427):
 a link has a `kind`, devices, a state of pending, active or broken, is saved with each device, and
 boot order is automatic, phone first). Neither has landed, so reconcile the result shapes when
 they do; the Android adapter below is the part this issue owns.
@@ -287,15 +287,15 @@ Each is a device check for after the implementation lands, on a Mac with the Pla
 
 Filed from this research, in build order:
 
-1. [#442](https://github.com/kaeawc/simee/issues/442): device check that `adb forward` and
+1. [#442](https://github.com/auto-mobile-oss/simee/issues/442): device check that `adb forward` and
    `reverse` hold between two emu devices (the go or no-go for option 1).
-2. [#443](https://github.com/kaeawc/simee/issues/443): sim-core logic: status and log parsers,
+2. [#443](https://github.com/auto-mobile-oss/simee/issues/443): sim-core logic: status and log parsers,
    companion choice, Play services gates, preflight, pair state.
-3. [#444](https://github.com/kaeawc/simee/issues/444): the adb bridge and companion handshake in
+3. [#444](https://github.com/auto-mobile-oss/simee/issues/444): the adb bridge and companion handshake in
    `sim-android`, against a fake adb.
-4. [#445](https://github.com/kaeawc/simee/issues/445): `pair`, `unpair` and `pairs` on Android,
+4. [#445](https://github.com/auto-mobile-oss/simee/issues/445): `pair`, `unpair` and `pairs` on Android,
    saved on both devices and rebuilt on boot (after #427's core store); CLI and MCP.
-5. [#446](https://github.com/kaeawc/simee/issues/446): device verification of the open questions,
+5. [#446](https://github.com/auto-mobile-oss/simee/issues/446): device verification of the open questions,
    a Data Layer fixture app and the e2e test.
 
 Not filed: a Bluetooth link between emu instances (not what stock does for Wear OS pairing; see
@@ -322,5 +322,5 @@ Not filed: a Bluetooth link between emu instances (not what stock does for Wear 
   (listeners for forward and reverse).
 - In this repository: [bluetooth.md](bluetooth.md) (emu's controller, netsim),
   [android.md](../android.md) (adb bridge, NAT, Play images), [form-factors.md](../form-factors.md),
-  issues [#65](https://github.com/kaeawc/simee/issues/65) (HCI controller, closed),
-  [#423](https://github.com/kaeawc/simee/issues/423), [#427](https://github.com/kaeawc/simee/issues/427).
+  issues [#65](https://github.com/auto-mobile-oss/simee/issues/65) (HCI controller, closed),
+  [#423](https://github.com/auto-mobile-oss/simee/issues/423), [#427](https://github.com/auto-mobile-oss/simee/issues/427).
