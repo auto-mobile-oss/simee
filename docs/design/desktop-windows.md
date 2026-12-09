@@ -307,8 +307,10 @@ ring; macOS button order.
   uses Rune's native `popup_menu` (`shot_preview.rs`).
 - `palette.rs`: `dialog_layer` puts the tool's, the device menu's, the quit and the admission
   confirmations in a content dialog under the Windows controls: centered below the title band over
-  the smoke layer, buttons at 4-pt corners (`host_look::control_radius`), the primary in the
-  look's accent; macOS keeps its sheets. Destructive confirmations make Cancel the default.
+  the smoke layer, buttons at 4-pt corners (`host_look::control_radius`), the primary in Windows'
+  accent (`host_look::dialog_accent`); macOS keeps its sheets. All of it switches on
+  `windows_controls()` (the Windows look or a Windows frame), so a Windows frame drawn in the macOS
+  look is still a whole Windows dialog (#2401). Destructive confirmations make Cancel the default.
 - `a11y_audit.rs` walks every scene under the Windows host for UI Automation names and roles
   (#2026).
 

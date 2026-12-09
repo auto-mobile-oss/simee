@@ -658,8 +658,8 @@ pub fn quit_sheet(s: &State, t: rune::tok::Theme) -> Option<El> {
     let buttons = if s.record.quit.saving {
         vec![text("Saving…").key("quit-save-saving").font(type_::LABEL).color(t.text_secondary)]
     } else {
-        // The look's accent: Windows' under the Windows look (#2021), macOS's as ever.
-        let accent = if crate::host_look::current().windows() { crate::host_look::accent() } else { rune::tok::accent(0, s.dark) };
+        // Windows' accent under the Windows controls, as the dialog's layer (#2021, #2401); macOS's.
+        let accent = crate::host_look::dialog_accent(rune::tok::accent(0, s.dark));
         vec![
             crate::palette::sheet_button("quit-save-cancel", "Cancel", t.control_off, t.text)
                 .on_press_tx(|s: &mut State, tx: &mut Tx| answer_quit(s, QuitChoice::Cancel, tx)),
