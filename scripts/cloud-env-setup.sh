@@ -38,7 +38,7 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 export DEBIAN_FRONTEND=noninteractive
 
 # Exact tool versions CI pins (ci.yml's taiki-e/install-action lines), so local results match CI.
-SHELLCHECK_V=0.11.0
+SHELLCHECK_V=0.12.0
 SHFMT_V=3.14.1
 TYPOS_V=1.52.2
 ACTIONLINT_V=1.7.12

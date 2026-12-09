@@ -155,8 +155,9 @@ verify() {
   say "exports: $(wc -w <<<"$public") stream_renderer_* and $(wc -w <<<"$private") frame-buffer symbols present"
 
   if command -v readelf >/dev/null; then
-    readelf -d "$lib" | grep -q 'SONAME.*\[libgfxstream_backend\.so\.0\]' || die "unexpected SONAME"
-    local needed
+    local dynamic needed
+    dynamic=$(readelf -d "$lib")
+    grep -q 'SONAME.*\[libgfxstream_backend\.so\.0\]' <<<"$dynamic" || die "unexpected SONAME"
     needed=$(readelf -d "$lib" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -Ev '^(libstdc\+\+\.so\.6|libm\.so\.6|libgcc_s\.so\.1|libc\.so\.6|ld-linux-.*\.so\.[0-9]+|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$' || true)
     [[ -z $needed ]] || die "links against libraries the SDK layout doesn't carry: $needed"
   fi
