@@ -1,6 +1,6 @@
 //! `cargo xtask desktop-app [--open]`: the desktop window as a folder ready for a release, the
 //! Windows counterpart of `scripts/desktop-app.sh` (a macOS bundle). On macOS it calls that script;
-//! on Linux it says there is no packaging yet. The layout and the README are pure, so tests cover
+//! on Linux it builds the same release executable and prints its path (no packaging). The layout and the README are pure, so tests cover
 //! them without a release build.
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::process::Command;
 use crate::Failure;
 
 pub const USAGE: &str = "       cargo xtask desktop-app [--open]\n  \
-     desktop-app      build the desktop in release and package it (a folder on Windows, simee.app on macOS)";
+     desktop-app      build the desktop in release and package it (a folder on Windows, simee.app on macOS, the bare exe on Linux)";
 
 /// Parses what follows `desktop-app`: nothing, or `--open`. Returns whether to open the result.
 pub fn parse(args: &[String]) -> Result<bool, Failure> {
@@ -63,11 +63,35 @@ pub fn version_of(manifest: &str) -> Option<String> {
     manifest.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"').map(str::to_string))
 }
 
+/// What one host runs: pure data, so tests cover every host's plan from Linux.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// macOS: `scripts/desktop-app.sh`, which bundles simee.app.
+    Script { open: bool },
+    /// Windows and Linux: a release build in its own target directory, then (Windows) a folder.
+    Build { cargo_args: Vec<String>, exe: PathBuf, package: bool, open: bool },
+}
+
+pub fn plan(root: &Path, os: &str, open: bool) -> Plan {
+    if os == "macos" {
+        return Plan::Script { open };
+    }
+    let l = layout(root);
+    let windows = os == "windows";
+    let manifest = root.join("desktop").join("Cargo.toml");
+    let cargo_args = ["build", "--release", "--manifest-path"]
+        .map(String::from)
+        .into_iter()
+        .chain([manifest.display().to_string(), "--target-dir".to_string(), l.target_dir.display().to_string()])
+        .collect();
+    let exe = if windows { l.packaged_exe } else { l.exe.with_file_name("simee-desktop") };
+    Plan::Build { cargo_args, exe, package: windows, open }
+}
+
 pub fn run(root: &Path, os: &str, args: &[String]) -> Result<(), Failure> {
     let open = parse(args)?;
-    match os {
-        "windows" => windows(root, open),
-        "macos" => {
+    match plan(root, os, open) {
+        Plan::Script { open } => {
             let mut cmd = Command::new("bash");
             cmd.arg(root.join("scripts/desktop-app.sh")).current_dir(root);
             if open {
@@ -78,34 +102,30 @@ pub fn run(root: &Path, os: &str, args: &[String]) -> Result<(), Failure> {
                 _ => Err(Failure::Check),
             }
         }
-        other => {
-            eprintln!("desktop-app: nothing packages the desktop on {other} yet; build it with `cd desktop && cargo build --release`");
-            Err(Failure::Check)
-        }
+        Plan::Build { cargo_args, exe, package, open } => build(root, &cargo_args, &exe, package, open),
     }
 }
 
-fn windows(root: &Path, open: bool) -> Result<(), Failure> {
+fn build(root: &Path, cargo_args: &[String], exe: &Path, package: bool, open: bool) -> Result<(), Failure> {
     let l = layout(root);
-    let built = Command::new("cargo")
-        .args(["build", "--release", "--manifest-path"])
-        .arg(root.join("desktop/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&l.target_dir)
-        .status();
+    let built = Command::new("cargo").args(cargo_args).status();
     if !matches!(built, Ok(s) if s.success()) {
         return Err(Failure::Check);
     }
-    let version = std::fs::read_to_string(root.join("desktop/Cargo.toml")).ok().and_then(|m| version_of(&m)).unwrap_or_default();
-    let packaged = std::fs::create_dir_all(&l.out_dir)
-        .and_then(|()| std::fs::copy(&l.exe, &l.packaged_exe))
-        .and_then(|_| std::fs::write(&l.readme, readme(&version)));
-    if let Err(e) = packaged {
-        eprintln!("desktop-app: packaging {}: {e}", l.out_dir.display());
-        return Err(Failure::Check);
+    if package {
+        let version = std::fs::read_to_string(root.join("desktop/Cargo.toml")).ok().and_then(|m| version_of(&m)).unwrap_or_default();
+        let packaged = std::fs::create_dir_all(&l.out_dir)
+            .and_then(|()| std::fs::copy(&l.exe, &l.packaged_exe))
+            .and_then(|_| std::fs::write(&l.readme, readme(&version)));
+        if let Err(e) = packaged {
+            eprintln!("desktop-app: packaging {}: {e}", l.out_dir.display());
+            return Err(Failure::Check);
+        }
+        println!("{}", l.out_dir.display());
+    } else {
+        println!("{}", exe.display());
     }
-    println!("{}", l.out_dir.display());
-    if open && Command::new(&l.packaged_exe).spawn().is_err() {
+    if open && Command::new(exe).spawn().is_err() {
         return Err(Failure::Check);
     }
     Ok(())
@@ -150,8 +170,32 @@ mod tests {
     }
 
     #[test]
-    fn other_hosts_say_so() {
-        assert_eq!(run(Path::new("."), "linux", &args(&[])), Err(Failure::Check));
+    fn a_bad_argument_fails_before_any_build() {
         assert!(matches!(run(Path::new("."), "linux", &args(&["-x"])), Err(Failure::Usage(_))));
+    }
+
+    #[test]
+    fn every_host_builds_into_the_same_target_directory() {
+        for os in ["windows", "linux"] {
+            let Plan::Build { cargo_args, .. } = plan(Path::new("repo"), os, false) else { panic!("{os} builds with cargo") };
+            assert_eq!(cargo_args[..3], ["build", "--release", "--manifest-path"]);
+            assert!(cargo_args[3].ends_with("Cargo.toml") && cargo_args[3].contains("desktop"));
+            assert_eq!(cargo_args[4], "--target-dir");
+            assert!(cargo_args[5].ends_with("app") && cargo_args.len() == 6);
+        }
+    }
+
+    #[test]
+    fn windows_packages_a_folder_and_linux_prints_the_bare_exe() {
+        let Plan::Build { exe, package, open, .. } = plan(Path::new("repo"), "windows", true) else { panic!() };
+        assert!(package && open && exe.ends_with("simee-desktop-windows/simee-desktop.exe"));
+        let Plan::Build { exe, package, .. } = plan(Path::new("repo"), "linux", false) else { panic!() };
+        assert!(!package);
+        assert_eq!(exe, Path::new("repo/desktop/target/app/release/simee-desktop"));
+    }
+
+    #[test]
+    fn macos_runs_the_script() {
+        assert_eq!(plan(Path::new("repo"), "macos", true), Plan::Script { open: true });
     }
 }
