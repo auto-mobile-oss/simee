@@ -843,13 +843,23 @@ fn expansion_scope(node: &Raw, path: &str, data: &RepeatData<'_>, outer: Option<
     }
 }
 
-/// One instance of a template: its item alone, with its source row.
+/// One instance of a template: its item alone, with its source row. Built from the scope's parts,
+/// so each instance copies one item and one row, never the whole scope (AutoMobile slices one row).
 fn instance_scope(scope: &Scope, instance: usize) -> Scope {
-    let source: Vec<Value> = match &scope.source_items {
-        Some(rows) => rows.iter().skip(instance).take(1).cloned().collect(),
-        None => scope.items.iter().skip(instance).take(1).map(|item| Value::Object(item.clone())).collect(),
+    let item = scope.items.get(instance);
+    let row = match &scope.source_items {
+        Some(rows) => rows.get(instance).cloned(),
+        None => item.map(|item| Value::Object(item.clone())),
     };
-    Scope { items: scope.items.iter().skip(instance).take(1).cloned().collect(), source_items: Some(source), ..scope.clone() }
+    Scope {
+        path: scope.path.clone(),
+        binding: scope.binding.clone(),
+        items: item.cloned().into_iter().collect(),
+        path_bound: scope.path_bound,
+        outer_item: scope.outer_item.clone(),
+        source_items: Some(row.into_iter().collect()),
+        derived_fields: scope.derived_fields.clone(),
+    }
 }
 
 /// Walks the expanded tree; an overflow inside a template is reported at its `repeat`.

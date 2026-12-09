@@ -158,3 +158,26 @@ fn a_sound_repeat_is_accepted() {
     );
     assert_eq!(check(&s), Ok(()));
 }
+
+#[test]
+fn a_two_thousand_row_list_validates_quickly() {
+    // Each instance scope holds only its own row: a whole-scope copy per instance made this
+    // quadratic (about 2000^2 row copies).
+    let rows: Vec<Value> = (0..2000).map(|i| json!({"id": i, "title": format!("Row {i}"), "detail": "x".repeat(32)})).collect();
+    let s = spec(
+        json!({"data": {"rows": rows}}),
+        json!({
+            "type": "list",
+            "repeat": {"items": {"path": "/rows"}, "as": "row", "key": "id"},
+            "children": [{"type": "column", "children": [
+                {"type": "text", "text": "{row.title}"},
+                {"type": "text", "text": "{row.detail}"}
+            ]}]
+        }),
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(check(&s), Ok(()));
+    let elapsed = started.elapsed();
+    eprintln!("2000-row list validated in {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(2), "2000-row list took {elapsed:?}");
+}
