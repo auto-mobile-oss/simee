@@ -26,9 +26,9 @@ impl Fix {
     fn label(self, cause: Cause) -> &'static str {
         match (self, cause) {
             (Fix::NewDevice, _) => "New device",
-            (Fix::OpenTooling, Cause::Xcode) => "Choose an Xcode",
-            (Fix::OpenTooling, Cause::NoSdk) => "Set up the Android SDK",
-            (Fix::OpenTooling, _) => "Check tooling",
+            // The Tooling page lists Xcodes, the SDK and runtimes; it has no setup flow yet, so
+            // the buttons say only what they do.
+            (Fix::OpenTooling, _) => "Open Tooling",
         }
     }
 
@@ -74,6 +74,9 @@ fn about_xcode(error: &str) -> bool {
 /// Android SDK root resolved, `apple` that the host can run iOS simulators at all (an Xcode fix
 /// means nothing elsewhere).
 pub fn classify(error: Option<&str>, sdk_missing: bool, apple: bool) -> Empty {
+    // Off a Mac every scan says iOS simulators need one: no failure, only a platform this host
+    // doesn't have.
+    let error = error.filter(|e| apple || !about_xcode(e));
     match error {
         Some(e) if apple && about_xcode(e) => {
             Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.to_owned(), fix: Fix::OpenTooling }
@@ -128,15 +131,35 @@ mod tests {
         let none = classify(None, false, true);
         assert_eq!((none.cause, none.fix), (Cause::None, Fix::NewDevice));
         let xcode = classify(Some("no simulator service: Xcode isn't selected"), false, true);
-        assert_eq!((xcode.cause, xcode.fix, Fix::OpenTooling.label(xcode.cause)), (Cause::Xcode, Fix::OpenTooling, "Choose an Xcode"));
+        assert_eq!((xcode.cause, xcode.fix, Fix::OpenTooling.label(xcode.cause)), (Cause::Xcode, Fix::OpenTooling, "Open Tooling"));
         assert!(xcode.detail.contains("Xcode isn't selected"), "the scan's own words stay");
         let other = classify(Some("the state directory is unreadable"), false, true);
-        assert_eq!((other.cause, Fix::OpenTooling.label(other.cause)), (Cause::Scan, "Check tooling"));
+        assert_eq!((other.cause, Fix::OpenTooling.label(other.cause)), (Cause::Scan, "Open Tooling"));
         let sdk = classify(None, true, true);
-        assert_eq!((sdk.cause, Fix::OpenTooling.label(sdk.cause)), (Cause::NoSdk, "Set up the Android SDK"));
+        assert_eq!((sdk.cause, Fix::OpenTooling.label(sdk.cause)), (Cause::NoSdk, "Open Tooling"));
         // An error outranks a missing SDK, and off a Mac an Xcode error is no Xcode problem.
         assert_eq!(classify(Some("boom"), true, true).cause, Cause::Scan);
-        assert_eq!(classify(Some("xcode-select: no developer directory"), false, false).cause, Cause::Scan);
+        assert_eq!(classify(Some("xcode-select: no developer directory"), false, false).cause, Cause::None);
+    }
+
+    /// The scan result off a Mac, as the scanner makes it: iOS can't open a context, there's an
+    /// Android SDK and no AVD (or no SDK at all). The empty list says "No devices" with New
+    /// device, or the missing SDK, never an Xcode error.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn off_a_mac_the_real_scan_has_no_xcode_error() {
+        let ctx = crate::device::open_context();
+        let dir = std::env::temp_dir().join(format!("empty-state-{}", std::process::id()));
+        let scan_with = |sdk: Option<std::path::PathBuf>| {
+            let android = sim_android::Android::new(sim_android::Env { sdk_root: sdk, avd_home: dir.join("avds") });
+            crate::scan::scan_for_test(ctx.as_ref().map_err(String::as_str), &android)
+        };
+        let found = scan_with(Some(dir.join("sdk")));
+        assert!(found.error.is_some(), "the scan does carry iOS's reason");
+        let e = classify(found.error.as_deref(), found.sdk_missing, false);
+        assert_eq!((e.cause, e.fix, e.title), (Cause::None, Fix::NewDevice, "No devices"));
+        let found = scan_with(None);
+        assert_eq!(classify(found.error.as_deref(), found.sdk_missing, false).cause, Cause::NoSdk);
     }
 
     fn runtime(setup: fn(&mut crate::State)) -> rune::Runtime<crate::State> {

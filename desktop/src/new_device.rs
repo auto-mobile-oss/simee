@@ -1122,7 +1122,8 @@ pub fn sheet(s: &State, t: Theme) -> Vec<El> {
     let status = status.map(|(line, color)| text(line).key("new-device-status").font(type_::LABEL).color(color).wrap());
     // Nothing to build a device from: the way to get it is the Tooling page (#2385).
     let install = (form.loaded && (form.types.is_empty() || form.runtimes.is_empty())).then(|| {
-        let label = if form.platform == Platform::Android { "Install a system image" } else { "Install a runtime" };
+        let label =
+            if form.platform == Platform::Android { "Open Tooling to install a system image" } else { "Open Tooling to install a runtime" };
         button("new-device-open-tooling", label, false, ready, t).on_press(|s: &mut State| {
             cancel(s);
             crate::empty_state::Fix::OpenTooling.perform(s);

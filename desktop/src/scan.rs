@@ -85,6 +85,12 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
     out
 }
 
+/// One scan with no scope and nothing selected, for tests elsewhere.
+#[cfg(test)]
+pub fn scan_for_test(ctx: Result<&Context, &str>, android: &sim_android::Android) -> Scan {
+    scan(ctx, android, &mut scope::Scope::default(), None)
+}
+
 /// What the window wants from the next scan. One lock covers both fields, so a scan that takes
 /// `asked` also sees the `selected` that came with it: an ask landing between two separate reads
 /// would post the asked scan, then a second one for the same ask.
