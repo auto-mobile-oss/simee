@@ -226,6 +226,60 @@ does and run the script: `cargo build -p simee-api -v` reports only `simee-api` 
 appending to `crates/sim-core/src/lib.rs` rebuilds `simee-core` and the 11 crates from it up to
 `simee-api`, and leaves the 6 that don't depend on it fresh.
 
+## Folding the small jobs into `plan` (#2790)
+
+`ci.yml` had `changes`, `mac-route`, `fmt`, `docs-scripts` and `mac-runner-lost` as jobs of 4 to 90
+seconds, each with its own wait for a hosted runner, and `changes` then `mac-route` then `lint-test`
+in series. Now `plan` is the one gating job and is only the change scope (`ci-scope.py`): every job
+that read `needs.changes.outputs.*` reads `needs.plan.outputs.*`. `fmt` and `docs-scripts` are one
+job, `checks`, that runs beside `plan` and gates nothing but `ci-ok`, so a pull request that fails a
+linter still starts its tests. `mac-runner-lost` is two advisory steps of `ci-ok`. Of the five
+small jobs, two stay jobs:
+
+- `mac-route` stays its own job, but no longer waits for anything: it holds the runner-listing
+  secret, and `plan` runs the pull request's scripts, so folding it would put the secret in a job
+  that runs pull request code (docs/development.md "Self-hosted Mac runners"). `lint-test` waits for
+  `plan` and `mac-route` side by side.
+- `mac-runner-queue` stays: it polls for up to 15 minutes and runs only for a self-hosted route.
+
+`checks` is beside `plan` on purpose. The first version put `fmt` and `docs-scripts` in `plan`: `plan` then took 2 min 28 s (run 48401740150) against 38 s for `changes`, and the first
+heavy job (`linux`) started 151 s after the run's first job was created instead of 38 s, with a lint
+failure skipping every test. As their own job they cost one runner for the two, and `ci-ok` waits
+for them.
+
+Not done: `kvm-x86` and `ondevice-android` have different scopes and toolchains from every other job, so
+a shared job would run one of them on changes that don't reach it.
+
+Measured with `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs?filter=latest`: jobs that ran
+(of those listed, skipped ones included), seconds from the run's first job being created to the first
+job that is not `changes`/`plan`/`mac-route`/`fmt`/`docs-scripts`/`mac-runner-*`/`ci-ok` starting, and
+run wall time. Host load at measuring time decides the queue part, so read the job counts first.
+
+Results (2026-12-09, 20:20 to 21:10 UTC, the account was lightly loaded, so queue waits were seconds;
+the 6 to 10 minute waits in the issue show only under load). Before: the 8 latest successful pull
+request runs of `ci.yml` (48355877895 to 48397146595; one, 48371318768, is an outlier that ran
+only part of the jobs and is left out of the time rows). After: run 48403569226 of this branch (its
+`ci.yml` edit scopes every job, the widest run).
+
+| | before | after |
+|---|---|---|
+| tiny jobs per run (`changes`, `mac-route`, `fmt`, `docs-scripts`, `mac-runner-lost`) | 5 | 3 (`plan`, `mac-route`, `checks`) |
+| jobs in the largest run | 19 ran, 23 listed | 17 ran, 21 listed (`mac-runner-queue` included in both) |
+| first heavy job starts, from the run's first job created | median 40 s (28 to 44 s) | 37 s |
+| runner waits in series before `lint-test` | `changes`, then `mac-route` | `plan` and `mac-route` side by side |
+| pull request wall time | median 945 s (458 to 1034 s) | 850 s |
+
+The wall time rows compare different pull requests (the longest job, `linux`, differs by scope), so
+read them as no regression, not as a win. The win this change is for, one wait for a runner before
+the heavy jobs instead of two or three in series, is not visible on an idle account; compare again
+with `docs/build.md` "Comparing a CI change" after a busy day. The goal of "at most about 9 jobs" is not
+met: the heavy jobs (`linux`, `linux-tls-off`, `linux-coverage`, `desktop-*`, `kvm-arm64-smoke`,
+`mac-cross-lint`, `lint-test`, `mediamtx`, `ondevice-android`, `kvm-x86`) are separate runners by design.
+`mac-runner-queue` now needs `plan` and `mac-route`, as `lint-test` does, so it starts when `lint-test`
+is created (run 48403569226: 20:58:09 created, watchdog 20:58:11, polling to 20:58:52). It exited with
+"No self-hosted job of this run is queued" because `simee-mac-1` was idle and `lint-test` started in
+a second; a queued Mac was not seen in this run.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a

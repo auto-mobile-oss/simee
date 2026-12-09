@@ -588,7 +588,7 @@ its own line, so adding two to one toolset can't conflict.
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
-`scripts/lint.sh` runs them: CI's `docs-scripts` job does, and so does `scripts/check.sh`, first,
+`scripts/lint.sh` runs them: CI's `checks` job does, and so does `scripts/check.sh`, first,
 before its docs-only exit. A linter that isn't installed prints a skip line (`--require` makes it
 fail, as in CI). Name tools to run just those: `scripts/lint.sh shfmt shellcheck`.
 `scripts/check.sh` and `cargo xtask check` run every step even after one fails and list the failed
@@ -606,7 +606,7 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
 
 On macOS: `brew install shellcheck shfmt lychee typos-cli actionlint yamllint`. CI installs pinned
-versions in `.github/workflows/ci.yml`'s `docs-scripts` job; bump them there. shellcheck is 0.12.0
+versions in `.github/workflows/ci.yml`'s `checks` job; bump them there. shellcheck is 0.12.0
 (its release tarball, SHA-256 checked, the version Homebrew ships; `scripts/cloud-env-setup.sh` installs the
 same one). 0.12 added SC2337, so an older local shellcheck won't flag what CI does.
 
@@ -764,7 +764,7 @@ scripts/cargo-recover.sh --classify build.log              # what the log matche
 
 `--target-dir DIR` names the target dir (default `$CARGO_TARGET_DIR`, else `target`), `--dry-run`
 deletes nothing, and `--clean-all` also removes the whole target dir when a signature matched (never
-done otherwise). CI's `docs-scripts` job runs its test; it is not wired into `scripts/check.sh` yet, so wrap a step's cargo command with it.
+done otherwise). CI's `checks` job runs its test; it is not wired into `scripts/check.sh` yet, so wrap a step's cargo command with it.
 
 | Signature in the log | What is deleted |
 | --- | --- |
@@ -780,17 +780,17 @@ test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 
 ## What a pull request runs
 
-`ci.yml`'s `changes` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
+`ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
 and prints one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
 `streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
 Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
 lockfile and `.config/`). Two more, `desktop_mac` and `streaming_mac`, are the narrow reads of
 `desktop` and `streaming` for the Mac (below). Docs, other workflows, `.github/` files other than `ci.yml` and the
-actions, and scripts no job runs reach none of them, so a docs-only pull request runs `changes`,
-`fmt`, `docs-scripts` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+actions, and scripts no job runs reach none of them, so a docs-only pull request runs `plan`,
+`mac-route`, `checks` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
-`fmt`, `docs-scripts` and `ci-ok` run on every change; pushes to main, the nightly run and manual
+`plan`, `mac-route`, `checks` (the format checks and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
@@ -815,14 +815,13 @@ macOS run failed on main", or comments on the open one: the first failing step, 
 the last green nightly and the run link (`scripts/ci/nightly-red-issue.sh`). It never closes an
 issue; the owner does. Only a `schedule` run on `auto-mobile-oss/simee` may use the pool besides
 the owner's pull requests; forks and every other event stay hosted. Scoping fails safe: a path or name it can't resolve runs every job, and
-`ci-scope.py check` (the `fmt` job, and `scripts/check.sh`) fails on such a name, so the
+`ci-scope.py check` (the `checks` job, and `scripts/check.sh`) fails on such a name, so the
 fail-safe can't quietly become every pull request's scope again (a script's `$repo/target` read
 as `scripts/target` did that from late November to 2026-12-08).
 A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
-(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
-`docs-scripts`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
+(`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
 jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
-permissions), `changes`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
@@ -840,7 +839,7 @@ other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Car
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
 compiles and lints it for macOS, and the `linux` job tests it. Pushes to main run no macOS job and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
-when `changes` wanted it (`MAC_WANTED`, the same four scopes and `event != push`), so a skip passes only when
+when `plan` wanted it (`MAC_WANTED`, the same four scopes and `event != push`), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
 
 The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
@@ -875,7 +874,7 @@ one.
 
 **Merge queue.** `ci.yml` also runs on `merge_group`, so main can require `ci-ok` through a
 ruleset with the merge queue on. A group runs what its pull requests would: `ci-scope.py range`
-gives the `changes` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
+gives the `plan` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
 pull requests queued ahead put it more than a commit back), and the macOS `lint-test` runs as on a
 pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
 group's payload names no author to check). A group's run is never canceled by a newer one (the
@@ -888,7 +887,7 @@ required check.
 the linters, then the scripts' stub tests only when a script, a workflow or a hook changed
 (about 45 s), then the docs-only exit, then fmt, clippy, rustdoc with CI's `-D warnings`, the
 cross-clippies and the tests. CI runs those stub tests on every pull request, whatever changed:
-`fmt` runs the ci-scope and crate maps tests, and `docs-scripts` runs the rest that need no
+`checks` runs them: the ci-scope and crate maps tests, and the rest that need no
 cargo, `test-release-changelog.sh` among them, which also checks the tree's `changelog.d`
 fragments, so a fragment-only pull request is still checked. Two are the exceptions:
 `test-check-new-crates.sh` asks cargo for the workspace's crates and runs in `linux`, and
@@ -990,8 +989,10 @@ The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
 and it is the only step that gets the token. That job runs none of the pull request's code: it
 checks out only that script, from the base commit. The pull request's scope script
-(`scripts/ci-scope.py`) runs in the `changes` job, on another runner that never sees the token,
-so it can't read the token from the runner's memory either. `mac-route`'s `mac_lint_test`
+(`scripts/ci-scope.py`) runs in the `plan` job, on another runner that never sees the token,
+so it can't read the token from the runner's memory either. That is why `mac-route` is
+not a step of `plan`, which runs the pull request's scripts; it needs nothing from `plan`, so the two
+run side by side and `lint-test` waits for both. `mac-route`'s `mac_lint_test`
 output, which `lint-test`'s `runs-on` reads, applies the expression again and reads only the
 `route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
 `scripts/ci/test-mac-pool.sh` tests the scripts and checks this wiring.
@@ -1100,8 +1101,9 @@ laptop:
    shows `false` for the runner. Stop each runner only then.
 3. Afterwards, set the variable back to `true` once the runners are online again.
 
-Never stop runners by killing processes by name. The advisory `mac-runner-lost` job
-(`scripts/ci/mac-runner-lost.sh`) warns in its log and summary when a job that ran on a
+Never stop runners by killing processes by name. The advisory lost-runner check, a step of
+`ci-ok` (`scripts/ci/mac-runner-lost.sh`; it runs once `lint-test` is done, on another runner than the
+one that went away), warns in its log and summary when a job that ran on a
 `simee-mac` runner ended failed or cancelled with no failed step, the sign of a runner stopped
 mid-job. It also stays quiet when a hosted job of the run was cancelled, which means someone
 cancelled the run. It never cancels anything and always passes; rerun the job.

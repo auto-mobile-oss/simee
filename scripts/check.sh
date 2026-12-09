@@ -9,7 +9,7 @@
 # On Windows, where there is no bash, `cargo xtask check` (xtask/) runs the same steps.
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
-# line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
+# line, a loud warning at the end, and under --all a failure: CI's checks job requires every
 # one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
 # on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
@@ -83,13 +83,13 @@ finish() {
   exit 0
 }
 
-# How to install each linter CI runs (its docs-scripts job).
+# How to install each linter CI runs (its checks job).
 install_hint() {
   case $1 in
     typos) echo "cargo install typos-cli --locked" ;;
     shellcheck | shfmt | lychee | actionlint) echo "brew install $1  (or your package manager)" ;;
     yamllint) echo "pipx install yamllint" ;;
-    *) echo "see the docs-scripts job in .github/workflows/ci.yml" ;;
+    *) echo "see the checks job in .github/workflows/ci.yml" ;;
   esac
 }
 
@@ -160,7 +160,7 @@ missing_linters() {
 }
 if [[ $mode == all && ${#skipped[@]} -gt 0 ]]; then
   missing_linters
-  echo "check: FAILED: --all needs every linter CI's docs-scripts job runs" >&2
+  echo "check: FAILED: --all needs every linter CI's checks job runs" >&2
   exit 1
 fi
 
