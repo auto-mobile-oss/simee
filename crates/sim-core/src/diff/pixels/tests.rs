@@ -255,3 +255,113 @@ fn masks_come_from_system_windows_and_masked_nodes() {
     assert_eq!(with.len(), system + 1);
     assert!(with.contains(&Bounds { x: 1, y: 2, width: 3, height: 4 }));
 }
+
+/// Gray with a few units of tint on one block: chroma stays far under `NOISE_SHIFT`, so only SSIM
+/// can call it content, and its luminance term must not mistake a near-zero chroma for structure.
+#[test]
+fn a_faint_tint_on_a_gray_surface_is_noise() {
+    let a = solid(40, 40, [128, 128, 128, 255]);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 20, 20, [134, 128, 128, 255]);
+    let d = diff(&a, &b, &Options { threshold: 0.01, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    let r = &d.regions[0];
+    assert!(r.shift < NOISE_SHIFT, "shift {}", r.shift);
+    assert!(r.ssim >= DEFAULT_CONTENT_SSIM, "ssim {}", r.ssim);
+    assert_eq!(r.class, Class::Noise);
+}
+
+/// Neighboring behavior: a tint past the shift gate on the same gray is still content.
+#[test]
+fn a_strong_tint_on_a_gray_surface_is_still_content() {
+    let a = solid(40, 40, [128, 128, 128, 255]);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 20, 20, [200, 128, 128, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.content().count(), 1);
+}
+
+/// A masked pixel inside a region's context scores as identical on both sides.
+#[test]
+fn a_mask_inside_a_regions_context_adds_no_difference() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 5, 5, 4, 4, [200, 0, 0, 255]);
+    fill(&mut b, 20, 20, 4, 4, [200, 0, 0, 255]);
+    let masks = vec![Bounds { x: 20, y: 20, width: 4, height: 4 }];
+    let d = diff(&a, &b, &Options { masks, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!((d.regions[0].x, d.regions[0].y), (5, 5));
+}
+
+/// Pin: identical frames, and a content rectangle, score as before the chroma offset.
+#[test]
+fn identical_regions_score_one_and_a_rectangle_keeps_its_score_shape() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 10, 10, 10, 10, [200, 30, 30, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert!(d.regions[0].ssim < DEFAULT_CONTENT_SSIM);
+    assert!(d.regions[0].shift > NOISE_SHIFT);
+}
+
+/// HSV to an opaque RGBA color (h in degrees).
+fn hsv(h: f64, s: f64, v: f64) -> [u8; 4] {
+    let (c, hp) = (v * s, h / 60.0);
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r, g, b].map(|n| ((n + m) * 255.0).round() as u8).into_iter().chain([255]).collect::<Vec<_>>().try_into().unwrap()
+}
+
+/// Every chroma, not just gray: a faint tint on a surface of any color is noise, and text on it is
+/// content. A plane value near 0 in SSIM (I runs to about -152 at cyan) would flip the first.
+#[test]
+fn a_faint_tint_is_noise_and_text_is_content_on_surfaces_of_every_color() {
+    let mut bases = vec![
+        [0, 255, 255, 255],
+        [0, 229, 255, 255],
+        [3, 169, 244, 255],
+        [0, 200, 230, 255],
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+        [255, 0, 255, 255],
+        [128, 128, 128, 255],
+    ];
+    for h in (0..360).step_by(15) {
+        for s in [0.25, 0.6, 1.0] {
+            for v in [0.3, 0.65, 1.0] {
+                bases.push(hsv(f64::from(h), s, v));
+            }
+        }
+    }
+    for base in bases {
+        let a = solid(40, 40, base);
+        let mut tint = a.clone();
+        let r = if base[0] <= 249 { base[0] + 6 } else { base[0] - 6 };
+        fill(&mut tint, 10, 10, 20, 20, [r, base[1], base[2], 255]);
+        let d = diff(&a, &tint, &Options { threshold: 0.01, ..Options::default() }).unwrap();
+        assert_eq!(d.regions.len(), 1, "{base:?}");
+        let r = &d.regions[0];
+        assert!(r.shift < NOISE_SHIFT, "{base:?} shift {}", r.shift);
+        assert_eq!(r.class, Class::Noise, "{base:?} ssim {}", r.ssim);
+
+        let ink = if 0.299 * f64::from(base[0]) + 0.587 * f64::from(base[1]) + 0.114 * f64::from(base[2]) < 128.0 { WHITE } else { BLACK };
+        let mut text = a.clone();
+        for y in (10..30).step_by(4) {
+            fill(&mut text, 10, y, 20, 2, ink);
+        }
+        let d = diff(&a, &text, &Options::default()).unwrap();
+        assert_eq!(d.content().count(), 1, "{base:?}");
+    }
+}
