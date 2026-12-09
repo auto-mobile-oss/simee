@@ -52,6 +52,10 @@ cases = [
     ("crates/sim-api/src/methods.rs", {"lint", "desktop", "streaming", "arm64", "linux"}),
     ("crates/sim-mcp/src/tools.rs", {"lint", "streaming", "arm64", "linux"}),
     ("crates/sim-core/src/gesture.rs", {"lint", "emu", "desktop", "streaming", "arm64", "linux"}),
+    # The MediaMTX step of `lint-test` runs for `lint` or `streaming_mac`: a script that reaches
+    # `streaming_mac` without `lint` would run the WHEP tests with no MEDIAMTX_BIN.
+    # Spelled in two parts: naming a script here would make it one CI runs.
+    ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
     ("tests/mediamtx/mediamtx.yml", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
@@ -124,6 +128,11 @@ expect("a YAML anchor in a Linux job: everything",
 mac_job = cs.ci_blocks(open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read())["lint-test"]
 for wide in ("desktop", "streaming"):
     expect("lint-test reads %s_mac, not %s" % (wide, wide), "outputs.%s ==" % wide not in mac_job and "outputs.%s_mac ==" % wide in mac_job)
+
+# Every step the WHEP tests need is gated on a scope the WHEP step implies: the MediaMTX fetch
+# (MEDIAMTX_BIN) must run when `streaming_mac` does, whatever `lint` says.
+fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
+expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

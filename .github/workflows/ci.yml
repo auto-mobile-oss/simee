@@ -671,7 +671,7 @@ jobs:
       - if: needs.changes.outputs.lint == 'true' && runner.environment != 'self-hosted'
         run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - if: needs.changes.outputs.lint == 'true' && runner.environment != 'self-hosted'
+      - if: (needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
@@ -690,7 +690,7 @@ jobs:
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
-        if: needs.changes.outputs.lint == 'true'
+        if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true'
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
