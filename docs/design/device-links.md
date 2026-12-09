@@ -367,7 +367,7 @@ receiver sees EOF with 0 bytes. Streams are lost whole; none arrived short or co
 
 Measured 2026-12-08 on two API 37 AVDs (google_apis phone, android-wear-signed watch), adb 37.0.1,
 pattern-checked payloads, emu and the stock emulator on the same images
-([comment](https://github.com/kaeawc/simee/issues/596#issuecomment-7526397093)):
+([comment](https://github.com/auto-mobile-oss/simee/issues/596#issuecomment-7526397093)):
 
 | Size, close style | emu | stock |
 |---|---|---|

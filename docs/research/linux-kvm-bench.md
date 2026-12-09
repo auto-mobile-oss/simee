@@ -1,7 +1,7 @@
 # Linux with KVM on GitHub's Ubuntu runners: the benchmark
 
-Method and reading guide for [#453](https://github.com/kaeawc/simee/issues/453), part of the
-benchmark epic [#456](https://github.com/kaeawc/simee/issues/456). `docs/benchmarks.md` has numbers
+Method and reading guide for [#453](https://github.com/auto-mobile-oss/simee/issues/453), part of the
+benchmark epic [#456](https://github.com/auto-mobile-oss/simee/issues/456). `docs/benchmarks.md` has numbers
 for Linux without KVM and for a Mac; none for Linux with KVM. This workflow measures them on the
 runner every contributor can reach. Its results are research notes and the history, not published
 rows: `summarize.py check` calls a hosted runner's run not publishable (no quiet gate), and
@@ -60,7 +60,7 @@ So:
   `/dev/kvm` is present, the kernel, the runner image version, the load averages and the five
   busiest processes. It is merged into the result JSON under `runner`, with the link to the run.
 - **The quiet-host gate is off** (`--no-quiet-gate`): a runner is never idle, and the gate (from
-  [#450](https://github.com/kaeawc/simee/pull/450), `docs/research/bench-protocol.md`) would refuse
+  [#450](https://github.com/auto-mobile-oss/simee/pull/450), `docs/research/bench-protocol.md`) would refuse
   every run. The load is recorded instead: each sample carries the 1-minute load at its time, and
   `host_start` and `host_end` carry the load before and after. A run is published as "GitHub
   runner", never mixed into a quiet-host row, and never compared with the Mac's.
@@ -142,7 +142,7 @@ with `--tolerance` in the workflow if the first weeks of nightly data show more 
 emu on KVM (`-accel on`, QEMU 11.1 software mode) on a GitHub-hosted `ubuntu-latest` runner: a VM
 with 4 vCPUs of an AMD EPYC 7763 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-11-30,
 simee 20818e3, `Bench Linux KVM` workflow, scheduled run
-[46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445). API 36 `default` x86_64
+[46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445). API 36 `default` x86_64
 image, 720x1280@320, 4 vCPUs and 2 GB, a new AVD each round (`-no-golden`), medians of 5 rounds
 (the samples in parentheses), 1-minute load 1.9 to 2.2. A hosted runner is never quiet, so the run
 used `--no-quiet-gate`, and `summarize.py check` calls it **not publishable** under the quiet-host
@@ -174,7 +174,7 @@ scripts/bench/linux-kvm.sh --rounds 5 --port 5700 --no-quiet-gate
 | frame time p50 / p90 / p99, ms | 93 / 150 / 250 |
 
 An earlier run of the same workflow
-([46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669), 2026-11-28, same CPU
+([46188558669](https://github.com/auto-mobile-oss/simee/actions/runs/46188558669), 2026-11-28, same CPU
 model) gave 33.9 s cold and 17.9 s warm to `sys.boot_completed`, 2207 MB PSS, 20 ms and 810 ms
 screenshots: within 2% of this one. Frame pacing is the guest's own, software-rendered on a runner
 with no GPU (above), so the high janky share is not a display-path number.
@@ -184,7 +184,7 @@ with no GPU (above), so the high janky share is not a display-path number.
 emu against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
 on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
-[47478189910](https://github.com/kaeawc/simee/actions/runs/47478189910). API 36 `default` x86_64,
+[47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910). API 36 `default` x86_64,
 720x1280@320, a new AVD each round, medians of 3 rounds (samples in parentheses), 1-minute load 1.73
 to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the adb echo and guest
 shell loop measures were noisy, so they're left out here). Boot and memory only.
@@ -207,10 +207,10 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 ### The history so far
 
 As of 2026-12-05, `history/linux-kvm.jsonl` on `bench-data` has 4 runs, all with 5 rounds and
-admitted: 2026-12-01 (EPYC 9V74, [46669841212](https://github.com/kaeawc/simee/actions/runs/46669841212)),
-2026-12-01 (EPYC 7763, [46761609963](https://github.com/kaeawc/simee/actions/runs/46761609963)), and
-2026-12-03 and 2026-12-05 (EPYC 9V45, [47030410979](https://github.com/kaeawc/simee/actions/runs/47030410979),
-[47478189910](https://github.com/kaeawc/simee/actions/runs/47478189910)). No CPU model has the 3
+admitted: 2026-12-01 (EPYC 9V74, [46669841212](https://github.com/auto-mobile-oss/simee/actions/runs/46669841212)),
+2026-12-01 (EPYC 7763, [46761609963](https://github.com/auto-mobile-oss/simee/actions/runs/46761609963)), and
+2026-12-03 and 2026-12-05 (EPYC 9V45, [47030410979](https://github.com/auto-mobile-oss/simee/actions/runs/47030410979),
+[47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910)). No CPU model has the 3
 earlier runs a baseline needs yet, so no run has been compared. GitHub's pool assigns a model per
 job, so the first comparison waits for the third night on one model. The 2026-12-04 run was
 cancelled at the job's 120-minute limit during the benchmark step, and recorded nothing. The stock
@@ -259,7 +259,7 @@ example `api=35,36 tag=default shape=4x4096 gpu=auto`. More than 20 cells are re
   mode whatever `-gpu` says. An explicit-renderer cell only tests the stock emulator's own choice
   against `swiftshader_indirect`, so one tag and shape per API is enough.
 - **No image cache.** Ten images are 10 to 15 GB. That is past the repository's cache budget
-  ([#1977](https://github.com/kaeawc/simee/issues/1977); CI's `cache-usage` warns past 8 GB), so
+  ([#1977](https://github.com/auto-mobile-oss/simee/issues/1977); CI's `cache-usage` warns past 8 GB), so
   each job provisions its one image with `emu -provision <api> -tag <tag> -abi x86_64`. The
   workflow only restores QEMU's entry (`actions/cache/restore`); the build job hands QEMU to the
   cells as an artifact.
@@ -277,7 +277,7 @@ under `bench-linux.yml`'s cache key. Each cell job then:
 The default is 15 rounds per arm, with a 30 s settle and idle window, 20 screenshots, and frame
 pacing in the first 3 rounds only (`--jank 3`). Those are shorter than the nightly's 60 s, 60 s
 and every round. The first full run (run
-[47713627778](https://github.com/kaeawc/simee/actions/runs/47713627778), 2026-12-06, 15 rounds
+[47713627778](https://github.com/auto-mobile-oss/simee/actions/runs/47713627778), 2026-12-06, 15 rounds
 requested) measured a round of both arms: 6.3 minutes in `api36-google_apis-2x2048` (15 rounds in
 95 minutes), and in the five other 2x2048 cells the 4-hour job limit came first: `api35-default` hung
 in `simee screenshot` of round 5 (no timeout on the call) and `api34-default` and the others spent
@@ -340,7 +340,7 @@ idle host CPU, screenshot latency and frame pacing, plus emu against the stock e
 runner. Its history is `history/linux-kvm.jsonl` on the `bench-data` branch. A regression opens a
 `bench-regression` issue.
 
-Latest run: [<run id>](https://github.com/kaeawc/simee/actions/runs/<run id>), <date>, runner CPU
+Latest run: [<run id>](https://github.com/auto-mobile-oss/simee/actions/runs/<run id>), <date>, runner CPU
 <cpu model>, <rounds> rounds. Method, the latest numbers and how to read them:
 [docs/research/linux-kvm-bench.md](research/linux-kvm-bench.md).
 ```
@@ -356,7 +356,7 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
   documents ([android-emulator-runner](https://github.com/ReactiveCircus/android-emulator-runner),
   and GitHub's 2 April 2024 changelog extending KVM to the standard runners, which this page
   knows second-hand: check it before citing it). The arm64 runners (`ubuntu-24.04-arm`) have no
-  `/dev/kvm` (probed in [#56](https://github.com/kaeawc/simee/issues/56), `docs/android.md`), so this
+  `/dev/kvm` (probed in [#56](https://github.com/auto-mobile-oss/simee/issues/56), `docs/android.md`), so this
   is x86_64 only.
 - **Why reuse `lib.sh`.** Boots, PID tracking (SIGINT first, only PIDs the script started), AVD
   creation and deletion, port checks (`bench_refuse_protected_port`) and the JSON and table are
@@ -380,8 +380,8 @@ On a host without `/dev/kvm`: `shellcheck` and `shfmt` over `scripts/bench/linux
 steps run on their own, the percentile helper against `seq`, `scripts/bench/test-linux-history.sh`, and `scripts/bench/test-checkpoint.sh` (the partial result of
 a run killed between rounds, the round budget and the call timeout).
 The boots, memory, CPU, screenshot and frame-pacing steps run only in the workflow: runs
-[46188558669](https://github.com/kaeawc/simee/actions/runs/46188558669) (2026-11-28, manual) and
-[46449233445](https://github.com/kaeawc/simee/actions/runs/46449233445) (2026-11-30, scheduled)
+[46188558669](https://github.com/auto-mobile-oss/simee/actions/runs/46188558669) (2026-11-28, manual) and
+[46449233445](https://github.com/auto-mobile-oss/simee/actions/runs/46449233445) (2026-11-30, scheduled)
 completed with five rounds each. The stock arm and the history job have run nightly on `main`
 since 2026-12-01 (above). The stock arm entering the history, the `summarize.py check`
 admission and the Publishability summary step haven't run in the workflow yet. Their first run is

@@ -363,7 +363,7 @@ jobs:
       - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
-  # repository kaeawc/simee, workflow release.yml, environment crates-io.
+  # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   publish:
     needs: [version, build, package]
     if: needs.version.outputs.mode == 'release'
