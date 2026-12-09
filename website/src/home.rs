@@ -92,7 +92,7 @@ fn further(bp: Bp) -> El {
         ("Limitations: what doesn't work yet", "/limitations/"),
         ("Device concepts: every form factor on both platforms", "/devices/"),
         ("Documentation", "/docs/"),
-        ("Source code (MIT)", REPO),
+        ("Source code (Apache-2.0)", REPO),
     ];
     let mut list = col().key("refs-list").role("list").w_full().gap(4.0);
     for (i, (label, href)) in refs.iter().enumerate() {

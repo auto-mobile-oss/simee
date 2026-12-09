@@ -169,7 +169,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
-         blocks, so totals are an upper bound of what deleting frees. On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits (a bundle's own mount counts as `bytes`; a volume or cryptex mount is `mounted_bytes`, the expanded filesystem and more than the image on disk) and dyld caches of a macOS build no longer running. `universal` advice carries `overlaps: \"no_devices\"` when the same runtime is also there: those bytes are not additive. A device set that couldn't be listed drops `no_devices` and adds a note. `kinds` filters: device, image, runtime, snapshot, \
+         blocks, so totals are an upper bound of what deleting frees. On macOS it also lists CoreSimulator's per-device temp directories (`/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>`, source `coresim_tmp`) and log directories (`~/Library/Logs/CoreSimulator/<UDID>`, `coresim_log`) as `cache` items: `in_use` when the UDID is in any device set or a `launchd_sim` runs for it, unknown when a set or the process list couldn't be read (#2748). On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits (a bundle's own mount counts as `bytes`; a volume or cryptex mount is `mounted_bytes`, the expanded filesystem and more than the image on disk) and dyld caches of a macOS build no longer running. `universal` advice carries `overlaps: \"no_devices\"` when the same runtime is also there: those bytes are not additive. A device set that couldn't be listed drops `no_devices` and adds a note. `kinds` filters: device, image, runtime, snapshot, \
          recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
          reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
          `sizes: false` in the reply)",
@@ -180,7 +180,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
-         or golden whose image or runtime is known to be gone; unknown is never orphaned), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
+         or golden whose image or runtime is known to be gone; unknown is never orphaned; and a CoreSimulator temp or log directory whose UDID is in no device set, with no `launchd_sim` running for it and a newest file older than a day, removed directly after the same checks again, action `remove_leftover`), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
          whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
@@ -451,6 +451,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process (0 clears it; none \
          is set by default). Admission applies it: a boot past it is held (admission wait waits, refuse fails) with the reason. \
          Returns ceiling",
+    ),
+    (
+        "device_lease",
+        "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?",
+        "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it \
+         is held, another client's mutating call on the device (any method that isn't read-only) is refused with \
+         `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease \
+         refuses nobody. A call acts as the holder by passing `owner` (every method takes it), and a socket connection that took the \
+         lease is the holder for its own calls. `acquire` takes it (the holder asking again renews), `renew` extends it from now, \
+         `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches \
+         the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. \
+         A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of \
+         its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in \
+         arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. State lives in the server process: a restart clears it. \
+         Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
+         Pure in-process state: no stock tool does this, so `backend` does not apply",
     ),
     (
         "settle",
@@ -924,12 +940,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, panel?, repair?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (
@@ -957,9 +973,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "drag_and_drop",
-        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release",
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. iOS icon_drags: true \
+         first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
+         SpringBoard once, until false or shutdown)",
     ),
     (
         "touch",
@@ -968,7 +986,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
          held hold_ms (default 80; home and lock on an iPhone or iPad 10)",
     ),
@@ -1426,7 +1444,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
-         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         root is Android only (an iOS simulator refuses root: true before anything runs). On Android, root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
          fails before anything runs and never falls back to the shell user",
     ),
     (
@@ -1645,15 +1663,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
-         source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
+         source, read_ms, displays, focus, windows} and backend_used). Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
-         process; every iOS frame says automation (whether the device-wide automation mode was on). iOS turns it on (without \
+         process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
+         (width and height as turned, rotation in clockwise quarter turns from portrait) and errors (one {pid, app, error} per process \
+         whose read failed, the others' windows still in the frame). iOS turns it on (without \
          it, no windows) until observe_stop or a one-shot call's end puts it back (if simee and the helper are killed, the \
-         next start does); automation: off never sets it, assert fails busy instead of reading. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         next start does); automation: off never sets it, assert fails busy instead of reading. backend: the resident reader is the one path \
+         (native, which auto runs); stock answers unsupported and says what the stock tool lacks. No fallback: an error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
@@ -1682,7 +1703,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?, expect?",
+        "device, window, key, action, args?, expect?; iOS: set?, backend?(auto|native|stock)",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -1695,7 +1716,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
          the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
          (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
-         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
+         (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
+         the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
+         verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all \
+         (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
+         don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
+         typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
+         pasted text is taken off the pasteboard after. No stock path. Its other actions answer unsupported (#2429). \
+         Android: no backend, and append_text is iOS's",
     ),
     (
         "global_action",
@@ -1710,7 +1739,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The node at a screen pixel (x, y in screen pixels, as tap takes them; display a display's id from observe, 0 by \
          default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
-         nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
+         nulls when no node is there. Pass window and key to act (iOS: its text edits). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -2304,6 +2333,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 /// Per-connection state: each backend's service connection, created on first use.
 #[derive(Default)]
 pub struct Session {
+    /// This session's identity in the device lease table (`lease.rs`).
+    pub(crate) lease: crate::lease::Conn,
     pub(crate) ios: crate::ios::Session,
     pub(crate) android: crate::android::Session,
     pub(crate) prefs: crate::prefs::Session,
@@ -2381,6 +2412,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "admission_check",
     "farm_status",
     "farm_ceiling",
+    // Who may change a device, and in what order (#2461): the process's lease table, no device call.
+    "device_lease",
     "scene_get",
     "scene_set",
     // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
@@ -2530,6 +2563,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // Node actions (#2115): Android's UiAutomation server; on iOS the text edits (#2434).
+    "act",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
@@ -2575,8 +2610,7 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // Node and global actions through the UI reader (#2115); iOS can add `act` later.
-    "act",
+    // Global actions through the UI reader (#2115).
     "global_action",
     // ART method tracing of one app (#723).
     "method_trace",
@@ -2757,6 +2791,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = p.as_ref();
     // A `backend` that isn't one, or one given to a method with one path, runs nothing (#2428).
     crate::backend::check_param(method, p)?;
+    // A mutating call on a device another owner has leased is refused; the rest take their turn, one
+    // at a time per device (#2461). Held until the call ends.
+    let _turn = crate::lease::admit(s, method, p)?;
+    let p = crate::lease::without_owner(method, p);
+    let p = p.as_ref();
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
     let searched = set.clone().ok().flatten();
@@ -4160,6 +4199,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Resolves `device` itself: the kept file, and a capture only of a running device.
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
             // A hinge is checked against the device's body first, and the device then folds to
@@ -4390,6 +4430,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
+                // Text edits focus and type through HID as well as read (#2434).
+                if m == "act" && crate::node_text::is_text_edit(p) {
+                    return crate::ios::act_text(&mut s.ios, &mut *s.observe.ios, &udid, p);
+                }
             }
             crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
         }

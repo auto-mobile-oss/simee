@@ -259,6 +259,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `park`
   - `unpark`
   - `admission_check`
+  - `device_lease`
   - `settle`
   - `profile`
   - `clone`
@@ -842,6 +843,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `foreground`
 - `park`
 - `unpark`
+- `drag_and_drop`
 - `repair_input`
 - `keyboard_layout`
 - `create`

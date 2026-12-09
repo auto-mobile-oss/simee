@@ -37,6 +37,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // iOS `icon_drags`: the first call restarts SpringBoard, about 13 s, up to 33 s (#2814).
+    "drag_and_drop",
     // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
     "repair_input",
     // iOS: 0.3 s for the bridge to reread, the switch, then 3 s for apps to follow: about 3.5 s, about 7 s
@@ -370,7 +372,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         .flatten()
         .any(|(_, p)| p["description"].as_str().is_some_and(|d| d.contains("device pixels")));
     if pixels {
-        text.push_str(" Coordinates are upright device pixels (not points): iOS, as `screenshot` and `screen` give them; Android, on the display `screen` reports.");
+        text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
         text.push_str(" Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.");
@@ -453,7 +455,7 @@ pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
     let known = schema["properties"].as_object()?;
     fields
         .keys()
-        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | sim_api::PASSIVE))
+        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE))
         .cloned()
 }
 

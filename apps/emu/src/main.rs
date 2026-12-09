@@ -70,9 +70,19 @@ fn raise_nofile() -> u64 {
     }
 }
 
-/// How often a running instance tells the adb server about itself again.
+/// How often a running instance no adb server lists tells the server about itself again.
 #[cfg(boots)]
 const ADB_REANNOUNCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// One turn of the `adb-announce` thread (the main loop's and software mode's): follow the adb
+/// server's device list for as long as it lists this instance (no timer), then, once it doesn't,
+/// wait `pause` and tell the server again.
+#[cfg(boots)]
+fn adb_announce_turn(follow: impl FnOnce() -> bool, pause: impl FnOnce(), announce: impl FnOnce()) {
+    follow();
+    pause();
+    announce();
+}
 
 /// How long a stop may take before the stop watcher exits the process anyway.
 #[cfg_attr(not(hv), allow(dead_code))]
@@ -658,14 +668,18 @@ fn boot(
         // An adb server finds emulators by scanning adb ports 5555..5585 (16 instances, unless
         // started with ADB_LOCAL_TRANSPORT_MAX_PORT), or by being told (`host:emulator:<port>`,
         // sent at boot). A server started later (adb kill-server, a reboot of adb) never hears
-        // of an instance above 5585, so it's told again every few seconds: for a device it
-        // already has, the server ignores it (one loopback connect and write).
-        let adb_port = inst.console_port + 1;
+        // of an instance above 5585, so it's told again: while a server lists this instance, the
+        // thread follows its device list and sleeps with no timer (#2722); once the server goes
+        // away or drops it, it re-announces every few seconds until one lists it again.
+        let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
         let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
             emu_hvf::host::set_qos(emu_hvf::host::Qos::Utility);
             loop {
-                std::thread::sleep(ADB_REANNOUNCE);
-                emu_vmm::pipe::adb::AdbService::announce_port(adb_port);
+                adb_announce_turn(
+                    || emu_vmm::pipe::adb::AdbService::follow_listing(console_port),
+                    || std::thread::sleep(ADB_REANNOUNCE),
+                    || emu_vmm::pipe::adb::AdbService::announce_port(adb_port),
+                );
             }
         });
     }
@@ -794,6 +808,24 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// Software mode and the main loop share one turn (#2814): follow the server's list first, and
+    /// announce only after the wait, so a listed instance has no timer.
+    #[cfg(boots)]
+    #[test]
+    fn an_announce_turn_follows_before_it_waits_and_announces() {
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::new());
+        adb_announce_turn(
+            || {
+                log.borrow_mut().push("follow");
+                true
+            },
+            || log.borrow_mut().push("pause"),
+            || log.borrow_mut().push("announce"),
+        );
+        assert_eq!(*log.borrow(), ["follow", "pause", "announce"]);
+    }
 
     #[test]
     fn create_avd_refuses_a_missing_image_before_writing_anything() {

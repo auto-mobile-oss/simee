@@ -302,6 +302,15 @@ pub mod ring {
             {
                 return Err("bad frame ring layout".into());
             }
+            // The file length is read from a header the reader doesn't trust: it must fit the host's
+            // address space, or `file_len` and `slot_data_offset` overflow.
+            let fits = u64::from(layout.slots)
+                .checked_mul(layout.capacity)
+                .and_then(|n| n.checked_add(PAGE))
+                .is_some_and(|n| usize::try_from(n).is_ok());
+            if !fits {
+                return Err("frame ring layout larger than the address space".into());
+            }
             Ok(layout)
         }
     }
@@ -621,6 +630,38 @@ mod tests {
     }
 
     #[test]
+    fn ring_layout_whose_length_overflows_is_refused() {
+        for (slots, capacity) in [(2, 1u64 << 63), (1, u64::MAX / ring::PAGE * ring::PAGE), (ring::MAX_SLOTS, 1 << 62)] {
+            let mut b = ring::Layout { slots: 1, capacity: ring::PAGE }.encode();
+            b[12..16].copy_from_slice(&u32::to_le_bytes(slots));
+            b[16..24].copy_from_slice(&capacity.to_le_bytes());
+            assert!(ring::Layout::decode(&b).is_err(), "{slots} x {capacity}");
+        }
+    }
+
+    #[test]
+    fn any_decoded_ring_layout_has_a_checked_length() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..20_000 {
+            let mut b = ring::Layout { slots: 1, capacity: ring::PAGE }.encode();
+            let shift = next() % 64;
+            b[12..16].copy_from_slice(&((next() % 70) as u32).to_le_bytes());
+            b[16..24].copy_from_slice(&((next() >> shift) / ring::PAGE * ring::PAGE).to_le_bytes());
+            if let Ok(l) = ring::Layout::decode(&b) {
+                let len = u64::from(l.slots).checked_mul(l.capacity).and_then(|n| n.checked_add(ring::PAGE));
+                assert!(len.is_some_and(|n| usize::try_from(n).is_ok()), "{l:?}");
+                let _ = (l.file_len(), l.slot_data_offset(l.slots - 1));
+            }
+        }
+    }
+
+    #[test]
     fn slots_round_trip_and_reads_check_their_sequence() {
         let s = ring::Slot { seq: 4, frame: 7, width: 2, height: 3, device_width: 4, device_height: 6, len: 24 };
         assert_eq!(ring::Slot::decode(&s.encode()), Some(s));
@@ -662,5 +703,23 @@ mod tests {
         assert_eq!(wheel_units(i32::MAX), i32::MAX, "saturates");
         assert_eq!(Input::parse("touch 1 nope up"), None);
         assert_eq!(Input::parse("dance"), None);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Any layout `Layout::decode` accepts: its file length doesn't overflow.
+    #[kani::proof]
+    fn ring_layout_file_len_fits() {
+        let slots: u32 = kani::any();
+        let pages: u64 = kani::any();
+        let mut b = ring::Layout { slots: 1, capacity: ring::PAGE }.encode();
+        b[12..16].copy_from_slice(&slots.to_le_bytes());
+        b[16..24].copy_from_slice(&pages.wrapping_mul(ring::PAGE).to_le_bytes());
+        if let Ok(l) = ring::Layout::decode(&b) {
+            let _ = l.file_len();
+        }
     }
 }

@@ -11,7 +11,7 @@ exclude = ["desktop"]
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/auto-mobile-oss/simee"
 homepage = "https://github.com/auto-mobile-oss/simee"
 
@@ -210,8 +210,8 @@ unused_must_use = "deny"
 # `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
-# shim); nothing shipped sets it.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)"] }
+# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

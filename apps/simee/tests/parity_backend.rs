@@ -63,8 +63,8 @@ fn help_lists_screenshots_two_backends_on_each_platform() {
     for platform in ["android", "ios"] {
         assert_eq!(shot["backends"][platform], json!({"native": "all", "stock": "all"}), "{platform}");
     }
-    let tap = help.as_array().expect("list").iter().find(|m| m["method"] == "tap").expect("tap").clone();
-    assert!(tap.get("backends").is_none(), "one path, no backends: {tap}");
+    let scroll = help.as_array().expect("list").iter().find(|m| m["method"] == "scroll").expect("scroll").clone();
+    assert!(scroll.get("backends").is_none(), "one path, no backends: {scroll}");
 }
 
 #[test]

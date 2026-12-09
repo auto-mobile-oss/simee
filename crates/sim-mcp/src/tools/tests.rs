@@ -321,7 +321,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         }
     }
     // The schemas say something: a wrong shape doesn't fit.
-    assert!(misfit(&output_schema("tap", Era::Modern), &json!({"x": 1}), "tap").is_some());
+    assert!(misfit(&output_schema("drag_path", Era::Modern), &json!({"x": 1}), "drag_path").is_some());
     assert!(misfit(&output_schema("logs", Era::Modern), &json!({"x": 1}), "logs").is_some());
     assert!(misfit(&output_schema("logs", Era::Legacy), &json!({"result": "x"}), "logs").is_some());
 }

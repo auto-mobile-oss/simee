@@ -364,6 +364,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
+    (
+        "device_lease",
+        "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
+            previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean}",
+    ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
@@ -571,15 +576,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
-    ("tap", "null"),
-    ("swipe", "null"),
+    ("tap", r#"null|{backend_used: string, fallback_reason?: string}"#),
+    ("swipe", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("scroll", "{strokes: number, via: string}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),
     ("drag_and_drop", "{hold_ms: number, duration_ms: number, release_hold_ms: number, distance: number}"),
     ("touch", "null"),
-    ("button", "null"),
+    ("button", r#"null|{backend_used: string, fallback_reason?: string}"#),
     ("type", "null"),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
@@ -853,13 +858,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "observe",
-        "{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
+        r#"{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
             device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
-            windows: [object]}",
+            errors?: [{pid: number, app: string|null, error: string}], windows: [object], backend_used: "native"}"#,
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, backend_used?: string}"),
     ("global_action", "{accepted: boolean, action: string}"),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (

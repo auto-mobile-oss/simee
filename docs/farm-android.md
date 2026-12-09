@@ -268,8 +268,9 @@ per boot, as on stock (docs/research/bluetooth.md).
 adb servers scan adb ports 5555–5585 (16 emulators) unless started with
 `ADB_LOCAL_TRANSPORT_MAX_PORT`; instances above that are known only because simee tells the
 server (`host:emulator:<adb port>`) at boot. A server started later (after `adb kill-server`)
-never heard of them. emu now repeats that announcement every 5 s (a no-op for a server that has
-the device: one loopback connect and write). Tested with a private adb server
+never heard of them. emu follows the server's device list (`host:track-devices`) while the server
+lists the device, which costs no wakeups, and repeats the announcement every 5 s only once the
+server is gone or no longer lists it (#2722). Tested with a private adb server
 (`adb -P 5137 nodaemon server`, emu started with `ANDROID_ADB_SERVER_PORT=5137`, port 5600): the
 device was listed, gone right after the server restarted, and listed again within 8 s.
 

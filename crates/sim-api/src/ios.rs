@@ -42,12 +42,14 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 mod golden;
 mod park;
 mod paste;
+mod text;
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
 pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
+pub(crate) use text::act_text;
 
 // Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
 // inspection proxies.
@@ -1538,53 +1540,97 @@ impl Input {
     }
 }
 
+/// An in-device `notifyutil` waiting for SpringBoard's start notification
+/// ([`sim_core::dtuhidd::SPRINGBOARD_STARTED`]); started before a restart so the post isn't
+/// missed, and killed if the wait stops early.
+struct SpringBoardWatch(Option<(i32, std::sync::mpsc::Receiver<()>)>);
+
+impl SpringBoardWatch {
+    fn start(device: &Device) -> Result<Self, String> {
+        let args = ["-1".to_owned(), sim_core::dtuhidd::SPRINGBOARD_STARTED.to_owned()];
+        let (pid, mut reader) = device.exec_stream("notifyutil", &args, &[]).map_err(err)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            let _ = tx.send(());
+        });
+        // notifyutil registers for the notification as it starts; give it that moment.
+        sleep(Duration::from_millis(300));
+        Ok(Self(Some((pid, rx))))
+    }
+
+    /// Waits for the notification (at most [`sim_core::dtuhidd::REPAIR_TIMEOUT`]), then
+    /// [`sim_core::dtuhidd::REPAIR_SETTLE`] so the next touch isn't lost; `what` was restarted.
+    fn settle(mut self, what: &str) -> Result<(), String> {
+        use sim_core::dtuhidd::{REPAIR_SETTLE, REPAIR_TIMEOUT};
+        if let Some((pid, rx)) = self.0.take()
+            && rx.recv_timeout(REPAIR_TIMEOUT).is_err()
+        {
+            sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+            let secs = REPAIR_TIMEOUT.as_secs();
+            return Err(format!("{what} was restarted, but SpringBoard didn't say it had started within {secs} s"));
+        }
+        sleep(REPAIR_SETTLE);
+        Ok(())
+    }
+}
+
+impl Drop for SpringBoardWatch {
+    fn drop(&mut self) {
+        if let Some((pid, _)) = self.0.take() {
+            sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+        }
+    }
+}
+
 /// Repairs a device whose input switched to `dtuhidd` ([`sim_core::dtuhidd::REPAIR`]): clears and
 /// posts the flag, restarts `backboardd` (SpringBoard restarts with it) and waits for SpringBoard
 /// to say it has started, so the next touch isn't lost.
 fn repair_input(device: &Device) -> Result<(), String> {
     use sim_core::dtuhidd::{self, Step};
-    /// The in-device `notifyutil` watching for SpringBoard: killed if the repair stops early.
-    struct Watcher(Option<(i32, std::sync::mpsc::Receiver<()>)>);
-    impl Drop for Watcher {
-        fn drop(&mut self) {
-            if let Some((pid, _)) = self.0.take() {
-                sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
-            }
-        }
-    }
-    let mut started = Watcher(None);
+    let mut started = None;
     for step in dtuhidd::REPAIR {
         match step {
             Step::Clear => device.set_notification_state(dtuhidd::ACTIVE, 0).map_err(err)?,
             Step::Post => device.post_notification(dtuhidd::ACTIVE).map_err(err)?,
-            Step::Watch => {
-                let args = ["-1".to_owned(), dtuhidd::SPRINGBOARD_STARTED.to_owned()];
-                let (pid, mut reader) = device.exec_stream("notifyutil", &args, &[]).map_err(err)?;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
-                    let _ = tx.send(());
-                });
-                started.0 = Some((pid, rx));
-                // notifyutil registers for the notification as it starts; give it that moment.
-                sleep(Duration::from_millis(300));
-            }
+            Step::Watch => started = Some(SpringBoardWatch::start(device)?),
             Step::Restart => {
                 device.exec_within("launchctl", &dtuhidd::restart_args(), &[], Duration::from_secs(10)).map_err(err)?;
             }
-            Step::Settle => {
-                if let Some((pid, rx)) = started.0.take()
-                    && rx.recv_timeout(dtuhidd::REPAIR_TIMEOUT).is_err()
-                {
-                    sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
-                    let secs = dtuhidd::REPAIR_TIMEOUT.as_secs();
-                    return Err(format!("backboardd was restarted, but SpringBoard didn't say it had started within {secs} s"));
-                }
-                sleep(dtuhidd::REPAIR_SETTLE);
-            }
+            Step::Settle => match started.take() {
+                Some(watch) => watch.settle("backboardd")?,
+                None => sleep(dtuhidd::REPAIR_SETTLE),
+            },
         }
     }
     Ok(())
+}
+
+/// `drag_and_drop`'s `icon_drags` (#1841): puts the icon drag shim ([`crate::icon_drag_shim`]) into
+/// the device, or takes it out, holding the device's launchd environment lock, and restarts
+/// SpringBoard when that changed launchd's environment (so SpringBoard starts with it, or without
+/// it), waiting until SpringBoard says it has started.
+fn icon_drags(device: &Device, on: bool) -> Result<(), String> {
+    use crate::icon_drag_shim as shim;
+    let data = device.data_path();
+    let data = Path::new(&data);
+    let staged = if on {
+        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        Some(shim::stage(data, &built)?)
+    } else {
+        None
+    };
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    let changed = crate::launchd_env::locked(&device.info().udid, data, || shim::set(&mut launchctl, data, staged.as_deref()))?;
+    if !changed {
+        return Ok(());
+    }
+    let watch = SpringBoardWatch::start(device)?;
+    let args = ["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.SpringBoard".to_owned()];
+    device.exec_within("launchctl", &args, &[], Duration::from_secs(10)).map_err(err)?;
+    watch.settle("SpringBoard")
 }
 
 /// A worker's connection: through its session's `open` on `set`, else to the service.
@@ -1761,6 +1807,24 @@ fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientati
         interface
     };
     sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
+}
+
+/// The interface orientation of `device`'s main screen now, for `observe`'s display (#2430): the
+/// screen's own `uiOrientation` (SpringBoard's, which an iPhone held upside down keeps where it
+/// was), else backboardd's device orientation through
+/// [`sim_core::rotation::ios_fallback_interface`]. Records it as [`upright_turn`] does. The device
+/// must be booted; a screen that can't be opened reads as the fallback.
+pub(crate) fn interface_orientation(device: &Device) -> Orientation {
+    let info = device.info();
+    if let Some(ui) = device.display().ok().and_then(|d| d.ui_orientation()) {
+        remember_interface(&info.udid, ui);
+        return ui;
+    }
+    let read = device.orientation().ok().flatten();
+    let interface =
+        sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
+    remember_interface(&info.udid, interface);
+    interface
 }
 
 /// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
@@ -2413,6 +2477,12 @@ pub(crate) fn link_unpair(s: &mut Session, id: &str) -> Result<(), String> {
 
 /// Runs an input method on its device's worker.
 fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // Before the drag, and off the input worker: a SpringBoard restart can take seconds (#1841).
+    if method == "drag_and_drop"
+        && let Some(on) = opt_bool(p, "icon_drags")?
+    {
+        icon_drags(&s.device(p)?, on)?;
+    }
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
     let extra = input_allowance(method, p);
@@ -2425,6 +2495,20 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
     })?;
     result.map_err(|e| as_typed(e, p))
+}
+
+/// Presses `keys` on the device's input worker, [`KEY_GAP`] apart: `act`'s text edits' chords
+/// (#2434), which no public input method sends.
+fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), String> {
+    let (set, open) = (s.set()?, s.opener());
+    let udid = udid.to_owned();
+    let extra = KEY_GAP.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX));
+    INPUT.run_within(&udid.clone(), extra, move |input| {
+        input.on_set(set, open);
+        input.repair = false;
+        input.affected = sim_core::dtuhidd::affects("key");
+        sim_coresim::autoreleasepool(|| input.run(&udid, false, |hid, _| send_keys(hid, &keys)))
+    })?
 }
 
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
@@ -2465,8 +2549,14 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     match method {
         // Points are upright pixels, as a screenshot shows them, or the panel's with `panel`
         // (`swipe` and `touch`; #943).
-        "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
-        "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
+        "tap" => {
+            crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
+            play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None)
+        }
+        "swipe" => {
+            crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
+            play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?)
+        }
         "scroll" => scroll_on(input, udid, p),
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
@@ -2496,6 +2586,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             null(input.run(udid, false, |hid, _| paced(&samples, |s| hid.remote_touch(s.point, s.phase).map_err(err))))
         }
         "button" => {
+            crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
             null(input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
@@ -5246,6 +5337,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
         }
         "exec" => {
+            sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
             Ok(json!({"pid": out.pid, "stdout": out.stdout, "stderr": out.stderr}))
         }

@@ -20,6 +20,7 @@ pub mod compose_inspector;
 pub mod compose_trace;
 pub mod console;
 pub mod controls;
+pub mod ctrlproxy;
 pub mod dhu;
 pub mod display;
 pub mod files;
@@ -732,8 +733,7 @@ impl Android {
     ) -> Result<Vec<BootOutcome>, String> {
         let locks = emu_avd::port_lock_dir();
         let free = |p: u16| port_usable(locks.as_deref(), p, port_free);
-        // A farm stays silent: N devices would open N host audio streams.
-        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.launch_command(Some(port), false), hook)
+        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.farm_launch_command(port), hook)
     }
 
     #[cfg(all(test, unix))]
@@ -1711,6 +1711,17 @@ impl Device {
         cmd
     }
 
+    /// How [`Android::boot_many`] starts a device on `port`. A farm stays silent (N devices would
+    /// open N host audio streams), and its sensors send on enable and change, not every
+    /// `set-delay` tick (`-sensors-on-change`, #2722): an idle device's sensor feed then costs no
+    /// host wakeups. emu keeps stock's every-tick feed below API 31, whose sensors HAL needs it;
+    /// a lone `boot` keeps stock's feed everywhere.
+    fn farm_launch_command(&self, port: u16) -> Command {
+        let mut cmd = self.launch_command(Some(port), false);
+        cmd.arg("-sensors-on-change");
+        cmd
+    }
+
     /// [`boot_launching`](Self::boot_launching) asking nothing.
     #[cfg(all(test, unix))]
     fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<Option<String>, String> {
@@ -2089,6 +2100,26 @@ impl Device {
                 result => return result,
             }
         }
+    }
+
+    /// Whether touch can be played over the display socket (`tap`, `swipe`'s native path): a touch
+    /// screen under simee's emu. Looks only, so a refusal lets `auto` fall back before any input.
+    pub fn check_display_input(&self) -> Result<(), String> {
+        self.check_touch_screen()?;
+        self.running_simee("input over the display socket").map(drop)
+    }
+
+    /// Whether the device takes touch at all (an SDK TV's `hw.screen=no-touch` doesn't): the
+    /// refusal both paths of `tap` and `swipe` share, so `auto` never turns it into an adb touch.
+    pub fn check_touch_screen(&self) -> Result<(), String> {
+        self.touch_screen().map(drop)
+    }
+
+    /// Whether the console can press hardware buttons (`button`'s native path): the device is
+    /// running and the button exists on Android. Stock emulators take them too.
+    pub fn check_button(&self, button: Button) -> Result<(), String> {
+        self.running()?;
+        button.android_key().map(drop).ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))
     }
 
     /// The AVD, if its screen takes touch (an SDK TV's says `hw.screen=no-touch`).
@@ -4643,6 +4674,23 @@ esac
         assert_eq!(Path::new(&args[at + 1]), emu_avd::state_dir(&d.avd.as_ref().expect("avd").dir).join(LOGCAT_FILE));
         let at = args.iter().position(|a| a == "-logcat").expect("-logcat");
         assert_eq!(args[at + 1], LOGCAT_FILTER);
+    }
+
+    /// A farm's devices get the on-change sensor feed (no idle wakeups, #2722); a lone boot keeps
+    /// stock's every-tick feed.
+    #[test]
+    fn farm_launches_send_sensors_on_change_and_lone_boots_do_not() {
+        let f = fixture("farm-sensors");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        let args = |c: Command| -> Vec<String> { c.get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
+        let farm = args(d.farm_launch_command(5600));
+        assert!(farm.iter().any(|a| a == "-sensors-on-change"), "{farm:?}");
+        assert!(farm.iter().any(|a| a == "-no-audio"), "a farm stays silent: {farm:?}");
+        assert_eq!(farm[farm.iter().position(|a| a == "-port").expect("-port") + 1], "5600");
+        for audio in [false, true] {
+            assert!(!args(d.launch_command(None, audio)).iter().any(|a| a == "-sensors-on-change"));
+        }
     }
 
     #[test]

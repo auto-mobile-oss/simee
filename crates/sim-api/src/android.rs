@@ -14,7 +14,7 @@ use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
 use crate::params::{
-    button, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
+    button, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shot_path_ready, shot_shape, str_param,
     swipe_samples, tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
@@ -686,6 +686,56 @@ fn key_stock(adb: &sim_android::apps::Adb, key: &crate::params::AndroidKey) -> R
     Ok(key.answer())
 }
 
+/// One stock `input` run: its command and how long it blocks (a swipe lasts its duration).
+struct InputRun {
+    adb: sim_android::apps::Adb,
+    command: String,
+    lasting: Duration,
+}
+
+/// `tap`'s command: a plain tap, or a held one when `hold_ms` is given.
+fn tap_stock_command(p: &Value) -> Result<(String, Duration), String> {
+    let hold = opt_u64(p, "hold_ms").map(Duration::from_millis);
+    Ok((sim_core::input::tap_command(need_f64(p, "x")?, need_f64(p, "y")?, hold)?, hold.unwrap_or_default()))
+}
+
+/// `swipe`'s command. `settle` (a pause at the end that keeps a fling from starting) needs the
+/// display socket's own pacing, which `input swipe` has no way to ask for.
+fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
+    if opt_bool(p, "settle")?.unwrap_or(false) {
+        return Err("`settle` needs the native path: `adb shell input swipe` can't hold the finger at the end".into());
+    }
+    let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
+    let command =
+        sim_core::input::swipe_command((need_f64(p, "x1")?, need_f64(p, "y1")?), (need_f64(p, "x2")?, need_f64(p, "y2")?), duration)?;
+    Ok((command, duration))
+}
+
+/// `button`'s command: `hold_ms` only when the caller gave one (native's default is its own).
+fn button_stock_command(p: &Value) -> Result<(String, Duration), String> {
+    let (b, _) = button(p, BUTTON_HOLD)?;
+    let hold = opt_u64(p, "hold_ms").map(Duration::from_millis);
+    Ok((sim_core::input::button_command(b, hold)?, hold.unwrap_or_default()))
+}
+
+/// The stock check of `tap`, `swipe` and `button`: the request reads and the device has adb.
+fn input_stock_check(
+    d: &sim_android::Device,
+    android: &Android,
+    touch: bool,
+    command: Result<(String, Duration), String>,
+) -> Result<InputRun, String> {
+    let (command, lasting) = command?;
+    if touch {
+        d.check_touch_screen()?;
+    }
+    Ok(InputRun { adb: d.adb(android)?, command, lasting })
+}
+
+fn input_stock(run: &InputRun) -> Result<Value, String> {
+    run.adb.input(&run.command, run.lasting).map(|()| json!({}))
+}
+
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;
@@ -922,8 +972,32 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
-        "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
-        "swipe" => null(d.play(&swipe_samples(p)?)),
+        // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
+        "tap" => {
+            // Read once, before either path: a bad request is refused alike on both.
+            let (samples, stock) = (tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?);
+            crate::backend::run(
+                "tap",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut (),
+                |_| None,
+                (|_: &mut ()| d.check_display_input(), |_: &mut (), ()| d.play(&samples).map(|()| json!({}))),
+                (|_: &mut ()| input_stock_check(&d, &android, true, Ok(stock)), |_: &mut (), c| input_stock(&c)),
+            )
+        }
+        "swipe" => {
+            let (samples, stock) = (swipe_samples(p)?, swipe_stock_command(p));
+            crate::backend::run(
+                "swipe",
+                sim_core::platform::Platform::Android,
+                p,
+                &mut (),
+                |_| None,
+                (|_: &mut ()| d.check_display_input(), |_: &mut (), ()| d.play(&samples).map(|()| json!({}))),
+                (|_: &mut ()| input_stock_check(&d, &android, true, stock), |_: &mut (), c| input_stock(&c)),
+            )
+        }
         // Planned touch drags (#1243), as on iOS: emu's display-socket wheel is the rotary encoder,
         // which Android sends to the focused view, vertically only, not to what is at (x, y).
         "scroll" => {
@@ -969,12 +1043,25 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let (at, phase) = touch_sample(p)?;
             null(d.touch(at.x, at.y, phase))
         }
-        "button" => {
-            let (button, hold) = button(p, BUTTON_HOLD)?;
-            d.button(button, Direction::Down)?;
-            sleep(hold);
-            null(d.button(button, Direction::Up))
-        }
+        "button" => crate::backend::run(
+            "button",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| {
+                    let (b, hold) = button(p, BUTTON_HOLD)?;
+                    d.check_button(b).map(|()| (b, hold))
+                },
+                |_: &mut (), (b, hold)| {
+                    d.button(b, Direction::Down)?;
+                    sleep(hold);
+                    d.button(b, Direction::Up).map(|()| json!({}))
+                },
+            ),
+            (|_: &mut ()| input_stock_check(&d, &android, false, button_stock_command(p)), |_: &mut (), c| input_stock(&c)),
+        ),
         "type" => {
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
             let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
@@ -1419,6 +1506,9 @@ mod tests {
             "ime" => json!({"action": "current"}),
             "content" => json!({"action": "query", "uri": "content://settings/system"}),
             "key" => json!({"android_keycode": "CTRL+C"}),
+            "tap" => json!({"x": 10, "y": 20}),
+            "swipe" => json!({"x1": 10, "y1": 20, "x2": 300, "y2": 400, "duration_ms": 50}),
+            "button" => json!({"button": "home"}),
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
@@ -1466,10 +1556,13 @@ mod tests {
             // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
             // for: `connectivity_answers_by_either_backend` and
             // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
-            // `android_display_profile.rs`.
+            // `android_display_profile.rs`. `observe` starts the UI reader the shared fake adb can't
+            // run: `observe/tests.rs` covers its backends on a fake reader.
             if *platform != sim_core::platform::Platform::Android
-                || matches!(*method, "connectivity" | "app_info" | "display_profile" | "screen_lock")
-                || matches!(*method, "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file")
+                || matches!(
+                    *method,
+                    "connectivity" | "app_info" | "display_profile" | "screen_lock" | "push_file" | "pull_file" | "observe"
+                )
             {
                 continue;
             }
@@ -2631,6 +2724,117 @@ mod tests {
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
         assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `tap`, `swipe` and `button` (#2452): native plays the display socket and the console, stock
+    /// runs `adb shell input`; both answer alike. `auto` falls back to stock under the stock
+    /// emulator (no display socket) for touch, a failing `input` is an error though it exits 0, and
+    /// what `input` can't do is refused before the device.
+    #[test]
+    fn tap_swipe_and_button_run_by_either_path() {
+        let (mut s, root, adb, emulator) = session("input");
+        let tap = run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native"})).expect("native tap");
+        assert_eq!(tap, json!({"backend_used": "native"}));
+        assert!(!emulator.display.lock().expect("display").is_empty(), "the touch reached the display socket");
+        let stock = run(&mut s, "tap", json!({"x": 10.4, "y": 19.6, "backend": "stock"})).expect("stock tap");
+        assert_eq!(sim_core::backend::parity_diff(&tap, &stock, &[]), Vec::<String>::new(), "both paths answer alike");
+        run(&mut s, "tap", json!({"x": 5, "y": 6, "hold_ms": 600, "backend": "stock"})).expect("held");
+        run(&mut s, "swipe", json!({"x1": 300, "y1": 900, "x2": 300, "y2": 300, "duration_ms": 200, "backend": "stock"})).expect("swipe");
+        run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect("native swipe");
+        let calls = adb.calls();
+        for want in [
+            "shell input touchscreen tap 10 20",
+            "shell input touchscreen swipe 5 6 5 6 600",
+            "shell input touchscreen swipe 300 900 300 300 200",
+        ] {
+            assert!(calls.iter().any(|c| c == want), "{want} in {calls:?}");
+        }
+
+        let sent = || emulator.console.lock().expect("log").iter().filter(|l| l.starts_with("event send EV_KEY")).count();
+        let before = sent();
+        let home = run(&mut s, "button", json!({"button": "home", "backend": "native"})).expect("native button");
+        assert_eq!(home, json!({"backend_used": "native"}));
+        assert_eq!(sent(), before + 2, "down and up over the console");
+        run(&mut s, "button", json!({"button": "volume-up", "backend": "stock"})).expect("stock button");
+        run(&mut s, "button", json!({"button": "recents", "hold_ms": 500, "backend": "stock"})).expect("held button");
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c == "shell input keyevent 24"), "{calls:?}");
+        assert!(calls.iter().any(|c| c == "shell input keyevent --duration 500 187"), "{calls:?}");
+        assert_eq!(sent(), before + 2, "stock never touched the console");
+
+        // Refused before anything reaches adb: Apple-only buttons, `settle`, bad pixels.
+        let n = adb.calls().len();
+        let e = run(&mut s, "button", json!({"button": "siri", "backend": "stock"})).expect_err("no siri");
+        assert!(e.contains("doesn't exist on Android"), "{e}");
+        let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "settle": true, "backend": "stock"})).expect_err("settle");
+        assert!(e.contains("settle"), "{e}");
+        let e = run(&mut s, "tap", json!({"x": -4, "y": 2, "backend": "stock"})).expect_err("negative");
+        assert!(e.contains("`x` must be a pixel"), "{e}");
+        assert_eq!(adb.calls().len(), n);
+
+        // `input` prints its failures and exits 0.
+        adb.put("input.error", b"java.lang.SecurityException: Injecting input events requires INJECT_EVENTS\n");
+        let e = run(&mut s, "tap", json!({"x": 1, "y": 2, "backend": "stock"})).expect_err("input failed");
+        assert!(e.contains("INJECT_EVENTS"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Under the stock emulator (no display socket) `auto` runs `tap` and `swipe` by adb and says
+    /// why; `native` is refused with the fix; `button` stays native (the stock console takes it).
+    #[test]
+    fn touch_falls_back_to_adb_under_the_stock_emulator() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputstock-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let adb = fake_adb(&android);
+        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let tap = run(&mut s, "tap", json!({"x": 7, "y": 8})).expect("auto");
+        assert_eq!(tap["backend_used"], "stock", "{tap}");
+        assert!(tap["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{tap}");
+        assert!(adb.calls().iter().any(|c| c == "shell input touchscreen tap 7 8"), "{:?}", adb.calls());
+        let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
+        assert!(e.contains("needs simee's emu"), "{e}");
+        assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not
+    /// turn the refusal into an adb touch), before any adb call.
+    #[test]
+    fn touch_on_a_tv_is_refused_on_every_path() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputtv-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-34/android-tv/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=34\nSystemImage.TagId=android-tv\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-34;android-tv;x86_64", None).expect("create");
+        let adb = fake_adb(&android);
+        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let n = adb.calls().len();
+        for backend in [None, Some("stock"), Some("native")] {
+            for (method, p) in [("tap", json!({"x": 1, "y": 2})), ("swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4}))] {
+                let mut p = p;
+                if let Some(b) = backend {
+                    p["backend"] = json!(b);
+                }
+                let e = run(&mut s, method, p).expect_err("no touch screen");
+                assert!(e.contains("no touch screen"), "{method} {backend:?}: {e}");
+            }
+        }
+        // A bad request is refused alike on every path, before the device.
+        let e = run(&mut s, "tap", json!({"x": -1, "y": 2})).expect_err("negative");
+        assert!(e.contains("`x` must be a pixel"), "{e}");
+        assert_eq!(adb.calls().len(), n, "no adb call");
         std::fs::remove_dir_all(root).ok();
     }
 

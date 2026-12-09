@@ -64,10 +64,13 @@ mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+mod device_queue;
 mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod icon_drag_shim;
 mod idle;
 mod inspect;
 #[cfg(target_os = "macos")]
@@ -75,6 +78,7 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod lease;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -89,6 +93,9 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod node_text;
 mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;
@@ -118,6 +125,7 @@ pub mod shutdown;
 mod sizer;
 mod startup;
 mod storage;
+mod storage_leftovers;
 mod storage_runtimes;
 mod stream;
 mod tasks;
@@ -287,6 +295,13 @@ impl<S> TestStore<S> {
     pub(crate) fn new(tag: &str, at: impl FnOnce(PathBuf) -> S) -> TestStore<S> {
         let dir = private_state_dir(tag).expect("a private dir for the test");
         TestStore { store: at(dir.path().join("store")), _dir: dir }
+    }
+}
+
+#[cfg(test)]
+impl<S: AsRef<Path>> AsRef<Path> for TestStore<S> {
+    fn as_ref(&self) -> &Path {
+        self.store.as_ref()
     }
 }
 
@@ -516,6 +531,8 @@ const IO_BUFFER: usize = 64 * 1024;
 
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
     let mut session = make();
+    // A socket connection is a lease holder of its own; its close ends the leases it holds.
+    session.lease.bind();
     serve_stream(stream, |m, p| methods::call(&mut session, m, p));
 }
 
