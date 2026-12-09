@@ -1,0 +1,2 @@
+Uid mode: POST_NOTIFICATION: ignore
+POST_NOTIFICATION: allow

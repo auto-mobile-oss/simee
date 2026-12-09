@@ -1,0 +1,8 @@
+Current Notification Manager state:
+  Notification List:
+  [... 443 lines of system notification records omitted ...]
+      AppSettings: com.android.traceur.auto_generated_rro_product__ (10072)
+      AppSettings: com.google.android.overlay.pixelconfigcommon (10020)
+      AppSettings: com.android.chrome (10153) importance=NONE userSet=false
+      AppSettings: com.android.providers.contactkeys (10094)
+      AppSettings: com.android.bips (10107) importance=DEFAULT userSet=false fixedImportance=true
