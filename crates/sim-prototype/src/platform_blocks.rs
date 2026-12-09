@@ -278,6 +278,10 @@ fn ipv4_valid(labels: &[&str]) -> bool {
         if label.is_empty() {
             return false;
         }
+        // `from_str_radix` takes a leading `+`; the URL parser takes only the radix's digits.
+        if !digits.chars().all(|c| c.is_digit(radix)) {
+            return false;
+        }
         let number = if digits.is_empty() { Some(0) } else { u64::from_str_radix(digits, radix).ok() };
         let Some(number) = number else { return false };
         numbers.push(number);
@@ -579,8 +583,15 @@ fn video_player_error(root: &Raw, spec: &Value) -> Failure {
     None
 }
 
+/// The first caption rule any `videoPlayer` node breaks, in walk order.
 fn media_captions_error(root: &Raw, spec: &Value) -> Failure {
-    let (node, path) = nodes_of(spec, "videoPlayer").into_iter().find(|(node, _)| node.get("captions").is_some_and(Value::is_array))?;
+    nodes_of(spec, "videoPlayer")
+        .into_iter()
+        .filter(|(node, _)| node.get("captions").is_some_and(Value::is_array))
+        .find_map(|(node, path)| player_captions_error(root, node, &path))
+}
+
+fn player_captions_error(root: &Raw, node: &Raw, path: &str) -> Failure {
     let captions = list(node.get("captions"));
     let empty = Raw::new();
     for (index, raw) in captions.iter().enumerate() {
@@ -636,8 +647,11 @@ fn cast_button_error(root: &Raw, spec: &Value) -> Failure {
 
 fn map_error(root: &Raw, spec: &Value) -> Failure {
     let requires = Requires::of(root);
-    let (map, location, permission) = (requires.module("map"), requires.module("location"), requires.permission("location"));
-    let (node, path) = nodes_of(spec, "map").into_iter().next()?;
+    let scope = (requires.module("map"), requires.module("location"), requires.permission("location"));
+    nodes_of(spec, "map").into_iter().find_map(|(node, path)| map_node_error(node, &path, scope))
+}
+
+fn map_node_error(node: &Raw, path: &str, (map, location, permission): (bool, bool, bool)) -> Failure {
     if !map {
         return Some(fail(path, "map requires map in requires.platform"));
     }
@@ -701,7 +715,10 @@ const WEB_VIEW_KEYS: [(&str, &str); 3] = [("navigationStateKey", "string"), ("ti
 fn web_view_error(root: &Raw, spec: &Value) -> Failure {
     let webview = Requires::of(root).module("webview");
     let state = record(root.get("state"));
-    let (node, path) = nodes_of(spec, "webView").into_iter().next()?;
+    nodes_of(spec, "webView").into_iter().find_map(|(node, path)| web_view_node_error(node, &path, webview, state))
+}
+
+fn web_view_node_error(node: &Raw, path: &str, webview: bool, state: Option<&Raw>) -> Failure {
     if !webview {
         return Some(fail(path, "webView requires webview in requires.platform"));
     }
@@ -721,7 +738,7 @@ fn web_view_error(root: &Raw, spec: &Value) -> Failure {
     {
         return Some(fail(format!("{path}.url"), "webView url origin must be one of allowedOrigins"));
     }
-    state_keys_error(node, &path, state, &WEB_VIEW_KEYS)
+    state_keys_error(node, path, state, &WEB_VIEW_KEYS)
 }
 
 fn state_keys_error(node: &Raw, path: &str, state: Option<&Raw>, keys: &[(&str, &str)]) -> Failure {

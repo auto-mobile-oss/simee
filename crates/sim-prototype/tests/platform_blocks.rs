@@ -81,12 +81,18 @@ fn a_channel_url_is_an_absolute_url_of_its_kind() {
         ("websocket", "ws:{host}/x", "A templated websocket channel url must start with a literal ws:// or wss://"),
         ("sse", "wss://example.com", "A request url must be an absolute http or https URL"),
         ("sse", "\thttps://example.com", "A request url must be an absolute http or https URL"),
+        // A URL parser reads only the radix's digits in an IPv4 part, never a sign.
+        ("websocket", "wss://+1.2.3.4/x", "A websocket channel url must be an absolute ws or wss URL"),
+        ("websocket", "wss://0x+f.1/x", "A websocket channel url must be an absolute ws or wss URL"),
+        ("sse", "https://+1.2.3.4/x", "A request url must be an absolute http or https URL"),
     ];
     for (kind, url, message) in cases {
         let spec = realtime(json!({"kind": kind, "url": url}));
         assert_eq!(refused(&spec), err("channels.chat.url", message), "{kind} {url:?}");
     }
-    for url in ["wss://chat.example.com:8443/x?y=1", "ws://10.0.2.2/x", "wss://[::1]:9000/", "wss://chat.example.com/{room}"] {
+    for url in
+        ["wss://chat.example.com:8443/x?y=1", "ws://10.0.2.2/x", "wss://[::1]:9000/", "wss://chat.example.com/{room}", "wss://1.2.3.+4/x"]
+    {
         assert_eq!(check(&realtime(socket(json!({"url": url})))), Ok(()), "{url}");
     }
 }
@@ -213,6 +219,11 @@ fn video_players_cast_buttons_and_captions() {
     let spec = video(json!({"type": "videoPlayer", "player": "main", "captions": captions}));
     let spec = with(spec, "data", json!({"cues": [{"startMs": 10, "endMs": 10, "text": "Hi"}]}));
     assert_eq!(refused(&spec), err("data.cues[0].endMs", "A caption cue must end after it starts"));
+    // Every captioned player is checked, not only the first.
+    let clean = json!({"type": "videoPlayer", "player": "main", "captions": [{"id": "en", "language": "en", "label": "English", "source": {"asset": "subs"}}]});
+    let dup = json!([{"id": "en", "language": "en", "label": "English", "source": {"asset": "subs"}}, {"id": "en", "language": "fr", "label": "French", "source": {"asset": "subs"}}]);
+    let spec = media(players.clone(), column(json!([clean, {"type": "videoPlayer", "player": "main", "captions": dup}])));
+    assert_eq!(refused(&spec), err("root.children[1].captions[1].id", "Duplicate caption id"));
 
     let spec = video(json!({"type": "castButton", "player": "main"}));
     assert_eq!(refused(&spec), err("root.children[0]", "castButton requires cast in requires.platform"));
@@ -223,6 +234,9 @@ fn map_web_view_and_camera_preview_nodes() {
     let map = json!({"type": "map", "id": "m", "showUserLocation": true});
     let spec = base(json!({"platform": ["map"]}), column(json!([map])));
     assert_eq!(refused(&spec), err("root.children[0].showUserLocation", "showUserLocation requires location in requires.platform"));
+    // Every map is checked: a clean first map does not hide a second that breaks a rule.
+    let spec = base(json!({"platform": ["map"]}), column(json!([{"type": "map", "id": "a"}, map])));
+    assert_eq!(refused(&spec), err("root.children[1].showUserLocation", "showUserLocation requires location in requires.platform"));
 
     let web = |node: Value| with(base(json!({"platform": ["webview"]}), column(json!([node]))), "state", json!({"nav": 1}));
     let spec = web(json!({"type": "webView", "id": "w", "url": "https://example.com/a", "allowedOrigins": ["https://10.0.0.1"]}));
@@ -236,6 +250,17 @@ fn map_web_view_and_camera_preview_nodes() {
         json!({"type": "webView", "id": "w", "url": "https://example.com:443/a", "allowedOrigins": ["https://example.com"], "navigationStateKey": "nav"}),
     );
     assert_eq!(refused(&spec), err("root.children[0].navigationStateKey", "navigationStateKey must name a declared string state key"));
+    // Every webView is checked, not only the first.
+    let clean = json!({"type": "webView", "id": "a", "url": "https://example.com/a", "allowedOrigins": ["https://example.com"]});
+    let local = json!({"type": "webView", "id": "b", "url": "https://example.com/b", "allowedOrigins": ["https://localhost"]});
+    let spec = with(base(json!({"platform": ["webview"]}), column(json!([clean.clone(), local]))), "state", json!({}));
+    assert_eq!(
+        refused(&spec),
+        err("root.children[1].allowedOrigins[0]", "allowedOrigins must name a DNS host, not localhost or an IP address")
+    );
+    let other = json!({"type": "webView", "id": "b", "url": "https://other.example.com/b", "allowedOrigins": ["https://example.com"]});
+    let spec = with(base(json!({"platform": ["webview"]}), column(json!([clean, other]))), "state", json!({}));
+    assert_eq!(refused(&spec), err("root.children[1].url", "webView url origin must be one of allowedOrigins"));
 
     let camera = |id: &str| json!({"type": "cameraPreview", "id": id});
     let declared = json!({"platform": ["camera"], "permissions": [{"name": "camera", "purpose": "Scan"}]});
