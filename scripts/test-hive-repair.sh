@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for scripts/hive-repair.sh: what a Hive Snapshot restore drops (rustup's proxies, the mold
-# linker config, /usr/local/bin links, the ~/.bashrc checkout path) is found, repaired once, and
+# Tests for scripts/hive-repair.sh: what a Hive Snapshot restore drops (rustup's proxies, dangling
+# ones too, the mold linker config, /usr/local/bin links and toolchain wrappers, the ~/.bashrc
+# checkout path) is found, repaired once, and
 # left alone on a second run. Runs against a fake home: no rustup, mold or root needed.
 #
 #   scripts/test-hive-repair.sh
@@ -21,7 +22,7 @@ check() { # description, condition result
 }
 is() { if "$@"; then echo ok; else echo no; fi; }
 
-export HOME=$work/home CARGO_HOME=$work/home/.cargo SIMEE_REPAIR_BIN=$work/usrbin SIMEE_REPAIR_BASHRC=$work/home/.bashrc
+export HOME=$work/home CARGO_HOME=$work/home/.cargo RUSTUP_HOME=$work/home/.rustup SIMEE_REPAIR_BIN=$work/usrbin SIMEE_REPAIR_BASHRC=$work/home/.bashrc
 mkdir -p "$CARGO_HOME/bin" "$SIMEE_REPAIR_BIN" "$work/stub" "$HOME/.venvs/simee-lint/bin"
 # A restored home as measured: rustup and the cargo-installed tools, no proxies, no config.toml.
 # shellcheck disable=SC2016 # the stub expands $0 when it runs
@@ -51,6 +52,13 @@ check "the mold linker is back in config.toml" "$(is grep -q 'simee-mold-cc' "$C
 check "the mold wrapper is executable" "$(is test -x "$CARGO_HOME/bin/simee-mold-cc")"
 check "yamllint is linked into the bin dir" "$(is test -L "$SIMEE_REPAIR_BIN/yamllint")"
 check "cargo-nextest is linked into the bin dir" "$(is test -L "$SIMEE_REPAIR_BIN/cargo-nextest")"
+check "the cargo wrapper is back in the bin dir" "$(is test -x "$SIMEE_REPAIR_BIN/cargo")"
+check "the cargo wrapper runs the proxy with this toolchain's homes" \
+  "$(is test "$(env -u RUSTUP_HOME -u CARGO_HOME "$SIMEE_REPAIR_BIN/cargo")" = "rustup as cargo")"
+check "the cargo wrapper carries RUSTUP_HOME" "$(is grep -q "RUSTUP_HOME:-$RUSTUP_HOME}" "$SIMEE_REPAIR_BIN/cargo")"
+check "the cargo wrapper matches what setup writes" \
+  "$(is test "$(cat "$SIMEE_REPAIR_BIN/cargo")" = "$(. "$here/rust-wrappers.sh" && simee_rust_wrapper "$RUSTUP_HOME" "$CARGO_HOME" cargo)")"
+check "every wrapped tool has a wrapper" "$(is test -x "$SIMEE_REPAIR_BIN/rustdoc" -a -x "$SIMEE_REPAIR_BIN/rustup")"
 check "the bashrc names this checkout" "$(is grep -q "$repo/scripts/low-disk.sh" "$SIMEE_REPAIR_BASHRC")"
 check "the old checkout is gone from the bashrc" "$(is test "$(grep -c session-old "$SIMEE_REPAIR_BASHRC")" = 0)"
 
@@ -59,6 +67,27 @@ check "a second run repairs nothing" "$(is grep -q '0 repaired, 0 left' "$work/r
 "$tool" --check >/dev/null 2>&1
 check "--check passes after the repair" "$(is test $? -eq 0)"
 check "the mold line is not duplicated" "$(is test "$(grep -c 'simee-mold-cc' "$CARGO_HOME/config.toml")" = 1)"
+
+# A missing cargo wrapper alone: found, repaired, then nothing to do.
+rm "$SIMEE_REPAIR_BIN/cargo"
+"$tool" --check >"$work/check2" 2>&1
+check "--check names the missing cargo wrapper" "$(is grep -q "broken: $SIMEE_REPAIR_BIN/cargo wrapper" "$work/check2")"
+"$tool" >"$work/run3" 2>&1
+check "the missing cargo wrapper is repaired" "$(is grep -q '1 repaired, 0 left' "$work/run3")"
+check "the repaired wrapper runs cargo" "$(is test "$("$SIMEE_REPAIR_BIN/cargo")" = "rustup as cargo")"
+"$tool" >"$work/run4" 2>&1
+check "a run after the wrapper repair repairs nothing" "$(is grep -q '0 repaired, 0 left' "$work/run4")"
+
+# A dangling cargo proxy (a link whose target is gone): found, replaced, then nothing to do.
+rm "$CARGO_HOME/bin/cargo"
+ln -s "$work/gone/rustup" "$CARGO_HOME/bin/cargo"
+"$tool" --check >"$work/check3" 2>&1
+check "--check names the dangling cargo proxy" "$(is grep -q 'broken: rustup proxy .*/cargo$' "$work/check3")"
+"$tool" >"$work/run5" 2>&1
+check "the dangling proxy is repaired, not reported" "$(is grep -q '1 repaired, 0 left' "$work/run5")"
+check "the repaired proxy runs as cargo" "$(is test "$("$CARGO_HOME/bin/cargo")" = "rustup as cargo")"
+"$tool" >"$work/run6" 2>&1
+check "a run after the proxy repair repairs nothing" "$(is grep -q '0 repaired, 0 left' "$work/run6")"
 
 rm "$CARGO_HOME/bin/rustup"
 "$tool" >/dev/null 2>&1

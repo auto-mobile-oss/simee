@@ -731,7 +731,7 @@ worker launched on the plain base runs the file's `setup` by hand and prints eac
 `hive_create_snapshot` captures it as `simee-<date>`, and Settings → Computers → Snapshots →
 **Repositories…** sets it to start every `auto-mobile-oss/simee` worker (the account default stays
 the plain base). A fresh worker launched without `environmentSnapshotId` then has the toolchain and
-builds `simee-core` offline. Rebuild it when the setup file or the pinned toolchain changes. A restore is not always whole: on 2026-12-09 restored workers lacked rustup's proxies (`cargo`, `rustc`), `$CARGO_HOME/config.toml` or the `/usr/local/bin` links, no hard link survived, and the `~/.bashrc` block named the source worker's checkout. `scripts/hive-repair.sh` puts those back in about a second, so a worker runs it before its first build. A
+builds `simee-core` offline. Rebuild it when the setup file or the pinned toolchain changes. A restore is not always whole: on 2026-12-09 restored workers lacked rustup's proxies (`cargo`, `rustc`), `$CARGO_HOME/config.toml` or the `/usr/local/bin` links, no hard link survived, and the `~/.bashrc` block named the source worker's checkout. `scripts/hive-repair.sh` puts those back in about a second, along with the toolchain wrappers setup writes into `/usr/local/bin` (`scripts/rust-wrappers.sh`, shared by both) and any dangling proxy link, so a worker runs it before its first build. A
 Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and `/var/lib` but never the
 checkout, so the file puts the toolchain under `/root`, skips the warm build and fetches the three
 workspaces' crates into `$CARGO_HOME` instead. Workers still build under the low-disk mode: the
