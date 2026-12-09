@@ -951,6 +951,7 @@ mod tests {
     /// #409: a set is named by its real directory, symlinks resolved (`/tmp` is `/private/tmp` on
     /// macOS), so two spellings of one set share one connection; a part that doesn't exist yet
     /// (a set `create` will make) keeps its name under its real parent.
+    #[cfg(unix)] // a device set is a `/`-rooted path (iOS simulators, macOS hosts); a Windows temp dir is not
     #[test]
     fn a_device_set_is_named_by_its_real_directory() {
         let dir = sim_core::scratch::Scratch::short("simee-409-real");

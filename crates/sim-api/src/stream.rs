@@ -3106,7 +3106,7 @@ mod linux_media {
                 udid: "emulator-5554".into(),
                 name: "Pixel".into(),
                 state: DeviceState::Booted,
-                avd_dir: Some(self.dir.clone()),
+                avd_dir: Some(self.dir.path().to_path_buf()),
                 screen: None,
                 set: None,
             }
