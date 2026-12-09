@@ -378,6 +378,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `memory_warning`
   - `notify`
   - `fault`
+  - `app_ops`
+  - `notification_policy`
   - `app_compat`
   - `fault_state`
   - `environment`
