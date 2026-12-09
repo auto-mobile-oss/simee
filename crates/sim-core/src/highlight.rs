@@ -249,8 +249,12 @@ impl Canvas<'_> {
         if a <= 0.0 {
             return;
         }
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        let Some(px) = self.pixels.get_mut(i..i + 4) else { return };
+        // `draw` checked that width x height x 4 fits; checked anyway, so no caller can overflow it.
+        let Some(i) = (y as usize).checked_mul(self.width as usize).and_then(|r| r.checked_add(x as usize)).and_then(|p| p.checked_mul(4))
+        else {
+            return;
+        };
+        let Some(px) = i.checked_add(4).and_then(|end| self.pixels.get_mut(i..end)) else { return };
         let [r, g, b, _] = color.0;
         let src = match self.order {
             Order::Rgba => [r, g, b],
@@ -263,12 +267,25 @@ impl Canvas<'_> {
     }
 }
 
+/// The bytes a `width` x `height` canvas holds, or an error when that overflows `usize` (a 32-bit
+/// host, wasm32 among them, asked for a huge canvas).
+pub fn canvas_len(width: u32, height: u32) -> Result<usize, String> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| format!("a {width}x{height} canvas is too large to address on this host"))
+}
+
 /// Draws `shapes` in order over the canvas, each at `opacity` (0 to 1) times its own alpha (a
-/// front end's fade). A canvas whose buffer is smaller than its size draws nothing.
-pub fn draw(canvas: &mut Canvas, shapes: &[Shape], opacity: f32) {
-    let need = canvas.width as usize * canvas.height as usize * 4;
-    if canvas.pixels.len() < need || canvas.width == 0 || canvas.height == 0 {
-        return;
+/// front end's fade). An error, with nothing drawn, when the canvas's size overflows
+/// ([`canvas_len`]) or its buffer is smaller than that size; an empty canvas draws nothing.
+pub fn draw(canvas: &mut Canvas, shapes: &[Shape], opacity: f32) -> Result<(), String> {
+    let need = canvas_len(canvas.width, canvas.height)?;
+    if canvas.pixels.len() < need {
+        return Err(format!("a {}x{} canvas needs {need} bytes, not {}", canvas.width, canvas.height, canvas.pixels.len()));
+    }
+    if need == 0 {
+        return Ok(());
     }
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
     for shape in shapes {
@@ -290,6 +307,7 @@ pub fn draw(canvas: &mut Canvas, shapes: &[Shape], opacity: f32) {
             Shape::Label { text, .. } => label(canvas, [x, y, w, h], text, color),
         }
     }
+    Ok(())
 }
 
 /// A line segment from `a` to `b` with round caps of radius `r`.

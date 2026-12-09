@@ -11,7 +11,7 @@ fn blank() -> Vec<u8> {
 
 fn render(shapes: &[Shape]) -> Vec<u8> {
     let mut px = blank();
-    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, shapes, 1.0);
+    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, shapes, 1.0).expect("draws");
     px
 }
 
@@ -194,24 +194,25 @@ fn bgra_is_rgba_with_red_and_blue_swapped() {
     let shapes = [shape(r##"{"type":"circle","bounds":{"x":10,"y":10,"width":60,"height":40},"color":"#3366cc"}"##)];
     let rgba = render(&shapes);
     let mut bgra: Vec<u8> = blank().chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-    draw(&mut Canvas { width: W, height: H, pixels: &mut bgra, order: Order::Bgra }, &shapes, 1.0);
+    draw(&mut Canvas { width: W, height: H, pixels: &mut bgra, order: Order::Bgra }, &shapes, 1.0).expect("draws");
     let swapped: Vec<u8> = bgra.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
     assert_eq!(swapped, rgba);
 }
 
 #[test]
-fn nothing_draws_at_zero_opacity_off_canvas_or_on_a_short_buffer() {
+fn nothing_draws_at_zero_opacity_off_canvas_or_on_a_short_buffer_which_is_an_error() {
     let circle = shape(r#"{"type":"circle","bounds":{"x":10,"y":10,"width":60,"height":40}}"#);
     let mut px = blank();
-    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, std::slice::from_ref(&circle), 0.0);
+    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, std::slice::from_ref(&circle), 0.0).expect("draws");
     assert_eq!(px, blank());
-    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, std::slice::from_ref(&circle), f32::NAN);
+    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, std::slice::from_ref(&circle), f32::NAN).expect("draws");
     assert_eq!(px, blank());
     let far = shape(r#"{"type":"hand_drawn_circle","bounds":{"x":-5000,"y":9000,"width":60,"height":40}}"#);
     let label = shape(r#"{"type":"label","bounds":{"x":-500,"y":-500,"width":60,"height":40},"text":"x"}"#);
     assert_eq!(render(&[far, label]), blank());
     let mut short = vec![0u8; 16];
-    draw(&mut Canvas { width: W, height: H, pixels: &mut short, order: Order::Rgba }, &[circle], 1.0);
+    let err = draw(&mut Canvas { width: W, height: H, pixels: &mut short, order: Order::Rgba }, &[circle], 1.0).expect_err("short");
+    assert!(err.contains("needs 49152 bytes, not 16"), "{err}");
     assert_eq!(short, vec![0u8; 16]);
 }
 
@@ -225,7 +226,41 @@ fn invalid_shapes_are_skipped_when_drawing() {
 fn half_opacity_blends_halfway() {
     let mut px = blank();
     let rect = shape(r##"{"type":"label","bounds":{"x":0,"y":0,"width":4,"height":4},"text":"."}"##);
-    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, &[rect], 0.5);
+    draw(&mut Canvas { width: W, height: H, pixels: &mut px, order: Order::Rgba }, &[rect], 0.5).expect("draws");
     // The label's fill at its corner, away from the glyph: halfway from the background to red.
     assert_eq!(pixel(&px, 0, 0), [0x90, 0x14, 0x18, 0xff]);
+}
+
+#[test]
+fn an_oversized_canvas_is_an_error_not_a_wrapped_size() {
+    assert_eq!(canvas_len(W, H), Ok((W * H * 4) as usize));
+    assert_eq!(canvas_len(0, 5), Ok(0));
+    let circle = shape(r#"{"type":"circle","bounds":{"x":10,"y":10,"width":60,"height":40}}"#);
+    let mut px = blank();
+    let mut empty: [u8; 0] = [];
+    assert_eq!(
+        draw(&mut Canvas { width: 0, height: H, pixels: &mut empty, order: Order::Rgba }, std::slice::from_ref(&circle), 1.0),
+        Ok(())
+    );
+    // u32::MAX squared times 4 overflows a 64-bit usize too, so this runs the overflow path on every host.
+    let err =
+        draw(&mut Canvas { width: u32::MAX, height: u32::MAX, pixels: &mut px, order: Order::Rgba }, &[circle], 1.0).expect_err("overflow");
+    assert!(err.contains("too large"), "{err}");
+    assert_eq!(px, blank(), "nothing drawn");
+    if usize::BITS == 32 {
+        assert!(canvas_len(65_536, 16_384).is_err(), "4 GiB does not fit a 32-bit usize");
+    }
+}
+
+#[test]
+fn a_shape_crossing_the_canvas_edge_draws_its_visible_part() {
+    let px = render(&[
+        shape(r#"{"type":"rect","bounds":{"x":-40,"y":-30,"width":80,"height":60}}"#),
+        shape(r#"{"type":"hand_drawn_circle","bounds":{"x":90,"y":60,"width":200,"height":200}}"#),
+        shape(r#"{"type":"label","bounds":{"x":100,"y":-10,"width":60,"height":24},"text":"edge"}"#),
+    ]);
+    assert_eq!(pixel(&px, 40, 10), [255, 0, 0, 255], "the rect's right edge, inside the canvas");
+    assert_eq!(pixel(&px, 10, 10), BACKGROUND, "inside the rect, away from its outline");
+    assert_eq!(pixel(&px, 101, 0), [255, 0, 0, 255], "the label's fill left of its text, clipped at the top");
+    assert!((0..W).any(|x| pixel(&px, x, H - 1) != BACKGROUND), "the circle's top arc reaches the bottom rows");
 }
