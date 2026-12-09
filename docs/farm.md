@@ -144,7 +144,13 @@ worker starts: K workers building it at once would race on the same cache files.
 `clone` (CoreSimulator's `-[SimDeviceSet cloneDevice:name:error:]`, what `simctl clone` does)
 copies a shut-down device: its data, settings and apps, as APFS clones. 4 s per clone; `du` says
 2.2 GB per device but the volume's used space grows ~10-30 MB per clone. A clone of a template
-that has done its first boot skips the data migration and indexing storm.
+that has done its first boot skips the data migration and indexing storm. Where the 4 s goes
+(`sample` of CoreSimulatorService during one clone, 2026-12-08, #2733): 97 % of the clone's
+queue time is `-[SimDevice _onBootstrapQueue_eraseContentsAndSettingsUsingInitialDataPath:...]`
+copying the golden's data with Foundation's `copyItem(atPath:toPath:)`, a walk of ~20,000 files
+that clones each one (`clonefileat`) and copies its directory's metadata (`mkdir`, `open`,
+`fchmod`, `fchown`, `fsetattrlist`, xattrs) one at a time, on one serial queue per device. Each
+clone has its own queue, so the service runs clones side by side (4 at once: ~4.7 s each).
 
 ### Goldens
 
@@ -159,7 +165,11 @@ useful once its first boot finished. One build runs at a time on a host.
 
 `boot_many {clone_from, count}` (`simee boot-many --clone-from G --count N`) makes N clones of
 the golden, named `<golden> clone <n>`, and boots them as `boot_many` boots any devices (`cloned`
-lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. A
+lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. Each
+boot slot makes its clone just before it boots it (#2733), so clone N+1 overlaps the boot of
+clone N and the first device waits for one clone, not N: the simulator service runs clones in
+parallel (four at once cost about 1.4x one). The golden's naming lock is held until every clone
+of the call has been made, so a second `clone_from` call on the same golden waits until then. A
 golden is never booted: `boot_many` refuses one named in `devices`, `devices` labels it (`golden`),
 `tooling_inventory` lists it as `ios_golden` (in use while it is booted or being cloned), and
 `tooling_cleanup` never offers it or its caches. `simee golden list` shows the recorded goldens

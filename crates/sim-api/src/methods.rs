@@ -302,8 +302,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
-         devices make count clones of the golden first (`cloned`: each clone's device, name and clone_s) and boot those; a boot \
-         that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
+         devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
+         device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
+         none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
          they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
@@ -3137,9 +3138,10 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     Ok(with_admission(result, &a, pacing))
 }
 
-/// `boot_many` with its admission, after making `clone_from`'s clones when it names a golden
-/// (#1100): those clones become its `devices`, the result lists them as `cloned`, and a boot that
-/// fails as a whole deletes them again.
+/// `boot_many` with its admission, booting clones of a golden when `clone_from` names one
+/// (#1100): its planned clones become its devices, each made in its boot slot just before its
+/// boot (#2733), the result lists the ones made as `cloned`, and a boot that fails as a whole
+/// deletes them again.
 fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, String> {
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     if given("count") && !given("clone_from") {
@@ -3148,25 +3150,30 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
     if given("clone_from") && opt_platform(p)? == Some(Platform::Android) {
         return Err("`clone_from` names an iOS golden; Android's farm clones are `clone` of a golden AVD".into());
     }
-    let Some(cloned) = crate::ios::clones_for_boot(&mut s.ios, p)? else {
+    let Some(plan) = crate::ios::clones_for_boot(&mut s.ios, p)? else {
         let result = boot_many_admitted(s, p, mode)?;
         note_boot_many(s, p, &result);
         return Ok(result);
     };
+    let names = plan.names();
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {
         o.remove("clone_from");
         o.remove("count");
         o.insert("platform".into(), json!("ios"));
-        o.insert("devices".into(), cloned.iter().map(|c| c["device"].clone()).collect());
+        o.insert("devices".into(), names.iter().map(|n| json!(n)).collect());
     }
-    match boot_many_admitted(s, &q, mode) {
+    // The clones don't exist yet: each is the golden's kind, off.
+    let item = Item { platform: Platform::Ios, form_factor: plan.form_factor() };
+    let targets: Vec<Target> = names.into_iter().map(|udid| Target { udid, item, running: false }).collect();
+    let fleet = std::sync::Arc::new(Fleet { clones: Some(plan.clone()), ..(*Fleet::of(s)).clone() });
+    match boot_many_targets(s, &q, mode, targets, fleet) {
         Ok(mut result) => {
             note_boot_many(s, &q, &result);
-            result["cloned"] = Value::Array(cloned);
+            result["cloned"] = Value::Array(plan.cloned());
             Ok(result)
         }
-        Err(e) => Err(format!("{e}; {}", crate::ios::discard_clones(&mut s.ios, &cloned))),
+        Err(e) => Err(format!("{e}; {}", crate::ios::discard_clones(&mut s.ios, &plan))),
     }
 }
 
@@ -3452,6 +3459,12 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
         Ok(t) if !t.is_empty() && t.iter().all(|x| x.item.platform == t[0].item.platform) => t,
         _ => return dispatch(s, "boot_many", p),
     };
+    let fleet = Fleet::of(s);
+    boot_many_targets(s, p, mode, targets, fleet)
+}
+
+/// [`boot_many_admitted`] of `targets` (one platform, at least one), booted by `fleet`.
+fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target>, fleet: std::sync::Arc<Fleet>) -> Result<Value, String> {
     // Linked devices listed together are one unit (#427): kept side by side, phones first, and
     // admitted and paced as one, so a wait never starts a phone and leaves its watch waiting.
     let units: Vec<Vec<Target>> = if targets.len() > 1 {
@@ -3473,7 +3486,6 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
     let a = judge_now(s, &new(&targets), concurrency);
     gate(mode, &a)?;
-    let fleet = Fleet::of(s);
     if mode != Mode::Wait {
         let result = boot_window(&fleet, p, &targets, concurrency, &mut tally.borrow_mut())?;
         return Ok(with_admission(result, &a, None));
@@ -3592,11 +3604,18 @@ struct Fleet {
     ios_set: Result<Option<String>, String>,
     /// The caller's [`crate::android::Session::check_guest`]: a worker refuses what the caller would (#2366).
     check_guest: bool,
+    /// `boot_many {clone_from}`'s planned clones, which its iOS boot slots make (#2733).
+    clones: Option<std::sync::Arc<crate::ios::ClonePlan>>,
 }
 
 impl Fleet {
     fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
-        std::sync::Arc::new(Fleet { android: s.android.backend().clone(), ios_set: s.ios.set(), check_guest: s.android.check_guest })
+        std::sync::Arc::new(Fleet {
+            android: s.android.backend().clone(),
+            ios_set: s.ios.set(),
+            check_guest: s.android.check_guest,
+            clones: None,
+        })
     }
 
     fn session(&self) -> Session {
@@ -3613,7 +3632,10 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
-        boot_many_hooked(&mut self.session(), p, hook)
+        match &self.clones {
+            Some(plan) => crate::ios::boot_many_cloning(&mut self.session().ios, p, hook, plan),
+            None => boot_many_hooked(&mut self.session(), p, hook),
+        }
     }
 
     fn shut_down(&self, platform: Platform, ids: &[String]) {

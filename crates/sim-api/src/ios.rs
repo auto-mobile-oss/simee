@@ -44,7 +44,7 @@ mod park;
 mod paste;
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
-pub(crate) use golden::{clones_for_boot, discard_clones, registry_or_empty as golden_registry};
+pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
@@ -4353,8 +4353,17 @@ type SetOpener = (Option<String>, Opener);
 
 /// Boots `udids` with at most `concurrency` boots (and settle waits) in flight; one result per
 /// device, in order: the `boot_device` timings, or `{device, error}`. `hook` is asked before each
-/// device starts (one it stops gets its reason as the error) and told as each finishes.
-fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn crate::progress::BootHook, on: &SetOpener) -> Vec<Value> {
+/// device starts (one it stops gets its reason as the error) and told as each finishes. With
+/// `clones`, `udids` are its reserved names and each slot makes its clone just before booting it
+/// (#2733), so clones overlap boots instead of all preceding them.
+fn boot_many(
+    udids: &[String],
+    concurrency: usize,
+    plan: &BootPlan,
+    hook: &dyn crate::progress::BootHook,
+    on: &SetOpener,
+    clones: Option<&ClonePlan>,
+) -> Vec<Value> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(vec![Value::Null; udids.len()]);
     let start = std::time::Instant::now();
@@ -4368,12 +4377,27 @@ fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn c
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(udid) = udids.get(i) else { break };
                     if let Err(why) = hook.start(i) {
+                        if let Some(c) = clones {
+                            c.skip(udid);
+                        }
                         results.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = json!({"device": udid, "error": why});
                         continue;
                     }
                     let queued_s = start.elapsed().as_secs_f64();
                     let result = sim_coresim::autoreleasepool(|| {
-                        let device = ctx.as_ref().map_err(Clone::clone)?.device(udid).map_err(err)?;
+                        let ctx = match ctx.as_ref() {
+                            Ok(ctx) => ctx,
+                            Err(e) => {
+                                if let Some(c) = clones {
+                                    c.skip(udid);
+                                }
+                                return Err(e.clone());
+                            }
+                        };
+                        let device = match clones {
+                            Some(c) => c.make(ctx, udid)?,
+                            None => ctx.device(udid).map_err(err)?,
+                        };
                         boot_device(&device, plan, &|| hook.launching(i))
                     });
                     let mut value = result.unwrap_or_else(|e| json!({"device": udid, "error": e}));
@@ -4391,6 +4415,26 @@ fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn c
 /// `boot_many` of `p`'s `devices`, with `hook` asked before each device starts and told as each
 /// finishes.
 pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::BootHook) -> Result<Value, String> {
+    boot_many_planned(s, p, hook, None)
+}
+
+/// [`boot_many_hooked`] of `clones`' planned clones (#2733): `p`'s `devices` are its reserved
+/// names (some or all of them), and each boot slot makes its clone before it boots it.
+pub(crate) fn boot_many_cloning(
+    s: &mut Session,
+    p: &Value,
+    hook: &dyn crate::progress::BootHook,
+    clones: &ClonePlan,
+) -> Result<Value, String> {
+    boot_many_planned(s, p, hook, Some(clones))
+}
+
+fn boot_many_planned(
+    s: &mut Session,
+    p: &Value,
+    hook: &dyn crate::progress::BootHook,
+    clones: Option<&ClonePlan>,
+) -> Result<Value, String> {
     let udids = strings(p, "devices");
     if udids.is_empty() {
         return Err("give `devices`: a list of UDIDs or names".into());
@@ -4406,6 +4450,15 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     let mut runtimes = Vec::with_capacity(udids.len());
     let mut named = Vec::with_capacity(udids.len());
     for q in &udids {
+        // A planned clone doesn't exist yet: its slot makes it, from the golden's runtime.
+        if let Some(c) = clones {
+            if !c.planned(q) {
+                return Err(format!("`{q}` isn't one of this call's planned clones"));
+            }
+            exact.push(q.clone());
+            runtimes.push(c.runtime_id().to_owned());
+            continue;
+        }
         let (_, info) = s.ctx()?.resolve(q).map_err(err)?;
         named.push((info.udid.clone(), info.name));
         exact.push(info.udid);
@@ -4420,7 +4473,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         return Err("park_spare parks devices once they settle: leave settle on".into());
     }
     let start = std::time::Instant::now();
-    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
+    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()), clones);
     let failed = results.iter().filter(|r| r.get("error").is_some()).count();
     let unsettled = results.iter().filter(|r| r["settled"] == json!(false)).count();
     let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
