@@ -135,3 +135,8 @@ pub(crate) fn stop_log_streams() {}
 pub(crate) fn displays_of(_: &mut Session, _: &sim_core::device::DeviceInfo) -> Option<Value> {
     None
 }
+
+/// `act`'s text edits need the simulator's HID input and accessibility helper (#2434).
+pub(crate) fn act_text(_: &mut Session, _: &mut dyn crate::observe::Reader, _: &str, _: &Value) -> Result<Value, String> {
+    Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
+}

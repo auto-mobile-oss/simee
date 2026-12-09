@@ -123,6 +123,7 @@ pub mod multitouch;
 pub mod net;
 pub mod netsim;
 pub mod network;
+pub mod node_text;
 pub mod overlay;
 pub mod pacing;
 pub mod park;
