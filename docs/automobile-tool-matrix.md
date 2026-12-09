@@ -268,7 +268,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `input swipe X1 Y1 X2 Y2 ms` (features/prototype/pinConfirmation.ts:147) | swipeAt fallback | `swipe` | covered | |
 | `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: raw Android keycodes, combinations and long press are in (`key {android_keycode, modifiers, long_press, hold_ms}`, native and stock); the e2e test and parity check are not done | #2437 |
 | `input text` and asciiKeyEvents (utils/android-cmdline-tools/AndroidInputText.ts:38; utils/android-cmdline-tools/asciiKeyEvents.ts) | sendKeys eventAll, eventLast | `type` (`mode: keys\|paste\|auto`) | covered | |
-| `ime list -s`, `ime enable`, `ime set`, `ime disable` (features/action/sendkeys/ImeRestore.ts:217) | AutoMobile IME install and restore | `none` | gap | #2438 |
+| `ime list -s`, `ime enable`, `ime set`, `ime disable` (features/action/sendkeys/ImeRestore.ts:217) | AutoMobile IME install and restore | `ime` | covered (native and stock) | #2438, #2770 |
 | IME commit through CtrlProxy input connection, keyboard profiles (features/action/InstalledImeKeySession.ts:83) | sendKeys, keyboard | `none` | gap | #2516 |
 | `input rotaryencoder scroll`, `input roll` (server/rotaryScrollTool.ts:135) | rotaryScroll | `rotary` | covered | |
 | `input keyevent` for XR glasses and Wear keys (features/xr/GlassesInput.ts:60) | glassesInput, ambient | `xr`, `button` | partial: Wear ambient and watch surfaces not exposed | #2523 |

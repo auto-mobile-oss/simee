@@ -2186,6 +2186,7 @@ impl FakeSettingsAgent {
             "intent" => Self::intent(req),
             "links" => Self::links(req),
             "content" => Self::content(req, rows, user),
+            "ime" => Self::ime(req, rows, user),
             other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
         }
     }
@@ -2244,6 +2245,63 @@ impl FakeSettingsAgent {
             }
             _ => json!({"ok": true, "result": null}),
         }
+    }
+
+    /// `ime`'s native path (#2770) over the same tables: two installed methods (`LATIN` and
+    /// `CUSTOM`), the enabled set in the secure table's `enabled_input_methods` (colon-separated;
+    /// only `LATIN` when unset) and the default in `default_input_method`. enable, disable and set
+    /// answer as the service's shell command does (an unknown id prints `Unknown input method`
+    /// and changes nothing; a set of a disabled one still sets, as `ime set` does), reset puts
+    /// back `LATIN` alone, and `com.example.guarded/.Ime` is refused with a SecurityException.
+    fn ime(req: &serde_json::Value, rows: &mut SettingsRows, user: i64) -> serde_json::Value {
+        use serde_json::json;
+        const LATIN: &str = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";
+        const CUSTOM: &str = "com.example.ime/.Service";
+        let installed = [LATIN, CUSTOM];
+        let action = req["action"].as_str().unwrap_or_default();
+        let id = req["id"].as_str().unwrap_or_default();
+        if id == "com.example.guarded/.Ime" {
+            let why = format!("{action}: java.lang.SecurityException: Permission Denial: {id} is managed");
+            return json!({"ok": false, "code": "failed", "error": why});
+        }
+        let enabled_key = (user, "secure".to_owned(), "enabled_input_methods".to_owned());
+        let default_key = (user, "secure".to_owned(), "default_input_method".to_owned());
+        let enabled_now = |rows: &SettingsRows| -> Vec<String> {
+            rows.get(&enabled_key)
+                .map_or_else(|| vec![LATIN.to_owned()], |v| v.split(':').filter(|e| !e.is_empty()).map(str::to_owned).collect())
+        };
+        let before = rows.get(&default_key).cloned();
+        let mut output = String::new();
+        let mut code = serde_json::Value::Null;
+        if matches!(action, "enable" | "disable" | "set" | "reset") {
+            code = json!(0);
+            let mut enabled = enabled_now(rows);
+            if action == "reset" {
+                rows.insert(enabled_key.clone(), LATIN.to_owned());
+                rows.insert(default_key.clone(), LATIN.to_owned());
+            } else if !installed.contains(&id) {
+                output = format!("Unknown input method {id}\n");
+            } else {
+                match action {
+                    "enable" if !enabled.iter().any(|e| e == id) => enabled.push(id.to_owned()),
+                    "disable" => enabled.retain(|e| e != id),
+                    "set" => {
+                        rows.insert(default_key.clone(), id.to_owned());
+                    }
+                    _ => {}
+                }
+                rows.insert(enabled_key.clone(), enabled.join(":"));
+                output = format!("Input method {id}: done\n");
+            }
+        }
+        let mut reply = json!({
+            "ok": true, "before": before, "output": output, "code": code,
+            "enabled": enabled_now(rows), "current": rows.get(&default_key),
+        });
+        if action == "list" {
+            reply["installed"] = json!(installed);
+        }
+        reply
     }
 
     /// An intent as the agent answers it (#2617): echoed as `Intent { act=.. cmp=.. }`; a

@@ -278,6 +278,59 @@ fn content_native_and_stock_agree_on_android() {
     }
 }
 
+/// `ime` both ways (#2770): the enabled and installed lists, the default and `current` read the
+/// same by each path, as the current user and as user 0; then one change by each path, enabling,
+/// setting and disabling another installed method, leaves the same state, and the default is put
+/// back. An unknown id is an error on both.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn ime_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |p: Value| sim_api::call_method(&mut session, "ime", &p);
+    let listed = call(json!({"device": avd, "action": "list", "backend": "stock"})).expect("list");
+    let was = listed["current"].as_str().expect("a default method").to_owned();
+    for p in [
+        json!({"device": avd}),
+        json!({"device": avd, "action": "current"}),
+        json!({"device": avd, "action": "list", "user": "current"}),
+        json!({"device": avd, "action": "list", "user": 0}),
+    ] {
+        let run = parity("ime", &p);
+        assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+        eprintln!("ime parity on {avd}: {p} -> {}", run.native);
+    }
+    // One change by each path, both ways round, from the same state.
+    let other = listed["installed"].as_array().and_then(|i| i.iter().filter_map(|m| m.as_str()).find(|m| *m != was)).map(str::to_owned);
+    if let Some(other) = other {
+        let was_enabled = listed["enabled"].as_array().is_some_and(|e| e.iter().any(|m| m == other.as_str()));
+        for backend in ["native", "stock"] {
+            let mut states = Vec::new();
+            for (action, id) in [("enable", &other), ("set", &other), ("set", &was)] {
+                let r = call(json!({"device": avd, "action": action, "id": id, "backend": backend}))
+                    .unwrap_or_else(|e| panic!("{backend} {action}: {e}"));
+                states.push((r["current"].clone(), r["enabled"].clone(), r["previous"].clone()));
+            }
+            if !was_enabled {
+                call(json!({"device": avd, "action": "disable", "id": other, "backend": backend})).expect("disable");
+            }
+            assert_eq!(states[0].0, json!(was), "{backend}: enabling doesn't move the default");
+            assert_eq!((&states[1].0, &states[1].2), (&json!(other), &json!(was)), "{backend}: set reports the default before it");
+            assert_eq!(states[2].0, json!(was), "{backend}: put back");
+            let after = parity("ime", &json!({"device": avd}));
+            assert!(after.diffs.is_empty(), "{:?}", after.diffs);
+            assert_eq!(after.native["enabled"], listed["enabled"], "{backend}: the enabled set is as it was");
+        }
+    }
+    for backend in ["native", "stock"] {
+        let e = call(json!({"device": avd, "action": "set", "id": "no.such/.Ime", "backend": backend}));
+        assert!(e.is_err(), "{backend}: an unknown method is refused: {e:?}");
+    }
+    assert_eq!(call(json!({"device": avd})).expect("auto")["backend_used"], "native", "auto prefers native from API 30");
+}
+
 /// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.

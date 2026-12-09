@@ -1045,16 +1045,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_system::clock(&adb, req, crate::android_system::host_epoch_s()),
             ),
         ),
-        // Input methods (#2438): the same two backends, native missing.
+        // Input methods (#2438): stock `ime` or the guest agent (#2770).
         "ime" => crate::backend::run(
             "ime",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
+            |_| d.api_level(&android),
             (
-                |_: &mut ()| -> Result<(), String> { Err("no native ime path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native ime path yet".into()) },
+                |_: &mut ()| crate::android_ime::native_check(&d, &android, p),
+                |_: &mut (), (req, agent)| crate::android_ime::run_native(&agent, &req),
             ),
             (
                 |_: &mut ()| {
@@ -1708,6 +1708,68 @@ mod tests {
         let gone = json!({"action": "insert", "uri": "content://nope/x", "values": {"name": "k"}});
         let e = run(&mut s, "content", gone).expect_err("no fallback");
         assert!(e.contains("Could not find provider"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `ime`'s native path (#2770) through the dispatcher on a fake guest agent: the lists, an
+    /// enable, a set as the current user, a disable and a reset, each saying native ran and the
+    /// service command it made, with the same keys as stock; an unknown method is an error.
+    #[test]
+    fn ime_runs_natively_through_the_guest_agent() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("ime");
+        const LATIN: &str = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";
+        const CUSTOM: &str = "com.example.ime/.Service";
+        let ime = |s: &mut Session, p: Value| {
+            let mut p = p;
+            p["backend"] = json!("native");
+            run(s, "ime", p)
+        };
+        agent.rows.lock().expect("rows").insert((0, "secure".into(), "default_input_method".into()), LATIN.into());
+        let l = ime(&mut s, json!({})).expect("list");
+        assert_eq!(
+            (l["backend_used"].as_str(), &l["installed"], &l["enabled"], &l["current"]),
+            (Some("native"), &json!([LATIN, CUSTOM]), &json!([LATIN]), &json!(LATIN)),
+            "{l}"
+        );
+        let on = ime(&mut s, json!({"action": "enable", "id": CUSTOM})).expect("enable");
+        assert_eq!(
+            (&on["enabled"], &on["commands"]),
+            (&json!([LATIN, CUSTOM]), &json!([format!("input_method ime enable {CUSTOM}")])),
+            "{on}"
+        );
+        let set = ime(&mut s, json!({"action": "set", "id": CUSTOM, "user": "current"})).expect("set");
+        assert_eq!((&set["current"], &set["previous"]), (&json!(CUSTOM), &json!(LATIN)), "{set}");
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(
+            asked.iter().any(|r| r["op"] == "ime" && r["action"] == "set" && r["user"] == -2),
+            "user current reaches the agent as -2: {asked:?}"
+        );
+        let off = ime(&mut s, json!({"action": "disable", "id": CUSTOM})).expect("disable");
+        assert_eq!(off["enabled"], json!([LATIN]), "{off}");
+        let reset = ime(&mut s, json!({"action": "reset"})).expect("reset");
+        assert_eq!((&reset["current"], &reset["enabled"]), (&json!(LATIN), &json!([LATIN])), "{reset}");
+        let e = ime(&mut s, json!({"action": "set", "id": "no.such/.Ime"})).expect_err("unknown");
+        assert!(e.contains("Unknown input method") && e.contains("input_method ime set no.such/.Ime"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A SecurityException from the agent acted on nothing, so `auto` runs stock `ime` for that
+    /// call and says so (#2770); `native` alone reports the refusal.
+    #[test]
+    fn ime_falls_back_to_stock_when_the_service_refuses_the_agent() {
+        let (mut s, root, adb, _emulator, _agent) = agent_session("ime-denied");
+        let denied = json!({"action": "set", "id": "com.example.guarded/.Ime"});
+        // The fake guest has no `ime`, so stock fails too: the error says both paths ran, in order.
+        let both = run(&mut s, "ime", denied.clone()).expect_err("the fake guest has no ime");
+        assert!(
+            both.starts_with("native failed: ime set: ") && both.contains("SecurityException") && both.contains("then stock failed"),
+            "{both}"
+        );
+        assert!(adb.calls().iter().any(|c| c.contains("shell ime 'set' 'com.example.guarded/.Ime'")), "{:?}", adb.calls());
+        let mut only = denied;
+        only["backend"] = json!("native");
+        let e = run(&mut s, "ime", only).expect_err("native alone");
+        assert!(e.contains("SecurityException") && !e.contains('\u{0}'), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
