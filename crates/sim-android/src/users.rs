@@ -32,7 +32,7 @@ impl Adb {
         Ok(props)
     }
 
-    /// How a command runs as root on this device, or why it can't: the one probe, [`Adb::root`]
+    /// How a command runs as root on this device, or why it can't: the one probe, `Adb::root`
     /// (adbd's own root, else `su 0`; never `adb root`, which restarts adbd). An adb failure is
     /// returned as it is; only a device that answered and has no root gets the refusal, with the
     /// build's type from two `getprop`s.
