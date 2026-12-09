@@ -24,6 +24,7 @@ is() { if "$@"; then echo ok; else echo no; fi; }
 export HOME=$work/home CARGO_HOME=$work/home/.cargo SIMEE_REPAIR_BIN=$work/usrbin SIMEE_REPAIR_BASHRC=$work/home/.bashrc
 mkdir -p "$CARGO_HOME/bin" "$SIMEE_REPAIR_BIN" "$work/stub" "$HOME/.venvs/simee-lint/bin"
 # A restored home as measured: rustup and the cargo-installed tools, no proxies, no config.toml.
+# shellcheck disable=SC2016 # the stub expands $0 when it runs
 printf '#!/bin/sh\necho "rustup as $(basename "$0")"\n' >"$CARGO_HOME/bin/rustup"
 printf '#!/bin/sh\n' >"$CARGO_HOME/bin/cargo-nextest"
 printf '#!/bin/sh\n' >"$HOME/.venvs/simee-lint/bin/yamllint"
