@@ -429,7 +429,7 @@ The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app
 build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
-`ondevice-android` job (in `ci-ok`) builds the APKs and runs the Android modules' unit tests, and the `lint-test` macOS job runs the iOS build as one of its
+`ondevice-android` job (in `ci-ok`) builds the APKs and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
 steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one
 macOS job.
 

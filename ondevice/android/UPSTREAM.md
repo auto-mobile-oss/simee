@@ -21,8 +21,10 @@ repository root, with the same relative paths from a module (`../../`): `ondevic
 
 ## Licensing
 
-AutoMobile is Apache-2.0; its owner relicensed the imported code to MIT, like the rest of simee
-(owner decision, 2026-12-08). The imported sources carry no per-file license headers.
+AutoMobile is Apache-2.0 and has outside contributors, so the imported tree stays Apache-2.0:
+`ondevice/android/LICENSE` is the license text and `ondevice/NOTICE` names AutoMobile. The imported
+sources carry no per-file headers; the license covers `ondevice/android`, `ondevice/schemas`,
+`ondevice/test` and `ondevice/benchmark`. The rest of simee, including `ondevice/ios`, is MIT.
 
 ## Changes from upstream
 
@@ -34,4 +36,8 @@ AutoMobile is Apache-2.0; its owner relicensed the imported code to MIT, like th
   `attemptAiRecovery` fails at once and recovery is always disabled. The tests that drove the Koog
   agent are not imported. Its jar and daemon package versions come from `VERSION_NAME`, not
   `package.json`.
+- The ProtoViewer release build logic (`automobile.protoviewer-play-release`, its tests and version
+  vectors) is not imported: ProtoViewer is not part of this import. The Maven publishing plugins stay,
+  because `protocol`, `junit-runner` and `test-plan-validation` apply `automobile.published-library`;
+  the POM metadata names simee and Apache-2.0.
 - Trimming the SDK to its in-app features is #2478.

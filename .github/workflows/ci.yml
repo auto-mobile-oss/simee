@@ -526,6 +526,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - id: gradle-cache
@@ -536,8 +537,15 @@ jobs:
             ~/.gradle/wrapper
           key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
+      # A pull request tests the modules it changes (and their dependents); main tests them all.
       - name: Build the debug APKs and run the unit tests
-        run: scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" android
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          since=()
+          if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
+          scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
       - name: Save the Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
