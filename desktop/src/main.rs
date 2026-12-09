@@ -3440,6 +3440,8 @@ fn main() {
 fn on_main_close(s: &mut State, tx: &mut Tx) {
     popout::on_main_close(s, tx);
     keyboard_follow::quit();
+    // The `adb logcat` of each Android log this process streams (#2844).
+    sim_api::end_android_log_streams();
 }
 
 /// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal` (Rune's native Metal backend,
