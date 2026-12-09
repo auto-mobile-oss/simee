@@ -36,6 +36,7 @@ pub mod carplay;
 pub mod cert;
 pub mod clipboard;
 pub mod clock;
+pub mod clone_slots;
 pub mod codesign;
 pub mod colorvision;
 pub mod compat;

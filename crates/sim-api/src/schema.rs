@@ -52,6 +52,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
         "from" | "to" if method == "drag_and_drop" => Obj,
+        // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
+        "icon_drags" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.

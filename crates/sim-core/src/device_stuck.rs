@@ -61,6 +61,27 @@ pub fn device_arg(udid: &str, data_path: &str, home: Option<&str>) -> String {
     }
 }
 
+/// How long `shutdown --force` gives a step that calls into the device before the sweep (CarPlay's
+/// detach before a shutdown) to answer before it goes on without it (#2800): a stopped or wedged
+/// `launchd_sim` never answers the service's synchronous calls, and the sweep that stops it must
+/// still run.
+pub const FORCE_BEFORE_SWEEP: Duration = Duration::from_secs(5);
+
+/// Runs `step` on its own thread and waits up to `within` for its answer: `None` when it hasn't
+/// answered by then, or no thread could be started (#2800). A step that overran is left running
+/// on its thread and its late answer is dropped: `shutdown --force` goes on to the sweep, which
+/// stops the process the step was waiting on.
+pub fn bounded<T: Send + 'static>(within: Duration, step: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("simee-force-step".into())
+        .spawn(move || {
+            let _ = tx.send(step());
+        })
+        .ok()?;
+    rx.recv_timeout(within).ok()
+}
+
 /// How long `shutdown --force` gives a device's `launchd_sim` to exit after SIGTERM before every
 /// process recorded from its tree that still runs gets SIGKILL.
 pub const FORCE_TERM_GRACE: Duration = Duration::from_secs(2);
@@ -224,6 +245,24 @@ mod tests {
     use super::*;
 
     const UDID: &str = "5F0D";
+
+    #[test]
+    fn a_step_that_never_answers_is_abandoned_at_its_bound() {
+        // A device call blocked on a stopped launchd_sim (#2800): it answers only once released.
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let answer = bounded(Duration::from_millis(200), move || blocked.recv().is_ok());
+        let took = started.elapsed();
+        assert_eq!(answer, None);
+        assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(5), "{took:?}");
+        drop(release);
+    }
+
+    #[test]
+    fn a_step_that_answers_in_time_gives_its_answer() {
+        assert_eq!(bounded(Duration::from_secs(5), || 7), Some(7));
+        assert!(FORCE_BEFORE_SWEEP < Duration::from_secs(10), "the bound stays a few seconds");
+    }
 
     #[test]
     fn boot_waits_only_for_shutting_down_and_refuses_creating_and_unknown() {

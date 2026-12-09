@@ -2,7 +2,7 @@
 """iOS API method latency through `simee serve`: round trips over one persistent connection.
 
     python3 -I scripts/bench/ios-api.py --suite NAME [--calls N] [--baseline SIMEE] [--simee BIN]
-        [--device-type TYPE] [--runtime ID] [--bundle ID] [--rounds N] [--quick] [--no-quiet-gate] [--out DIR]
+        [--device-type TYPE] [--runtime ID] [--device UDID] [--bundle ID] [--rounds N] [--quick] [--no-quiet-gate] [--out DIR]
     python3 -I scripts/bench/ios-api.py --list
     python3 -I scripts/bench/ios-api.py --self-test     (the script's own parsing; no device)
 
@@ -29,10 +29,16 @@ Suites (what docs/benchmarks.md and the docs it links publish):
                  prefs_watch event                     "iOS: app preferences" writes and feed
   mem            mem_vmmap, mem_heap, mem_leaks of a running Settings (median of --calls 3)
                  docs/api.md's mem_* costs
+  defaults       locale language read, accessibility read, keyboard_layout read, defaults_read of
+                 the global domain, defaults_write of a scratch domain: the methods that ran the
+                 device's `defaults` per call (#2744)   "iOS preferences through the helper"
   pointer        an iPad's `pointer` click: the first click of a fresh server (it homes) and the
                  later ones, at targets spread over the screen with Settings in front (an iPad
                  device type is used)    "iPad pointer click" (timings only; placement needs the
                  test app)
+
+--device UDID uses that booted simulator instead of creating one (a lane that claimed and booted it);
+it is neither shut down nor deleted.
 
 Defaults: --device-type "iPhone 17 Pro" ("iPad Pro 13-inch (M5)" for pointer), --runtime the
 newest iOS runtime, --bundle com.apple.Preferences. --quick: one round, 3 calls.
@@ -47,7 +53,7 @@ summarize = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(summarize)
 
 SETTINGS = 'com.apple.Preferences'
-SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'prefs-app', 'mem', 'pointer']
+SUITES = ['lookup', 'introspection', 'launch', 'input', 'prefs', 'prefs-app', 'defaults', 'mem', 'pointer']
 PROBE = 'dev.simee.prefsprobe'
 # prefs_write of each type the iOS backend holds, as (type, value); a round writes each with a new value.
 PROBE_WRITES = [
@@ -231,6 +237,12 @@ def run_suite(c, suite, dev, n, bundle):
         yield 'prefs_read fresh, ms', med(lambda: c.call('prefs_read', device=dev, bundle_id=bundle, fresh=True), min(n, 5))
     elif suite == 'prefs-app':
         yield from prefs_app(c, dev, n)
+    elif suite == 'defaults':
+        yield 'locale (language read), ms', med(lambda: c.call('locale', device=dev, setting='language'), n)
+        yield 'accessibility (read), ms', med(lambda: c.call('accessibility', device=dev), n)
+        yield 'keyboard_layout (read), ms', med(lambda: c.call('keyboard_layout', device=dev), n)
+        yield 'defaults_read of the global domain, ms', med(lambda: c.call('defaults_read', device=dev, domain='NSGlobalDomain'), n)
+        yield 'defaults_write, ms', med(lambda: c.call('defaults_write', device=dev, domain='dev.simee.bench', key='k', value='v'), n)
     elif suite == 'mem':
         c.call('launch', device=dev, bundle_id=SETTINGS); time.sleep(3)
         for m in ('mem_vmmap', 'mem_heap', 'mem_leaks'):
@@ -340,6 +352,7 @@ def main():
     p.add_argument('--simee')
     p.add_argument('--device-type')
     p.add_argument('--runtime')
+    p.add_argument('--device', help='a booted simulator to use instead of creating one (kept)')
     p.add_argument('--bundle', default=SETTINGS)
     p.add_argument('--rounds', type=int, default=3)
     p.add_argument('--quick', action='store_true')
@@ -374,11 +387,21 @@ def main():
         simee = os.path.join(REPO, 'target', 'release', 'simee')
     builds = [simee] + ([a.baseline] if a.baseline else [])
     label = (lambda b: 'simee') if not a.baseline else (lambda b: 'after' if b == simee else 'before')
-    udid = simctl('create', f'simee-bench-api-{a.suite}-{os.getpid()}', dtype, runtime)
-    cleanups.append(lambda: (simctl('shutdown', udid, check=False), simctl('delete', udid, check=False), log(f'deleted {udid}')))
-    log(f'created {dtype} {runtime} {udid}')
-    simctl('bootstatus', udid, '-b')
-    time.sleep(10 if a.quick else 30)
+    if a.device:
+        udid = a.device
+        found = [(d.get('deviceTypeIdentifier', d['name']).rsplit('.', 1)[-1], rt)
+                 for rt, devs in json.loads(simctl('list', 'devices', '-j'))['devices'].items()
+                 for d in devs if d['udid'] == udid]
+        if not found:
+            sys.exit(f'ios-api: no simulator {udid} (simctl list devices)')
+        dtype, runtime = found[0]
+        log(f'using {dtype} {runtime} {udid}')
+    else:
+        udid = simctl('create', f'simee-bench-api-{a.suite}-{os.getpid()}', dtype, runtime)
+        cleanups.append(lambda: (simctl('shutdown', udid, check=False), simctl('delete', udid, check=False), log(f'deleted {udid}')))
+        log(f'created {dtype} {runtime} {udid}')
+        simctl('bootstatus', udid, '-b')
+        time.sleep(10 if a.quick else 30)
     sockdir = tempfile.mkdtemp(prefix='sb.', dir='/tmp')
     cleanups.append(lambda: shutil.rmtree(sockdir, ignore_errors=True))
     if a.suite == 'prefs-app':
