@@ -93,7 +93,7 @@ fn has_id(n: &A11yNode, name: &str) -> bool {
 }
 
 /// What the screen `root` asks for: the PIN, a sensor touch, a button that moves on (the first of
-/// [`ADVANCE`] on screen with a box), or nothing known.
+/// `ADVANCE` on screen with a box), or nothing known.
 pub fn classify(root: &A11yNode) -> Screen {
     let all = nodes(root);
     if all.iter().any(|n| has_id(n, CREDENTIAL_ID)) {
