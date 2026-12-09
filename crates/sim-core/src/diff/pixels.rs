@@ -1,0 +1,434 @@
+//! Perceptual screenshot diff (#2586, docs/research/differential-testing.md "The diff engines").
+//!
+//! A pixelmatch-style test per pixel (YIQ distance, with anti-aliased pixels set aside), the
+//! differing pixels grouped into connected regions, an SSIM score per region that tells rendering
+//! noise (font hinting, GPU rounding) from content, masks (system windows, masked nodes, rectangles)
+//! that blank pixels before the test, and each region named by the deepest observe node that
+//! contains it. Pure logic over [`Frame`]; it needs no device. Both frames must have the same size:
+//! cells of different density are scaled to a common size by the caller.
+
+use serde::Serialize;
+
+use crate::a11y::Bounds;
+use crate::a11y::wire::{Node, ObserveFrame};
+use crate::frame::Frame;
+
+use super::tree::{NodeRef, ident, node_ref};
+
+/// pixelmatch's default: the share of the maximum YIQ distance a pixel may differ by.
+pub const DEFAULT_THRESHOLD: f64 = 0.1;
+/// Differing pixels this close (in pixels, per axis) belong to one region.
+pub const DEFAULT_GAP: u32 = 4;
+/// A region whose mean SSIM is below this is content; at or above it, rendering noise.
+pub const DEFAULT_CONTENT_SSIM: f64 = 0.95;
+/// Pixels around a region's box that its SSIM is computed over, for context.
+const SSIM_PAD: u32 = 4;
+const SSIM_WINDOW: u32 = 8;
+/// The largest YIQ distance (black against white).
+const MAX_DELTA: f64 = 35215.0;
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// 0 (any difference counts) to 1 (nothing does).
+    pub threshold: f64,
+    /// Count anti-aliased pixels as differences too.
+    pub include_aa: bool,
+    pub gap: u32,
+    pub content_ssim: f64,
+    /// Rectangles blanked in both frames before the test.
+    pub masks: Vec<Bounds>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { threshold: DEFAULT_THRESHOLD, include_aa: false, gap: DEFAULT_GAP, content_ssim: DEFAULT_CONTENT_SSIM, masks: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// Structurally the same (SSIM at or above the threshold): font hinting, GPU rounding.
+    Noise,
+    /// Structurally different: a moved button, a missing row, other text.
+    Content,
+}
+
+/// A group of nearby differing pixels.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Differing pixels inside the box.
+    pub pixels: u32,
+    /// Mean SSIM of the box (with a little context) over luminance, 1 for identical.
+    pub ssim: f64,
+    pub class: Class,
+    /// The deepest node containing the box, once [`name_regions`] ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PixelDiff {
+    pub width: u32,
+    pub height: u32,
+    /// Pixels compared (not masked).
+    pub compared: u64,
+    /// Pixels over the threshold, anti-aliased ones aside.
+    pub differing: u64,
+    /// Pixels over the threshold that anti-aliasing explains.
+    pub antialiased: u64,
+    pub regions: Vec<Region>,
+}
+
+impl PixelDiff {
+    /// Regions that are content, not noise.
+    pub fn content(&self) -> impl Iterator<Item = &Region> {
+        self.regions.iter().filter(|r| r.class == Class::Content)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
+}
+
+/// Compares two same-size frames.
+pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
+    check(a)?;
+    check(b)?;
+    if (a.width, a.height) != (b.width, b.height) {
+        return Err(format!("frames differ in size: {}x{} against {}x{}", a.width, a.height, b.width, b.height));
+    }
+    let (w, h) = (a.width as usize, a.height as usize);
+    let masked = mask_grid(w, h, &opts.masks);
+    let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
+
+    let mut hit = vec![false; w * h];
+    let (mut compared, mut differing, mut antialiased) = (0u64, 0u64, 0u64);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if masked[i] {
+                continue;
+            }
+            compared += 1;
+            if pixel(&a.rgba, i) == pixel(&b.rgba, i) {
+                continue;
+            }
+            if delta(&a.rgba, &b.rgba, i, i, false).abs() <= max_delta {
+                continue;
+            }
+            if !opts.include_aa && (is_antialiased(&a.rgba, &b.rgba, x, y, w, h) || is_antialiased(&b.rgba, &a.rgba, x, y, w, h)) {
+                antialiased += 1;
+                continue;
+            }
+            differing += 1;
+            hit[i] = true;
+        }
+    }
+
+    let la = luma_plane(&a.rgba);
+    let mut lb = luma_plane(&b.rgba);
+    // A masked pixel is the same on both sides, so it adds no structure difference.
+    for (i, m) in masked.iter().enumerate() {
+        if *m {
+            lb[i] = la[i];
+        }
+    }
+    let regions = group(&hit, w, h, opts.gap as usize)
+        .into_iter()
+        .map(|g| {
+            let ssim = region_ssim(&la, &lb, w, h, &g);
+            let class = if ssim < opts.content_ssim { Class::Content } else { Class::Noise };
+            Region {
+                x: g.x0 as u32,
+                y: g.y0 as u32,
+                width: (g.x1 - g.x0 + 1) as u32,
+                height: (g.y1 - g.y0 + 1) as u32,
+                pixels: g.pixels,
+                ssim,
+                class,
+                node: None,
+            }
+        })
+        .collect();
+    Ok(PixelDiff { width: a.width, height: a.height, compared, differing, antialiased, regions })
+}
+
+fn check(f: &Frame) -> Result<(), String> {
+    let want = (f.width as usize).checked_mul(f.height as usize).and_then(|n| n.checked_mul(4));
+    if want != Some(f.rgba.len()) {
+        return Err(format!("a {}x{} frame holds {} bytes, not {:?}", f.width, f.height, f.rgba.len(), want));
+    }
+    Ok(())
+}
+
+fn mask_grid(w: usize, h: usize, masks: &[Bounds]) -> Vec<bool> {
+    let mut grid = vec![false; w * h];
+    for m in masks {
+        let x0 = m.x.max(0) as i64;
+        let y0 = m.y.max(0) as i64;
+        let x1 = (i64::from(m.x) + i64::from(m.width)).clamp(0, w as i64);
+        let y1 = (i64::from(m.y) + i64::from(m.height)).clamp(0, h as i64);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                grid[y as usize * w + x as usize] = true;
+            }
+        }
+    }
+    grid
+}
+
+fn pixel(buf: &[u8], i: usize) -> [u8; 4] {
+    [buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]
+}
+
+/// The color blended onto white by its alpha, as floats.
+fn blended(buf: &[u8], i: usize) -> [f64; 3] {
+    let p = pixel(buf, i);
+    let a = f64::from(p[3]) / 255.0;
+    [0, 1, 2].map(|c| 255.0 + (f64::from(p[c]) - 255.0) * a)
+}
+
+fn yiq(c: [f64; 3]) -> (f64, f64, f64) {
+    let [r, g, b] = c;
+    (r * 0.299 + g * 0.587 + b * 0.114, r * 0.59597799 - g * 0.27417610 - b * 0.32180189, r * 0.21147017 - g * 0.52261711 + b * 0.31114694)
+}
+
+/// The YIQ distance between pixel `i` of `a` and pixel `j` of `b`, signed by brightness (positive
+/// when `b` is brighter). With `y_only` it is the brightness difference alone.
+fn delta(a: &[u8], b: &[u8], i: usize, j: usize, y_only: bool) -> f64 {
+    let (y1, i1, q1) = yiq(blended(a, i));
+    let (y2, i2, q2) = yiq(blended(b, j));
+    let y = y1 - y2;
+    if y_only {
+        return y;
+    }
+    let (di, dq) = (i1 - i2, q1 - q2);
+    let d = 0.5053 * y * y + 0.299 * di * di + 0.1957 * dq * dq;
+    if y1 > y2 { -d } else { d }
+}
+
+/// Whether the pixel at (x, y) of `a` looks like anti-aliasing: it sits between a darker and a
+/// lighter neighbor, and one of those has several identical neighbors in both images (an edge,
+/// not noise). After pixelmatch (Mapbox, ISC), itself after Vysniauskas 2009.
+fn is_antialiased(a: &[u8], b: &[u8], x: usize, y: usize, w: usize, h: usize) -> bool {
+    let (x0, y0) = (x.saturating_sub(1), y.saturating_sub(1));
+    let (x2, y2) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+    let mut zeroes = usize::from(x == x0 || x == x2 || y == y0 || y == y2);
+    let (mut min, mut max) = (0.0f64, 0.0f64);
+    let (mut min_at, mut max_at) = ((0, 0), (0, 0));
+    let center = y * w + x;
+    for ny in y0..=y2 {
+        for nx in x0..=x2 {
+            if (nx, ny) == (x, y) {
+                continue;
+            }
+            let d = delta(a, a, center, ny * w + nx, true);
+            if d == 0.0 {
+                zeroes += 1;
+                if zeroes > 2 {
+                    return false;
+                }
+            } else if d < min {
+                min = d;
+                min_at = (nx, ny);
+            } else if d > max {
+                max = d;
+                max_at = (nx, ny);
+            }
+        }
+    }
+    if min == 0.0 || max == 0.0 {
+        return false;
+    }
+    let many = |p: (usize, usize)| has_many_siblings(a, p.0, p.1, w, h) && has_many_siblings(b, p.0, p.1, w, h);
+    many(min_at) || many(max_at)
+}
+
+fn has_many_siblings(buf: &[u8], x: usize, y: usize, w: usize, h: usize) -> bool {
+    let (x0, y0) = (x.saturating_sub(1), y.saturating_sub(1));
+    let (x2, y2) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+    let mut zeroes = usize::from(x == x0 || x == x2 || y == y0 || y == y2);
+    let here = pixel(buf, y * w + x);
+    for ny in y0..=y2 {
+        for nx in x0..=x2 {
+            if (nx, ny) != (x, y) && pixel(buf, ny * w + nx) == here {
+                zeroes += 1;
+            }
+            if zeroes > 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct Group {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    pixels: u32,
+}
+
+fn find(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        parent[i as usize] = parent[parent[i as usize] as usize];
+        i = parent[i as usize];
+    }
+    i
+}
+
+/// Connected groups of hit pixels, joined when within `gap` pixels on both axes, in reading order
+/// of their first pixel.
+fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
+    let mut parent: Vec<u32> = (0..hit.len() as u32).collect();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if !hit[i] {
+                continue;
+            }
+            // Pixels scanned earlier: the rows above within the gap, and this row to the left.
+            for ny in y.saturating_sub(gap)..=y {
+                let (lo, hi) = (x.saturating_sub(gap), if ny == y { x.saturating_sub(1) } else { (x + gap).min(w - 1) });
+                if ny == y && x == 0 {
+                    continue;
+                }
+                for nx in lo..=hi {
+                    let j = ny * w + nx;
+                    if hit[j] {
+                        let (ra, rb) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
+                        if ra != rb {
+                            parent[ra.max(rb) as usize] = ra.min(rb);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out: Vec<Group> = Vec::new();
+    let mut slot: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if !hit[i] {
+                continue;
+            }
+            let root = find(&mut parent, i as u32);
+            let k = *slot.entry(root).or_insert_with(|| {
+                out.push(Group { x0: x, y0: y, x1: x, y1: y, pixels: 0 });
+                out.len() - 1
+            });
+            let g = &mut out[k];
+            g.x0 = g.x0.min(x);
+            g.x1 = g.x1.max(x);
+            g.y1 = g.y1.max(y);
+            g.pixels += 1;
+        }
+    }
+    out
+}
+
+fn luma_plane(rgba: &[u8]) -> Vec<f64> {
+    (0..rgba.len() / 4).map(|i| yiq(blended(rgba, i)).0).collect()
+}
+
+/// Mean SSIM (Wang et al., 2004) over 8x8 windows of the region's box plus a little context.
+fn region_ssim(a: &[f64], b: &[f64], w: usize, h: usize, g: &Group) -> f64 {
+    let pad = SSIM_PAD as usize;
+    let (x0, y0) = (g.x0.saturating_sub(pad), g.y0.saturating_sub(pad));
+    let (x1, y1) = ((g.x1 + pad).min(w - 1), (g.y1 + pad).min(h - 1));
+    let (rw, rh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let win = (SSIM_WINDOW as usize).min(rw).min(rh);
+    let step = (win / 2).max(1);
+    let (c1, c2) = ((0.01f64 * 255.0).powi(2), (0.03f64 * 255.0).powi(2));
+    let (mut sum, mut n) = (0.0, 0u32);
+    let mut wy = 0;
+    loop {
+        let mut wx = 0;
+        loop {
+            let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for yy in 0..win {
+                for xx in 0..win {
+                    let i = (y0 + wy + yy) * w + x0 + wx + xx;
+                    let (p, q) = (a[i], b[i]);
+                    sa += p;
+                    sb += q;
+                    saa += p * p;
+                    sbb += q * q;
+                    sab += p * q;
+                }
+            }
+            let cnt = (win * win) as f64;
+            let (ma, mb) = (sa / cnt, sb / cnt);
+            let (va, vb, cov) = (saa / cnt - ma * ma, sbb / cnt - mb * mb, sab / cnt - ma * mb);
+            sum += ((2.0 * ma * mb + c1) * (2.0 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+            n += 1;
+            if wx + win >= rw {
+                break;
+            }
+            wx = (wx + step).min(rw - win);
+        }
+        if wy + win >= rh {
+            break;
+        }
+        wy = (wy + step).min(rh - win);
+    }
+    (sum / f64::from(n)).clamp(-1.0, 1.0)
+}
+
+/// The rectangles a frame's pixels should be blanked in: its `system` and `status_bar` windows
+/// (clocks, battery, the navigation bar) and the boxes of nodes whose identifier is in
+/// `masked_nodes` (the node masks of the spec).
+pub fn masks_from_frame(frame: &ObserveFrame, masked_nodes: &[String]) -> Vec<Bounds> {
+    let mut out = Vec::new();
+    for w in &frame.windows {
+        if matches!(w.kind.as_str(), "system" | "status_bar") {
+            out.push(w.bounds);
+        }
+        if let Some(root) = &w.root {
+            for n in root.walk() {
+                if let (Some(b), Some(id)) = (n.bounds, ident(n))
+                    && masked_nodes.iter().any(|m| m == id)
+                {
+                    out.push(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Names each region by the deepest node of the topmost window that contains the region's box
+/// (or, when none does, its center). Regions inside no node stay unnamed.
+pub fn name_regions(diff: &mut PixelDiff, frame: &ObserveFrame) {
+    for r in &mut diff.regions {
+        let boxed = Bounds { x: r.x as i32, y: r.y as i32, width: r.width as i32, height: r.height as i32 };
+        let center = (r.x as i32 + r.width as i32 / 2, r.y as i32 + r.height as i32 / 2);
+        let covers = |b: &Bounds| {
+            b.x <= boxed.x && b.y <= boxed.y && b.x + b.width >= boxed.x + boxed.width && b.y + b.height >= boxed.y + boxed.height
+        };
+        let found = frame.windows.iter().filter_map(|w| w.root.as_ref()).find_map(|root| deepest(root, &covers)).or_else(|| {
+            frame
+                .windows
+                .iter()
+                .filter_map(|w| w.root.as_ref())
+                .find_map(|root| deepest(root, &|b: &Bounds| b.contains(center.0, center.1)))
+        });
+        r.node = found.map(node_ref);
+    }
+}
+
+fn deepest<'a>(node: &'a Node, hits: &dyn Fn(&Bounds) -> bool) -> Option<&'a Node> {
+    let own = node.bounds.as_ref().is_some_and(hits);
+    let below = node.children.iter().filter_map(|c| deepest(c, hits)).next();
+    below.or(if own { Some(node) } else { None })
+}
+
+#[cfg(test)]
+mod tests;

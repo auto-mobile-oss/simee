@@ -186,7 +186,6 @@ crates/sim-core/netsim.rs
 crates/sim-core/pacing.rs
 crates/sim-core/park.rs
 crates/sim-core/pasteboard.rs
-crates/sim-core/pixels.rs
 crates/sim-core/plist.rs
 crates/sim-core/pointer.rs
 crates/sim-core/reuse.rs
