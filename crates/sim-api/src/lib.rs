@@ -38,6 +38,7 @@ mod android_mem;
 mod android_method_trace;
 mod android_net;
 mod android_notify;
+mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
 mod android_state;
@@ -67,6 +68,8 @@ mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod icon_drag_shim;
 mod idle;
 mod inspect;
 #[cfg(target_os = "macos")]

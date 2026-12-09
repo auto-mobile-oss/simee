@@ -52,6 +52,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
         "from" | "to" if method == "drag_and_drop" => Obj,
+        // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
+        "icon_drags" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
@@ -232,6 +234,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
+        // screen_lock (#2473): the credentials are strings; `none` clears the lock.
+        "pin" | "password" | "old" if method == "screen_lock" => Str,
+        "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,

@@ -480,6 +480,268 @@ pub fn process_alive(pid: u32) -> bool {
     crate::win::process_alive(pid)
 }
 
+/// What [`DirWatch::wait`] returned for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirEvent {
+    /// An entry of the directory was added, removed or renamed, or the directory or one of its
+    /// watched ancestors was removed or renamed (the next [`DirWatch::wait`] watches whatever is
+    /// at the path then).
+    Changed,
+    /// The [`DirWatchStop`] was dropped.
+    Stopped,
+}
+
+/// Stops a [`DirWatch`] when dropped: its waiting [`DirWatch::wait`] returns [`DirEvent::Stopped`].
+pub struct DirWatchStop {
+    #[cfg(unix)]
+    _writer: std::io::PipeWriter,
+}
+
+/// How many of the directory's ancestors a [`DirWatch`] watches for a rename or removal, which
+/// takes the directory away from its path without touching it: three cover
+/// `TemporaryItems/avd/running`. Only their own removal or rename wakes it, never their entries.
+#[cfg(unix)]
+const WATCHED_ANCESTORS: usize = 3;
+
+/// A watch on one directory's entries that costs no wakeups while nothing changes (#2722): kqueue
+/// vnode events on macOS, inotify on Linux. Windows has none yet (`ReadDirectoryChangesW` would be
+/// the call): [`DirWatch::new`] answers `Unsupported` there and callers poll.
+pub struct DirWatch {
+    #[cfg(unix)]
+    imp: watch_imp::Imp,
+}
+
+impl DirWatch {
+    /// Watches `dir`, which must exist, and returns the handle that stops it.
+    pub fn new(dir: &std::path::Path) -> std::io::Result<(DirWatch, DirWatchStop)> {
+        #[cfg(unix)]
+        {
+            let (reader, writer) = std::io::pipe()?;
+            let imp = watch_imp::Imp::new(dir, reader)?;
+            Ok((DirWatch { imp }, DirWatchStop { _writer: writer }))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no directory watch on this host yet"))
+        }
+    }
+
+    /// Blocks until the directory changes or the stop handle is dropped. After the directory (or
+    /// an ancestor) went away, this first watches the directory now at its path again and returns
+    /// [`DirEvent::Changed`] at once (something may have changed before the new watch began); an
+    /// error means there is none to watch.
+    pub fn wait(&mut self) -> std::io::Result<DirEvent> {
+        #[cfg(unix)]
+        {
+            self.imp.wait()
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(DirEvent::Stopped)
+        }
+    }
+}
+
+/// The directory, then up to [`WATCHED_ANCESTORS`] of its ancestors (never the root).
+#[cfg(unix)]
+fn watched_paths(dir: &std::path::Path) -> impl Iterator<Item = &std::path::Path> {
+    dir.ancestors().filter(|p| p.parent().is_some() && !p.as_os_str().is_empty()).take(1 + WATCHED_ANCESTORS)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+mod watch_imp {
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+    use std::path::{Path, PathBuf};
+
+    use rustix::event::kqueue::{Event, EventFilter, EventFlags, VnodeEvents, kevent, kqueue};
+
+    use super::DirEvent;
+
+    /// Fields drop in order: the kqueue closes before the descriptors it watches.
+    pub(super) struct Imp {
+        kq: OwnedFd,
+        /// The directory, then its watched ancestors; empty once one of them went away.
+        dirs: Vec<OwnedFd>,
+        stop: std::io::PipeReader,
+        path: PathBuf,
+    }
+
+    const GONE: VnodeEvents = VnodeEvents::DELETE.union(VnodeEvents::RENAME).union(VnodeEvents::REVOKE);
+
+    impl Imp {
+        pub(super) fn new(path: &Path, stop: std::io::PipeReader) -> std::io::Result<Imp> {
+            let mut imp = Imp { kq: kqueue()?, dirs: Vec::new(), stop, path: path.to_path_buf() };
+            let ev = Event::new(EventFilter::Read(imp.stop.as_fd().as_raw_fd()), EventFlags::ADD | EventFlags::CLEAR, std::ptr::null_mut());
+            imp.change(&[ev])?;
+            imp.open()?;
+            Ok(imp)
+        }
+
+        fn open(&mut self) -> std::io::Result<()> {
+            use rustix::fs::{Mode, OFlags, open};
+            // Closing the old descriptors removes their registrations.
+            self.dirs.clear();
+            let mut dirs = Vec::new();
+            for (i, p) in super::watched_paths(&self.path).enumerate() {
+                let fd = match open(p, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+                    Ok(fd) => fd,
+                    Err(e) if i == 0 => return Err(e.into()),
+                    // An ancestor we may not read: the directory's own watch still works.
+                    Err(_) => break,
+                };
+                let flags = if i == 0 { VnodeEvents::WRITE | GONE } else { GONE };
+                let ev = Event::new(
+                    EventFilter::Vnode { vnode: fd.as_raw_fd(), flags },
+                    EventFlags::ADD | EventFlags::CLEAR,
+                    std::ptr::null_mut(),
+                );
+                self.change(&[ev])?;
+                dirs.push(fd);
+            }
+            self.dirs = dirs;
+            Ok(())
+        }
+
+        fn change(&self, list: &[Event]) -> std::io::Result<()> {
+            let mut none: [std::mem::MaybeUninit<Event>; 0] = [];
+            // SAFETY: the change list names `self.stop` or a directory descriptor that `open`
+            // keeps in `self.dirs` once registered (a failed registration's closes unregistered);
+            // `kq` is declared first, so it closes before them, and a dropped directory
+            // descriptor's registration goes with it.
+            unsafe { kevent(&self.kq, list, &mut none, Some(std::time::Duration::ZERO)) }?;
+            Ok(())
+        }
+
+        pub(super) fn wait(&mut self) -> std::io::Result<DirEvent> {
+            if self.dirs.is_empty() {
+                self.open()?;
+                return Ok(DirEvent::Changed);
+            }
+            loop {
+                let mut out: Vec<Event> = Vec::with_capacity(8);
+                // SAFETY: as in `change`: every registered descriptor is owned by `self` and
+                // outlives the kqueue's registration of it.
+                match unsafe { kevent(&self.kq, &[], rustix::buffer::spare_capacity(&mut out), None) } {
+                    Ok(_) => {}
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+                let mut changed = false;
+                for e in &out {
+                    match e.filter() {
+                        EventFilter::Read(_) => return Ok(DirEvent::Stopped),
+                        EventFilter::Vnode { flags, .. } => {
+                            if flags.intersects(GONE) {
+                                self.dirs.clear();
+                            }
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if changed {
+                    return Ok(DirEvent::Changed);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod watch_imp {
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::path::{Path, PathBuf};
+
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+
+    use super::DirEvent;
+
+    pub(super) struct Imp {
+        fd: OwnedFd,
+        /// Watch descriptors: the directory's, then its ancestors'; empty once one went away.
+        wds: Vec<i32>,
+        stop: std::io::PipeReader,
+        path: PathBuf,
+    }
+
+    impl Imp {
+        pub(super) fn new(path: &Path, stop: std::io::PipeReader) -> std::io::Result<Imp> {
+            let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+            let mut imp = Imp { fd, wds: Vec::new(), stop, path: path.to_path_buf() };
+            imp.open()?;
+            Ok(imp)
+        }
+
+        fn open(&mut self) -> std::io::Result<()> {
+            for wd in self.wds.drain(..) {
+                let _ = inotify::remove_watch(&self.fd, wd);
+            }
+            let gone = WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF | WatchFlags::ONLYDIR;
+            let entries = WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM | WatchFlags::MOVED_TO;
+            let mut wds = Vec::new();
+            for (i, p) in super::watched_paths(&self.path).enumerate() {
+                match inotify::add_watch(&self.fd, p, if i == 0 { gone | entries } else { gone }) {
+                    Ok(wd) => wds.push(wd),
+                    Err(e) if i == 0 => return Err(e.into()),
+                    Err(_) => break,
+                }
+            }
+            self.wds = wds;
+            Ok(())
+        }
+
+        pub(super) fn wait(&mut self) -> std::io::Result<DirEvent> {
+            if self.wds.is_empty() {
+                self.open()?;
+                return Ok(DirEvent::Changed);
+            }
+            loop {
+                let (ino_ready, stopped) = {
+                    let mut fds = [PollFd::new(&self.fd, PollFlags::IN), PollFd::new(&self.stop, PollFlags::IN)];
+                    match poll(&mut fds, None) {
+                        Ok(_) => {}
+                        Err(rustix::io::Errno::INTR) => continue,
+                        Err(e) => return Err(e.into()),
+                    }
+                    (!fds[0].revents().is_empty(), !fds[1].revents().is_empty())
+                };
+                if stopped {
+                    return Ok(DirEvent::Stopped);
+                }
+                if !ino_ready {
+                    continue;
+                }
+                let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+                let mut reader = inotify::Reader::new(self.fd.as_fd(), &mut buf);
+                let (mut changed, mut gone) = (false, false);
+                loop {
+                    match reader.next() {
+                        // Only the current watches count: removing old ones queues their
+                        // `IN_IGNORED`, which must not look like a change.
+                        Ok(ev) if self.wds.contains(&ev.wd()) => {
+                            changed = true;
+                            gone |= ev.events().intersects(ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF | ReadFlags::IGNORED);
+                        }
+                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                        Err(_) => break,
+                    }
+                }
+                if gone {
+                    // A moved directory keeps its watches; the path is what counts.
+                    for wd in self.wds.drain(..) {
+                        let _ = inotify::remove_watch(&self.fd, wd);
+                    }
+                }
+                if changed {
+                    return Ok(DirEvent::Changed);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -728,5 +990,101 @@ mod tests {
         let pid = child.id();
         child.wait().expect("wait");
         assert!(!process_alive(pid), "an exited process is gone even while a handle to it is open");
+    }
+
+    /// A fresh, empty directory for one watch test.
+    #[cfg(unix)]
+    fn watched_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("emu-hvf-watch-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    /// Runs `wait` on another thread and returns what it saw within 5 s (`None`: still waiting).
+    #[cfg(unix)]
+    fn wait_off_thread(mut watch: DirWatch) -> std::sync::mpsc::Receiver<(std::io::Result<DirEvent>, DirWatch)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = watch.wait();
+            let _ = tx.send((r, watch));
+        });
+        rx
+    }
+
+    /// A removed entry wakes the watch with no polling period, and dropping the stop handle ends
+    /// a wait at once (#2722).
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_watch_wakes_on_a_removed_entry_and_on_stop() {
+        let dir = watched_dir("entry");
+        let file = dir.join("pid_1.ini");
+        std::fs::write(&file, "x").expect("write");
+        let (watch, stop) = DirWatch::new(&dir).expect("watch");
+        let rx = wait_off_thread(watch);
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "nothing changed yet");
+        std::fs::remove_file(&file).expect("remove");
+        let (r, watch) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("woke");
+        assert_eq!(r.expect("wait"), DirEvent::Changed);
+        let rx = wait_off_thread(watch);
+        drop(stop);
+        let (r, _) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("stopped");
+        assert_eq!(r.expect("wait"), DirEvent::Stopped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The directory itself removed: the watch says so, then watches the one made again at its
+    /// path (answering `Changed` at once), and sees that one's entries.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_watch_follows_its_path_after_the_directory_goes() {
+        let dir = watched_dir("gone");
+        let (watch, _stop) = DirWatch::new(&dir).expect("watch");
+        let rx = wait_off_thread(watch);
+        std::fs::remove_dir_all(&dir).expect("remove the directory");
+        let (r, mut watch) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("woke");
+        assert_eq!(r.expect("wait"), DirEvent::Changed);
+        assert!(watch.wait().is_err(), "nothing at the path to watch");
+        std::fs::create_dir_all(&dir).expect("again");
+        assert_eq!(watch.wait().expect("rewatch"), DirEvent::Changed, "a new watch answers at once");
+        let rx = wait_off_thread(watch);
+        std::fs::write(dir.join("pid_2.ini"), "y").expect("write");
+        let (r, _) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("woke");
+        assert_eq!(r.expect("wait"), DirEvent::Changed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ancestor renamed takes the directory away from its path without touching it (#832's
+    /// purge, a tree moved aside): the watch wakes, and then watches what is at the path.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_watch_wakes_when_an_ancestor_is_renamed() {
+        let root = watched_dir("ancestor");
+        let dir = root.join("avd/running");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (watch, _stop) = DirWatch::new(&dir).expect("watch");
+        let rx = wait_off_thread(watch);
+        let aside = root.with_extension("aside");
+        let _ = std::fs::remove_dir_all(&aside);
+        std::fs::rename(&root, &aside).expect("move the tree aside");
+        let (r, mut watch) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("woke");
+        assert_eq!(r.expect("wait"), DirEvent::Changed);
+        std::fs::create_dir_all(&dir).expect("again");
+        assert_eq!(watch.wait().expect("rewatch"), DirEvent::Changed);
+        let rx = wait_off_thread(watch);
+        std::fs::write(aside.join("avd/running/old.ini"), "z").expect("write into the old tree");
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "the old tree is no longer watched");
+        std::fs::write(dir.join("new.ini"), "z").expect("write");
+        let (r, _) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("woke");
+        assert_eq!(r.expect("wait"), DirEvent::Changed);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&aside);
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn no_directory_watch_off_unix_yet() {
+        let e = DirWatch::new(&std::env::temp_dir()).err().expect("unsupported");
+        assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
     }
 }

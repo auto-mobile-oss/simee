@@ -37,9 +37,9 @@ impl Effect {
     /// One sentence for a description an agent reads.
     pub fn sentence(self) -> &'static str {
         match self {
-            Effect::Read => "Read-only: changes nothing.",
-            Effect::Set => "Sets a value; repeating it changes nothing more.",
-            Effect::Act => "Acts on the device each time it is called.",
+            Effect::Read => "Read-only.",
+            Effect::Set => "Sets a value; repeating it is harmless.",
+            Effect::Act => "Acts on the device.",
             Effect::Danger => "Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.",
             Effect::Destroy => "Destructive: deletes, stops or overwrites something; deleted data is not recovered.",
         }
@@ -228,6 +228,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
         "display_profile" => Set,
+        // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
+        "screen_lock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
         "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
@@ -529,6 +531,7 @@ pub fn group(method: &str) -> Option<Group> {
         "content" => Settings,
         "connectivity" => Settings,
         "display_profile" => Settings,
+        "screen_lock" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

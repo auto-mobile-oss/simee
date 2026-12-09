@@ -1,0 +1,2300 @@
+Compiled from "AutoMobileConfiguration.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder();
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder bufferSize(int);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder flushIntervalMs(long);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder maxBreadcrumbs(int);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder sessionTimeoutMs(long);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder eventProcessors(java.util.List<? extends dev.jasonpearson.automobile.sdk.events.EventProcessor>);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder maxPendingEvents(int);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Builder backPressureStrategy(dev.jasonpearson.automobile.sdk.events.BackPressureStrategy);
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration build();
+}
+Compiled from "AutoMobileConfiguration.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Companion {
+  public dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "AutoMobileConfiguration.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileConfiguration {
+  public static final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration$Companion Companion;
+  public static final int $stable;
+  public static final int DEFAULT_BUFFER_SIZE = 50;
+  public static final long DEFAULT_FLUSH_INTERVAL_MS = 500l;
+  public static final int DEFAULT_MAX_BREADCRUMBS = 100;
+  public static final long DEFAULT_SESSION_TIMEOUT_MS = 30000l;
+  public static final int DEFAULT_MAX_PENDING_EVENTS = 500;
+  public dev.jasonpearson.automobile.sdk.AutoMobileConfiguration(int, long, int, long, java.util.List<? extends dev.jasonpearson.automobile.sdk.events.EventProcessor>, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy);
+  public dev.jasonpearson.automobile.sdk.AutoMobileConfiguration(int, long, int, long, java.util.List, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final int getBufferSize();
+  public final long getFlushIntervalMs();
+  public final int getMaxBreadcrumbs();
+  public final long getSessionTimeoutMs();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.events.EventProcessor> getEventProcessors();
+  public final int getMaxPendingEvents();
+  public final dev.jasonpearson.automobile.sdk.events.BackPressureStrategy getBackPressureStrategy();
+  public final int component1();
+  public final long component2();
+  public final int component3();
+  public final long component4();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.events.EventProcessor> component5();
+  public final int component6();
+  public final dev.jasonpearson.automobile.sdk.events.BackPressureStrategy component7();
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration copy$auto_mobile_sdk(int, long, int, long, java.util.List<? extends dev.jasonpearson.automobile.sdk.events.EventProcessor>, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy);
+  public static dev.jasonpearson.automobile.sdk.AutoMobileConfiguration copy$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.AutoMobileConfiguration, int, long, int, long, java.util.List, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileNotifications$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileNotifications {
+  public static final dev.jasonpearson.automobile.sdk.AutoMobileNotifications INSTANCE;
+  public static final java.lang.String ACTION_POST_NOTIFICATION = "dev.jasonpearson.automobile.sdk.NOTIFICATION_POST";
+  public static final java.lang.String ACTION_NOTIFICATION_ACTION = "dev.jasonpearson.automobile.sdk.NOTIFICATION_ACTION";
+  public static final java.lang.String EXTRA_TITLE = "title";
+  public static final java.lang.String EXTRA_BODY = "body";
+  public static final java.lang.String EXTRA_STYLE = "style";
+  public static final java.lang.String EXTRA_IMAGE_PATH = "image_path";
+  public static final java.lang.String EXTRA_ACTIONS = "actions_json";
+  public static final java.lang.String EXTRA_CHANNEL_ID = "channel_id";
+  public static final java.lang.String EXTRA_ACTION_ID = "action_id";
+  public static final java.lang.String EXTRA_NOTIFICATION_ID = "notification_id";
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final void reset$auto_mobile_sdk();
+  public final boolean post(java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.NotificationStyle, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.NotificationAction>, java.lang.String);
+  public static boolean post$default(dev.jasonpearson.automobile.sdk.AutoMobileNotifications, java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.NotificationStyle, java.lang.String, java.util.List, java.lang.String, int, java.lang.Object);
+  public final dev.jasonpearson.automobile.sdk.NotificationPostResult postWithContext$auto_mobile_sdk(android.content.Context, java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.NotificationStyle, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.NotificationAction>, java.lang.String);
+}
+Compiled from "AutoMobileSDK.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileSDK$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "AutoMobileSDK.kt"
+public final class dev.jasonpearson.automobile.sdk.AutoMobileSDK {
+  public static final dev.jasonpearson.automobile.sdk.AutoMobileSDK INSTANCE;
+  public static final java.lang.String ACTION_NAVIGATION_EVENT = "dev.jasonpearson.automobile.sdk.NAVIGATION_EVENT";
+  public static final java.lang.String EXTRA_DESTINATION = "destination";
+  public static final java.lang.String EXTRA_SOURCE = "source";
+  public static final java.lang.String EXTRA_TIMESTAMP = "timestamp";
+  public static final java.lang.String EXTRA_APPLICATION_ID = "application_id";
+  public static final java.lang.String ACTION_RECOMPOSITION_CONTROL = "dev.jasonpearson.automobile.sdk.RECOMPOSITION_CONTROL";
+  public static final java.lang.String ACTION_RECOMPOSITION_SNAPSHOT = "dev.jasonpearson.automobile.sdk.RECOMPOSITION_SNAPSHOT";
+  public static final java.lang.String EXTRA_RECOMPOSITION_ENABLED = "enabled";
+  public static final java.lang.String EXTRA_RECOMPOSITION_SNAPSHOT = "snapshot_json";
+  public static final java.lang.String ACTION_FRAME_METRICS_CONTROL = "dev.jasonpearson.automobile.sdk.FRAME_METRICS_CONTROL";
+  public static final java.lang.String ACTION_FRAME_METRICS_SNAPSHOT = "dev.jasonpearson.automobile.sdk.FRAME_METRICS_SNAPSHOT";
+  public static final java.lang.String EXTRA_FRAME_METRICS_ENABLED = "frame_metrics_enabled";
+  public static final java.lang.String EXTRA_FRAME_METRICS_SNAPSHOT = "frame_metrics_snapshot_json";
+  public static final int $stable;
+  public final dev.jasonpearson.automobile.sdk.logging.SdkLogger getLogger$auto_mobile_sdk();
+  public final void setLogger$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.logging.SdkLogger);
+  public final void initialize(android.content.Context);
+  public final void initialize(android.content.Context, dev.jasonpearson.automobile.sdk.AutoMobileConfiguration);
+  public final void initialize(dev.jasonpearson.automobile.sdk.NavigationConfiguration);
+  public final void addNavigationListener(dev.jasonpearson.automobile.sdk.NavigationListener);
+  public final void removeNavigationListener(dev.jasonpearson.automobile.sdk.NavigationListener);
+  public final void addRuntimeContextListener(dev.jasonpearson.automobile.sdk.RuntimeContextListener);
+  public final void removeRuntimeContextListener(dev.jasonpearson.automobile.sdk.RuntimeContextListener);
+  public final void clearNavigationListeners();
+  public final void notifyNavigationEvent(dev.jasonpearson.automobile.sdk.NavigationEvent);
+  public final void setEnabled(boolean);
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument getCapabilities();
+  public final void registerCapability(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor);
+  public final boolean isCapabilitySupported$auto_mobile_sdk(java.lang.String);
+  public final void unregisterCapability(java.lang.String);
+  public final void updateCapturePolicy(dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy);
+  public final boolean isTrackingEnabled();
+  public final int getListenerCount();
+  public final java.lang.String currentSessionId();
+  public final void addBreadcrumb(java.lang.String, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.util.Map<java.lang.String, java.lang.String>);
+  public static void addBreadcrumb$default(dev.jasonpearson.automobile.sdk.AutoMobileSDK, java.lang.String, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.util.Map, int, java.lang.Object);
+  public final void setCurrentScreen(java.lang.String);
+  public final void setTenantId(java.lang.String);
+  public final void recordCustomEvent(java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
+  public static void recordCustomEvent$default(dev.jasonpearson.automobile.sdk.AutoMobileSDK, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
+  public final java.util.Map<dev.jasonpearson.automobile.sdk.events.DropReason, java.lang.Long> getDropReport();
+  public final dev.jasonpearson.automobile.sdk.events.SdkEventBuffer getEventBuffer$auto_mobile_sdk();
+  public final void setUserId(java.lang.String);
+  public final void setTag(java.lang.String, java.lang.String);
+  public final void removeTag(java.lang.String);
+  public final dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot getContextSnapshot();
+  public final void shutdown();
+  public final dev.jasonpearson.automobile.sdk.AutoMobileConfiguration getConfiguration$auto_mobile_sdk();
+}
+Compiled from "ComposeObservableApi.kt"
+public final class dev.jasonpearson.automobile.sdk.ComposeObservableApiKt {
+  public static final void EnableComposeObservableApi(androidx.compose.runtime.Composer, int);
+}
+Compiled from "ComposeRecomposition.kt"
+public final class dev.jasonpearson.automobile.sdk.ComposeRecompositionKt {
+  public static final java.lang.String getAutoMobileRecompositionId(androidx.compose.ui.semantics.SemanticsPropertyReceiver);
+  public static final void setAutoMobileRecompositionId(androidx.compose.ui.semantics.SemanticsPropertyReceiver, java.lang.String);
+  public static final androidx.compose.ui.Modifier autoMobileRecompositionId(androidx.compose.ui.Modifier, java.lang.String);
+  public static final androidx.compose.ui.Modifier autoMobileRecomposition(androidx.compose.ui.Modifier, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, java.lang.Boolean, java.lang.Integer, java.lang.String);
+  public static androidx.compose.ui.Modifier autoMobileRecomposition$default(androidx.compose.ui.Modifier, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.Boolean, java.lang.Integer, java.lang.String, int, java.lang.Object);
+  public static final void TrackRecomposition(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, java.lang.Boolean, java.lang.Integer, java.lang.String, androidx.compose.runtime.Composer, int, int);
+  public static final void TrackRecomposition(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, java.lang.Boolean, java.lang.Integer, java.lang.String, kotlin.jvm.functions.Function2<? super androidx.compose.runtime.Composer, ? super java.lang.Integer, kotlin.Unit>, androidx.compose.runtime.Composer, int, int);
+}
+Compiled from "NetworkControlReceiverRegistrar.kt"
+public interface dev.jasonpearson.automobile.sdk.ControlBroadcastReply {
+  public abstract boolean isOrdered();
+  public abstract java.lang.String getResultData();
+  public abstract void setResultData(java.lang.String);
+}
+Compiled from "FrameMetricsCollector.kt"
+public final class dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample(long, double);
+  public final long getT();
+  public final double getDurationMs();
+  public final long component1();
+  public final double component2();
+  public final dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample copy(long, double);
+  public static dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample copy$default(dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample, long, double, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "FrameMetricsCollector.kt"
+public final class dev.jasonpearson.automobile.sdk.FrameMetricsCollector {
+  public static final dev.jasonpearson.automobile.sdk.FrameMetricsCollector INSTANCE;
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final void reset();
+  public final boolean isEnabled$auto_mobile_sdk();
+  public final void setEnabled$auto_mobile_sdk(boolean);
+  public final java.lang.String buildSnapshotJson$auto_mobile_sdk(java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.FrameMetricsCollector$FrameSample>, long);
+  public static final java.util.concurrent.atomic.AtomicBoolean access$getEnabled$p();
+  public static final void access$broadcastSnapshot(dev.jasonpearson.automobile.sdk.FrameMetricsCollector);
+  public static final android.os.Handler access$getMainHandler$p();
+  public static final void access$attachWindow(dev.jasonpearson.automobile.sdk.FrameMetricsCollector, android.view.Window);
+  public static final void access$detachWindow(dev.jasonpearson.automobile.sdk.FrameMetricsCollector, android.view.Window);
+}
+Compiled from "InspectorRegistration.kt"
+public final class dev.jasonpearson.automobile.sdk.InspectorRegistration {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.InspectorRegistration(kotlin.jvm.functions.Function0<java.lang.Boolean>);
+  public final boolean unregister();
+}
+Compiled from "InspectorRegistration.kt"
+public final class dev.jasonpearson.automobile.sdk.InspectorRegistrationKt {
+  public static final <V> boolean removeIfIdentical(java.util.concurrent.ConcurrentHashMap<java.lang.String, V>, java.lang.String, V);
+}
+Compiled from "NavigationConfiguration.kt"
+public final class dev.jasonpearson.automobile.sdk.NavigationConfiguration {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.NavigationConfiguration(android.content.Context);
+  public final android.content.Context getContext$auto_mobile_sdk();
+}
+Compiled from "NavigationEvent.kt"
+public final class dev.jasonpearson.automobile.sdk.NavigationEvent {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.NavigationEvent(java.lang.String, long, dev.jasonpearson.automobile.sdk.NavigationSource, java.util.Map<java.lang.String, ? extends java.lang.Object>, java.util.Map<java.lang.String, java.lang.String>);
+  public dev.jasonpearson.automobile.sdk.NavigationEvent(java.lang.String, long, dev.jasonpearson.automobile.sdk.NavigationSource, java.util.Map, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getDestination();
+  public final long getTimestamp();
+  public final dev.jasonpearson.automobile.sdk.NavigationSource getSource();
+  public final java.util.Map<java.lang.String, java.lang.Object> getArguments();
+  public final java.util.Map<java.lang.String, java.lang.String> getMetadata();
+  public final java.lang.String component1();
+  public final long component2();
+  public final dev.jasonpearson.automobile.sdk.NavigationSource component3();
+  public final java.util.Map<java.lang.String, java.lang.Object> component4();
+  public final java.util.Map<java.lang.String, java.lang.String> component5();
+  public final dev.jasonpearson.automobile.sdk.NavigationEvent copy(java.lang.String, long, dev.jasonpearson.automobile.sdk.NavigationSource, java.util.Map<java.lang.String, ? extends java.lang.Object>, java.util.Map<java.lang.String, java.lang.String>);
+  public static dev.jasonpearson.automobile.sdk.NavigationEvent copy$default(dev.jasonpearson.automobile.sdk.NavigationEvent, java.lang.String, long, dev.jasonpearson.automobile.sdk.NavigationSource, java.util.Map, java.util.Map, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "NavigationListener.kt"
+public interface dev.jasonpearson.automobile.sdk.NavigationListener {
+  public abstract void onNavigationEvent(dev.jasonpearson.automobile.sdk.NavigationEvent);
+}
+Compiled from "NavigationEvent.kt"
+public final class dev.jasonpearson.automobile.sdk.NavigationSource$Companion {
+  public final dev.jasonpearson.automobile.sdk.NavigationSource fromWireValue(java.lang.String);
+  public dev.jasonpearson.automobile.sdk.NavigationSource$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "NavigationEvent.kt"
+public final class dev.jasonpearson.automobile.sdk.NavigationSource extends java.lang.Enum<dev.jasonpearson.automobile.sdk.NavigationSource> {
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource$Companion Companion;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource NAVIGATION_COMPONENT;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource COMPOSE_NAVIGATION;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource CIRCUIT;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource CUSTOM;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource DEEP_LINK;
+  public static final dev.jasonpearson.automobile.sdk.NavigationSource ACTIVITY;
+  public final java.lang.String getWireValue();
+  public static dev.jasonpearson.automobile.sdk.NavigationSource[] values();
+  public static dev.jasonpearson.automobile.sdk.NavigationSource valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.NavigationSource> getEntries();
+}
+Compiled from "NetworkControlReceiverRegistrar.kt"
+public final class dev.jasonpearson.automobile.sdk.NetworkControlReceiverRegistrar {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.NetworkControlReceiverRegistrar(kotlin.jvm.functions.Function3<? super android.content.Context, ? super android.content.Intent, ? super dev.jasonpearson.automobile.sdk.ControlBroadcastReply, kotlin.Unit>);
+  public dev.jasonpearson.automobile.sdk.NetworkControlReceiverRegistrar(kotlin.jvm.functions.Function2<? super android.content.Context, ? super android.content.Intent, kotlin.Unit>);
+  public final synchronized void register(android.content.Context, kotlin.jvm.functions.Function0<? extends android.content.IntentFilter>);
+  public final synchronized void unregister(android.content.Context);
+  public static final kotlin.jvm.functions.Function3 access$getOnControlBroadcast$p(dev.jasonpearson.automobile.sdk.NetworkControlReceiverRegistrar);
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.NotificationAction {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.NotificationAction(java.lang.String, java.lang.String);
+  public final java.lang.String getLabel();
+  public final java.lang.String getActionId();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final dev.jasonpearson.automobile.sdk.NotificationAction copy(java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.NotificationAction copy$default(dev.jasonpearson.automobile.sdk.NotificationAction, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.NotificationPostResult extends java.lang.Enum<dev.jasonpearson.automobile.sdk.NotificationPostResult> {
+  public static final dev.jasonpearson.automobile.sdk.NotificationPostResult POSTED;
+  public static final dev.jasonpearson.automobile.sdk.NotificationPostResult POSTED_WITHOUT_IMAGE;
+  public static final dev.jasonpearson.automobile.sdk.NotificationPostResult FAILED;
+  public static dev.jasonpearson.automobile.sdk.NotificationPostResult[] values();
+  public static dev.jasonpearson.automobile.sdk.NotificationPostResult valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.NotificationPostResult> getEntries();
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.NotificationStyle$Companion {
+  public final dev.jasonpearson.automobile.sdk.NotificationStyle fromWireName(java.lang.String);
+  public dev.jasonpearson.automobile.sdk.NotificationStyle$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "AutoMobileNotifications.kt"
+public final class dev.jasonpearson.automobile.sdk.NotificationStyle extends java.lang.Enum<dev.jasonpearson.automobile.sdk.NotificationStyle> {
+  public static final dev.jasonpearson.automobile.sdk.NotificationStyle$Companion Companion;
+  public static final dev.jasonpearson.automobile.sdk.NotificationStyle DEFAULT;
+  public static final dev.jasonpearson.automobile.sdk.NotificationStyle BIG_TEXT;
+  public static final dev.jasonpearson.automobile.sdk.NotificationStyle BIG_PICTURE;
+  public static dev.jasonpearson.automobile.sdk.NotificationStyle[] values();
+  public static dev.jasonpearson.automobile.sdk.NotificationStyle valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.NotificationStyle> getEntries();
+}
+Compiled from "ComposeObservableApi.kt"
+public final class dev.jasonpearson.automobile.sdk.ObservableRecompositionBridge {
+  public static final dev.jasonpearson.automobile.sdk.ObservableRecompositionBridge INSTANCE;
+  public static final int $stable;
+  public final void registerScope(java.lang.String, androidx.compose.runtime.RecomposeScope);
+  public final java.lang.String consumeLikelyCause(androidx.compose.runtime.RecomposeScope);
+  public final void recordInvalidation(androidx.compose.runtime.RecomposeScope, java.lang.Object);
+  public final void clearScope(androidx.compose.runtime.RecomposeScope);
+}
+Compiled from "RecompositionTracker.kt"
+public final class dev.jasonpearson.automobile.sdk.RecompositionTracker {
+  public static final dev.jasonpearson.automobile.sdk.RecompositionTracker INSTANCE;
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final void reset();
+  public final void recordRecomposition(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, java.lang.Boolean, java.lang.Integer, java.lang.String);
+  public static void recordRecomposition$default(dev.jasonpearson.automobile.sdk.RecompositionTracker, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.Boolean, java.lang.Integer, java.lang.String, int, java.lang.Object);
+  public final void recordDuration(java.lang.String, double);
+  public final boolean isEnabled$auto_mobile_sdk();
+  public final void setEnabled$auto_mobile_sdk(boolean);
+  public final java.lang.String buildSnapshotJson$auto_mobile_sdk(java.lang.String);
+  public static final java.util.concurrent.atomic.AtomicBoolean access$getEnabled$p();
+  public static final void access$broadcastSnapshot(dev.jasonpearson.automobile.sdk.RecompositionTracker);
+  public static final android.os.Handler access$getHandler$p();
+  public static final java.util.concurrent.atomic.AtomicLong access$getTouchSequence$p();
+}
+Compiled from "RuntimeContextListener.kt"
+public interface dev.jasonpearson.automobile.sdk.RuntimeContextListener {
+  public abstract void onRuntimeContextChanged(java.lang.String, dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot);
+}
+Compiled from "SdkConstants.kt"
+public final class dev.jasonpearson.automobile.sdk.SdkConstants {
+  public static final dev.jasonpearson.automobile.sdk.SdkConstants INSTANCE;
+  public static final java.lang.String CTRL_PROXY_PACKAGE = "dev.jasonpearson.automobile.ctrlproxy";
+  public static final java.lang.String PERMISSION_NETWORK_CONTROL = "dev.jasonpearson.automobile.ctrlproxy.permission.NETWORK_CONTROL_V2";
+  public static final int $stable;
+}
+Compiled from "CircuitAdapter.kt"
+public final class dev.jasonpearson.automobile.sdk.adapters.CircuitAdapter implements dev.jasonpearson.automobile.sdk.adapters.NavigationFrameworkAdapter {
+  public static final dev.jasonpearson.automobile.sdk.adapters.CircuitAdapter INSTANCE;
+  public static final int $stable;
+  public void start();
+  public void stop();
+  public boolean isActive();
+  public final com.slack.circuitx.navigation.intercepting.NavigationEventListener rememberCircuitNavigationEventListener(kotlin.jvm.functions.Function1<? super com.slack.circuit.runtime.screen.Screen, ? extends java.util.Map<java.lang.String, ? extends java.lang.Object>>, kotlin.jvm.functions.Function1<? super com.slack.circuit.runtime.screen.Screen, ? extends java.util.Map<java.lang.String, java.lang.String>>, androidx.compose.runtime.Composer, int, int);
+  public final void trackScreen(com.slack.circuit.runtime.screen.Screen, java.util.Map<java.lang.String, ? extends java.lang.Object>, java.util.Map<java.lang.String, java.lang.String>);
+  public static void trackScreen$default(dev.jasonpearson.automobile.sdk.adapters.CircuitAdapter, com.slack.circuit.runtime.screen.Screen, java.util.Map, java.util.Map, int, java.lang.Object);
+  public final void trackNavigation(java.lang.String, java.util.Map<java.lang.String, ? extends java.lang.Object>, java.util.Map<java.lang.String, java.lang.String>);
+  public static void trackNavigation$default(dev.jasonpearson.automobile.sdk.adapters.CircuitAdapter, java.lang.String, java.util.Map, java.util.Map, int, java.lang.Object);
+}
+Compiled from "Navigation3Adapter.kt"
+public final class dev.jasonpearson.automobile.sdk.adapters.Navigation3Adapter implements dev.jasonpearson.automobile.sdk.adapters.NavigationFrameworkAdapter {
+  public static final dev.jasonpearson.automobile.sdk.adapters.Navigation3Adapter INSTANCE;
+  public static final int $stable;
+  public void start();
+  public void stop();
+  public boolean isActive();
+  public final <T extends androidx.navigation3.runtime.NavKey> void TrackNavigation(T, kotlin.jvm.functions.Function1<? super T, ? extends java.util.Map<java.lang.String, ? extends java.lang.Object>>, kotlin.jvm.functions.Function1<? super T, ? extends java.util.Map<java.lang.String, java.lang.String>>, androidx.compose.runtime.Composer, int, int);
+  public final <T extends androidx.navigation3.runtime.NavKey> void TrackNavigation(T, androidx.compose.runtime.Composer, int);
+  public final void trackManually(java.lang.String, java.util.Map<java.lang.String, ? extends java.lang.Object>, java.util.Map<java.lang.String, java.lang.String>);
+  public static void trackManually$default(dev.jasonpearson.automobile.sdk.adapters.Navigation3Adapter, java.lang.String, java.util.Map, java.util.Map, int, java.lang.Object);
+  public static final boolean access$isActive$p();
+}
+Compiled from "NavigationFrameworkAdapter.kt"
+public interface dev.jasonpearson.automobile.sdk.adapters.NavigationFrameworkAdapter {
+  public abstract void start();
+  public abstract void stop();
+  public abstract boolean isActive();
+}
+Compiled from "AutoMobileAnr.kt"
+public final class dev.jasonpearson.automobile.sdk.anr.AutoMobileAnr {
+  public static final dev.jasonpearson.automobile.sdk.anr.AutoMobileAnr INSTANCE;
+  public static final java.lang.String ACTION_ANR = "dev.jasonpearson.automobile.sdk.ANR";
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final boolean isAvailable();
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "AutoMobileBiometrics.kt"
+public final class dev.jasonpearson.automobile.sdk.biometrics.AutoMobileBiometrics {
+  public static final dev.jasonpearson.automobile.sdk.biometrics.AutoMobileBiometrics INSTANCE;
+  public static final java.lang.String ACTION_BIOMETRIC_OVERRIDE = "dev.jasonpearson.automobile.sdk.BIOMETRIC_OVERRIDE";
+  public static final java.lang.String EXTRA_RESULT = "result";
+  public static final java.lang.String EXTRA_ERROR_CODE = "errorCode";
+  public static final java.lang.String EXTRA_TTL_MS = "ttlMs";
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final void overrideResult(dev.jasonpearson.automobile.sdk.biometrics.BiometricResult, long);
+  public static void overrideResult$default(dev.jasonpearson.automobile.sdk.biometrics.AutoMobileBiometrics, dev.jasonpearson.automobile.sdk.biometrics.BiometricResult, long, int, java.lang.Object);
+  public final boolean getHasOverride();
+  public final void clearOverride();
+  public final dev.jasonpearson.automobile.sdk.biometrics.BiometricResult consumeOverride();
+  public final synchronized void shutdown();
+  public final void handleBroadcastIntent$auto_mobile_sdk(android.content.Intent);
+}
+Compiled from "BiometricResult.kt"
+public final class dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Cancel extends dev.jasonpearson.automobile.sdk.biometrics.BiometricResult {
+  public static final dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Cancel INSTANCE;
+  public static final int $stable;
+}
+Compiled from "BiometricResult.kt"
+public final class dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error extends dev.jasonpearson.automobile.sdk.biometrics.BiometricResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error(int, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error(int, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final int getErrorCode();
+  public final java.lang.String getErrorMessage();
+  public final int component1();
+  public final java.lang.String component2();
+  public final dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error copy(int, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error copy$default(dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Error, int, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "BiometricResult.kt"
+public final class dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Failure extends dev.jasonpearson.automobile.sdk.biometrics.BiometricResult {
+  public static final dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Failure INSTANCE;
+  public static final int $stable;
+}
+Compiled from "BiometricResult.kt"
+public final class dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Success extends dev.jasonpearson.automobile.sdk.biometrics.BiometricResult {
+  public static final dev.jasonpearson.automobile.sdk.biometrics.BiometricResult$Success INSTANCE;
+  public static final int $stable;
+}
+Compiled from "BiometricResult.kt"
+public abstract class dev.jasonpearson.automobile.sdk.biometrics.BiometricResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.biometrics.BiometricResult(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "BreadcrumbTrail.kt"
+public final class dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb(long, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
+  public dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb(long, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.lang.String, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final long getTimestamp();
+  public final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory getCategory();
+  public final java.lang.String getMessage();
+  public final java.util.Map<java.lang.String, java.lang.String> getMetadata();
+  public final long component1();
+  public final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory component2();
+  public final java.lang.String component3();
+  public final java.util.Map<java.lang.String, java.lang.String> component4();
+  public final dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb copy(long, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
+  public static dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb copy$default(dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb, long, dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory, java.lang.String, java.util.Map, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "BreadcrumbTrail.kt"
+public final class dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory extends java.lang.Enum<dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory> {
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory NAVIGATION;
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory TAP;
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory LIFECYCLE;
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory NETWORK;
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory LOG;
+  public static final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory CUSTOM;
+  public static dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory[] values();
+  public static dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbCategory> getEntries();
+}
+Compiled from "BreadcrumbTrail.kt"
+public interface dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTracking {
+  public abstract void add(dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb);
+  public abstract java.util.List<dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb> snapshot();
+  public abstract void clear();
+}
+Compiled from "BreadcrumbTrail.kt"
+public final class dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTrail implements dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTracking {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTrail(int);
+  public dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTrail(int, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public void add(dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb);
+  public java.util.List<dev.jasonpearson.automobile.sdk.breadcrumbs.Breadcrumb> snapshot();
+  public void clear();
+  public dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTrail();
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor> serializer();
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor {
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor(java.lang.String, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor(java.lang.String, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState getState();
+  public final java.lang.String getReason();
+  public final java.lang.String component1();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState component2();
+  public final java.lang.String component3();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor copy(java.lang.String, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor copy$default(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor, java.lang.String, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor(int, java.lang.String, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState, java.lang.String, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument> serializer();
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument {
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument(int, java.util.List<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor>, dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument(int, java.util.List, dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final int getSchemaVersion();
+  public static void getSchemaVersion$annotations();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor> getCapabilities();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy getPolicy();
+  public final int component1();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor> component2();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy component3();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument copy(int, java.util.List<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor>, dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy);
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument copy$default(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument, int, java.util.List, dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument(int, int, java.util.List, dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "SdkCapabilityJson.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityJsonKt {
+  public static final java.lang.String toSnapshotJson(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument);
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult decodeSdkCapabilitySnapshot(java.lang.String);
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityRegistry {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityRegistry();
+  public final void markInitialized();
+  public final void markNavigationInitialized();
+  public final void markNavigationShutdown();
+  public final void markLifecycleReady();
+  public final void markShutdown();
+  public final void setEnabled(boolean);
+  public final void register(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDescriptor);
+  public final void unregister(java.lang.String);
+  public final void updatePolicy(dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy);
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument snapshot();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy currentPolicy();
+  public final boolean isCapabilitySupported(java.lang.String);
+  public static final java.util.Set access$getHostManagedCapabilities$cp();
+  public static final java.util.LinkedHashMap access$getDefaultDescriptors$cp();
+  public static final java.util.Set access$getReservedCapabilities$cp();
+}
+Compiled from "SdkCapabilityJson.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Failure implements dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Failure(java.lang.String);
+  public final java.lang.String getReason();
+  public final java.lang.String component1();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Failure copy(java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Failure copy$default(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Failure, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SdkCapabilityJson.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Success implements dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Success(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument);
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument getDocument();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument component1();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Success copy(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument);
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Success copy$default(dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult$Success, dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityDocument, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SdkCapabilityJson.kt"
+public interface dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilitySnapshotResult {
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState> serializer();
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState extends java.lang.Enum<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState> {
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState$Companion Companion;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState SUPPORTED;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState DISABLED;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState UNSUPPORTED;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState PERMISSION_DENIED;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState NOT_INITIALIZED;
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState UNKNOWN;
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState[] values();
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.capabilities.SdkCapabilityState> getEntries();
+  public static final kotlin.Lazy access$get$cachedSerializer$delegate$cp();
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy> serializer();
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SdkCapabilities.kt"
+public final class dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy {
+  public static final dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy(boolean, boolean, boolean);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy(boolean, boolean, boolean, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final boolean getCaptureHeaders();
+  public static void getCaptureHeaders$annotations();
+  public final boolean getCaptureBodies();
+  public static void getCaptureBodies$annotations();
+  public final boolean getAllowMutations();
+  public static void getAllowMutations$annotations();
+  public final boolean component1();
+  public final boolean component2();
+  public final boolean component3();
+  public final dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy copy(boolean, boolean, boolean);
+  public static dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy copy$default(dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy, boolean, boolean, boolean, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy(int, boolean, boolean, boolean, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy();
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.AutoMobileCarAppTemplates {
+  public static final dev.jasonpearson.automobile.sdk.carapp.AutoMobileCarAppTemplates INSTANCE;
+  public static final int $stable;
+  public static final boolean enable(android.content.Context);
+  public static final void disable();
+  public static final <T extends androidx.car.app.model.Template> T record(androidx.car.app.Screen, T);
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.AutoMobileCarAppTemplatesKt {
+  public static final java.lang.String MAIN_THREAD_TIMEOUT = "main_thread_timeout";
+  public static final java.lang.String MAIN_THREAD_UNAVAILABLE = "main_thread_unavailable";
+  public static final long MAIN_THREAD_TIMEOUT_MS = 1000l;
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode(java.lang.String, java.lang.String, java.lang.String, boolean, boolean);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode(java.lang.String, java.lang.String, java.lang.String, boolean, boolean, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final java.lang.String getType();
+  public final java.lang.String getTitle();
+  public final boolean getHasIcon();
+  public final boolean getEnabled();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final boolean component4();
+  public final boolean component5();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode copy(java.lang.String, java.lang.String, java.lang.String, boolean, boolean);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode(int, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, kotlinx.serialization.internal.SerializationConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode(java.lang.String, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>);
+  public final java.lang.String getId();
+  public final java.lang.String getRole();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> getActions();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> component3();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode copy(java.lang.String, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode, java.lang.String, java.lang.String, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode(int, java.lang.String, java.lang.String, java.util.List, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "CarAppElementMapper.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppElementMapper {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppElementMapper INSTANCE;
+  public static final int $stable;
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode> mapItems(androidx.car.app.model.ItemList, java.lang.String, java.lang.String);
+  public static java.util.List mapItems$default(dev.jasonpearson.automobile.sdk.carapp.CarAppElementMapper, androidx.car.app.model.ItemList, java.lang.String, java.lang.String, int, java.lang.Object);
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode mapItem(androidx.car.app.model.Item, java.lang.String, java.lang.String);
+  public final java.lang.String headerTitle(androidx.car.app.model.Header, androidx.car.app.model.CarText);
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> headerActions(androidx.car.app.model.Header, androidx.car.app.model.Action, java.lang.String);
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode mapStrip(androidx.car.app.model.ActionStrip, java.lang.String, java.lang.String);
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> mapActions(java.util.List<androidx.car.app.model.Action>, java.lang.String);
+  public final java.lang.String text(androidx.car.app.model.CarText);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, boolean, java.lang.Boolean, boolean, boolean, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, boolean, java.lang.Boolean, boolean, boolean, java.util.List, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final java.lang.String getKind();
+  public final java.lang.String getTitle();
+  public final java.lang.String getSection();
+  public final java.util.List<java.lang.String> getTexts();
+  public final boolean getHasImage();
+  public final java.lang.Boolean getToggle();
+  public final boolean getBrowsable();
+  public final boolean getEnabled();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> getActions();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final java.lang.String component4();
+  public final java.util.List<java.lang.String> component5();
+  public final boolean component6();
+  public final java.lang.Boolean component7();
+  public final boolean component8();
+  public final boolean component9();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> component10();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode copy(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List<java.lang.String>, boolean, java.lang.Boolean, boolean, boolean, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, boolean, java.lang.Boolean, boolean, boolean, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode(int, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, boolean, java.lang.Boolean, boolean, boolean, java.util.List, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot(java.lang.String, java.lang.String, boolean, java.lang.String, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot(java.lang.String, java.lang.String, boolean, java.lang.String, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final java.lang.String getScreenClass();
+  public final boolean getTop();
+  public final java.lang.String getMarker();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode getTemplate();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final boolean component3();
+  public final java.lang.String component4();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode component5();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot copy(java.lang.String, java.lang.String, boolean, java.lang.String, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot, java.lang.String, java.lang.String, boolean, java.lang.String, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot(int, java.lang.String, java.lang.String, boolean, java.lang.String, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, kotlinx.serialization.internal.SerializationConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot(java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot>);
+  public final java.lang.String getId();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot> getScreens();
+  public final java.lang.String component1();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot> component2();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot copy(java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppScreenSnapshot>);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot, java.lang.String, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot(int, java.lang.String, java.util.List, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode(java.lang.String, java.lang.String, java.lang.String, boolean, boolean);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode(java.lang.String, java.lang.String, java.lang.String, boolean, boolean, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final java.lang.String getContentId();
+  public final java.lang.String getTitle();
+  public final boolean getHasIcon();
+  public final boolean getActive();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final boolean component4();
+  public final boolean component5();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode copy(java.lang.String, java.lang.String, java.lang.String, boolean, boolean);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode(int, java.lang.String, java.lang.String, java.lang.String, boolean, boolean, kotlinx.serialization.internal.SerializationConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument$Companion {
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument disabled();
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument$Companion Companion;
+  public static final int $stable;
+  public static final int SCHEMA_VERSION = 1;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument(int, boolean, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot>, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument(int, boolean, java.util.List, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final int getSchemaVersion();
+  public final boolean getEnabled();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot> getSessions();
+  public final java.lang.String getError();
+  public final int component1();
+  public final boolean component2();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot> component3();
+  public final java.lang.String component4();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument copy(int, boolean, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppSessionSnapshot>, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument, int, boolean, java.util.List, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument(int, int, boolean, java.util.List, java.lang.String, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocumentKt {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode withIdPrefix(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, java.lang.String);
+  public static final java.lang.String toJson(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument);
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument decodeCarAppTemplateDocument(java.lang.String);
+}
+Compiled from "CarAppTemplateMapper.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateMapper {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateMapper INSTANCE;
+  public static final int $stable;
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode map(androidx.car.app.model.Template, java.lang.String);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode$Companion {
+  public final kotlinx.serialization.KSerializer<dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode> serializer();
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode(java.lang.String, java.lang.String, java.lang.String, java.lang.Boolean, java.lang.String, java.lang.String, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode>, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode(java.lang.String, java.lang.String, java.lang.String, java.lang.Boolean, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.util.List, java.util.List, java.util.List, java.util.List, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getId();
+  public final java.lang.String getType();
+  public final java.lang.String getTitle();
+  public final java.lang.Boolean getLoading();
+  public final java.lang.String getMessage();
+  public final java.lang.String getSearchHint();
+  public final java.lang.String getInitialSearchText();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> getHeaderActions();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode> getItems();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> getActions();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode> getActionStrips();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode> getTabs();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode getTabContent();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final java.lang.Boolean component4();
+  public final java.lang.String component5();
+  public final java.lang.String component6();
+  public final java.lang.String component7();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> component8();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode> component9();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode> component10();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode> component11();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode> component12();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode component13();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode copy(java.lang.String, java.lang.String, java.lang.String, java.lang.Boolean, java.lang.String, java.lang.String, java.lang.String, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppItemNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppActionStripNode>, java.util.List<dev.jasonpearson.automobile.sdk.carapp.CarAppTabNode>, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode);
+  public static dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode copy$default(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, java.lang.String, java.lang.String, java.lang.String, java.lang.Boolean, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.util.List, java.util.List, java.util.List, java.util.List, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public static final void write$Self$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, kotlinx.serialization.encoding.CompositeEncoder, kotlinx.serialization.descriptors.SerialDescriptor);
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode(int, java.lang.String, java.lang.String, java.lang.String, java.lang.Boolean, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.util.List, java.util.List, java.util.List, java.util.List, dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateNode, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public static final kotlin.Lazy[] access$get$childSerializers$cp();
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateRecorder {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateRecorder(dev.jasonpearson.automobile.sdk.carapp.MainThreadRunner);
+  public final boolean getEnabled();
+  public final void setEnabled(boolean);
+  public final void record(androidx.car.app.Screen, androidx.car.app.model.Template);
+  public final void clear();
+  public final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument snapshot();
+}
+Compiled from "CarAppTemplateDocument.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateRoute {
+  public static final dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateRoute INSTANCE;
+  public static final int $stable;
+  public final kotlin.jvm.functions.Function0<dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument> getSource$auto_mobile_sdk();
+  public final void setSource$auto_mobile_sdk(kotlin.jvm.functions.Function0<dev.jasonpearson.automobile.sdk.carapp.CarAppTemplateDocument>);
+  public final java.lang.String snapshotJson();
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.HandlerMainThreadPoster implements dev.jasonpearson.automobile.sdk.carapp.MainThreadPoster {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.HandlerMainThreadPoster();
+  public boolean isCurrentThread();
+  public boolean post(java.lang.Runnable);
+  public void cancel(java.lang.Runnable);
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.LooperMainThreadRunner implements dev.jasonpearson.automobile.sdk.carapp.MainThreadRunner {
+  public static final dev.jasonpearson.automobile.sdk.carapp.LooperMainThreadRunner INSTANCE;
+  public static final int $stable;
+  public <T> T run(kotlin.jvm.functions.Function0<? extends T>);
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public interface dev.jasonpearson.automobile.sdk.carapp.MainThreadPoster {
+  public abstract boolean isCurrentThread();
+  public abstract boolean post(java.lang.Runnable);
+  public abstract void cancel(java.lang.Runnable);
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public interface dev.jasonpearson.automobile.sdk.carapp.MainThreadRunner {
+  public abstract <T> T run(kotlin.jvm.functions.Function0<? extends T>);
+}
+Compiled from "AutoMobileCarAppTemplates.kt"
+public final class dev.jasonpearson.automobile.sdk.carapp.PostedMainThreadRunner implements dev.jasonpearson.automobile.sdk.carapp.MainThreadRunner {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.carapp.PostedMainThreadRunner(dev.jasonpearson.automobile.sdk.carapp.MainThreadPoster, long);
+  public dev.jasonpearson.automobile.sdk.carapp.PostedMainThreadRunner(dev.jasonpearson.automobile.sdk.carapp.MainThreadPoster, long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public <T> T run(kotlin.jvm.functions.Function0<? extends T>);
+}
+Compiled from "SdkContext.kt"
+public final class dev.jasonpearson.automobile.sdk.context.SdkContext {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.context.SdkContext();
+  public final java.lang.String getSessionId();
+  public final void setSessionId(java.lang.String);
+  public final java.lang.String getUserId();
+  public final void setUserId(java.lang.String);
+  public final java.lang.String getTenantId();
+  public final void setTenantId(java.lang.String);
+  public final java.lang.String getCurrentScreen();
+  public final void setCurrentScreen(java.lang.String);
+  public final java.lang.String getAppVersion();
+  public final void setAppVersion(java.lang.String);
+  public final void setTag(java.lang.String, java.lang.String);
+  public final void removeTag(java.lang.String);
+  public final void clearTags();
+  public final dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot snapshot();
+  public final void reset();
+}
+Compiled from "SdkContext.kt"
+public final class dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot(java.lang.String, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot(java.lang.String, java.lang.String, java.lang.String, java.util.Map, java.lang.String, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getSessionId();
+  public final java.lang.String getUserId();
+  public final java.lang.String getAppVersion();
+  public final java.util.Map<java.lang.String, java.lang.String> getTags();
+  public final java.lang.String getTenantId();
+  public final java.lang.String getCurrentScreen();
+  public dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot(java.lang.String, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final java.util.Map<java.lang.String, java.lang.String> component4();
+  public final java.lang.String component5();
+  public final java.lang.String component6();
+  public final dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot copy(java.lang.String, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot copy$default(dev.jasonpearson.automobile.sdk.context.SdkContextSnapshot, java.lang.String, java.lang.String, java.lang.String, java.util.Map, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "AutoMobileCrashes.kt"
+public final class dev.jasonpearson.automobile.sdk.crashes.AutoMobileCrashes {
+  public static final dev.jasonpearson.automobile.sdk.crashes.AutoMobileCrashes INSTANCE;
+  public static final java.lang.String ACTION_CRASH = "dev.jasonpearson.automobile.sdk.CRASH";
+  public static final java.lang.String EXTRA_TIMESTAMP = "timestamp";
+  public static final java.lang.String EXTRA_EXCEPTION_CLASS = "exception_class";
+  public static final java.lang.String EXTRA_EXCEPTION_MESSAGE = "exception_message";
+  public static final java.lang.String EXTRA_STACK_TRACE = "stack_trace";
+  public static final java.lang.String EXTRA_THREAD_NAME = "thread_name";
+  public static final java.lang.String EXTRA_CURRENT_SCREEN = "current_screen";
+  public static final java.lang.String EXTRA_PACKAGE_NAME = "package_name";
+  public static final java.lang.String EXTRA_APP_VERSION = "app_version";
+  public static final java.lang.String EXTRA_DEVICE_MODEL = "device_model";
+  public static final java.lang.String EXTRA_DEVICE_MANUFACTURER = "device_manufacturer";
+  public static final java.lang.String EXTRA_OS_VERSION = "os_version";
+  public static final java.lang.String EXTRA_SDK_INT = "sdk_int";
+  public static final java.lang.String EXTRA_BREADCRUMBS = "breadcrumbs";
+  public static final int $stable;
+  public final kotlin.jvm.functions.Function0<java.lang.String> getCurrentScreenProvider();
+  public final void setCurrentScreenProvider(kotlin.jvm.functions.Function0<java.lang.String>);
+  public final dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTracking getBreadcrumbTrail();
+  public final void setBreadcrumbTrail(dev.jasonpearson.automobile.sdk.breadcrumbs.BreadcrumbTracking);
+  public final void initialize(android.content.Context);
+  public final boolean isInitialized();
+  public final void uninstall();
+  public static final java.lang.Thread$UncaughtExceptionHandler access$getOriginalHandler$p();
+  public static final void access$broadcastCrash(dev.jasonpearson.automobile.sdk.crashes.AutoMobileCrashes, java.lang.Thread, java.lang.Throwable);
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.ColumnInfo {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.ColumnInfo(java.lang.String, java.lang.String, boolean, boolean, java.lang.String);
+  public final java.lang.String getName();
+  public final java.lang.String getType();
+  public final boolean getNullable();
+  public final boolean getPrimaryKey();
+  public final java.lang.String getDefaultValue();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final boolean component3();
+  public final boolean component4();
+  public final java.lang.String component5();
+  public final dev.jasonpearson.automobile.sdk.database.ColumnInfo copy(java.lang.String, java.lang.String, boolean, boolean, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.database.ColumnInfo copy$default(dev.jasonpearson.automobile.sdk.database.ColumnInfo, java.lang.String, java.lang.String, boolean, boolean, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor(java.lang.String, java.lang.String);
+  public final java.lang.String getName();
+  public final java.lang.String getPath();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor copy(java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor copy$default(dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DatabaseDriver.kt"
+public interface dev.jasonpearson.automobile.sdk.database.DatabaseDriver {
+  public abstract java.util.List<dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor> getDatabases();
+  public abstract java.util.List<java.lang.String> getTables(java.lang.String);
+  public abstract dev.jasonpearson.automobile.sdk.database.TableDataResult getTableData(java.lang.String, java.lang.String, int, int);
+  public abstract dev.jasonpearson.automobile.sdk.database.TableStructureResult getTableStructure(java.lang.String, java.lang.String);
+  public abstract dev.jasonpearson.automobile.sdk.database.SQLExecutionResult executeSQL(java.lang.String, java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$DriverNotFound extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$DriverNotFound(java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$InvalidPath extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$InvalidPath(java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$MutationNotAllowed extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$MutationNotAllowed();
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$NotFound extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$NotFound(java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$NotInitialized extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$NotInitialized();
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$SqlError extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$SqlError(java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseError$TableNotFound extends dev.jasonpearson.automobile.sdk.database.DatabaseError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError$TableNotFound(java.lang.String);
+}
+Compiled from "DatabaseError.kt"
+public abstract class dev.jasonpearson.automobile.sdk.database.DatabaseError extends java.lang.Exception {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.DatabaseError(java.lang.String, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "DatabaseInspector.kt"
+public final class dev.jasonpearson.automobile.sdk.database.DatabaseInspector {
+  public static final dev.jasonpearson.automobile.sdk.database.DatabaseInspector INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(android.content.Context);
+  public final boolean isEnabled();
+  public final void setEnabled(boolean);
+  public final dev.jasonpearson.automobile.sdk.InspectorRegistration registerDriver(java.lang.String, dev.jasonpearson.automobile.sdk.database.DatabaseDriver);
+  public final boolean unregisterDriver(java.lang.String);
+  public final java.util.Set<java.lang.String> registeredDriverNames();
+  public final dev.jasonpearson.automobile.sdk.database.DatabaseDriver getDriver$auto_mobile_sdk(java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.database.DatabaseDriver getDriver$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.database.DatabaseInspector, java.lang.String, int, java.lang.Object);
+  public final void closeAll();
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Mutation extends dev.jasonpearson.automobile.sdk.database.SQLExecutionResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Mutation(int);
+  public final int getRowsAffected();
+  public final int component1();
+  public final dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Mutation copy(int);
+  public static dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Mutation copy$default(dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Mutation, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query extends dev.jasonpearson.automobile.sdk.database.SQLExecutionResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query(java.util.List<java.lang.String>, java.util.List<? extends java.util.List<? extends java.lang.Object>>);
+  public final java.util.List<java.lang.String> getColumns();
+  public final java.util.List<java.util.List<java.lang.Object>> getRows();
+  public final java.util.List<java.lang.String> component1();
+  public final java.util.List<java.util.List<java.lang.Object>> component2();
+  public final dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query copy(java.util.List<java.lang.String>, java.util.List<? extends java.util.List<? extends java.lang.Object>>);
+  public static dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query copy$default(dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query, java.util.List, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DatabaseDriver.kt"
+public abstract class dev.jasonpearson.automobile.sdk.database.SQLExecutionResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.SQLExecutionResult(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SQLiteDatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.SQLiteDatabaseDriver implements dev.jasonpearson.automobile.sdk.database.DatabaseDriver {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.SQLiteDatabaseDriver(android.content.Context);
+  public java.util.List<dev.jasonpearson.automobile.sdk.database.DatabaseDescriptor> getDatabases();
+  public java.util.List<java.lang.String> getTables(java.lang.String);
+  public dev.jasonpearson.automobile.sdk.database.TableDataResult getTableData(java.lang.String, java.lang.String, int, int);
+  public dev.jasonpearson.automobile.sdk.database.TableStructureResult getTableStructure(java.lang.String, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.database.SQLExecutionResult executeSQL(java.lang.String, java.lang.String);
+  public final dev.jasonpearson.automobile.sdk.database.SQLExecutionResult$Query executeReadOnlySQL$auto_mobile_sdk(java.lang.String, java.lang.String);
+  public final boolean isMutationQuery$auto_mobile_sdk(java.lang.String);
+  public final void closeAll();
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.TableDataResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.TableDataResult(java.util.List<java.lang.String>, java.util.List<? extends java.util.List<? extends java.lang.Object>>, int);
+  public final java.util.List<java.lang.String> getColumns();
+  public final java.util.List<java.util.List<java.lang.Object>> getRows();
+  public final int getTotal();
+  public final java.util.List<java.lang.String> component1();
+  public final java.util.List<java.util.List<java.lang.Object>> component2();
+  public final int component3();
+  public final dev.jasonpearson.automobile.sdk.database.TableDataResult copy(java.util.List<java.lang.String>, java.util.List<? extends java.util.List<? extends java.lang.Object>>, int);
+  public static dev.jasonpearson.automobile.sdk.database.TableDataResult copy$default(dev.jasonpearson.automobile.sdk.database.TableDataResult, java.util.List, java.util.List, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DatabaseDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.database.TableStructureResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.database.TableStructureResult(java.util.List<dev.jasonpearson.automobile.sdk.database.ColumnInfo>);
+  public final java.util.List<dev.jasonpearson.automobile.sdk.database.ColumnInfo> getColumns();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.database.ColumnInfo> component1();
+  public final dev.jasonpearson.automobile.sdk.database.TableStructureResult copy(java.util.List<dev.jasonpearson.automobile.sdk.database.ColumnInfo>);
+  public static dev.jasonpearson.automobile.sdk.database.TableStructureResult copy$default(dev.jasonpearson.automobile.sdk.database.TableStructureResult, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SdkEventAckCapability.kt"
+public interface dev.jasonpearson.automobile.sdk.events.AckPackageInfoReader {
+  public abstract boolean supportsAcknowledgment();
+}
+Compiled from "SdkEventAckCapability.kt"
+public final class dev.jasonpearson.automobile.sdk.events.AndroidAckPackageInfoReader implements dev.jasonpearson.automobile.sdk.events.AckPackageInfoReader {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.AndroidAckPackageInfoReader(android.content.pm.PackageManager);
+  public boolean supportsAcknowledgment();
+}
+Compiled from "BackPressureStrategy.kt"
+public final class dev.jasonpearson.automobile.sdk.events.BackPressureStrategy extends java.lang.Enum<dev.jasonpearson.automobile.sdk.events.BackPressureStrategy> {
+  public static final dev.jasonpearson.automobile.sdk.events.BackPressureStrategy DROP_OLDEST;
+  public static final dev.jasonpearson.automobile.sdk.events.BackPressureStrategy IGNORE_NEWEST;
+  public static dev.jasonpearson.automobile.sdk.events.BackPressureStrategy[] values();
+  public static dev.jasonpearson.automobile.sdk.events.BackPressureStrategy valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.events.BackPressureStrategy> getEntries();
+}
+Compiled from "SdkEventBroadcaster.kt"
+public interface dev.jasonpearson.automobile.sdk.events.BatchBroadcastSender {
+  public abstract void send(android.content.Context, java.lang.String, java.lang.String, boolean, kotlin.jvm.functions.Function1<? super java.lang.Integer, kotlin.Unit>);
+}
+Compiled from "SdkEventBroadcaster.kt"
+public final class dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome extends java.lang.Enum<dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome> {
+  public static final dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome DELIVERED;
+  public static final dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome UNDELIVERED;
+  public static final dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome REJECTED;
+  public static final dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome LEGACY_UNDELIVERED;
+  public static final dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome INVALID_PAYLOAD;
+  public static dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome[] values();
+  public static dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome> getEntries();
+}
+Compiled from "SdkEventBroadcaster.kt"
+public interface dev.jasonpearson.automobile.sdk.events.BatchDeliveryScheduler {
+  public abstract kotlin.jvm.functions.Function0<kotlin.Unit> schedule(java.lang.Runnable, long);
+  public abstract void execute(java.lang.Runnable);
+}
+Compiled from "DropCounter.kt"
+public final class dev.jasonpearson.automobile.sdk.events.DefaultDropCounter implements dev.jasonpearson.automobile.sdk.events.DropCounter {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.DefaultDropCounter();
+  public void increment(dev.jasonpearson.automobile.sdk.events.DropReason, int);
+  public java.util.Map<dev.jasonpearson.automobile.sdk.events.DropReason, java.lang.Long> snapshot();
+  public void reset();
+}
+Compiled from "DropCounter.kt"
+public final class dev.jasonpearson.automobile.sdk.events.DropCounter$DefaultImpls {
+  public static void increment$default(dev.jasonpearson.automobile.sdk.events.DropCounter, dev.jasonpearson.automobile.sdk.events.DropReason, int, int, java.lang.Object);
+}
+Compiled from "DropCounter.kt"
+public interface dev.jasonpearson.automobile.sdk.events.DropCounter {
+  public abstract void increment(dev.jasonpearson.automobile.sdk.events.DropReason, int);
+  public static void increment$default(dev.jasonpearson.automobile.sdk.events.DropCounter, dev.jasonpearson.automobile.sdk.events.DropReason, int, int, java.lang.Object);
+  public abstract java.util.Map<dev.jasonpearson.automobile.sdk.events.DropReason, java.lang.Long> snapshot();
+  public abstract void reset();
+}
+Compiled from "DropCounter.kt"
+public final class dev.jasonpearson.automobile.sdk.events.DropReason extends java.lang.Enum<dev.jasonpearson.automobile.sdk.events.DropReason> {
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason DISABLED;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason SHUTDOWN;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason FLUSH_ERROR;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason BUFFER_OVERFLOW;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason FILTERED;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason DELIVERY_FAILED;
+  public static final dev.jasonpearson.automobile.sdk.events.DropReason PROCESSOR_ERROR;
+  public static dev.jasonpearson.automobile.sdk.events.DropReason[] values();
+  public static dev.jasonpearson.automobile.sdk.events.DropReason valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.events.DropReason> getEntries();
+}
+Compiled from "EventProcessor.kt"
+public interface dev.jasonpearson.automobile.sdk.events.EventProcessor {
+  public abstract dev.jasonpearson.automobile.protocol.SdkEvent process(dev.jasonpearson.automobile.protocol.SdkEvent);
+}
+Compiled from "RetryPolicy.kt"
+public final class dev.jasonpearson.automobile.sdk.events.RetryPolicy {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.RetryPolicy(int, long, long);
+  public dev.jasonpearson.automobile.sdk.events.RetryPolicy(int, long, long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final int getMaxRetries();
+  public final long getBaseDelayMs();
+  public final long getMaxDelayMs();
+  public final long delayForAttempt(int);
+  public final int component1();
+  public final long component2();
+  public final long component3();
+  public final dev.jasonpearson.automobile.sdk.events.RetryPolicy copy(int, long, long);
+  public static dev.jasonpearson.automobile.sdk.events.RetryPolicy copy$default(dev.jasonpearson.automobile.sdk.events.RetryPolicy, int, long, long, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+  public dev.jasonpearson.automobile.sdk.events.RetryPolicy();
+}
+Compiled from "SdkEventAckCapability.kt"
+public final class dev.jasonpearson.automobile.sdk.events.SdkEventAckCapability {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.SdkEventAckCapability(dev.jasonpearson.automobile.sdk.events.AckPackageInfoReader, kotlin.jvm.functions.Function0<java.lang.Long>, long);
+  public dev.jasonpearson.automobile.sdk.events.SdkEventAckCapability(dev.jasonpearson.automobile.sdk.events.AckPackageInfoReader, kotlin.jvm.functions.Function0, long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final synchronized boolean isSupported();
+}
+Compiled from "SdkEventBroadcaster.kt"
+public final class dev.jasonpearson.automobile.sdk.events.SdkEventBroadcaster {
+  public static final dev.jasonpearson.automobile.sdk.events.SdkEventBroadcaster INSTANCE;
+  public static final int MAX_BATCH_BYTES = 100000;
+  public static final long ACK_TIMEOUT_MS = 5000l;
+  public static final int $stable;
+  public final kotlin.jvm.functions.Function0<java.lang.String> getBatchIdProvider$auto_mobile_sdk();
+  public final void setBatchIdProvider$auto_mobile_sdk(kotlin.jvm.functions.Function0<java.lang.String>);
+  public final dev.jasonpearson.automobile.sdk.events.RetryPolicy getRetryPolicy$auto_mobile_sdk();
+  public final void setRetryPolicy$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.events.RetryPolicy);
+  public final android.os.Handler getRetryHandler$auto_mobile_sdk();
+  public final void setRetryHandler$auto_mobile_sdk(android.os.Handler);
+  public final dev.jasonpearson.automobile.sdk.events.DropCounter getDropCounter$auto_mobile_sdk();
+  public final void setDropCounter$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.events.DropCounter);
+  public final dev.jasonpearson.automobile.sdk.events.BatchBroadcastSender getBroadcastSender$auto_mobile_sdk();
+  public final void setBroadcastSender$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.events.BatchBroadcastSender);
+  public final dev.jasonpearson.automobile.sdk.events.SdkEventAckCapability getCapabilityGate$auto_mobile_sdk();
+  public final void setCapabilityGate$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.events.SdkEventAckCapability);
+  public final dev.jasonpearson.automobile.sdk.events.BatchDeliveryScheduler getDeliveryScheduler$auto_mobile_sdk();
+  public final void setDeliveryScheduler$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.events.BatchDeliveryScheduler);
+  public final void reset$auto_mobile_sdk();
+  public final void broadcastBatch$auto_mobile_sdk(android.content.Context, java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, kotlin.jvm.functions.Function2<? super java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, ? super java.lang.String, kotlin.Unit>, kotlin.jvm.functions.Function1<? super java.lang.Boolean, kotlin.Unit>, kotlin.jvm.functions.Function0<kotlin.Unit>, kotlin.jvm.functions.Function1<? super dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome, kotlin.Unit>, boolean, java.lang.String);
+  public static void broadcastBatch$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.events.SdkEventBroadcaster, android.content.Context, java.util.List, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function1, boolean, java.lang.String, int, java.lang.Object);
+  public final java.util.List<java.lang.String> splitIntoBatches$auto_mobile_sdk(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String, int);
+  public static java.util.List splitIntoBatches$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.events.SdkEventBroadcaster, java.util.List, java.lang.String, int, int, java.lang.Object);
+}
+Compiled from "SdkEventBuffer.kt"
+public final class dev.jasonpearson.automobile.sdk.events.SdkEventBuffer$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "SdkEventBuffer.kt"
+public final class dev.jasonpearson.automobile.sdk.events.SdkEventBuffer {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.SdkEventBuffer(int, long, kotlin.jvm.functions.Function1<? super java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, kotlin.Unit>, dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.util.concurrent.ScheduledExecutorService, dev.jasonpearson.automobile.sdk.events.DropCounter, java.util.List<? extends dev.jasonpearson.automobile.sdk.events.EventProcessor>, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy, java.util.concurrent.Executor);
+  public dev.jasonpearson.automobile.sdk.events.SdkEventBuffer(int, long, kotlin.jvm.functions.Function1, dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.util.concurrent.ScheduledExecutorService, dev.jasonpearson.automobile.sdk.events.DropCounter, java.util.List, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy, java.util.concurrent.Executor, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public dev.jasonpearson.automobile.sdk.events.SdkEventBuffer(int, long, kotlin.jvm.functions.Function1<? super java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, kotlin.Unit>, dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.util.concurrent.ScheduledExecutorService, dev.jasonpearson.automobile.sdk.events.DropCounter, java.util.List<? extends dev.jasonpearson.automobile.sdk.events.EventProcessor>, int, dev.jasonpearson.automobile.sdk.events.BackPressureStrategy);
+  public final boolean isEnabled();
+  public final void setEnabled(boolean);
+  public final void start();
+  public final void add(dev.jasonpearson.automobile.protocol.SdkEvent);
+  public final void flush();
+  public final void execute(java.lang.Runnable);
+  public final kotlin.jvm.functions.Function0<kotlin.Unit> scheduleDelivery$auto_mobile_sdk(java.lang.Runnable, long);
+  public final void executeDelivery$auto_mobile_sdk(java.lang.Runnable);
+  public final void shutdown();
+  public final void persistUndelivered$auto_mobile_sdk(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public static void persistUndelivered$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.util.List, java.lang.String, int, java.lang.Object);
+}
+Compiled from "SdkEventBroadcaster.kt"
+public final class dev.jasonpearson.automobile.sdk.events.UnsentEventBatchesException extends java.lang.RuntimeException {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.events.UnsentEventBatchesException(java.util.List<? extends kotlin.Pair<? extends java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String>>, java.lang.Exception);
+  public final java.util.List<kotlin.Pair<java.util.List<dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String>> getBatches();
+}
+Compiled from "AutoMobileFailures.kt"
+public final class dev.jasonpearson.automobile.sdk.failures.AutoMobileFailures {
+  public static final dev.jasonpearson.automobile.sdk.failures.AutoMobileFailures INSTANCE;
+  public static final java.lang.String ACTION_HANDLED_EXCEPTION = "dev.jasonpearson.automobile.sdk.HANDLED_EXCEPTION";
+  public static final java.lang.String EXTRA_TIMESTAMP = "timestamp";
+  public static final java.lang.String EXTRA_EXCEPTION_CLASS = "exception_class";
+  public static final java.lang.String EXTRA_EXCEPTION_MESSAGE = "exception_message";
+  public static final java.lang.String EXTRA_STACK_TRACE = "stack_trace";
+  public static final java.lang.String EXTRA_CUSTOM_MESSAGE = "custom_message";
+  public static final java.lang.String EXTRA_CURRENT_SCREEN = "current_screen";
+  public static final java.lang.String EXTRA_PACKAGE_NAME = "package_name";
+  public static final java.lang.String EXTRA_APP_VERSION = "app_version";
+  public static final java.lang.String EXTRA_DEVICE_MODEL = "device_model";
+  public static final java.lang.String EXTRA_DEVICE_MANUFACTURER = "device_manufacturer";
+  public static final java.lang.String EXTRA_OS_VERSION = "os_version";
+  public static final java.lang.String EXTRA_SDK_INT = "sdk_int";
+  public static final int $stable;
+  public final void initialize(android.content.Context);
+  public final void recordHandledException(java.lang.Throwable, java.lang.String);
+  public static void recordHandledException$default(dev.jasonpearson.automobile.sdk.failures.AutoMobileFailures, java.lang.Throwable, java.lang.String, int, java.lang.Object);
+  public final void recordHandledException(java.lang.Throwable, java.lang.String, java.lang.String);
+  public static void recordHandledException$default(dev.jasonpearson.automobile.sdk.failures.AutoMobileFailures, java.lang.Throwable, java.lang.String, java.lang.String, int, java.lang.Object);
+  public final java.util.List<dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent> getRecentEvents();
+  public final void clearEvents();
+  public final int getEventCount();
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "HandledExceptionEvent.kt"
+public final class dev.jasonpearson.automobile.sdk.failures.DeviceInfo {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.failures.DeviceInfo(java.lang.String, java.lang.String, java.lang.String, int);
+  public final java.lang.String getModel();
+  public final java.lang.String getManufacturer();
+  public final java.lang.String getOsVersion();
+  public final int getSdkInt();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final int component4();
+  public final dev.jasonpearson.automobile.sdk.failures.DeviceInfo copy(java.lang.String, java.lang.String, java.lang.String, int);
+  public static dev.jasonpearson.automobile.sdk.failures.DeviceInfo copy$default(dev.jasonpearson.automobile.sdk.failures.DeviceInfo, java.lang.String, java.lang.String, java.lang.String, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "HandledExceptionEvent.kt"
+public final class dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent(long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.failures.DeviceInfo);
+  public final long getTimestamp();
+  public final java.lang.String getExceptionClass();
+  public final java.lang.String getExceptionMessage();
+  public final java.lang.String getStackTrace();
+  public final java.lang.String getCustomMessage();
+  public final java.lang.String getCurrentScreen();
+  public final java.lang.String getPackageName();
+  public final java.lang.String getAppVersion();
+  public final dev.jasonpearson.automobile.sdk.failures.DeviceInfo getDeviceInfo();
+  public final long component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final java.lang.String component4();
+  public final java.lang.String component5();
+  public final java.lang.String component6();
+  public final java.lang.String component7();
+  public final java.lang.String component8();
+  public final dev.jasonpearson.automobile.sdk.failures.DeviceInfo component9();
+  public final dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent copy(long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.failures.DeviceInfo);
+  public static dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent copy$default(dev.jasonpearson.automobile.sdk.failures.HandledExceptionEvent, long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, dev.jasonpearson.automobile.sdk.failures.DeviceInfo, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "AutoMobileClickTracker.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.AutoMobileClickTracker {
+  public static final dev.jasonpearson.automobile.sdk.interaction.AutoMobileClickTracker INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(android.content.Context, java.lang.String);
+  public final android.app.Activity findActivity$auto_mobile_sdk(android.content.Context);
+  public final void shutdown(android.content.Context);
+  public static final void access$wrapWindowCallback(dev.jasonpearson.automobile.sdk.interaction.AutoMobileClickTracker, android.app.Activity);
+  public static final void access$restoreWindowCallback(dev.jasonpearson.automobile.sdk.interaction.AutoMobileClickTracker, android.app.Activity);
+  public static final java.util.WeakHashMap access$getWrappedActivities$p();
+  public static final android.os.Handler access$getHandler$p();
+  public static final boolean access$isInitialized$p();
+  public static final long access$getLastTapProcessedAt$p();
+  public static final void access$setLastTapProcessedAt$p(long);
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action extends java.lang.Enum<dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action> {
+  public static final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action DOWN;
+  public static final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action UP;
+  public static final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action OTHER;
+  public static dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action[] values();
+  public static dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action> getEntries();
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$NoDecision implements dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result {
+  public static final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$NoDecision INSTANCE;
+  public static final int $stable;
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$NotTap implements dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result {
+  public static final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$NotTap INSTANCE;
+  public static final int $stable;
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$Tap implements dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$Tap(float, float, long);
+  public final float getX();
+  public final float getY();
+  public final long getDurationMs();
+  public final float component1();
+  public final float component2();
+  public final long component3();
+  public final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$Tap copy(float, float, long);
+  public static dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$Tap copy$default(dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result$Tap, float, float, long, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "TapGestureClassifier.kt"
+public interface dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result {
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "TapGestureClassifier.kt"
+public final class dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier(int, long);
+  public final dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Result classify$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.interaction.TapGestureClassifier$Action, float, float, long);
+}
+Compiled from "KeystoreTestState.kt"
+public interface dev.jasonpearson.automobile.sdk.keystore.KeyGenerationGate {
+  public abstract void check(java.lang.String, boolean);
+}
+Compiled from "KeystoreTestState.kt"
+public final class dev.jasonpearson.automobile.sdk.keystore.KeystoreTestState {
+  public static final dev.jasonpearson.automobile.sdk.keystore.KeystoreTestState INSTANCE;
+  public static final int $stable;
+  public final dev.jasonpearson.automobile.sdk.keystore.KeyGenerationGate getKeyGenerationGate$auto_mobile_sdk();
+  public final void setKeyGenerationGate$auto_mobile_sdk(dev.jasonpearson.automobile.sdk.keystore.KeyGenerationGate);
+  public final void checkKeyGeneration(android.security.keystore.KeyGenParameterSpec);
+  public final void setEnabled(boolean);
+  public final boolean isEnabled();
+  public final dev.jasonpearson.automobile.sdk.InspectorRegistration declareScope(java.lang.String, java.util.Set<java.lang.String>);
+  public final java.util.Set<java.lang.String> declaredScopes$auto_mobile_sdk();
+  public final java.util.Set<java.lang.String> aliasesForScope$auto_mobile_sdk(java.lang.String);
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "AutoMobileLog.kt"
+public final class dev.jasonpearson.automobile.sdk.logging.AutoMobileLog {
+  public static final dev.jasonpearson.automobile.sdk.logging.AutoMobileLog INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk();
+  public final void addFilter(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int);
+  public static void addFilter$default(dev.jasonpearson.automobile.sdk.logging.AutoMobileLog, java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int, int, java.lang.Object);
+  public final void removeFilter(java.lang.String);
+  public final void clearFilters();
+  public final int v(java.lang.String, java.lang.String);
+  public final int v(java.lang.String, java.lang.String, java.lang.Throwable);
+  public final int d(java.lang.String, java.lang.String);
+  public final int d(java.lang.String, java.lang.String, java.lang.Throwable);
+  public final int i(java.lang.String, java.lang.String);
+  public final int i(java.lang.String, java.lang.String, java.lang.Throwable);
+  public final int w(java.lang.String, java.lang.String);
+  public final int w(java.lang.String, java.lang.String, java.lang.Throwable);
+  public final int e(java.lang.String, java.lang.String);
+  public final int e(java.lang.String, java.lang.String, java.lang.Throwable);
+  public final int wtf(java.lang.String, java.lang.String);
+  public final int wtf(java.lang.String, java.lang.String, java.lang.Throwable);
+}
+Compiled from "CompiledLogFilter.kt"
+public final class dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int);
+  public dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getName();
+  public final kotlin.text.Regex getTagPattern();
+  public final kotlin.text.Regex getMessagePattern();
+  public final int getMinLevel();
+  public final boolean matches(java.lang.String, java.lang.String, int);
+  public final java.lang.String component1();
+  public final kotlin.text.Regex component2();
+  public final kotlin.text.Regex component3();
+  public final int component4();
+  public final dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter copy(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int);
+  public static dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter copy$default(dev.jasonpearson.automobile.sdk.logging.CompiledLogFilter, java.lang.String, kotlin.text.Regex, kotlin.text.Regex, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SdkLogger.kt"
+public final class dev.jasonpearson.automobile.sdk.logging.DefaultSdkLogger implements dev.jasonpearson.automobile.sdk.logging.SdkLogger {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.logging.DefaultSdkLogger();
+  public void d(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void i(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void w(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void e(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+}
+Compiled from "SdkLogger.kt"
+public final class dev.jasonpearson.automobile.sdk.logging.NoOpSdkLogger implements dev.jasonpearson.automobile.sdk.logging.SdkLogger {
+  public static final dev.jasonpearson.automobile.sdk.logging.NoOpSdkLogger INSTANCE;
+  public static final int $stable;
+  public void d(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void i(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void w(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+  public void e(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+}
+Compiled from "SdkLogger.kt"
+public final class dev.jasonpearson.automobile.sdk.logging.SdkLogger$DefaultImpls {
+  public static void w$default(dev.jasonpearson.automobile.sdk.logging.SdkLogger, java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0, int, java.lang.Object);
+  public static void e$default(dev.jasonpearson.automobile.sdk.logging.SdkLogger, java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0, int, java.lang.Object);
+}
+Compiled from "SdkLogger.kt"
+public interface dev.jasonpearson.automobile.sdk.logging.SdkLogger {
+  public abstract void d(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public abstract void i(java.lang.String, kotlin.jvm.functions.Function0<java.lang.String>);
+  public abstract void w(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+  public static void w$default(dev.jasonpearson.automobile.sdk.logging.SdkLogger, java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0, int, java.lang.Object);
+  public abstract void e(java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0<java.lang.String>);
+  public static void e$default(dev.jasonpearson.automobile.sdk.logging.SdkLogger, java.lang.String, java.lang.Throwable, kotlin.jvm.functions.Function0, int, java.lang.Object);
+}
+Compiled from "AutoMobileNetwork.kt"
+public final class dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork {
+  public static final dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher);
+  public static void initialize$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork, java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher, int, java.lang.Object);
+  public final void setCapturePolicyProvider$auto_mobile_sdk(kotlin.jvm.functions.Function0<dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy>);
+  public final void setNetworkControlProvider$auto_mobile_sdk(kotlin.jvm.functions.Function0<java.lang.Boolean>);
+  public final okhttp3.Interceptor interceptor(boolean, boolean);
+  public static okhttp3.Interceptor interceptor$default(dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork, boolean, boolean, int, java.lang.Object);
+  public final void recordRequest(dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord, boolean, boolean);
+  public static void recordRequest$default(dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork, dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord, boolean, boolean, int, java.lang.Object);
+  public final dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession startCapture(java.lang.String, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, boolean, boolean);
+  public static dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession startCapture$default(dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork, java.lang.String, java.lang.String, java.lang.String, java.util.Map, long, boolean, boolean, int, java.lang.Object);
+  public final okhttp3.WebSocketListener wrapWebSocketListener(okhttp3.WebSocketListener, java.lang.String);
+  public final okhttp3.WebSocketListener wrapWebSocketListener(okhttp3.WebSocketListener, java.lang.String, java.lang.String);
+  public final okhttp3.WebSocket wrapWebSocket(okhttp3.WebSocket, java.lang.String, dev.jasonpearson.automobile.sdk.network.WebSocketSendController, java.lang.String);
+  public static okhttp3.WebSocket wrapWebSocket$default(dev.jasonpearson.automobile.sdk.network.AutoMobileNetwork, okhttp3.WebSocket, java.lang.String, dev.jasonpearson.automobile.sdk.network.WebSocketSendController, java.lang.String, int, java.lang.Object);
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "AutoMobileNetworkInterceptor.kt"
+public final class dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor$Companion {
+  public static final boolean access$isTextContentType(dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor$Companion, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "AutoMobileNetworkInterceptor.kt"
+public final class dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor implements okhttp3.Interceptor {
+  public static final dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor$Companion Companion;
+  public static final int $stable;
+  public static final long MAX_BODY_BYTES = 32768l;
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor(dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, boolean, boolean, long, dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher, kotlin.jvm.functions.Function0<dev.jasonpearson.automobile.sdk.capabilities.SdkCapturePolicy>, kotlin.jvm.functions.Function0<java.lang.Boolean>);
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileNetworkInterceptor(dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, boolean, boolean, long, dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final kotlin.jvm.functions.Function2<java.lang.Runnable, java.lang.Long, kotlin.jvm.functions.Function0<kotlin.Unit>> getScheduleCaptureDeadline$auto_mobile_sdk();
+  public final void setScheduleCaptureDeadline$auto_mobile_sdk(kotlin.jvm.functions.Function2<? super java.lang.Runnable, ? super java.lang.Long, ? extends kotlin.jvm.functions.Function0<kotlin.Unit>>);
+  public okhttp3.Response intercept(okhttp3.Interceptor$Chain);
+  public static final java.util.Set access$getTEXT_CONTENT_TYPES$cp();
+}
+Compiled from "AutoMobileWebSocket.kt"
+public final class dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocket implements okhttp3.WebSocket {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocket(okhttp3.WebSocket, java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, dev.jasonpearson.automobile.sdk.network.WebSocketSendController, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocket(okhttp3.WebSocket, java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, dev.jasonpearson.automobile.sdk.network.WebSocketSendController, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public okhttp3.Request request();
+  public long queueSize();
+  public boolean send(java.lang.String);
+  public boolean send(okio.ByteString);
+  public boolean close(int, java.lang.String);
+  public void cancel();
+}
+Compiled from "AutoMobileWebSocketListener.kt"
+public final class dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocketListener extends okhttp3.WebSocketListener {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocketListener(okhttp3.WebSocketListener, java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.network.AutoMobileWebSocketListener(okhttp3.WebSocketListener, java.lang.String, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, java.lang.String, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public void onOpen(okhttp3.WebSocket, okhttp3.Response);
+  public void onMessage(okhttp3.WebSocket, java.lang.String);
+  public void onMessage(okhttp3.WebSocket, okio.ByteString);
+  public void onClosing(okhttp3.WebSocket, int, java.lang.String);
+  public void onClosed(okhttp3.WebSocket, int, java.lang.String);
+  public void onFailure(okhttp3.WebSocket, java.lang.Throwable, okhttp3.Response);
+}
+Compiled from "NetworkBodyCapture.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture$CapturingResponseBody extends okhttp3.ResponseBody {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture$CapturingResponseBody(okhttp3.ResponseBody, long, kotlin.jvm.functions.Function1<? super java.lang.String, kotlin.Unit>, kotlin.jvm.functions.Function2<? super java.lang.Runnable, ? super java.lang.Long, ? extends kotlin.jvm.functions.Function0<kotlin.Unit>>, long);
+  public dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture$CapturingResponseBody(okhttp3.ResponseBody, long, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function2, long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public okhttp3.MediaType contentType();
+  public long contentLength();
+  public okio.BufferedSource source();
+  public static final void access$complete(dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture$CapturingResponseBody);
+  public static final void access$record(dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture$CapturingResponseBody, okio.Buffer, long);
+}
+Compiled from "NetworkBodyCapture.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture {
+  public static final dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture INSTANCE;
+  public static final long RESPONSE_CAPTURE_DEADLINE_MS = 30000l;
+  public static final int $stable;
+  public final boolean isStreamingContentType(java.lang.String);
+  public final java.lang.String captureRequestBody(okhttp3.RequestBody, long);
+  public static final java.nio.charset.Charset access$charsetOrUtf8(dev.jasonpearson.automobile.sdk.network.NetworkBodyCapture, okhttp3.MediaType);
+}
+Compiled from "AutoMobileNetwork.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession$Companion {
+  public final dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession create(java.lang.String, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, boolean, boolean);
+  public dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "AutoMobileNetwork.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession {
+  public static final dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession$Companion Companion;
+  public static final int $stable;
+  public final void complete(int, java.util.Map<java.lang.String, java.lang.String>, long, java.lang.String, java.lang.String, long);
+  public static void complete$default(dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession, int, java.util.Map, long, java.lang.String, java.lang.String, long, int, java.lang.Object);
+  public final void fail(java.lang.Throwable, long);
+  public static void fail$default(dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession, java.lang.Throwable, long, int, java.lang.Object);
+  public final void cancel(long);
+  public static void cancel$default(dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession, long, int, java.lang.Object);
+  public dev.jasonpearson.automobile.sdk.network.NetworkCaptureSession(java.lang.String, java.lang.String, java.lang.String, java.util.Map, long, boolean, boolean, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "NetworkMockRuleStore.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$Companion {
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore getInstance();
+  public final void initialize(android.content.Context);
+  public final void shutdown(android.content.Context);
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "NetworkMockRuleStore.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$CompiledMockRule {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$CompiledMockRule(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, int, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public final java.lang.String getMockId();
+  public final kotlin.text.Regex getHostRegex();
+  public final kotlin.text.Regex getPathRegex();
+  public final java.lang.String getMethod();
+  public final java.lang.Integer getLimit();
+  public final java.util.concurrent.atomic.AtomicInteger getRemaining();
+  public final int getStatusCode();
+  public final java.util.Map<java.lang.String, java.lang.String> getResponseHeaders();
+  public final java.lang.String getResponseBody();
+  public final java.lang.String getContentType();
+  public final java.lang.String component1();
+  public final kotlin.text.Regex component2();
+  public final kotlin.text.Regex component3();
+  public final java.lang.String component4();
+  public final java.lang.Integer component5();
+  public final java.util.concurrent.atomic.AtomicInteger component6();
+  public final int component7();
+  public final java.util.Map<java.lang.String, java.lang.String> component8();
+  public final java.lang.String component9();
+  public final java.lang.String component10();
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$CompiledMockRule copy(java.lang.String, kotlin.text.Regex, kotlin.text.Regex, java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, int, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$CompiledMockRule copy$default(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$CompiledMockRule, java.lang.String, kotlin.text.Regex, kotlin.text.Regex, java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, int, java.util.Map, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "NetworkMockRuleStore.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig(java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, long, java.lang.Long);
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig(java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, long, java.lang.Long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getErrorType();
+  public final java.lang.Integer getLimit();
+  public final java.util.concurrent.atomic.AtomicInteger getRemaining();
+  public final long getExpiresAtEpochMs();
+  public final java.lang.Long getDeadlineMonotonicMs();
+  public final java.lang.String component1();
+  public final java.lang.Integer component2();
+  public final java.util.concurrent.atomic.AtomicInteger component3();
+  public final long component4();
+  public final java.lang.Long component5();
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig copy(java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, long, java.lang.Long);
+  public static dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig copy$default(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig, java.lang.String, java.lang.Integer, java.util.concurrent.atomic.AtomicInteger, long, java.lang.Long, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "NetworkMockRuleStore.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule(java.lang.String, int, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public final java.lang.String getMockId();
+  public final int getStatusCode();
+  public final java.util.Map<java.lang.String, java.lang.String> getResponseHeaders();
+  public final java.lang.String getResponseBody();
+  public final java.lang.String getContentType();
+  public final java.lang.String component1();
+  public final int component2();
+  public final java.util.Map<java.lang.String, java.lang.String> component3();
+  public final java.lang.String component4();
+  public final java.lang.String component5();
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule copy(java.lang.String, int, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule copy$default(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule, java.lang.String, int, java.util.Map, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "NetworkMockRuleStore.kt"
+public interface dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher {
+  public abstract dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule findMatchingRule(java.lang.String, java.lang.String, java.lang.String);
+  public abstract dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig getErrorSimulation();
+}
+Compiled from "NetworkMockRuleStore.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore {
+  public static final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$Companion Companion;
+  public static final int $stable;
+  public static final java.lang.String ACTION_NETWORK_MOCK_RULES = "dev.jasonpearson.automobile.sdk.NETWORK_MOCK_RULES";
+  public static final java.lang.String ACTION_NETWORK_ERROR_SIMULATION = "dev.jasonpearson.automobile.sdk.NETWORK_ERROR_SIMULATION";
+  public static final java.lang.String EXTRA_RULES_JSON = "rules_json";
+  public static final java.lang.String EXTRA_ERROR_SIM_ENABLED = "enabled";
+  public static final java.lang.String EXTRA_ERROR_SIM_TYPE = "error_type";
+  public static final java.lang.String EXTRA_ERROR_SIM_LIMIT = "limit";
+  public static final java.lang.String EXTRA_ERROR_SIM_EXPIRES_AT = "expires_at";
+  public static final java.lang.String EXTRA_ERROR_SIM_REMAINING_MS = "remaining_ms";
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore(kotlin.jvm.functions.Function0<java.lang.Long>, kotlin.jvm.functions.Function0<java.lang.Long>);
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore(kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$RuleMatcher getRuleMatcher();
+  public final void setRules(java.util.List<dev.jasonpearson.automobile.protocol.NetworkMockRuleDto>);
+  public final java.util.List<dev.jasonpearson.automobile.protocol.RejectedNetworkMockRule> applyRules(java.util.List<dev.jasonpearson.automobile.protocol.NetworkMockRuleDto>);
+  public final void setErrorSimulation(boolean, java.lang.String, java.lang.Integer, java.lang.Long, java.lang.Long);
+  public static void setErrorSimulation$default(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore, boolean, java.lang.String, java.lang.Integer, java.lang.Long, java.lang.Long, int, java.lang.Object);
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$MatchedMockRule findMatchingRule(java.lang.String, java.lang.String, java.lang.String);
+  public final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore$ErrorSimulationConfig getActiveErrorSimulation();
+  public final void clear();
+  public final int getRuleCount();
+  public final synchronized void registerReceiver(android.content.Context);
+  public final synchronized void unregisterReceiver(android.content.Context);
+  public final void handleControlBroadcast$auto_mobile_sdk(android.content.Intent, dev.jasonpearson.automobile.sdk.ControlBroadcastReply);
+  public static void handleControlBroadcast$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore, android.content.Intent, dev.jasonpearson.automobile.sdk.ControlBroadcastReply, int, java.lang.Object);
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore(kotlin.jvm.functions.Function0<java.lang.Long>);
+  public dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore();
+  public final void setErrorSimulation(boolean, java.lang.String, java.lang.Integer, java.lang.Long);
+  public static final dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore access$getInstance$cp();
+  public static final void access$setInstance$cp(dev.jasonpearson.automobile.sdk.network.NetworkMockRuleStore);
+}
+Compiled from "AutoMobileNetwork.kt"
+public final class dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord(java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, int, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord(java.lang.String, java.lang.String, java.util.Map, long, int, java.lang.String, java.util.Map, long, long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getUrl();
+  public final java.lang.String getMethod();
+  public final java.util.Map<java.lang.String, java.lang.String> getRequestHeaders();
+  public final long getRequestBodySize();
+  public final int getStatusCode();
+  public final java.lang.String getProtocol();
+  public final java.util.Map<java.lang.String, java.lang.String> getResponseHeaders();
+  public final long getResponseBodySize();
+  public final long getDurationMs();
+  public final java.lang.String getError();
+  public final java.lang.String getHost();
+  public final java.lang.String getPath();
+  public final java.lang.String getRequestBody();
+  public final java.lang.String getResponseBody();
+  public final java.lang.String getContentType();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.util.Map<java.lang.String, java.lang.String> component3();
+  public final long component4();
+  public final int component5();
+  public final java.lang.String component6();
+  public final java.util.Map<java.lang.String, java.lang.String> component7();
+  public final long component8();
+  public final long component9();
+  public final java.lang.String component10();
+  public final java.lang.String component11();
+  public final java.lang.String component12();
+  public final java.lang.String component13();
+  public final java.lang.String component14();
+  public final java.lang.String component15();
+  public final dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord copy(java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, int, java.lang.String, java.util.Map<java.lang.String, java.lang.String>, long, long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord copy$default(dev.jasonpearson.automobile.sdk.network.NetworkRequestRecord, java.lang.String, java.lang.String, java.util.Map, long, int, java.lang.String, java.util.Map, long, long, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "WebSocketSendController.kt"
+public interface dev.jasonpearson.automobile.sdk.network.WebSocketSendController {
+  public abstract boolean allow(dev.jasonpearson.automobile.protocol.WebSocketFrameType, long);
+}
+Compiled from "NoOpDropCounter.kt"
+public final class dev.jasonpearson.automobile.sdk.noop.NoOpDropCounter implements dev.jasonpearson.automobile.sdk.events.DropCounter {
+  public static final dev.jasonpearson.automobile.sdk.noop.NoOpDropCounter INSTANCE;
+  public static final int $stable;
+  public void increment(dev.jasonpearson.automobile.sdk.events.DropReason, int);
+  public java.util.Map<dev.jasonpearson.automobile.sdk.events.DropReason, java.lang.Long> snapshot();
+  public void reset();
+}
+Compiled from "NoOpEventPersistence.kt"
+public final class dev.jasonpearson.automobile.sdk.noop.NoOpEventPersistence implements dev.jasonpearson.automobile.sdk.persistence.EventPersistence {
+  public static final dev.jasonpearson.automobile.sdk.noop.NoOpEventPersistence INSTANCE;
+  public static final int $stable;
+  public java.lang.String persist(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public java.util.List<dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch> loadPending();
+  public void removeBatch(java.lang.String);
+  public void cleanup(int);
+  public boolean recordReplayFailure(java.lang.String);
+}
+Compiled from "NoOpEventProcessor.kt"
+public final class dev.jasonpearson.automobile.sdk.noop.NoOpEventProcessor implements dev.jasonpearson.automobile.sdk.events.EventProcessor {
+  public static final dev.jasonpearson.automobile.sdk.noop.NoOpEventProcessor INSTANCE;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.protocol.SdkEvent process(dev.jasonpearson.automobile.protocol.SdkEvent);
+}
+Compiled from "NoOpNavigationListener.kt"
+public final class dev.jasonpearson.automobile.sdk.noop.NoOpNavigationListener implements dev.jasonpearson.automobile.sdk.NavigationListener {
+  public static final dev.jasonpearson.automobile.sdk.noop.NoOpNavigationListener INSTANCE;
+  public static final int $stable;
+  public void onNavigationEvent(dev.jasonpearson.automobile.sdk.NavigationEvent);
+}
+Compiled from "AutoMobileBroadcastInterceptor.kt"
+public final class dev.jasonpearson.automobile.sdk.os.AutoMobileBroadcastInterceptor {
+  public static final dev.jasonpearson.automobile.sdk.os.AutoMobileBroadcastInterceptor INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(android.content.Context, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer);
+  public final java.util.List<android.content.IntentFilter> buildFilters$auto_mobile_sdk();
+  public final void shutdown(android.content.Context);
+  public static final java.lang.String access$getApplicationId$p();
+}
+Compiled from "AutoMobileOsEvents.kt"
+public final class dev.jasonpearson.automobile.sdk.os.AutoMobileOsEvents {
+  public static final dev.jasonpearson.automobile.sdk.os.AutoMobileOsEvents INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(android.content.Context, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, kotlin.jvm.functions.Function1<? super java.lang.String, kotlin.Unit>);
+  public static void initialize$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.os.AutoMobileOsEvents, android.content.Context, dev.jasonpearson.automobile.sdk.events.SdkEventBuffer, kotlin.jvm.functions.Function1, int, java.lang.Object);
+  public final void shutdown(android.content.Context);
+  public static final void access$postEvent(dev.jasonpearson.automobile.sdk.os.AutoMobileOsEvents, java.lang.String, java.util.Map);
+  public static final java.lang.String access$getLastBatteryPct$p();
+  public static final java.lang.Boolean access$getLastBatteryCharging$p();
+  public static final void access$setLastBatteryPct$p(java.lang.String);
+  public static final void access$setLastBatteryCharging$p(java.lang.Boolean);
+}
+Compiled from "EventBatchReplay.kt"
+public final class dev.jasonpearson.automobile.sdk.persistence.EventBatchReplay {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.persistence.EventBatchReplay();
+  public final void replay(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, kotlin.jvm.functions.Function1<? super java.lang.Runnable, kotlin.Unit>, kotlin.jvm.functions.Function3<? super java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, ? super java.lang.String, ? super kotlin.jvm.functions.Function1<? super dev.jasonpearson.automobile.sdk.events.BatchDeliveryOutcome, kotlin.Unit>, kotlin.Unit>);
+}
+Compiled from "EventBatchReplay.kt"
+public final class dev.jasonpearson.automobile.sdk.persistence.EventBatchReplayKt {
+  public static final int MAX_REPLAY_BATCHES_PER_LAUNCH = 20;
+  public static final void replayEventBatches(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, kotlin.jvm.functions.Function1<? super java.lang.Runnable, kotlin.Unit>, kotlin.jvm.functions.Function0<kotlin.Unit>, kotlin.jvm.functions.Function0<java.lang.Boolean>, kotlin.jvm.functions.Function0<java.lang.Boolean>, kotlin.jvm.functions.Function0<java.lang.Boolean>, kotlin.jvm.functions.Function3<? super java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, ? super java.lang.String, ? super kotlin.jvm.functions.Function1<? super java.lang.Boolean, kotlin.Unit>, kotlin.Unit>);
+  public static void replayEventBatches$default(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function3, int, java.lang.Object);
+}
+Compiled from "EventPersistence.kt"
+public final class dev.jasonpearson.automobile.sdk.persistence.EventPersistence$DefaultImpls {
+  public static java.lang.String persist$default(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.util.List, java.lang.String, int, java.lang.Object);
+  public static boolean recordReplayFailure(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.lang.String);
+  public static void cleanup$default(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, int, int, java.lang.Object);
+}
+Compiled from "EventPersistence.kt"
+public interface dev.jasonpearson.automobile.sdk.persistence.EventPersistence {
+  public abstract java.lang.String persist(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public static java.lang.String persist$default(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.util.List, java.lang.String, int, java.lang.Object);
+  public abstract java.util.List<dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch> loadPending();
+  public abstract void removeBatch(java.lang.String);
+  public default boolean recordReplayFailure(java.lang.String);
+  public abstract void cleanup(int);
+  public static void cleanup$default(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, int, int, java.lang.Object);
+  public static boolean access$recordReplayFailure$jd(dev.jasonpearson.automobile.sdk.persistence.EventPersistence, java.lang.String);
+}
+Compiled from "EventPersistence.kt"
+public final class dev.jasonpearson.automobile.sdk.persistence.FileEventPersistence implements dev.jasonpearson.automobile.sdk.persistence.EventPersistence {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.persistence.FileEventPersistence(java.io.File, kotlin.jvm.functions.Function0<java.lang.Long>, kotlin.jvm.functions.Function0<java.lang.String>, int, dev.jasonpearson.automobile.sdk.events.DropCounter, int, kotlin.jvm.functions.Function1<? super java.io.File, java.lang.Boolean>, long);
+  public dev.jasonpearson.automobile.sdk.persistence.FileEventPersistence(java.io.File, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, int, dev.jasonpearson.automobile.sdk.events.DropCounter, int, kotlin.jvm.functions.Function1, long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public dev.jasonpearson.automobile.sdk.persistence.FileEventPersistence(java.io.File, kotlin.jvm.functions.Function0<java.lang.Long>, kotlin.jvm.functions.Function0<java.lang.String>);
+  public synchronized java.lang.String persist(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public synchronized java.util.List<dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch> loadPending();
+  public synchronized void removeBatch(java.lang.String);
+  public synchronized void cleanup(int);
+  public synchronized boolean recordReplayFailure(java.lang.String);
+  public final java.lang.String serializePendingBatch$auto_mobile_sdk(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public final java.lang.String serializeEvents$auto_mobile_sdk(java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>);
+  public final java.util.List<dev.jasonpearson.automobile.protocol.SdkEvent> deserializeEvents$auto_mobile_sdk(java.lang.String);
+}
+Compiled from "EventPersistence.kt"
+public final class dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch(java.lang.String, java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch(java.lang.String, java.util.List, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getStorageId();
+  public final java.util.List<dev.jasonpearson.automobile.protocol.SdkEvent> getEvents();
+  public final java.lang.String getDeliveryId();
+  public final java.lang.String component1();
+  public final java.util.List<dev.jasonpearson.automobile.protocol.SdkEvent> component2();
+  public final java.lang.String component3();
+  public final dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch copy(java.lang.String, java.util.List<? extends dev.jasonpearson.automobile.protocol.SdkEvent>, java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch copy$default(dev.jasonpearson.automobile.sdk.persistence.PendingEventBatch, java.lang.String, java.util.List, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SessionTracker.kt"
+public final class dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState extends java.lang.Enum<dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState> {
+  public static final dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState ACTIVE;
+  public static final dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState BACKGROUNDED;
+  public static final dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState ENDED;
+  public static dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState[] values();
+  public static dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.session.SessionTracker$SessionState> getEntries();
+}
+Compiled from "SessionTracker.kt"
+public final class dev.jasonpearson.automobile.sdk.session.SessionTracker$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "SessionTracker.kt"
+public final class dev.jasonpearson.automobile.sdk.session.SessionTracker implements dev.jasonpearson.automobile.sdk.session.SessionTracking {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.session.SessionTracker(long, kotlin.jvm.functions.Function0<java.lang.String>, kotlin.jvm.functions.Function2<? super java.lang.Long, ? super java.lang.Runnable, ? extends kotlin.jvm.functions.Function0<kotlin.Unit>>);
+  public dev.jasonpearson.automobile.sdk.session.SessionTracker(long, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function2, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public java.lang.String currentSessionId();
+  public void onForeground();
+  public void onBackground();
+  public void shutdown();
+  public dev.jasonpearson.automobile.sdk.session.SessionTracker();
+}
+Compiled from "SessionTracker.kt"
+public interface dev.jasonpearson.automobile.sdk.session.SessionTracking {
+  public abstract java.lang.String currentSessionId();
+  public abstract void onForeground();
+  public abstract void onBackground();
+  public abstract void shutdown();
+}
+Compiled from "DataStoreAdapter.kt"
+public interface dev.jasonpearson.automobile.sdk.storage.DataStoreAdapter {
+  public abstract java.lang.Object storeNames(kotlin.coroutines.Continuation<? super java.util.List<java.lang.String>>);
+  public abstract java.lang.Object read(java.lang.String, kotlin.coroutines.Continuation<? super java.util.List<dev.jasonpearson.automobile.sdk.storage.DataStoreEntry>>);
+}
+Compiled from "DataStoreAdapterError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$AdapterNotFound extends dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$AdapterNotFound(java.lang.String);
+}
+Compiled from "DataStoreAdapterError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$ReadError extends dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$ReadError(java.lang.String, java.lang.Throwable);
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$ReadError(java.lang.String, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "DataStoreAdapterError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$StoreNotFound extends dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$StoreNotFound(java.lang.String);
+}
+Compiled from "DataStoreAdapterError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$UnsupportedValue extends dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError$UnsupportedValue(java.lang.String, java.lang.String, java.lang.String);
+}
+Compiled from "DataStoreAdapterError.kt"
+public abstract class dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError extends java.lang.Exception {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreAdapterError(java.lang.String, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "DataStoreModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities(boolean, boolean, boolean, java.util.List<? extends dev.jasonpearson.automobile.sdk.storage.DataStoreValueType>);
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities(boolean, boolean, boolean, java.util.List, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final boolean getReadSupported();
+  public final boolean getMutationSupported();
+  public final boolean getRedactionEnabled();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.storage.DataStoreValueType> getSupportedValueTypes();
+  public final boolean component1();
+  public final boolean component2();
+  public final boolean component3();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.storage.DataStoreValueType> component4();
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities copy(boolean, boolean, boolean, java.util.List<? extends dev.jasonpearson.automobile.sdk.storage.DataStoreValueType>);
+  public static dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities copy$default(dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities, boolean, boolean, boolean, java.util.List, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DataStoreModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor(java.lang.String, int);
+  public final java.lang.String getName();
+  public final int getEntryCount();
+  public final java.lang.String component1();
+  public final int component2();
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor copy(java.lang.String, int);
+  public static dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor copy$default(dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor, java.lang.String, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DataStoreModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreEntry {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.DataStoreEntry(java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.DataStoreValueType);
+  public final java.lang.String getKey();
+  public final java.lang.Object getValue();
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType getType();
+  public final java.lang.String component1();
+  public final java.lang.Object component2();
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType component3();
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreEntry copy(java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.DataStoreValueType);
+  public static dev.jasonpearson.automobile.sdk.storage.DataStoreEntry copy$default(dev.jasonpearson.automobile.sdk.storage.DataStoreEntry, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.DataStoreValueType, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "DataStoreInspector.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreInspector {
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreInspector INSTANCE;
+  public static final java.lang.String REDACTED_VALUE = "[redacted]";
+  public static final int $stable;
+  public final dev.jasonpearson.automobile.sdk.InspectorRegistration registerAdapter(java.lang.String, dev.jasonpearson.automobile.sdk.storage.DataStoreAdapter);
+  public final boolean unregisterAdapter(java.lang.String);
+  public final java.util.Set<java.lang.String> registeredAdapterNames();
+  public final void setRedactionPolicy(dev.jasonpearson.automobile.sdk.storage.DataStoreRedactionPolicy);
+  public final java.lang.Object storeNames(java.lang.String, kotlin.coroutines.Continuation<? super java.util.List<java.lang.String>>);
+  public final java.lang.Object describeStores(java.lang.String, kotlin.coroutines.Continuation<? super java.util.List<dev.jasonpearson.automobile.sdk.storage.DataStoreDescriptor>>);
+  public final java.lang.Object readStore(java.lang.String, java.lang.String, kotlin.coroutines.Continuation<? super java.util.List<dev.jasonpearson.automobile.sdk.storage.DataStoreEntry>>);
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreCapabilities capabilities();
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "DataStoreModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreRedactionPolicy$Companion {
+  public final dev.jasonpearson.automobile.sdk.storage.DataStoreRedactionPolicy getNONE();
+}
+Compiled from "DataStoreModels.kt"
+public interface dev.jasonpearson.automobile.sdk.storage.DataStoreRedactionPolicy {
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreRedactionPolicy$Companion Companion;
+  public abstract boolean shouldRedact(java.lang.String, java.lang.String);
+}
+Compiled from "DataStoreModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.DataStoreValueType extends java.lang.Enum<dev.jasonpearson.automobile.sdk.storage.DataStoreValueType> {
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType STRING;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType INT;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType LONG;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType FLOAT;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType DOUBLE;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType BOOLEAN;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType STRING_SET;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType BYTE_ARRAY;
+  public static final dev.jasonpearson.automobile.sdk.storage.DataStoreValueType UNKNOWN;
+  public static dev.jasonpearson.automobile.sdk.storage.DataStoreValueType[] values();
+  public static dev.jasonpearson.automobile.sdk.storage.DataStoreValueType valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.storage.DataStoreValueType> getEntries();
+}
+Compiled from "SharedPreferencesDriver.kt"
+public interface dev.jasonpearson.automobile.sdk.storage.FileSystemOperations {
+  public abstract java.util.List<java.io.File> listFiles(java.io.File);
+  public abstract boolean exists(java.io.File);
+}
+Compiled from "KeyValueModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.KeyValuePair {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.KeyValuePair(java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public final java.lang.String getKey();
+  public final java.lang.Object getValue();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType getType();
+  public final java.lang.String component1();
+  public final java.lang.Object component2();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType component3();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValuePair copy(java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public static dev.jasonpearson.automobile.sdk.storage.KeyValuePair copy$default(dev.jasonpearson.automobile.sdk.storage.KeyValuePair, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "KeyValueModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.KeyValueType extends java.lang.Enum<dev.jasonpearson.automobile.sdk.storage.KeyValueType> {
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType STRING;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType INT;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType LONG;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType FLOAT;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType BOOLEAN;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType STRING_SET;
+  public static final dev.jasonpearson.automobile.sdk.storage.KeyValueType UNKNOWN;
+  public static dev.jasonpearson.automobile.sdk.storage.KeyValueType[] values();
+  public static dev.jasonpearson.automobile.sdk.storage.KeyValueType valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.sdk.storage.KeyValueType> getEntries();
+}
+Compiled from "KeyValueModels.kt"
+public interface dev.jasonpearson.automobile.sdk.storage.OnPreferenceChangeListener {
+  public abstract void onPreferenceChanged(java.lang.String, java.lang.String);
+}
+Compiled from "KeyValueModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.PreferenceChange {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.PreferenceChange(java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, long, long, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public dev.jasonpearson.automobile.sdk.storage.PreferenceChange(java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, long, long, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getFileName();
+  public final java.lang.String getKey();
+  public final java.lang.Object getNewValue();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType getType();
+  public final long getTimestamp();
+  public final long getSequenceNumber();
+  public final java.lang.Object getPreviousValue();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType getPreviousValueType();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.Object component3();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType component4();
+  public final long component5();
+  public final long component6();
+  public final java.lang.Object component7();
+  public final dev.jasonpearson.automobile.sdk.storage.KeyValueType component8();
+  public final dev.jasonpearson.automobile.sdk.storage.PreferenceChange copy(java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, long, long, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public static dev.jasonpearson.automobile.sdk.storage.PreferenceChange copy$default(dev.jasonpearson.automobile.sdk.storage.PreferenceChange, java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, long, long, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "KeyValueModels.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor(java.lang.String, java.lang.String, int);
+  public final java.lang.String getName();
+  public final java.lang.String getPath();
+  public final int getEntryCount();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final int component3();
+  public final dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor copy(java.lang.String, java.lang.String, int);
+  public static dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor copy$default(dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor, java.lang.String, java.lang.String, int, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "SharedPreferencesDriver.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.RealFileSystemOperations implements dev.jasonpearson.automobile.sdk.storage.FileSystemOperations {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.RealFileSystemOperations();
+  public java.util.List<java.io.File> listFiles(java.io.File);
+  public boolean exists(java.io.File);
+}
+Compiled from "SharedPreferencesDriver.kt"
+public interface dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriver {
+  public abstract java.util.List<dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor> getPreferenceFiles();
+  public abstract java.util.List<dev.jasonpearson.automobile.sdk.storage.KeyValuePair> getPreferences(java.lang.String);
+  public abstract void registerOnChangeListener(dev.jasonpearson.automobile.sdk.storage.OnPreferenceChangeListener);
+  public abstract void unregisterOnChangeListener(dev.jasonpearson.automobile.sdk.storage.OnPreferenceChangeListener);
+  public abstract dev.jasonpearson.automobile.sdk.storage.KeyValuePair getPreference(java.lang.String, java.lang.String);
+  public abstract void setValue(java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public abstract void removeValue(java.lang.String, java.lang.String);
+  public abstract void clear(java.lang.String);
+}
+Compiled from "SharedPreferencesDriverImpl.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl$Companion {
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SharedPreferencesDriverImpl.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl$WhenMappings {
+  public static final int[] $EnumSwitchMapping$0;
+}
+Compiled from "SharedPreferencesDriverImpl.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl implements dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriver {
+  public static final dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl$Companion Companion;
+  public static final int $stable;
+  public static final java.lang.String CHANGES_AUTHORITY_SUFFIX = ".automobile.sharedprefs";
+  public static final java.lang.String CHANGES_PATH = "changes";
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl(android.content.Context, dev.jasonpearson.automobile.sdk.storage.FileSystemOperations, kotlin.jvm.functions.Function0<java.lang.Boolean>);
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriverImpl(android.content.Context, dev.jasonpearson.automobile.sdk.storage.FileSystemOperations, kotlin.jvm.functions.Function0, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getProcessToken$auto_mobile_sdk();
+  public java.util.List<dev.jasonpearson.automobile.sdk.storage.PreferenceFileDescriptor> getPreferenceFiles();
+  public java.util.List<dev.jasonpearson.automobile.sdk.storage.KeyValuePair> getPreferences(java.lang.String);
+  public void registerOnChangeListener(dev.jasonpearson.automobile.sdk.storage.OnPreferenceChangeListener);
+  public void unregisterOnChangeListener(dev.jasonpearson.automobile.sdk.storage.OnPreferenceChangeListener);
+  public final void startListening$auto_mobile_sdk(java.lang.String);
+  public final void stopListening$auto_mobile_sdk(java.lang.String);
+  public final void stopAllListening$auto_mobile_sdk();
+  public final boolean isListening$auto_mobile_sdk(java.lang.String);
+  public final java.util.List<java.lang.String> getListenedFiles$auto_mobile_sdk();
+  public final java.util.List<dev.jasonpearson.automobile.sdk.storage.PreferenceChange> getQueuedChanges$auto_mobile_sdk(java.lang.String, long);
+  public dev.jasonpearson.automobile.sdk.storage.KeyValuePair getPreference(java.lang.String, java.lang.String);
+  public void setValue(java.lang.String, java.lang.String, java.lang.Object, dev.jasonpearson.automobile.sdk.storage.KeyValueType);
+  public void removeValue(java.lang.String, java.lang.String);
+  public void clear(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$DriverNotFound extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$DriverNotFound(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$FileNotFound extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$FileNotFound(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$InvalidPath extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$InvalidPath(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$InvalidType extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$InvalidType(java.lang.String, java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$MutationNotAllowed extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$MutationNotAllowed();
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$NotInitialized extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$NotInitialized();
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$ReadError extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$ReadError(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$WriteFailed extends dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError$WriteFailed(java.lang.String);
+}
+Compiled from "SharedPreferencesError.kt"
+public abstract class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError extends java.lang.Exception {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.sdk.storage.SharedPreferencesError(java.lang.String, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "SharedPreferencesInspector.kt"
+public final class dev.jasonpearson.automobile.sdk.storage.SharedPreferencesInspector {
+  public static final dev.jasonpearson.automobile.sdk.storage.SharedPreferencesInspector INSTANCE;
+  public static final int $stable;
+  public final void initialize$auto_mobile_sdk(android.content.Context);
+  public final boolean isEnabled();
+  public final void setEnabled(boolean);
+  public final dev.jasonpearson.automobile.sdk.InspectorRegistration registerDriver(java.lang.String, dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriver);
+  public final boolean unregisterDriver(java.lang.String);
+  public final java.util.Set<java.lang.String> registeredDriverNames();
+  public final dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriver getDriver$auto_mobile_sdk(java.lang.String);
+  public static dev.jasonpearson.automobile.sdk.storage.SharedPreferencesDriver getDriver$auto_mobile_sdk$default(dev.jasonpearson.automobile.sdk.storage.SharedPreferencesInspector, java.lang.String, int, java.lang.Object);
+  public final void reset$auto_mobile_sdk();
+}
+Compiled from "ConfigurationOverrideHelper.kt"
+public final class dev.jasonpearson.automobile.sdk.testing.ConfigurationOverrideHelper {
+  public static final dev.jasonpearson.automobile.sdk.testing.ConfigurationOverrideHelper INSTANCE;
+  public static final int $stable;
+  public final void applyConfigurationOverride(android.app.Activity, kotlin.jvm.functions.Function1<? super android.content.res.Configuration, kotlin.Unit>);
+}
