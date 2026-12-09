@@ -894,12 +894,15 @@ all of these hold; otherwise it runs hosted:
 
 - the repository variable `SIMEE_MAC_POOL_ENABLED` is `true` (unset or anything else: every
   macOS job hosted, as before the pool existed);
-- the run is a pull request from a branch of this repository opened by `kaeawc`, and `kaeawc` is
-  both the run's actor (who pushed) and its triggering actor (who started or re-ran it). A fork's
-  pull request, another author's, a run started by someone else's push or re-run onto an owner's
-  branch, the nightly run and a manual run always run hosted. Main never waits on the Mac, and
-  the nightly run's hosted jobs keep saving the `macos`, `macos-release`, `desktop` and
-  `rustup-*` cache entries every hosted job restores;
+- the run is the nightly `schedule` run on `auto-mobile-oss/simee`, or a pull request from a branch
+  of this repository opened by `kaeawc`, where `kaeawc` is both the run's actor (who pushed) and
+  its triggering actor (who started or re-ran it). A fork's pull request, another author's, a run
+  started by someone else's push or re-run onto an owner's branch, a push to main, a merge queue
+  group and a manual run always run hosted. Main never waits on the Mac. The nightly run's
+  `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
+  skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
+  fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
+  hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
   `simee-mac` runner, or every online one is busy and fewer jobs already wait for one than
   `MAC_POOL_MAX_WAITING_PER_RUNNER` (1) per online runner. The job then waits for the Mac: about
