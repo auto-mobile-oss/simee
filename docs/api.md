@@ -819,9 +819,10 @@ says what an agent needs to choose and call it. The rest is here.
   the profile runs; it answers once both are done, at the first sample whose whole window is quiet, and `settle_timeout_s`
   runs from then. A burst during the boot is still in the window when it may answer. `settle_trace` adds the samples and
   their replay (`trace`, as `settle` returns it): `samples` are `[t, cpu_pct, background_cpu_pct]` over the interval
-  each ends (t from the boot call; on Android `settle`, the guest's uptime), and `replay` gives, for a 3, 5 and 10 s window
-  and the rule's own, `settled_s` (where it would have settled) and `unsettled_s` (when a whole window of that length read
-  busy again after that: a late burst it would have let through). That is how a shorter window is judged against late
+  each ends (t from the boot call; on Android `settle`, the guest's uptime), `open_s` is when the wait could first answer
+  (the boot and profile done; 0 for `settle`), and `replay` gives, for a 3, 5 and 10 s window and the rule's own,
+  `settled_s` (where a wait with that window would have answered: its first quiet sample from `open_s` on) and
+  `unsettled_s` (when a whole window of that length read busy again after that: a late burst it would have let through). That is how a shorter window is judged against late
   bursts before it becomes a default (#2184). `profile` writes
   its daemon list before the boot of a shut-down device, so they never start; it names them as the `profile` method does
   (`automobile`: what AutoMobile turns off in every simulator it creates).

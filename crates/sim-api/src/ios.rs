@@ -3769,6 +3769,8 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         result["profile"] = r;
     }
     if let Some((rule, gate, wait)) = settling {
+        // On the wait's clock: from here on it may answer (`settle_trace` replays from here).
+        let open_s = start.elapsed().as_secs_f64();
         gate.open();
         let Settled { at, settler } = wait.join().map_err(|_| "the settle wait panicked".to_owned())?;
         if let Some(at) = at {
@@ -3782,7 +3784,7 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         }
         put_load(&mut result, &settler);
         if plan.settle_trace {
-            crate::settle::put_trace(&mut result, &settler, rule);
+            crate::settle::put_trace(&mut result, &settler, rule, open_s);
         }
     }
     Ok(result)
@@ -4709,7 +4711,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let mut result = json!({"settle_s": round(settle_s)});
             put_load(&mut result, &settler);
             if traced {
-                crate::settle::put_trace(&mut result, &settler, rule);
+                crate::settle::put_trace(&mut result, &settler, rule, 0.0);
             }
             Ok(result)
         }
