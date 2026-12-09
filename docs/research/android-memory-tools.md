@@ -3,9 +3,9 @@
 What an Android emulator offers over adb for `mem_leaks`, `mem_heap`, `mem_vmmap` and `mem_history`
 (the iOS methods that run the host's `leaks`, `heap`, `vmmap --summary` and `malloc_history` on one
 app), what each mechanism needs, and an API for the ones that can match the iOS result shapes.
-Issue [#415](https://github.com/kaeawc/simee/issues/415), part of the Android/iOS parity epic
-[#422](https://github.com/kaeawc/simee/issues/422). Heap dumps themselves are
-[#167](https://github.com/kaeawc/simee/issues/167)'s.
+Issue [#415](https://github.com/auto-mobile-oss/simee/issues/415), part of the Android/iOS parity epic
+[#422](https://github.com/auto-mobile-oss/simee/issues/422). Heap dumps themselves are
+[#167](https://github.com/auto-mobile-oss/simee/issues/167)'s.
 
 - Written 2026-11-28 from the sources linked below and from simee's own code (`crates/sim-api/src/memtools.rs`,
   `crates/sim-android/src/procs.rs`). **No emulator or `adb` was available while writing.** Nothing here
@@ -21,11 +21,11 @@ Built, as [docs/api.md "Android memory tools"](../api.md#android-memory-tools) s
 `mem_meminfo`, `mem_leaks` (without stacks) and `mem_heap` (the class histogram; each dump is kept as
 a record in the perf store's layout, listed and deleted by #664's `perf_records`). Not built, each
 with its issue: `launch`'s `malloc_stack_logging` and `mem_leaks` stacks
-[#697](https://github.com/kaeawc/simee/issues/697), device fixtures and measurements
-[#698](https://github.com/kaeawc/simee/issues/698), `mem_history`
-[#699](https://github.com/kaeawc/simee/issues/699). Retained sizes, dominators, shortest paths from
+[#697](https://github.com/auto-mobile-oss/simee/issues/697), device fixtures and measurements
+[#698](https://github.com/auto-mobile-oss/simee/issues/698), `mem_history`
+[#699](https://github.com/auto-mobile-oss/simee/issues/699). Retained sizes, dominators, shortest paths from
 GC roots and leaked Activities, Fragments, Views and ViewModels are built
-([#700](https://github.com/kaeawc/simee/issues/700): `mem_heap {retained: true}`,
+([#700](https://github.com/auto-mobile-oss/simee/issues/700): `mem_heap {retained: true}`,
 `sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
 
 ## Summary

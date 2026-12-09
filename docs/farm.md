@@ -352,7 +352,7 @@ at about 1.25 % of a core (45 CPU-s an hour) and ran deferred bursts. `simee par
 processes with SIGSTOP, so it costs about nothing. `simee unpark` continued them in 70-90 ms, and
 an app launch completed about 5 s later, far less than a boot and settle (20-50 s for a slim clone,
 105 s for a fresh device).
-The measurements are in [#474's research](https://github.com/kaeawc/simee/issues/474) (a loaded host, so noisy:
+The measurements are in [#474's research](https://github.com/auto-mobile-oss/simee/issues/474) (a loaded host, so noisy:
 none of them is in [benchmarks.md](benchmarks.md) yet); the API's rules are in
 [api.md](api.md#parking-park-unpark).
 
