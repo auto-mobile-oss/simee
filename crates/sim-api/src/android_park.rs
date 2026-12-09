@@ -501,11 +501,14 @@ mod tests {
         let d = android.device(n).expect(n);
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("forced park skips the settle check");
         emu.clock.lock().expect("clock").1 = -123_100_000_000;
-        // The fake guest's `date` reads the host's time: the step sets it to host time plus the
-        // skew recorded at the park (0), and reads it back.
+        // The fake guest runs the host's `date` and has no `cmd`, so whether the set works depends
+        // on the host: the step is attempted either way, and says which.
         let u = unpark_device(&records, &android, &d, false, Duration::from_secs(5)).expect("unpark");
-        assert_eq!((&u["parked"], &u["frozen_ms"], &u["clock_stepped_ms"]), (&json!(true), &json!(123_100), &json!(123_100)), "{u}");
-        assert!(u.get("clock_error").is_none() && u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
+        assert_eq!((&u["parked"], &u["frozen_ms"]), (&json!(true), &json!(123_100)), "{u}");
+        let stepped = u.get("clock_stepped_ms") == Some(&json!(123_100));
+        let why = u["clock_error"].as_str().unwrap_or_default();
+        assert!(stepped ^ why.starts_with("the guest's clock is 123100 ms behind and couldn't be stepped"), "{u}");
+        assert!(u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
     }
 
     #[test]
@@ -582,7 +585,7 @@ mod tests {
         let d = android.device(n).expect(n);
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let mut record = records.read(n).expect("read").expect("record");
-        assert_eq!(record.wall_skew_s, Some(0), "the fake guest's `date` reads the host's time");
+        assert!(matches!(record.wall_skew_s, None | Some(0)), "the fake guest's `date` reads the host's time: {record:?}");
         // A skew that puts host time plus it before 1970 can't be set: the unpark says so.
         record.wall_skew_s = Some(-3_000_000_000);
         let lock = records.lock(n).expect("lock");
