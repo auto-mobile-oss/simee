@@ -95,7 +95,8 @@ jobs:
           cat scope.txt >> "$GITHUB_OUTPUT"
 
   # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
-  # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). Whether a run
+  # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
+  # still wins unless the queue ahead costs more than hosted's 38 minutes. Whether a run
   # may use the Mac at all is this workflow's expression, evaluated by GitHub, written twice below
   # (the `route` step's `if` and the `mac_lint_test` output; scripts/ci/test-mac-pool.sh checks they
   # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is this repository's nightly `schedule` run or a

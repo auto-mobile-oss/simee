@@ -904,10 +904,11 @@ all of these hold; otherwise it runs hosted:
   fallback) restore, are saved only when the nightly falls back to hosted. The nightly's other
   hosted jobs keep saving `mac-cross`, `macos-release` and the Linux and Windows entries;
 - the secret `SIMEE_MAC_RUNNER_READ_TOKEN` exists and the runners it lists have an idle, online
-  `simee-mac` runner, or every online one is busy and fewer jobs already wait for one than
-  `MAC_POOL_MAX_WAITING_PER_RUNNER` (1) per online runner. The job then waits for the Mac: about
-  7 minutes there against 20 to 30 on hosted `macos-26`, so waiting behind one job still finishes
-  first. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
+  `simee-mac` runner, or every online one is busy and the estimated wait is shorter than a hosted
+  run: `waiting / online × MAC_POOL_JOB_MINUTES + MAC_POOL_JOB_MINUTES` (the queue ahead plus its own run, 7.5 each, measured) under
+  `MAC_POOL_HOSTED_MINUTES` (38, measured on hosted `macos-26` with its cold caches). One busy
+  runner takes up to 4 queued jobs, two take up to 8. A busy Mac is merely slower, so the job
+  waits for it. The waiting jobs are counted with the run's own token (`actions: read`) across `ci.yml`'s
   running pull request runs. No runner online sends the job hosted, and so do no secret, a failed
   or slow API call or an unreadable answer, so a Mac that is asleep or off never holds a run.
 
