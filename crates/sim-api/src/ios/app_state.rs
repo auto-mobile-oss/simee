@@ -3,7 +3,8 @@
 //!
 //! - native: the app's process found in the device's `launchd_sim` tree by its launchd label
 //!   (libproc), suspended when it is stopped by a signal (`SSTOP`), in front by `foreground`'s
-//!   native read; Home through the device's HID; signals with `kill(2)`.
+//!   native read; Home through the device's HID; signals with `kill(2)`, its label checked again
+//!   right before so a reused pid is never signaled.
 //! - stock: the app's job in `simctl spawn <udid> launchctl list`, suspended when the host's `ps -o
 //!   stat=` says stopped (`T`), in front by `foreground`'s stock read; signals with `simctl spawn <udid> launchctl kill`.
 //!   simctl has no Home, so `background_app` has no stock path.
@@ -92,23 +93,42 @@ struct Native<'a> {
     bundle: &'a str,
 }
 
+/// Signals `pid` with `kill` only when `still_app` says, right before, that it is still
+/// `bundle`'s process: a pid that exited and was reused since the read (by SpringBoard, a daemon
+/// of the device) is never signaled.
+fn guarded(
+    pid: i32,
+    bundle: &str,
+    still_app: impl FnOnce() -> Result<bool, String>,
+    kill: impl FnOnce(i32) -> Result<(), String>,
+) -> Result<(), String> {
+    if !still_app()? {
+        return Err(app::reused(bundle, pid));
+    }
+    kill(pid)
+}
+
 impl Native<'_> {
+    /// Whether `pid` is `bundle`'s app process: its launchd label (`XPC_SERVICE_NAME`).
+    fn is_app(&self, pid: i32) -> bool {
+        sim_coresim::procs::procargs(pid)
+            .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+            .is_some_and(|a| a.var("XPC_SERVICE_NAME").is_some_and(|l| crate::memtools::is_app_label(l, self.bundle)))
+    }
+
     /// The app's pid among the device's processes, by its launchd label.
     fn pid(&self) -> Result<Option<i32>, String> {
         let tree = device_tree(&self.d.info().udid)?;
-        Ok(tree.into_iter().find(|&pid| {
-            sim_coresim::procs::procargs(pid)
-                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-                .is_some_and(|a| a.var("XPC_SERVICE_NAME").is_some_and(|l| crate::memtools::is_app_label(l, self.bundle)))
-        }))
+        Ok(tree.into_iter().find(|&pid| self.is_app(pid)))
     }
 
+    /// `kill(2)` of `pid` once it is checked again, right before, to be a process of this device
+    /// (in its `launchd_sim` tree) with the app's launchd label.
     fn send(&self, pid: i32, signal: i32) -> Result<(), String> {
-        let tree = device_tree(&self.d.info().udid)?;
-        if !tree.contains(&pid) {
-            return Err(format!("pid {pid} is no longer a process of this device"));
-        }
-        sim_coresim::procs::signal(pid, signal).map_err(|e| format!("kill -{signal} {pid}: {e}"))
+        let still_app = || Ok(device_tree(&self.d.info().udid)?.contains(&pid) && self.is_app(pid));
+        guarded(pid, self.bundle, still_app, |pid| {
+            sim_coresim::procs::signal(pid, signal).map_err(|e| format!("kill -{signal} {pid}: {e}"))
+        })
     }
 }
 
@@ -240,6 +260,51 @@ mod tests {
         assert_eq!(state_of(Some(7), Some(false), || Ok(true)), Ok((State::Foreground, Some(7), Some(false))));
         assert_eq!(state_of(Some(7), None, || Ok(false)), Ok((State::Background, Some(7), None)));
         assert!(state_of(Some(7), None, || Err("helper".into())).is_err());
+    }
+
+    #[test]
+    fn a_pid_that_is_no_longer_the_apps_is_not_signaled() {
+        let mut sent = Vec::new();
+        // Reused between the read and the signal: another process of the device (SpringBoard) has it.
+        let e = guarded(
+            4321,
+            "dev.simee.tiny",
+            || Ok(false),
+            |pid| {
+                sent.push(pid);
+                Ok(())
+            },
+        )
+        .expect_err("reused");
+        assert!(e.contains("pid 4321") && e.contains("reused") && e.contains("nothing was signaled"), "{e}");
+        assert!(sent.is_empty());
+        // A check that can't be made signals nothing either.
+        assert!(
+            guarded(
+                4321,
+                "dev.simee.tiny",
+                || Err("libproc".into()),
+                |pid| {
+                    sent.push(pid);
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        assert!(sent.is_empty());
+        assert_eq!(
+            guarded(
+                4321,
+                "dev.simee.tiny",
+                || Ok(true),
+                |pid| {
+                    sent.push(pid);
+                    Ok(())
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(sent, [4321]);
     }
 
     #[test]

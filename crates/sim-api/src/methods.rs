@@ -1045,8 +1045,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, state(running|foreground|background|suspended|terminated), timeout_ms?(5000, at most 60000), \
          backend?(auto|native|stock); iOS: set?",
         "Wait until an app is in `state` (running: any but terminated; background: background or suspended), reading as \
-         app_state does every 100 ms: app_state's answer with matched (false when timeout_ms passed first, with the last \
-         state read) and waited_ms",
+         app_state does every 100 ms (a read that fails, as one can mid-transition, is read again): app_state's answer with \
+         matched (false when timeout_ms passed first, with the last state read; the last read's error when none worked) \
+         and waited_ms. iOS native: a cold first call starts observe's helper (seconds, up to about 35 s), which can run \
+         past the 5 s default timeout_ms",
     ),
     (
         "background_app",
@@ -1064,9 +1066,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Crash a running app with a signal (default SIGABRT) and wait for its crash report: {bundle_id, pid, signal, crashed \
          (the process went, or the system started another), state, report, waited_ms}; report is the one naming the \
          crashed pid (Android: the DropBox report's text, as crash_reports gives it; iOS: the .ips path on the host), null \
-         with a note when none came within timeout_ms (the host's ReportCrash can take a minute on a loaded Mac). An app that isn't running is an error. Android signals as the shell \
-         user, else as root (`su 0`, google_apis images); iOS native with kill(2), stock with `simctl spawn launchctl \
-         kill`",
+         with a note when none came within timeout_ms (the host's ReportCrash can take a minute on a loaded Mac). An app that isn't running is an error. The signal goes only to a pid \
+         still the app's: Android checks it with pidof and signals in the same `adb shell`, as the shell user, else as \
+         root (`su 0`, google_apis images; without su, no crash_app); iOS native checks the pid's launchd label again \
+         right before kill(2), stock signals the app's job with `simctl spawn launchctl kill`; a pid that is no longer \
+         the app's is an error and nothing is signaled",
     ),
     (
         "startup_time",

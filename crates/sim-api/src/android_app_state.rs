@@ -1,7 +1,8 @@
 //! An app's lifecycle on Android (#2442), `crate::app_state`'s [`Lifecycle`] over adb. A read is
 //! one `adb shell` (`sim_core::app_state::android_command`: `pidof`, the process's freezer state
 //! and the resumed activity); Home is `input keyevent 3`; a kill of a backgrounded app `am kill`;
-//! a crash a signal to the app's process (as root where the shell user may not signal it),
+//! a crash a signal to the app's process, checked to be still the app's in the same shell (as
+//! root where the shell user may not signal it),
 //! confirmed by the DropBox report that names its pid (`crash_reports`' parsing, over this path's
 //! own transport).
 //!
@@ -78,8 +79,29 @@ impl Lifecycle for Guest<'_> {
         self.quiet(&format!("am kill {}", self.package))
     }
 
+    /// One guarded `adb shell` ([`app::android_signal_command`]): the pid is checked to be still
+    /// the package's and signaled in the same shell, as the shell user, and again (check and
+    /// signal) as root (`su 0`) only when the shell user may not signal it.
     fn signal(&mut self, pid: i32, signal: CrashSignal) -> Result<(), String> {
-        self.adb.kill(i64::from(pid), i64::from(signal.linux()), false)
+        let line = app::android_signal_command(self.package, pid, signal.linux());
+        let what = format!("kill -{} {pid}", signal.name());
+        let (ok, out) = self.adb.shell_output(&line, self.adb.deadlines.query)?;
+        let shell = match app::android_signal_outcome(ok, &out) {
+            app::Signaled::Sent => return Ok(()),
+            app::Signaled::Reused => return Err(app::reused(self.package, pid)),
+            app::Signaled::Failed(text) => return Err(format!("{what}: {text}")),
+            app::Signaled::NotPermitted(text) => text,
+        };
+        let root = sim_core::root_access::wrap(sim_core::root_access::Access::Su, &line);
+        let (ok, out) = self.adb.shell_output(&root, self.adb.deadlines.query)?;
+        match app::android_signal_outcome(ok, &out) {
+            app::Signaled::Sent => Ok(()),
+            app::Signaled::Reused => Err(app::reused(self.package, pid)),
+            app::Signaled::NotPermitted(text) | app::Signaled::Failed(text) => Err(format!(
+                "{what}: {shell}; as root (`su 0`): {}; an image without su (google_apis_playstore) can't crash an app",
+                if text.is_empty() { "no output" } else { &text }
+            )),
+        }
     }
 
     /// Each crash tag's DropBox dump (not the ANRs', whose stacks can be megabytes), one `adb
@@ -153,5 +175,34 @@ mod tests {
         assert_eq!(acted, ["input keyevent 3", "am kill com.example.app"], "{calls:?}");
         // Not running now: a second call is refused before any key.
         assert!(run(&rig, "background_app", json!({})).expect_err("gone").contains("isn't running"));
+    }
+
+    #[test]
+    fn a_pid_reused_between_the_read_and_the_signal_is_not_signaled() {
+        let rig = guest("reused");
+        let mut g = Guest { adb: rig.adb("emulator-5554"), package: "com.example.app" };
+        assert_eq!(g.read().expect("read").1, Some(4321));
+        // The app exits and restarts as 5555; pid 4321 now belongs to another process (the fake
+        // guest's `kill` would be the host's: the check must stop it before it runs).
+        rig.guest_file("pid", "5555\n");
+        let e = g.signal(4321, CrashSignal::Abrt).expect_err("reused");
+        assert!(e.contains("pid 4321") && e.contains("reused") && e.contains("nothing was signaled"), "{e}");
+        let shells: Vec<String> = rig.adb_calls().into_iter().filter(|c| c.contains("kill")).collect();
+        assert_eq!(shells.len(), 1, "one guarded shell, no root retry: {shells:?}");
+        assert!(shells[0].contains("pidof com.example.app") && !shells[0].contains("su 0"), "{shells:?}");
+    }
+
+    #[test]
+    fn a_pid_still_the_apps_is_signaled_in_the_same_shell() {
+        let rig = guest("signaled");
+        // A process of this test's own stands in for the app's, so the host's `kill` reaches only it.
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().expect("sleep");
+        let pid = i32::try_from(child.id()).expect("pid");
+        rig.guest_file("pid", &format!("{pid}\n"));
+        let mut g = Guest { adb: rig.adb("emulator-5554"), package: "com.example.app" };
+        g.signal(pid, CrashSignal::Abrt).expect("signaled");
+        let status = child.wait().expect("wait");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(6), "{status:?}");
+        assert_eq!(rig.adb_calls().len(), 1, "{:?}", rig.adb_calls());
     }
 }

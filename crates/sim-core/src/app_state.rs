@@ -171,7 +171,9 @@ impl Clock for HostClock {
 
 /// Reads with `read` until `done` holds for what it read or `poll.limit` has passed, sleeping
 /// `poll.interval` between reads (never past the deadline, where it reads once more): `Ok((last
-/// read, whether done held, time waited))`. A read that fails ends the wait with its error.
+/// read, whether done held, time waited))`. A read that fails counts as "not yet": a transition
+/// can fail one (iOS's front read names no app mid-launch; one `adb shell` hiccups). At the
+/// deadline the last read that worked is the answer, and the last error only when none did.
 pub fn wait<C: Clock + ?Sized, T>(
     c: &mut C,
     poll: Poll,
@@ -180,14 +182,17 @@ pub fn wait<C: Clock + ?Sized, T>(
 ) -> Result<(T, bool, Duration), String> {
     let start = c.now();
     let deadline = start + poll.limit;
+    let mut last: Result<T, String> = Err(String::new());
     loop {
-        let got = read(c)?;
-        let at = c.now();
-        if done(&got) {
-            return Ok((got, true, at - start));
+        match read(c) {
+            Ok(got) if done(&got) => return Ok((got, true, c.now() - start)),
+            Ok(got) => last = Ok(got),
+            Err(e) if last.is_err() => last = Err(e),
+            Err(_) => {}
         }
+        let at = c.now();
         if at >= deadline {
-            return Ok((got, false, at - start));
+            return last.map(|got| (got, false, at - start));
         }
         c.sleep(poll.interval.min(deadline - at));
     }
@@ -299,6 +304,53 @@ pub fn android(out: &str, package: &str) -> Result<(State, Option<i32>, Option<b
     let front = crate::foreground::resumed(activities, 0).is_some_and(|r| r.package == package);
     let suspended = pid.and(frozen);
     Ok((classify(pid, front, suspended), pid, suspended))
+}
+
+/// The marker [`android_signal_command`] prints once its `kill` succeeded.
+const SIGNALED: &str = "@@simee-crash:signaled";
+/// The marker it prints when the pid is no longer the package's.
+const REUSED: &str = "@@simee-crash:reused";
+
+/// The one `adb shell` line that sends `signal` (its Linux number) to `pid` only while `pid` is
+/// still one of `package`'s (a checked package name) processes: `pidof` and `kill` in one shell,
+/// so a pid that exited and was reused between `crash_app`'s read and its signal (by another app,
+/// a HAL, a daemon) is never signaled. Wrapped in `su 0 sh -c` for root, the check runs as root
+/// too. [`android_signal_outcome`] reads what it printed.
+pub fn android_signal_command(package: &str, pid: i32, signal: i32) -> String {
+    format!("case \" $(pidof {package}) \" in *\" {pid} \"*) kill -{signal} {pid} && echo {SIGNALED};; *) echo {REUSED};; esac")
+}
+
+/// What [`android_signal_command`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Signaled {
+    Sent,
+    /// The pid isn't the package's any more: nothing was signaled.
+    Reused,
+    /// The shell user may not signal it (the app's uid isn't the shell's): root may. The output.
+    NotPermitted(String),
+    /// Anything else: the output.
+    Failed(String),
+}
+
+/// Reads [`android_signal_command`]'s exit status and output.
+pub fn android_signal_outcome(ok: bool, out: &str) -> Signaled {
+    if out.contains(REUSED) {
+        Signaled::Reused
+    } else if ok && out.contains(SIGNALED) {
+        Signaled::Sent
+    } else if out.contains("not permitted") {
+        Signaled::NotPermitted(out.trim().to_owned())
+    } else {
+        Signaled::Failed(out.trim().to_owned())
+    }
+}
+
+/// The error for a pid that stopped being `bundle_id`'s between the read and the signal.
+pub fn reused(bundle_id: &str, pid: i32) -> String {
+    format!(
+        "pid {pid} is no longer {bundle_id}'s process (it exited, and the pid may have been reused, between the read and \
+         the signal): nothing was signaled; read app_state again"
+    )
 }
 
 /// An app's job in a simulator's `launchctl list` (`PID\tStatus\tLabel`): its label
@@ -441,10 +493,45 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_ends_the_wait() {
+    fn a_failed_read_is_read_again_until_the_deadline() {
         let poll = Poll { limit: Duration::from_secs(1), interval: Duration::from_millis(100) };
-        let r = wait(&mut fake(), poll, |_| Err::<u8, _>("adb: device offline".to_owned()), |_| true);
-        assert_eq!(r, Err("adb: device offline".into()));
+        // A transition (iOS: foreground names no app; Android: one adb shell's hiccup) then the state.
+        let flaky = |c: &mut Fake| {
+            c.reads += 1;
+            if c.reads < 3 { Err(format!("read {} failed", c.reads)) } else { Ok(c.reads) }
+        };
+        assert_eq!(wait(&mut fake(), poll, flaky, |n| *n == 3), Ok((3, true, Duration::from_millis(200))));
+        // Nothing ever read: the last error, at the deadline.
+        let mut c = fake();
+        let r = wait(&mut c, poll, |c| count(c).and_then(|n| Err::<u8, _>(format!("adb: device offline ({n})"))), |_| true);
+        assert_eq!((r, c.elapsed), (Err("adb: device offline (11)".into()), Duration::from_secs(1)));
+        // A read that worked before the failures is the answer, unmatched.
+        let then_fails = |c: &mut Fake| {
+            c.reads += 1;
+            if c.reads == 1 { Ok(c.reads) } else { Err("gone".to_owned()) }
+        };
+        assert_eq!(wait(&mut fake(), poll, then_fails, |n| *n == 2), Ok((1, false, Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn the_android_signal_runs_only_while_the_pid_is_still_the_packages() {
+        let c = android_signal_command("com.example.app", 4321, 6);
+        assert_eq!(
+            c,
+            "case \" $(pidof com.example.app) \" in *\" 4321 \"*) kill -6 4321 && echo @@simee-crash:signaled;; *) echo \
+             @@simee-crash:reused;; esac"
+        );
+        assert_eq!(android_signal_outcome(true, "@@simee-crash:signaled\n"), Signaled::Sent);
+        assert_eq!(android_signal_outcome(true, "@@simee-crash:reused\n"), Signaled::Reused);
+        assert_eq!(
+            android_signal_outcome(false, "/system/bin/sh: kill: 4321: Operation not permitted\n"),
+            Signaled::NotPermitted("/system/bin/sh: kill: 4321: Operation not permitted".into())
+        );
+        assert_eq!(android_signal_outcome(false, "su: not found\n"), Signaled::Failed("su: not found".into()));
+        // A zero exit without the marker (the line didn't run as written) isn't a signal sent.
+        assert_eq!(android_signal_outcome(true, ""), Signaled::Failed(String::new()));
+        let e = reused("com.example.app", 4321);
+        assert!(e.contains("pid 4321") && e.contains("reused") && e.contains("nothing was signaled"), "{e}");
     }
 
     #[test]

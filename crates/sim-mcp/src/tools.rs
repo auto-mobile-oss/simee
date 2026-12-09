@@ -34,7 +34,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "fault",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
-    // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s.
+    // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
+    // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
+    "app_state",
     "wait_for_app_state",
     "background_app",
     "crash_app",

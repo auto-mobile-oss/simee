@@ -257,7 +257,8 @@ fn app_lifecycle_parity(device: &str, app: &str) {
     assert_eq!(run.native["matched"], true, "{}", run.native);
     for backend in ["native", "stock"] {
         call("launch", json!({"device": device, "bundle_id": app}));
-        let crashed = call("crash_app", json!({"device": device, "bundle_id": app, "backend": backend}));
+        // The longest wait: the host's ReportCrash took about two minutes on a loaded Mac (iOS 27.2).
+        let crashed = call("crash_app", json!({"device": device, "bundle_id": app, "backend": backend, "timeout_ms": 180_000}));
         let first = crashed["report"].as_str().and_then(|r| r.lines().next()).unwrap_or("none");
         eprintln!("crash_app {backend} on {device}: pid {}, report {first}", crashed["pid"]);
         assert_eq!((&crashed["crashed"], &crashed["backend_used"]), (&json!(true), &json!(backend)), "{crashed}");
