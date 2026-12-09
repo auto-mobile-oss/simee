@@ -1197,7 +1197,7 @@ pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ra
 }
 
 /// A live Android screen in `device`'s box, turned `turn` as the panel lies: its pixels, and when
-/// the newest frame came as the emulator's IOSurface ([`android::Screen::on_surface`]) that
+/// the newest frame came as the emulator's IOSurface ([`crate::android::Screen::on_surface`]) that
 /// surface over them, zero-copy. The pixels stay under the surface even then: their source is what
 /// wakes the window showing this screen when a surface lands (the surface's waker notifies it), in
 /// whichever window the screen moved to.

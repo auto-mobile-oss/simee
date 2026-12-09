@@ -5,8 +5,15 @@ sim-rs. It now describes the Android half of sim-rs's one window (`desktop/`): t
 separate process from each `emu`, frames arrive over `<avd>/simee/display.sock` (the protocol is
 `sim_core::stream`) or through a shared frame ring it announces, and input goes back as stream
 lines or console commands. What is built and what isn't: the frame path below (one readback per
-frame, a shared-memory ring, downscaling), touch, keys, the rotary wheel and the console pane are;
-zero-copy IOSurface frames (step 2 of the plan after it) and the frame HUD are not yet. Rune is
+frame, a shared-memory ring, downscaling), touch, keys, the rotary wheel and the console pane are.
+On macOS, an emulator started with `-gpu metal` hands the window each full-size frame as its
+IOSurface (`surfaces <name>`, `sim_encode::SurfaceLink`), and the window presents it zero-copy
+through `NativeSurface` (`desktop/src/android.rs`); `SIMEE_ANDROID_SURFACES=0` asks for pixels
+only, and a downscaled stream, Linux and Windows still take the ring. Its limits: the window
+releases a surface to the emulator as soon as a newer one is pushed, while Rune may still be
+sampling it, so a frame can tear (Rune has no release notification yet); and emu's few surfaces
+are shared with recordings and streams, so a busy device can fall back to readback for some
+frames. Not yet measured against the ring path (#1642). The frame HUD is not built yet. Rune is
 pinned at `7a70745`, the same rev sim-rs uses.
 
 ## Frame path (built)
@@ -76,7 +83,9 @@ Linux path.
    (BGRA8, 420v or 420f). It pushes that buffer with `NativeSurface::push(buf.clone(), frame_id)`
    and moves on to the next surface in the ring.
    - Rune requires a surface to stay immutable while the GPU samples it. sim-rs breaks that by
-     reusing one surface and accepts tearing; a ring meets the requirement.
+     reusing one surface and accepts tearing. A ring meets the requirement only if a surface
+     goes back to the emulator after Rune stops sampling it; the desktop releases it when the
+     next one is pushed, so it can still tear.
 3. **Present.** The view shows the frame with
    `el().key("device-screen").aspect_fit(w / h).native_surface(&ns, SurfaceFit::Fill)`.
    - `NativeSurface::set_waker` wakes the UI only when a frame arrives.
