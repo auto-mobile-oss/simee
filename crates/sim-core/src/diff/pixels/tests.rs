@@ -1,0 +1,257 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+
+const API36: &str = include_str!("../../../testdata/observe/android-settings-api36.json");
+
+fn solid(w: u32, h: u32, c: [u8; 4]) -> Frame {
+    Frame { width: w, height: h, rgba: c.iter().copied().cycle().take((w * h * 4) as usize).collect() }
+}
+
+fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
+    for yy in y..y + h {
+        for xx in x..x + w {
+            let i = ((yy * f.width + xx) * 4) as usize;
+            f.rgba[i..i + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// Black text-like stripes on white: structure, so a change to it is content.
+fn striped(w: u32, h: u32) -> Frame {
+    let mut f = solid(w, h, WHITE);
+    for y in (0..h).step_by(4) {
+        fill(&mut f, 0, y, w, 2, BLACK);
+    }
+    f
+}
+
+#[test]
+fn identical_frames_have_no_regions() {
+    let a = striped(40, 40);
+    let d = diff(&a, &a.clone(), &Options::default()).unwrap();
+    assert!(d.is_empty());
+    assert_eq!((d.compared, d.differing, d.antialiased), (1600, 0, 0));
+}
+
+#[test]
+fn a_size_mismatch_or_a_short_buffer_is_an_error() {
+    let err = diff(&solid(4, 4, WHITE), &solid(5, 4, WHITE), &Options::default()).unwrap_err();
+    assert!(err.contains("4x4 against 5x4"), "{err}");
+    let bad = Frame { width: 4, height: 4, rgba: vec![0; 10] };
+    assert!(diff(&bad, &bad.clone(), &Options::default()).is_err());
+}
+
+#[test]
+fn a_rectangle_of_other_content_is_one_content_region_with_its_box() {
+    let a = striped(60, 60);
+    let mut b = a.clone();
+    fill(&mut b, 10, 20, 16, 12, [200, 30, 30, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    let r = &d.regions[0];
+    assert_eq!((r.x, r.y, r.width, r.height), (10, 20, 16, 12));
+    assert_eq!(r.class, Class::Content);
+    assert!(r.ssim < DEFAULT_CONTENT_SSIM, "{}", r.ssim);
+    assert_eq!(d.content().count(), 1);
+}
+
+#[test]
+fn a_small_color_step_under_the_threshold_is_not_a_difference() {
+    let a = solid(20, 20, [100, 100, 100, 255]);
+    let b = solid(20, 20, [102, 101, 100, 255]);
+    assert!(diff(&a, &b, &Options::default()).unwrap().is_empty());
+    let strict = Options { threshold: 0.0, ..Options::default() };
+    assert!(!diff(&a, &b, &strict).unwrap().is_empty());
+}
+
+#[test]
+fn a_faint_change_that_clears_the_threshold_is_noise_by_ssim() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    // The same stripes, a hair lighter where they were black: over the YIQ threshold on a
+    // tight setting, structurally identical.
+    for y in (0..40).step_by(4) {
+        fill(&mut b, 0, y, 40, 2, [8, 8, 8, 255]);
+    }
+    let d = diff(&a, &b, &Options { threshold: 0.02, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!(d.regions[0].class, Class::Noise);
+    assert!(d.regions[0].ssim >= DEFAULT_CONTENT_SSIM);
+    assert_eq!(d.content().count(), 0);
+}
+
+#[test]
+fn an_equal_brightness_hue_change_is_content() {
+    // Red to green at the same luminance: luminance SSIM alone scores it 1.
+    let mut a = solid(40, 40, WHITE);
+    let mut b = a.clone();
+    fill(&mut a, 8, 8, 24, 24, [255, 0, 0, 255]);
+    fill(&mut b, 8, 8, 24, 24, [0, 130, 0, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.content().count(), 1, "{d:?}");
+}
+
+#[test]
+fn a_large_flat_tint_is_content() {
+    let a = solid(40, 40, WHITE);
+    let b = solid(40, 40, [215, 215, 215, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert_eq!(d.regions[0].class, Class::Content, "{d:?}");
+}
+
+#[test]
+fn a_huge_gap_is_clamped_and_equal_frames_skip_the_scan() {
+    let a = striped(40, 40);
+    let mut b = a.clone();
+    fill(&mut b, 0, 0, 2, 2, [255, 0, 0, 255]);
+    fill(&mut b, 38, 38, 2, 2, [255, 0, 0, 255]);
+    let d = diff(&a, &b, &Options { gap: u32::MAX, ..Options::default() }).unwrap();
+    assert_eq!(d.regions.len(), 2);
+    let masks = vec![Bounds { x: 0, y: 0, width: 10, height: 10 }];
+    assert_eq!(diff(&a, &a.clone(), &Options { masks, ..Options::default() }).unwrap().compared, 1500);
+}
+
+#[test]
+fn alpha_is_blended_onto_white() {
+    let a = solid(8, 8, [0, 0, 0, 0]);
+    assert!(diff(&a, &solid(8, 8, WHITE), &Options::default()).unwrap().is_empty());
+    assert!(!diff(&a, &solid(8, 8, BLACK), &Options::default()).unwrap().is_empty());
+}
+
+#[test]
+fn anti_aliased_edge_pixels_are_set_aside_unless_asked_for() {
+    // A diagonal edge drawn with a one-pixel gray step in one frame and not in the other.
+    let (w, h) = (24u32, 24u32);
+    let mut a = solid(w, h, WHITE);
+    let mut b = solid(w, h, WHITE);
+    for y in 0..h {
+        fill(&mut a, 0, y, 8 + y / 3, 1, BLACK);
+        fill(&mut b, 0, y, 8 + y / 3, 1, BLACK);
+        fill(&mut a, 8 + y / 3, y, 1, 1, [128, 128, 128, 255]);
+        if y % 3 == 0 {
+            fill(&mut b, 8 + y / 3, y, 1, 1, [150, 150, 150, 255]);
+        }
+    }
+    let quiet = diff(&a, &b, &Options { threshold: 0.0, ..Options::default() }).unwrap();
+    let loud = diff(&a, &b, &Options { threshold: 0.0, include_aa: true, ..Options::default() }).unwrap();
+    assert!(quiet.antialiased > 0, "{quiet:?}");
+    assert!(quiet.differing < loud.differing);
+    assert_eq!(quiet.differing + quiet.antialiased, loud.differing);
+    assert_eq!(loud.antialiased, 0);
+}
+
+#[test]
+fn nearby_differences_join_into_one_region_and_far_ones_do_not() {
+    let a = striped(80, 40);
+    let mut b = a.clone();
+    fill(&mut b, 5, 5, 3, 3, [255, 0, 0, 255]);
+    fill(&mut b, 10, 5, 3, 3, [255, 0, 0, 255]); // 2 px gap
+    fill(&mut b, 60, 30, 3, 3, [255, 0, 0, 255]);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 2);
+    assert_eq!((d.regions[0].x, d.regions[0].width), (5, 8));
+    assert_eq!((d.regions[1].x, d.regions[1].y), (60, 30));
+    let apart = diff(&a, &b, &Options { gap: 1, ..Options::default() }).unwrap();
+    assert_eq!(apart.regions.len(), 3);
+}
+
+#[test]
+fn masks_blank_both_frames() {
+    let a = striped(60, 60);
+    let mut b = a.clone();
+    fill(&mut b, 10, 20, 16, 12, [200, 30, 30, 255]);
+    let masks = vec![Bounds { x: 8, y: 18, width: 20, height: 16 }];
+    let d = diff(&a, &b, &Options { masks, ..Options::default() }).unwrap();
+    assert!(d.is_empty());
+    assert_eq!(d.compared, 3600 - 20 * 16);
+}
+
+#[test]
+fn a_mask_partly_off_the_frame_is_clipped() {
+    let a = solid(10, 10, WHITE);
+    let masks = vec![Bounds { x: -5, y: 8, width: 100, height: 100 }];
+    assert_eq!(diff(&a, &a.clone(), &Options { masks, ..Options::default() }).unwrap().compared, 80);
+}
+
+fn observe() -> ObserveFrame {
+    ObserveFrame::from_value(&serde_json::from_str(API36).unwrap()).unwrap()
+}
+
+fn screen(f: &ObserveFrame) -> (u32, u32) {
+    let w = f.windows.iter().map(|w| w.bounds.x + w.bounds.width).max().unwrap();
+    let h = f.windows.iter().map(|w| w.bounds.y + w.bounds.height).max().unwrap();
+    (w as u32, h as u32)
+}
+
+/// A node with a box inside the screen and no child covering it entirely, from the first window
+/// that has a root.
+fn leaf(f: &ObserveFrame) -> &Node {
+    f.windows
+        .iter()
+        .filter_map(|w| w.root.as_ref())
+        .flat_map(|r| r.walk())
+        .find(|n| n.children.is_empty() && n.bounds.is_some_and(|b| b.width > 4 && b.height > 4))
+        .unwrap()
+}
+
+#[test]
+fn a_region_is_named_by_the_deepest_node_containing_it() {
+    let obs = observe();
+    let (w, h) = screen(&obs);
+    let target = leaf(&obs);
+    let b = target.bounds.unwrap();
+    let a = striped(w, h);
+    let mut shot = a.clone();
+    fill(&mut shot, (b.x + 1) as u32, (b.y + 1) as u32, 3, 3, [255, 0, 0, 255]);
+    let mut d = diff(&a, &shot, &Options::default()).unwrap();
+    assert_eq!(d.regions.len(), 1);
+    assert!(d.regions[0].node.is_none());
+    name_regions(&mut d, &obs);
+    let named = d.regions[0].node.as_ref().expect("named");
+    // The leaf, not one of the ancestors that also contain the box.
+    assert_eq!(named.id, target.id);
+}
+
+#[test]
+fn a_region_outside_every_node_stays_unnamed() {
+    let obs = observe();
+    let mut d = PixelDiff {
+        width: 1,
+        height: 1,
+        compared: 1,
+        differing: 1,
+        antialiased: 0,
+        regions: vec![Region {
+            x: 99_000,
+            y: 99_000,
+            width: 2,
+            height: 2,
+            pixels: 4,
+            ssim: 0.0,
+            shift: 0.0,
+            class: Class::Content,
+            node: None,
+        }],
+    };
+    name_regions(&mut d, &obs);
+    assert!(d.regions[0].node.is_none());
+}
+
+#[test]
+fn masks_come_from_system_windows_and_masked_nodes() {
+    let mut obs = observe();
+    let system = obs.windows.iter().filter(|w| matches!(w.kind.as_str(), "system" | "status_bar")).count();
+    let none = masks_from_frame(&obs, &[]);
+    assert_eq!(none.len(), system);
+    let named = obs.windows.iter_mut().filter_map(|w| w.root.as_mut()).flat_map(|r| [r]).next().unwrap();
+    named.identifier = Some("clock".into());
+    named.bounds = Some(Bounds { x: 1, y: 2, width: 3, height: 4 });
+    let with = masks_from_frame(&obs, &["clock".to_owned()]);
+    assert_eq!(with.len(), system + 1);
+    assert!(with.contains(&Bounds { x: 1, y: 2, width: 3, height: 4 }));
+}

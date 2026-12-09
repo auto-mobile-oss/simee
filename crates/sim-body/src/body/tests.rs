@@ -240,10 +240,10 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// triangles that run it in opposite directions (closed and consistently wound).
 fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
     // Bodies share parts (a family's buttons, a cabin's panels): a part whose triangles are
-    // bit-for-bit one already measured has its answer, so each distinct shape is walked once.
-    thread_local! {
-        static SEEN: std::cell::RefCell<HashMap<u64, Result<f32, String>>> = std::cell::RefCell::new(HashMap::new());
-    }
+    // bit-for-bit one already measured has its answer, so each distinct shape is walked once
+    // (by every thread of a sweep and every test, not once per thread).
+    static SEEN: std::sync::Mutex<Option<HashMap<u64, Result<f32, String>>>> = std::sync::Mutex::new(None);
+    let lock = || SEEN.lock().expect("seen");
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |x: u32| h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3).rotate_left(5);
     for part in parts {
@@ -252,11 +252,11 @@ fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
             m.positions[i as usize].iter().for_each(|c| mix(c.to_bits()));
         }
     }
-    if let Some(r) = SEEN.with(|s| s.borrow().get(&h).cloned()) {
+    if let Some(r) = lock().get_or_insert_default().get(&h).cloned() {
         return r;
     }
     let r = closed_volume_of(m, parts);
-    SEEN.with(|s| s.borrow_mut().insert(h, r.clone()));
+    lock().get_or_insert_default().insert(h, r.clone());
     r
 }
 fn closed_volume_of(m: &Mesh, parts: &[Part]) -> Result<f32, String> {

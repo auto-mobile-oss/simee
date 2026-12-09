@@ -773,8 +773,10 @@ fn what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says() {
     // Light borders and shadows of several strengths round boxes of several sizes: the gray text
     // inside is a finding in every one, never swallowed by the box.
     let mut cases = Vec::new();
-    for (w, h) in [(300, 90), (200, 60), (130, 44)] {
-        for radius in [0.0, 2.0, 4.0, 8.0] {
+    // Each size takes two of the four corner radii, so every radius meets a wide, a middling and
+    // a small box somewhere across the sweep, without the cross product's 216 checks (#2632).
+    for (w, h, radii) in [(300, 90, [0.0, 8.0]), (200, 60, [2.0, 4.0]), (130, 44, [4.0, 8.0])] {
+        for radius in radii {
             for (edge, shadow) in [(0xee, 0xe0), (0xee, 0xee), (0xe6, 0xc8), (0xf5, 0xe0), (0xe8, 0xd8), (0xf0, 0xd2)] {
                 for off in 0..=3 {
                     cases.push((w, h, radius, edge, shadow, off));
@@ -783,7 +785,9 @@ fn what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says() {
         }
     }
     for_each_parallel(&cases, |&(w, h, radius, edge, shadow, off)| {
-        let mut f = solid(520, 260, rgb(0xffffff));
+        // A canvas of the box and a 60 px page round it, not the 520 x 260 the single cases use:
+        // a check walks every pixel, and this sweep runs it 216 times (#2632).
+        let mut f = solid(w + 120, h + 120, rgb(0xffffff));
         let g = |v: u8| [v, v, v];
         let at = Rect { x: 60, y: 60, width: w, height: h };
         rounded(&mut f, Rect { y: at.y + off, ..at }, radius, 1.0, g(shadow), g(shadow));

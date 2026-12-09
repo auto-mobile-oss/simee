@@ -201,7 +201,7 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
 }
 
 /// The identifier a person's tooling would use: iOS's `identifier`, else Android's `resource-id`.
-fn ident(n: &Node) -> Option<&str> {
+pub(super) fn ident(n: &Node) -> Option<&str> {
     non_empty(&n.identifier).or_else(|| n.native.get("resource-id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
 }
 
@@ -293,7 +293,7 @@ fn match_nodes(a: &Flat, b: &Flat) -> Matches {
     m
 }
 
-fn node_ref(n: &Node) -> NodeRef {
+pub(super) fn node_ref(n: &Node) -> NodeRef {
     NodeRef {
         id: n.id.clone(),
         role: n.role.as_str().to_owned(),
