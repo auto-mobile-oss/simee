@@ -24,10 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_android::Android;
 
 use crate::params::{opt_bool, opt_u64, str_param};
+use sim_core::log_query::{self, Buffer, LinePattern};
 use sim_core::logcat::{Filter, parse_line};
 
 /// The bytes of log lines one device's stream keeps; the oldest go first.
@@ -162,9 +163,14 @@ fn window(last: &str) -> Option<Duration> {
 /// `logs` for the device `d`: the console's critical lines (at most a quarter of `lines`), then
 /// the newest logcat lines of the window, `lines` in all, oldest first.
 pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    let re = log_query::parse_regex(p)?;
+    if routed(p)? {
+        return device_read(android, d, p, re.as_ref());
+    }
     let Options { last, lines, stream, filters } = options(p)?;
     if filters.any() {
-        return filtered(android, d, &filters, last, lines).map(|l| l.into_iter().map(Value::String).collect());
+        return filtered(android, d, &filters, last, lines)
+            .map(|l| log_query::matching(l, re.as_ref()).into_iter().map(Value::String).collect());
     }
     let dir = d.avd.as_ref().map(|a| a.dir.clone());
     let mut out = dir.as_ref().map_or_else(Vec::new, |dir| sim_android::console_log_tail(dir, lines / 4));
@@ -182,7 +188,178 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
         Some(live) => out.extend(live),
         None => out.extend(dir.map_or_else(Vec::new, |dir| sim_android::logcat_tail(&dir, rest))),
     }
-    Ok(out.into_iter().map(Value::String).collect())
+    Ok(log_query::matching(out, re.as_ref()).into_iter().map(Value::String).collect())
+}
+
+/// Whether a `logs` call reads the running device's log through one of its two paths (#2477):
+/// it names `backend`, `buffer` or `since`, or asks to `clear`. Without them a call keeps its
+/// earlier answer (a list of lines from the console, the stream or emu's file).
+fn routed(p: &Value) -> Result<bool, String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    Ok(given("backend") || given("buffer") || given("since") || opt_bool(p, "clear")?.unwrap_or(false))
+}
+
+/// What a routed read asks for: its buffers, where it starts, whether it clears instead, the
+/// window, line cap and filters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Query {
+    pub buffers: Vec<Buffer>,
+    /// A Unix time in ms; `None` reads the window `last` back from the guest's own clock.
+    pub since_ms: Option<i64>,
+    pub clear: bool,
+    pub last: Duration,
+    pub lines: usize,
+    pub filters: Filters,
+}
+
+/// A routed read's [`Query`]. `clear` empties whole buffers, so it takes no filter or start, and
+/// `stream` reads the kept stream, which has no buffers or start.
+pub(crate) fn query(p: &Value) -> Result<Query, String> {
+    let Options { last, lines, stream, filters } = options(p)?;
+    let buffers = log_query::parse_buffers(p)?.unwrap_or_else(|| Buffer::DEFAULT.to_vec());
+    let since_ms = log_query::parse_since(p)?;
+    let clear = opt_bool(p, "clear")?.unwrap_or(false);
+    if stream {
+        return Err("stream answers from the device's kept stream; backend, buffer, since and clear read the device's log once".into());
+    }
+    if clear && (filters.any() || since_ms.is_some() || p.get("regex").is_some_and(|v| !v.is_null())) {
+        return Err("clear empties whole buffers: give it no bundle_id, tag, min_level, since or regex".into());
+    }
+    Ok(Query { buffers, since_ms, clear, last, lines, filters })
+}
+
+/// One result for both paths: the lines (oldest first) and the buffers read, or the buffers
+/// cleared.
+pub(crate) fn result(q: &Query, lines: Vec<String>) -> Value {
+    json!({"lines": lines, "buffers": log_query::names(&q.buffers), "cleared": q.clear})
+}
+
+/// The newest `q.lines` of `all` that the regex, tag and level keep (and, given `pids`, that one
+/// of them logged), oldest first.
+fn kept(all: &[String], q: &Query, re: Option<&LinePattern>, pids: Option<&[i32]>) -> Vec<String> {
+    let matched = all.iter().map(String::as_str).filter(|l| re.is_none_or(|re| re.is_match(l)));
+    keep(matched, &q.filters, pids, q.lines)
+}
+
+/// A routed read on `d`: native, simee's guest agent reading logd's sockets (API 30+, the agent's
+/// floor), or stock, `adb logcat -d -b ..` (`-c` to clear). The result is [`result`]'s, with
+/// `backend_used`.
+fn device_read(android: &Android, d: &sim_android::Device, p: &Value, re: Option<&LinePattern>) -> Result<Value, String> {
+    let q = query(p)?;
+    if d.running.is_none() {
+        return Err(format!("{} isn't running: backend, buffer, since and clear read the running device's log", d.info.name));
+    }
+    crate::backend::run(
+        "logs",
+        sim_core::platform::Platform::Android,
+        p,
+        &mut (),
+        |_| d.api_level(android),
+        (
+            |_: &mut ()| {
+                let adb = d.adb(android)?;
+                sim_android::settings_agent::available(android)?;
+                Ok(crate::android_ime::DeviceAgent { adb, android })
+            },
+            |_: &mut (), agent| run_native(&agent, &q, re),
+        ),
+        (
+            |_: &mut ()| {
+                let adb = d.adb(android)?;
+                adb.binary()?;
+                Ok(adb)
+            },
+            |_: &mut (), adb| run_stock(&adb, &q, re),
+        ),
+    )
+}
+
+/// The native path: one `logs` request of the guest agent, its entries printed as logcat's
+/// `threadtime` lines (`sim_core::log_query`) and kept as the stock path keeps them.
+pub(crate) fn run_native(agent: &impl crate::android_ime::Agent, q: &Query, re: Option<&LinePattern>) -> Result<Value, String> {
+    let last_ms = u64::try_from(q.last.as_millis()).unwrap_or(u64::MAX);
+    let req = log_query::agent_request(&q.buffers, q.since_ms, last_ms, q.filters.app.as_deref(), q.clear);
+    let reply = agent.request(&req).map_err(|e| format!("logs through the guest agent: {e}"))?;
+    if q.clear {
+        return Ok(result(q, Vec::new()));
+    }
+    Ok(result(q, kept(&log_query::agent_lines(&reply)?, q, re, None)))
+}
+
+/// What the stock path needs of a guest: a program's output, and an app's uid or pids.
+pub(crate) trait Shell {
+    /// Runs `program args`: its stdout, or why it failed (a nonzero exit, a cut output).
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String>;
+    fn api_level(&self) -> Result<u32, String>;
+    fn app_uid(&self, package: &str) -> Result<u32, String>;
+    fn app_pids(&self, package: &str) -> Result<Vec<i32>, String>;
+}
+
+impl Shell for sim_android::apps::Adb {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+        let ran = self.exec(program, args, &[], ONE_SHOT)?;
+        // logcat prints oldest first: a cut dump lost the newest lines, the ones asked for.
+        if ran.truncated {
+            return Err(format!(
+                "logcat printed more than {} MiB for this window, so its newest lines were cut: ask a shorter `last`, a later `since` or a narrower filter",
+                ONE_SHOT.max_bytes >> 20
+            ));
+        }
+        if ran.exit_code.is_some_and(|c| c != 0) {
+            return Err(format!("logcat failed: {}", ran.stderr.trim()));
+        }
+        Ok(ran.stdout)
+    }
+
+    fn api_level(&self) -> Result<u32, String> {
+        sim_android::apps::Adb::api_level(self)
+    }
+
+    fn app_uid(&self, package: &str) -> Result<u32, String> {
+        uid(self, package)
+    }
+
+    fn app_pids(&self, package: &str) -> Result<Vec<i32>, String> {
+        Ok(self.processes()?.into_iter().filter(|p| p.package.as_deref() == Some(package)).map(|p| p.pid).collect())
+    }
+}
+
+/// The guest's `logcat -d` from the Unix time `$1` (`<s>.<ms>`) with the rest of the arguments.
+const LOGCAT_FROM: &str = r#"t=$1; shift; exec logcat -d -v threadtime -t "$t" "$@""#;
+
+/// The stock path: `logcat -c -b ..` to clear, else one `logcat -d -b ..` from `since` (or the
+/// window back from the guest's clock), the app by uid (API 30+) or by its processes.
+pub(crate) fn run_stock(sh: &impl Shell, q: &Query, re: Option<&LinePattern>) -> Result<Value, String> {
+    let buffers = log_query::logcat_buffer_args(&q.buffers);
+    if q.clear {
+        let mut args = vec!["-c".to_owned()];
+        args.extend(buffers);
+        sh.run("logcat", &args)?;
+        return Ok(result(q, Vec::new()));
+    }
+    let mut args = match q.since_ms {
+        Some(ms) => vec!["-c".to_owned(), LOGCAT_FROM.to_owned(), "sh".to_owned(), log_query::logcat_time(ms)],
+        None => vec!["-c".to_owned(), LOGCAT_SINCE.to_owned(), "sh".to_owned(), q.last.as_secs().max(1).to_string()],
+    };
+    args.extend(buffers);
+    let mut pids = None;
+    if let Some(app) = &q.filters.app {
+        if sh.api_level()? >= 30 {
+            args.push(format!("--uid={}", sh.app_uid(app)?));
+        } else {
+            let mine = sh.app_pids(app)?;
+            if mine.is_empty() {
+                return Err(format!(
+                    "{app} has no running process: before API 30 an app's lines are told by its processes' pids, so logs by app need it running there (API 30 and up read them by uid)"
+                ));
+            }
+            pids = Some(mine);
+        }
+    }
+    args.extend(q.filters.spec());
+    let out = sh.run("sh", &args)?;
+    let all: Vec<String> = out.lines().map(str::to_owned).collect();
+    Ok(result(q, kept(&all, q, re, pids.as_deref())))
 }
 
 /// `logs` with filters: a running device's `logcat -d`, else (not running, or no adb to reach it,

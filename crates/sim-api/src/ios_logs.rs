@@ -303,6 +303,50 @@ pub(crate) fn answer(lines: Vec<String>, stopped: bool) -> serde_json::Value {
     if stopped { serde_json::json!({"stream_stopped": true, "lines": lines}) } else { lines.into() }
 }
 
+/// What an iOS `logs` call asks beyond the kept stream and `last` (#2477): where its read starts
+/// (`since`, Unix ms) and whether it goes through one of the two paths (it names `since` or
+/// `backend`). Android's `buffer` and `clear` are refused: the unified log has no buffers to pick
+/// or empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Routed {
+    pub since_ms: Option<i64>,
+    pub routed: bool,
+}
+
+pub(crate) fn routed(p: &serde_json::Value, stream: bool) -> Result<Routed, String> {
+    if p.get("buffer").is_some_and(|v| !v.is_null()) {
+        return Err("`buffer` names an Android log buffer; an iOS device's unified log has none (use predicate)".into());
+    }
+    if p.get("clear").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err("`clear` empties an Android device's log buffers; an iOS device's unified log can't be cleared".into());
+    }
+    let since_ms = sim_core::log_query::parse_since(p)?;
+    let routed = since_ms.is_some() || p.get("backend").is_some_and(|v| !v.is_null());
+    if routed && stream {
+        return Err("stream answers from the device's kept stream; backend and since read the device's log once (`log show`)".into());
+    }
+    Ok(Routed { since_ms, routed })
+}
+
+/// `log show`'s arguments: compact lines from `since` (`--start`, to the second, UTC) or for the
+/// window `last` (`--last`), filtered by `predicate`.
+pub(crate) fn show_args(last: &str, since_ms: Option<i64>, predicate: Option<&str>) -> Vec<String> {
+    let mut args = vec!["show".to_owned(), "--style".into(), "compact".into()];
+    match since_ms {
+        Some(ms) => args.extend(["--start".to_owned(), sim_core::log_query::log_show_start(ms)]),
+        None => args.extend(["--last".to_owned(), last.to_owned()]),
+    }
+    if let Some(pred) = predicate {
+        args.extend(["--predicate".to_owned(), pred.to_owned()]);
+    }
+    args
+}
+
+/// A routed read's result on both paths: the lines `re` keeps.
+pub(crate) fn result(lines: Vec<String>, re: Option<&sim_core::log_query::LinePattern>) -> serde_json::Value {
+    serde_json::json!({"lines": sim_core::log_query::matching(lines, re)})
+}
+
 /// Reads a stream's lines into its ring until its output closes.
 fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dyn Fn() -> i64) {
     use std::io::BufRead;
@@ -330,6 +374,35 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
     }
     tail.stop = None;
     let _ = tail.end();
+}
+
+#[cfg(test)]
+mod routed_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn since_and_backend_route_a_read_and_androids_options_are_refused() {
+        assert_eq!(routed(&json!({}), false), Ok(Routed { since_ms: None, routed: false }));
+        assert_eq!(routed(&json!({"since": 5}), false), Ok(Routed { since_ms: Some(5), routed: true }));
+        assert_eq!(routed(&json!({"backend": "stock"}), false), Ok(Routed { since_ms: None, routed: true }));
+        assert_eq!(routed(&json!({"clear": false, "buffer": null}), true), Ok(Routed { since_ms: None, routed: false }));
+        assert!(routed(&json!({"buffer": "crash"}), false).expect_err("buffer").contains("Android"));
+        assert!(routed(&json!({"clear": true}), false).expect_err("clear").contains("can't be cleared"));
+        assert!(routed(&json!({"since": 5}), true).expect_err("stream").contains("kept stream"));
+        assert!(routed(&json!({"since": "x"}), false).is_err());
+    }
+
+    #[test]
+    fn show_reads_from_since_or_for_the_window() {
+        assert_eq!(show_args("1m", None, None), ["show", "--style", "compact", "--last", "1m"]);
+        assert_eq!(
+            show_args("1m", Some(1_765_270_800_500), Some("process == \"x\"")),
+            ["show", "--style", "compact", "--start", "2025-12-09 09:00:00+0000", "--predicate", "process == \"x\""]
+        );
+        let re = sim_core::log_query::parse_regex(&json!({"regex": "b"})).expect("ok");
+        assert_eq!(result(vec!["a".into(), "b".into()], re.as_ref()), json!({"lines": ["b"]}));
+    }
 }
 
 #[cfg(test)]

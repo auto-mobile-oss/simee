@@ -584,3 +584,123 @@ mod adb {
         assert!(again.contains("just after it started"), "{again}");
     }
 }
+
+/// What a routed read (#2477) asks for, and what it refuses.
+#[test]
+fn backend_buffer_since_and_clear_route_a_read() {
+    assert_eq!(routed(&json!({})), Ok(false));
+    assert_eq!(routed(&json!({"clear": false, "buffer": null, "regex": "x"})), Ok(false), "regex alone filters the old answer");
+    for p in [json!({"backend": "auto"}), json!({"buffer": "crash"}), json!({"since": 1}), json!({"clear": true})] {
+        assert_eq!(routed(&p), Ok(true), "{p}");
+    }
+    let q = query(&json!({"buffer": "events,crash", "since": 1_000, "lines": 5})).expect("query");
+    assert_eq!((q.buffers, q.since_ms, q.clear, q.lines), (vec![Buffer::Events, Buffer::Crash], Some(1_000), false, 5));
+    assert_eq!(query(&json!({})).expect("default").buffers, Buffer::DEFAULT, "logcat's own default buffers");
+    assert!(query(&json!({"clear": true, "tag": "x"})).expect_err("clear+tag").starts_with("clear empties whole buffers"));
+    assert!(query(&json!({"clear": true, "regex": "x"})).is_err());
+    assert!(query(&json!({"since": 5, "stream": true})).expect_err("stream").contains("kept stream"));
+    assert!(query(&json!({"buffer": "kernel"})).is_err());
+}
+
+/// A guest agent that answers each request with `reply` and records it.
+struct FakeAgent {
+    reply: Value,
+    asked: std::cell::RefCell<Vec<Value>>,
+}
+
+impl crate::android_ime::Agent for FakeAgent {
+    fn request(&self, req: &Value) -> Result<Value, String> {
+        self.asked.borrow_mut().push(req.clone());
+        Ok(self.reply.clone())
+    }
+}
+
+/// A guest whose `logcat` prints `out` and records each command.
+struct FakeShell {
+    out: String,
+    api: u32,
+    ran: std::cell::RefCell<Vec<String>>,
+}
+
+impl Shell for FakeShell {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+        self.ran.borrow_mut().push(format!("{program} {}", args.join(" ")));
+        Ok(if args.first().is_some_and(|a| a == "-c") && program == "logcat" { String::new() } else { self.out.clone() })
+    }
+    fn api_level(&self) -> Result<u32, String> {
+        Ok(self.api)
+    }
+    fn app_uid(&self, _: &str) -> Result<u32, String> {
+        Ok(10_050)
+    }
+    fn app_pids(&self, _: &str) -> Result<Vec<i32>, String> {
+        Ok(vec![10])
+    }
+}
+
+/// The same log read both ways: the agent's entries and stock logcat's lines of them give one
+/// result, filtered by tag, level and regex alike.
+#[test]
+fn the_native_and_stock_paths_give_one_result() {
+    let agent = FakeAgent {
+        reply: json!({"ok": true, "uid": 10_050, "entries": [
+            [1_765_270_800, 1_000_000, 0, 10, 11, 10_050, "D", "App", "starting"],
+            [1_765_270_801, 2_000_000, 0, 10, 11, 10_050, "E", "App", "FATAL EXCEPTION: main\njava.lang.RuntimeException: boom"],
+            [1_765_270_802, 0, 0, 20, 20, 1_000, "E", "Other", "FATAL but not ours"],
+        ]}),
+        asked: Default::default(),
+    };
+    let shell = FakeShell {
+        out: [
+            "--------- beginning of crash",
+            "12-09 09:00:00.001    10    11 D App     : starting",
+            "12-09 09:00:01.002    10    11 E App     : FATAL EXCEPTION: main",
+            "12-09 09:00:01.002    10    11 E App     : java.lang.RuntimeException: boom",
+        ]
+        .join("\n"),
+        api: 36,
+        ran: Default::default(),
+    };
+    let p = json!({"bundle_id": "com.example.app", "buffer": "crash", "since": 1_765_270_799_000_i64, "regex": "FATAL|Runtime"});
+    let q = query(&p).expect("query");
+    let re = log_query::parse_regex(&p).expect("regex");
+    let native = run_native(&agent, &q, re.as_ref()).expect("native");
+    let stock = run_stock(&shell, &q, re.as_ref()).expect("stock");
+    assert_eq!(native, stock);
+    assert_eq!(native["lines"].as_array().map(Vec::len), Some(2), "{native}");
+    assert_eq!(native["buffers"], json!(["crash"]));
+    assert_eq!(
+        agent.asked.borrow()[0],
+        json!({"op": "logs", "lids": [4], "start_ms": 1_765_270_799_000_i64, "last_ms": null, "package": "com.example.app", "clear": false})
+    );
+    let ran = shell.ran.borrow()[0].clone();
+    assert!(ran.ends_with("sh 1765270799.000 -b crash --uid=10050 *:I"), "{ran}");
+}
+
+#[test]
+fn clear_empties_the_buffers_on_both_paths() {
+    let agent = FakeAgent { reply: json!({"ok": true, "cleared": [0, 2]}), asked: Default::default() };
+    let shell = FakeShell { out: String::new(), api: 36, ran: Default::default() };
+    let q = query(&json!({"clear": true, "buffer": "main,events"})).expect("query");
+    let native = run_native(&agent, &q, None).expect("native");
+    assert_eq!(native, run_stock(&shell, &q, None).expect("stock"));
+    assert_eq!(native, json!({"lines": [], "buffers": ["main", "events"], "cleared": true}));
+    assert_eq!(agent.asked.borrow()[0]["clear"], true);
+    assert_eq!(*shell.ran.borrow(), ["logcat -c -b main -b events"]);
+}
+
+/// Without `since` the stock read starts `last` back by the guest's clock, and before API 30 an
+/// app's lines are told by its pids.
+#[test]
+fn the_stock_window_and_an_old_apps_pids() {
+    let shell = FakeShell {
+        out: "12-09 09:00:00.001    10    11 I App     : mine\n12-09 09:00:00.002    99    99 I App     : not\n".into(),
+        api: 29,
+        ran: Default::default(),
+    };
+    let q = query(&json!({"bundle_id": "com.example.app", "backend": "stock", "last": "2m"})).expect("query");
+    let got = run_stock(&shell, &q, None).expect("stock");
+    assert_eq!(got["lines"], json!(["12-09 09:00:00.001    10    11 I App     : mine"]));
+    let ran = shell.ran.borrow()[0].clone();
+    assert!(ran.contains(" sh 120 -b main -b system -b crash *:I"), "{ran}");
+}

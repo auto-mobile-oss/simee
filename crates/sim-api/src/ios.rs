@@ -5820,7 +5820,40 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// just-booted device); and its timestamps are often 1 ms later (within ±1 ms on 99% of lines).
 fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (last, predicate, stream) = log_options(p)?;
+    let re = sim_core::log_query::parse_regex(p)?;
+    let routed = crate::ios_logs::routed(p, stream)?;
     let device = s.device(p)?;
+    if routed.routed {
+        // `since` or `backend` (#2477): one `log show`, CoreSimulator's spawn (native) or `simctl
+        // spawn` (stock), the same arguments and the same result.
+        let args = crate::ios_logs::show_args(last, routed.since_ms, predicate);
+        return crate::backend::run(
+            "logs",
+            sim_core::platform::Platform::Ios,
+            p,
+            &mut (),
+            |_| None,
+            (
+                |_: &mut ()| Ok(()),
+                |_: &mut (), ()| {
+                    let out = device.exec("log", &args, &[]).map_err(err)?;
+                    Ok(crate::ios_logs::result(out.stdout.lines().map(str::to_owned).collect(), re.as_ref()))
+                },
+            ),
+            (
+                |_: &mut ()| simctl_found(),
+                |_: &mut (), ()| {
+                    let mut cmd = simctl_for(&device);
+                    cmd.args(["spawn", &device.info().udid, "log"]).args(&args);
+                    let out = crate::memtools::run_command(cmd, "simctl spawn log show", LOG_SHOW_STOCK_LIMIT)?;
+                    if out.code != Some(0) {
+                        return Err(format!("simctl spawn log show: {}", out.stderr.trim()));
+                    }
+                    Ok(crate::ios_logs::result(out.stdout.lines().map(str::to_owned).collect(), re.as_ref()))
+                },
+            ),
+        );
+    }
     let source = DeviceLog(&device);
     // `stop_stream: true` stops this device's kept stream (#139); the read then goes to `log show`.
     let stopped = crate::ios_logs::stops_stream(opt_bool(p, "stop_stream")?) && LOG_STREAMS.stop(&device.udid());
@@ -5834,8 +5867,11 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
         Some(lines) => lines,
         None => source.show(last, predicate)?,
     };
-    Ok(crate::ios_logs::answer(lines, stopped))
+    Ok(crate::ios_logs::answer(sim_core::log_query::matching(lines, re.as_ref()), stopped))
 }
+
+/// How long `logs`' stock `simctl spawn log show` may take: a long window of a busy log.
+const LOG_SHOW_STOCK_LIMIT: Duration = Duration::from_secs(120);
 
 /// `frame_stats` (#676): the app's frames from Core Animation's commit signposts, read through
 /// one `log stream --signpost` in the device (`crate::frames::signposts`). The app is named by
@@ -5903,10 +5939,7 @@ impl LogSource for DeviceLog<'_> {
     }
 
     fn show(&self, last: &str, predicate: Option<&str>) -> Result<Vec<String>, String> {
-        let mut args = vec!["show".to_owned(), "--style".into(), "compact".into(), "--last".into(), last.to_owned()];
-        if let Some(pred) = predicate {
-            args.extend(["--predicate".to_owned(), pred.to_owned()]);
-        }
+        let args = crate::ios_logs::show_args(last, None, predicate);
         let out = self.0.exec("log", &args, &[]).map_err(err)?;
         Ok(out.stdout.lines().map(str::to_owned).collect())
     }

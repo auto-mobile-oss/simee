@@ -119,6 +119,7 @@ pub use sim_trace::launchd_profiles;
 pub mod link;
 pub mod local_network;
 pub mod locale;
+pub mod log_query;
 pub mod log_stream;
 pub mod logcat;
 pub mod logline;

@@ -107,26 +107,34 @@ fn wait_idle_returns_on_a_still_screen_and_waits_out_a_fling() {
     }
 }
 
-/// The settings provider (#2444): put, get, list and delete round-trip in each table, as the
-/// default user and as `--user 0` and `current`, through adb's `settings` (auto runs stock).
+/// The settings provider (#2444) by each path: put, get, list and delete round-trip in each table,
+/// as the default user and as `--user 0` and `current`; a write by one path reads back through the
+/// other. Native is simee's settings agent (API 30+), stock adb's `settings`; auto runs native.
 #[test]
 fn settings_round_trip_in_each_namespace() {
     let Some(avd) = avd() else { return };
     let key = format!("simee_e2e_{}", std::process::id());
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
-    for ns in ["system", "secure", "global"] {
-        let value = format!("{ns} value");
-        let put = json(&["settings", &avd, "put", ns, &key, &value, "--json"]);
-        assert_eq!((put["value"].as_str(), put["backend_used"].as_str()), (Some(value.as_str()), Some("stock")), "{put}");
-        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "0"]).trim_end(), value);
-        assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--user", "current"]).trim_end(), value);
-        let list = json(&["settings", &avd, "list", ns, "--json"]);
-        assert_eq!(list["settings"][&key].as_str(), Some(value.as_str()), "{ns} lists it");
-        let del = json(&["settings", &avd, "delete", ns, &key, "--json"]);
-        assert_eq!((&del["deleted"], &del["value"]), (&serde_json::json!(true), &serde_json::Value::Null), "{del}");
-        assert_eq!(ok(&["settings", &avd, "get", ns, &key]).trim_end(), "null");
+    for (backend, other) in [("stock", "native"), ("native", "stock")] {
+        for ns in ["system", "secure", "global"] {
+            let value = format!("{ns} {backend} value");
+            let put = json(&["settings", &avd, "put", ns, &key, &value, "--backend", backend, "--json"]);
+            assert_eq!((put["value"].as_str(), put["backend_used"].as_str()), (Some(value.as_str()), Some(backend)), "{put}");
+            for user in ["0", "current"] {
+                let got = ok(&["settings", &avd, "get", ns, &key, "--user", user, "--backend", backend]);
+                assert_eq!(got.trim_end(), value, "{backend} {ns} as user {user}");
+            }
+            let across = ok(&["settings", &avd, "get", ns, &key, "--backend", other]);
+            assert_eq!(across.trim_end(), value, "{other} reads what {backend} put in {ns}");
+            let list = json(&["settings", &avd, "list", ns, "--backend", backend, "--json"]);
+            assert_eq!(list["settings"][&key].as_str(), Some(value.as_str()), "{backend}: {ns} lists it");
+            let del = json(&["settings", &avd, "delete", ns, &key, "--backend", backend, "--json"]);
+            assert_eq!((&del["deleted"], &del["value"]), (&serde_json::json!(true), &serde_json::Value::Null), "{del}");
+            assert_eq!(ok(&["settings", &avd, "get", ns, &key, "--backend", other]).trim_end(), "null", "{backend} deleted it");
+        }
     }
-    assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
+    let auto = json(&["settings", &avd, "get", "global", &key, "--json"]);
+    assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30: {auto}");
 }
 
 /// `jobs` and `alarms` (#2513) on a real guest: the system's scheduled work lists and parses (a
@@ -399,32 +407,28 @@ fn app_ops_and_notification_policy_set_and_read_back() {
     let (native, stock) = (policy("native", &[]), policy("stock", &[]));
     same(&native, &stock, "the policy");
     let enabled = stock["notifications_enabled"].as_bool();
-    // Do-not-disturb access, for an app that requests it (`SIMEE_E2E_DND_APP`, else the Phone app).
-    // An API 36 image keeps the grant out of the secure setting `dnd_access` reads, so the read-back
-    // fails there on both paths alike: checked only where stock's own read-back works.
+    // Do-not-disturb access, for an app that requests it (`SIMEE_E2E_DND_APP`, else the Phone app,
+    // which an API 36 image grants it from the start): taken away or given by each path, read back
+    // by the other, and put back. An API 36 image records the grant only in `dumpsys
+    // notification`'s condition providers, which both paths read (#2932).
     let dnd_app = std::env::var("SIMEE_E2E_DND_APP").unwrap_or_else(|_| "com.google.android.dialer".into());
-    let dnd = |backend: &str, on: bool| {
-        let args =
-            ["notification-policy", &avd, "--bundle-id", &dnd_app, "--dnd-access", if on { "true" } else { "false" }, "--backend", backend];
-        sim(&args)
+    let has_dnd = |v: &serde_json::Value| v["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str()));
+    let dnd_policy = |backend: &str, extra: &[&str]| {
+        let mut args = vec!["notification-policy", &avd, "--bundle-id", &dnd_app, "--backend", backend];
+        args.extend_from_slice(extra);
+        json(&args)
     };
-    let stock_on = dnd("stock", true);
-    let reads_back = stock_on.status.success();
-    assert!(dnd("stock", false).status.success() || !reads_back, "stock takes the access away again");
-    if !reads_back {
-        let why = String::from_utf8_lossy(&stock_on.stderr).into_owned();
-        assert!(why.contains("do not disturb access after the call"), "{why}");
-        let native_on = dnd("native", true);
-        assert_eq!(String::from_utf8_lossy(&native_on.stderr).lines().last(), why.lines().last(), "the same error by native");
-        eprintln!("app_ops e2e: this image doesn't record do-not-disturb access where it is read; skipped the round trip");
+    let had = has_dnd(&dnd_policy("stock", &[]));
+    assert_eq!(has_dnd(&dnd_policy("native", &[])), had, "both paths read the same do-not-disturb access");
+    for backend in ["native", "stock"] {
+        let other = if backend == "native" { "stock" } else { "native" };
+        let flipped = dnd_policy(backend, &["--dnd-access", if had { "false" } else { "true" }]);
+        assert_eq!(has_dnd(&flipped), !had, "{backend}: {flipped}");
+        assert_eq!(has_dnd(&dnd_policy(other, &[])), !had, "{backend}'s change reads back by {other}");
+        let back = dnd_policy(backend, &["--dnd-access", if had { "true" } else { "false" }]);
+        assert_eq!(has_dnd(&back), had, "{backend}: {back}");
     }
     for backend in ["native", "stock"] {
-        if reads_back {
-            let on: serde_json::Value = serde_json::from_slice(&dnd(backend, true).stdout).expect("json");
-            assert!(on["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str())), "{on}");
-            let off: serde_json::Value = serde_json::from_slice(&dnd(backend, false).stdout).expect("json");
-            assert!(!off["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str())), "{off}");
-        }
         // Posting: the runtime permission from API 33. Below it the POST_NOTIFICATION op doesn't
         // hold (an API 30 image reads it back as default), and both paths say so alike.
         if let Some(was_enabled) = enabled {
@@ -445,6 +449,62 @@ fn app_ops_and_notification_policy_set_and_read_back() {
     assert_eq!(json(&["app-ops", &avd, &app])["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `users`, `getprop` and `exec --root` (#2474) by each path: a second user created with `pm
+/// create-user` is listed by both, targeted by `settings --user`, and removed (gone, or listed
+/// disabled while its removal finishes); the properties both
+/// paths read agree with `getprop` run in the guest; a root `id -u` answers 0. auto prefers native.
+#[test]
+fn users_getprop_and_root_exec_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let name = format!("simee_e2e_{}", std::process::id());
+    let made = ok(&["exec", &avd, "pm", "create-user", &name]);
+    let id: String = made.trim().rsplit(' ').next().unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
+    let uid: u64 = id.parse().unwrap_or_else(|_| panic!("pm create-user printed {made}"));
+    let mut seen = Vec::new();
+    for backend in ["native", "stock"] {
+        let users = json(&["users", &avd, "--backend", backend]);
+        assert_eq!(users["backend_used"], backend, "{users}");
+        let row = users["users"].as_array().and_then(|u| u.iter().find(|u| u["id"] == uid)).cloned();
+        let row = row.unwrap_or_else(|| panic!("{backend} lists user {id}: {users}"));
+        assert_eq!(
+            (row["name"].as_str(), row["kind"].as_str(), &row["current"]),
+            (Some(name.as_str()), Some("full"), &serde_json::json!(false)),
+            "{row}"
+        );
+        assert_eq!(users["current"], 0, "{users}");
+        seen.push(users);
+    }
+    assert_eq!(seen[0]["users"], seen[1]["users"], "native and stock list the same users");
+    assert_eq!(json(&["users", &avd])["backend_used"], "native", "auto prefers native from API 30");
+    // The new user targeted: a setting of its own, not user 0's.
+    let key = format!("simee_e2e_user_{}", std::process::id());
+    ok(&["settings", &avd, "put", "secure", &key, "theirs", "--user", &id]);
+    assert_eq!(ok(&["settings", &avd, "get", "secure", &key, "--user", &id]).trim_end(), "theirs");
+    assert_eq!(ok(&["settings", &avd, "get", "secure", &key, "--user", "0"]).trim_end(), "null");
+    ok(&["exec", &avd, "pm", "remove-user", &id]);
+    // Removal finishes in the background: until then (API 30) the user is listed disabled.
+    let after = json(&["users", &avd]);
+    let left = after["users"].as_array().and_then(|u| u.iter().find(|u| u["id"] == uid));
+    assert!(left.is_none_or(|u| u["flag_names"].as_array().is_some_and(|f| f.iter().any(|f| f == "disabled"))), "{after}");
+
+    let keys = ["ro.build.version.sdk", "ro.build.type", "ro.simee.nope"];
+    let sdk = ok(&["exec", &avd, "getprop", "ro.build.version.sdk"]);
+    for backend in ["native", "stock"] {
+        let mut args = vec!["getprop", avd.as_str()];
+        args.extend(keys);
+        args.extend(["--backend", backend]);
+        let props = json(&args);
+        assert_eq!(props["backend_used"], backend, "{props}");
+        assert_eq!(props["properties"]["ro.build.version.sdk"].as_str(), Some(sdk.trim()), "{props}");
+        assert_eq!(props["missing"], serde_json::json!(["ro.simee.nope"]), "{props}");
+        let all = json(&["getprop", &avd, "--backend", backend]);
+        assert!(all["count"].as_u64().is_some_and(|n| n > 100), "{backend}: {}", all["count"]);
+    }
+    assert_eq!(ok(&["getprop", &avd, "ro.build.version.sdk", "--value"]).trim(), sdk.trim());
+    assert_eq!(ok(&["exec", &avd, "--root", "id", "-u"]).trim(), "0");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -461,6 +521,51 @@ fn logs_stream_reads_the_guests_logcat() {
     assert!(!first.is_empty() && first.len() <= 50, "{first:?}");
     assert!(first.iter().any(|l| l.contains(" I ") || l.contains(" W ") || l.contains(" E ")), "threadtime lines: {first:?}");
     assert!(!read().is_empty());
+}
+
+/// `logs`' buffers, `since`, `regex` and `clear` (#2477), by each backend: a marker logged after
+/// `since` is read back through the guest agent (native) and `adb logcat -d` (stock), the events
+/// buffer reads through both, and a clear of the main buffer by each path empties it.
+#[test]
+fn logs_buffers_since_and_clear_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |p: serde_json::Value| sim_api::call_method(&mut session, "logs", &p);
+    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64;
+    let lines = |v: &serde_json::Value| -> Vec<String> {
+        v["lines"].as_array().expect("lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect()
+    };
+    for backend in ["native", "stock"] {
+        let since = now_ms() - 2_000;
+        let marker = format!("simee-2477-{}-{backend}", std::process::id());
+        let mut s2 = sim_api::Session::default();
+        let logged = sim_api::call_method(
+            &mut s2,
+            "exec",
+            &serde_json::json!({"device": avd, "program": "log", "args": ["-t", "SimeeE2e2477", "-p", "w", &marker]}),
+        );
+        logged.expect("log a marker");
+        let p = serde_json::json!({"device": avd, "backend": backend, "buffer": "main", "since": since, "tag": "SimeeE2e2477", "min_level": "verbose", "regex": "simee-2477"});
+        let read = call(p).expect("read");
+        assert_eq!(read["backend_used"], backend, "{read}");
+        assert_eq!(read["buffers"], serde_json::json!(["main"]));
+        let got = lines(&read);
+        assert!(got.iter().any(|l| l.ends_with(&marker) && l.contains(" W SimeeE2e2477")), "{backend}: {got:?}");
+        assert!(got.iter().all(|l| l.contains("simee-2477")), "the regex keeps only the markers: {got:?}");
+        let events =
+            call(serde_json::json!({"device": avd, "backend": backend, "buffer": "events", "last": "1d", "lines": 20})).expect("events");
+        assert!(!lines(&events).is_empty(), "{backend}: the events buffer has entries: {events}");
+        assert!(sim_core::logcat::parse_line(&lines(&events)[0]).is_some(), "threadtime: {events}");
+        let cleared = call(serde_json::json!({"device": avd, "backend": backend, "buffer": "main", "clear": true})).expect("clear");
+        assert_eq!((cleared["cleared"].as_bool(), cleared["backend_used"].as_str()), (Some(true), Some(backend)), "{cleared}");
+        let after = call(serde_json::json!({"device": avd, "backend": "stock", "buffer": "main", "since": since, "tag": "SimeeE2e2477"}))
+            .expect("after");
+        assert!(!lines(&after).iter().any(|l| l.ends_with(&marker)), "{backend}'s clear emptied main: {after}");
+    }
+    let auto = call(serde_json::json!({"device": avd, "buffer": "crash"})).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30: {auto}");
+    let plain = call(serde_json::json!({"device": avd, "lines": 5})).expect("plain");
+    assert!(plain.is_array(), "a call without backend, buffer, since or clear keeps its list: {plain}");
 }
 
 /// `observe` and `watch` through simee's UiAutomation server (#2104), no APK installed, in the
@@ -931,4 +1036,139 @@ fn push_and_pull_files_round_trip_by_either_backend() {
         }
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Settings' search field focused with the keyboard up, and the text it holds read back with
+/// observe: `(window id, key)` and a reader of its value.
+fn settings_search_field(avd: &str) -> (i64, String) {
+    use serde_json::json;
+    use sim_a11y::wire::ObserveFrame;
+
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    for app in ["com.android.settings", "com.google.android.settings.intelligence"] {
+        call("terminate", json!({"device": avd, "bundle_id": app})).ok();
+    }
+    call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let bar = loop {
+        let frame = ObserveFrame::from_value(&call("observe", json!({"device": avd})).expect("observe")).expect("a frame");
+        let found = frame.windows.iter().filter(|w| w.app.as_deref() == Some("com.android.settings")).find_map(|w| {
+            let n = w
+                .root
+                .as_ref()?
+                .walk()
+                .into_iter()
+                .find(|n| n.identifier.as_deref() == Some("com.android.settings:id/search_action_bar"))?;
+            Some((w.id, n.key.clone()))
+        });
+        if let Some(f) = found {
+            break f;
+        }
+        assert!(std::time::Instant::now() < deadline, "Settings' search bar never showed");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    call("act", json!({"device": avd, "window": bar.0, "key": bar.1, "action": "click"})).expect("click the search bar");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let frame = ObserveFrame::from_value(&call("observe", json!({"device": avd})).expect("observe")).expect("a frame");
+    frame
+        .windows
+        .iter()
+        .find_map(|w| {
+            let n = w.root.as_ref()?.walk().into_iter().find(|n| n.actions.iter().any(|a| a == "set_text"))?;
+            Some((w.id, n.key.clone()))
+        })
+        .expect("the search field")
+}
+
+/// What the field `(window, key)` holds now, as observe reads it.
+fn field_value(avd: &str, field: &(i64, String)) -> String {
+    use serde_json::json;
+    use sim_a11y::wire::ObserveFrame;
+
+    let raw = sim_api::call_method(&mut sim_api::Session::default(), "observe", &json!({"device": avd})).expect("observe");
+    let frame = ObserveFrame::from_value(&raw).expect("a frame");
+    frame
+        .windows
+        .iter()
+        .find(|w| w.id == field.0)
+        .and_then(|w| w.root.as_ref())
+        .and_then(|r| {
+            r.walk()
+                .into_iter()
+                .find(|n| n.key == field.1)
+                .map(|n| n.value.clone().filter(|v| Some(v) != n.hint.as_ref()).unwrap_or_default())
+        })
+        .unwrap_or_default()
+}
+
+/// Raw Android keycodes (#2437) on both backends, by their effect on the guest: keys typed into
+/// Settings' search field land as text (native presses scan codes over the console, stock runs
+/// `input keyevent`), DEL and a CTRL+A, DEL edit it, and BACK leaves the search page and HOME reaches the launcher.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all raw_keycodes`
+#[test]
+#[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
+fn raw_keycodes_type_and_navigate_on_both_backends() {
+    use serde_json::json;
+
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut key = |code: serde_json::Value, backend: &str| {
+        let r = sim_api::call_method(&mut session, "key", &json!({"device": avd, "android_keycode": code, "backend": backend}))
+            .unwrap_or_else(|e| panic!("key {code} on {backend}: {e}"));
+        assert_eq!(r["backend_used"], backend, "{r}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    let field = settings_search_field(&avd);
+    assert_eq!(field_value(&avd, &field), "");
+    for (code, backend) in [("W", "native"), ("KEYCODE_I", "native"), ("F", "stock"), ("KEYCODE_I", "stock")] {
+        key(json!(code), backend);
+    }
+    let typed = field_value(&avd, &field);
+    eprintln!("typed by raw keycodes on {avd}: {typed:?}");
+    assert_eq!(typed, "wifi");
+    key(json!("DEL"), "native");
+    key(json!(67), "stock"); // KEYCODE_DEL by number
+    assert_eq!(field_value(&avd, &field), "wi");
+    // A combination: CTRL+A selects all, DEL removes it, on each path.
+    for backend in ["native", "stock"] {
+        key(json!("F"), backend);
+        let r = sim_api::call_method(
+            &mut sim_api::Session::default(),
+            "key",
+            &json!({"device": avd, "android_keycode": "A", "modifiers": ["CTRL"], "backend": backend}),
+        )
+        .expect("ctrl+a");
+        assert_eq!(r["keys"], json!(["KEYCODE_CTRL_LEFT", "KEYCODE_A"]), "{r}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        key(json!("DEL"), backend);
+        assert_eq!(field_value(&avd, &field), "", "{backend}: select all and delete emptied the field");
+        key(json!("W"), backend);
+        key(json!("I"), backend);
+    }
+    // Navigation, per path: Settings is in front; HOME reaches the launcher.
+    let front = |avd: &str| {
+        let f = sim_api::call_method(&mut sim_api::Session::default(), "foreground", &json!({"device": avd})).expect("foreground");
+        f["bundle_id"].as_str().unwrap_or_default().to_owned()
+    };
+    for backend in ["native", "stock"] {
+        // The search page is in front (its own app): BACK puts the keyboard down, then leaves it
+        // for Settings; HOME then reaches the launcher.
+        settings_search_field(&avd);
+        assert_eq!(front(&avd), "com.google.android.settings.intelligence");
+        let mut backs = 0;
+        while front(&avd) != "com.android.settings" {
+            backs += 1;
+            assert!(backs <= 3, "{backend}: BACK left the search page after {backs} presses");
+            key(json!("BACK"), backend);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        eprintln!("{backend}: {backs} BACK presses left the search page");
+        key(json!("HOME"), backend);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now = front(&avd);
+        assert!(now.contains("launcher"), "{backend}: HOME reached {now}");
+    }
+    assert!(sim(&["observe-stop", &avd]).status.success());
 }

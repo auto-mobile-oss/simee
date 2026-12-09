@@ -67,9 +67,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("tasks", Platform::Android, Support::Missing, Support::All),
     ("window_mode", Platform::Android, Support::Missing, Support::All),
     // `users` and `getprop` (#2474). Stock: `pm list users`, `am get-current-user` and `getprop`
-    // over the `adb` binary. Native, emu's guest channel, is missing.
-    ("users", Platform::Android, Support::Missing, Support::All),
-    ("getprop", Platform::Android, Support::Missing, Support::All),
+    // over the `adb` binary. Native: simee's guest agent's IUserManager and ActivityManager calls
+    // from API 30 (the agent's floor), and `getprop` over simee's own adb client (devices simee's
+    // emu runs; Java has no call that lists every property).
+    ("users", Platform::Android, Support::Since(30), Support::All),
+    ("getprop", Platform::Android, Support::All, Support::All),
     // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
     // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
     // one path (the display's frame callback) and refuses `backend`.
@@ -166,6 +168,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // path (the console's keys and adb's paste) and refuse `backend`.
     ("type", Platform::Ios, Support::All, Support::Missing),
     ("select", Platform::Ios, Support::All, Support::Missing),
+    // `logs` with `backend`, `buffer`, `since` or `clear` (#2477). Android: native is simee's
+    // guest agent reading logd's `logdr` socket and clearing through `logd` (no `logcat`), from
+    // API 30, the agent's floor; stock is `adb logcat -d -b ..` and `logcat -c`. iOS: native is
+    // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
+    ("logs", Platform::Android, Support::Since(30), Support::All),
+    ("logs", Platform::Ios, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -328,7 +336,8 @@ mod tests {
                         include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_transfer.rs"),
-                        include_str!("android_wake_unlock.rs")
+                        include_str!("android_wake_unlock.rs"),
+                        include_str!("android_logs.rs")
                     )
                 }
             };

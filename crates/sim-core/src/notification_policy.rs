@@ -1,6 +1,7 @@
 //! `notification_policy` (#2472): who may listen to, and silence, an Android device's
-//! notifications, and whether an app may post. Listeners and do-not-disturb access are read from
-//! the secure settings that hold them and changed with `cmd notification`; an app's posting is the
+//! notifications, and whether an app may post. Listeners are read from the secure setting that
+//! holds them, do-not-disturb access from `dumpsys notification`'s condition providers (see
+//! [`policy_access`]), and both are changed with `cmd notification`; an app's posting is the
 //! `POST_NOTIFICATIONS` runtime permission from API 33 (`pm grant|revoke`, which the permission
 //! controller mirrors into the `POST_NOTIFICATION` app op) and the bare app op below it. `cmd`
 //! exits 0 on failure, so output is what says whether a command worked. Values reaching the
@@ -12,7 +13,9 @@ use crate::intent::quote;
 
 /// The secure setting holding the enabled listeners' components, colon separated.
 pub const LISTENERS_SETTING: &str = "enabled_notification_listeners";
-/// The secure setting holding the packages with do-not-disturb access, colon separated.
+/// The secure setting that held the packages with do-not-disturb access, colon separated, through
+/// API 30; an API 36 image no longer writes it (#2932), so it is read only where
+/// [`policy_access`] finds no section to read.
 pub const POLICY_ACCESS_SETTING: &str = "enabled_notification_policy_access_packages";
 
 /// The runtime permission that gates an app's posting from API 33.
@@ -77,6 +80,30 @@ pub fn listener_command(component: &str, allow: bool) -> String {
 /// `cmd notification allow_dnd|disallow_dnd <package>`.
 pub fn dnd_command(package: &str, allow: bool) -> String {
     format!("cmd notification {} {}", if allow { "allow_dnd" } else { "disallow_dnd" }, quote(package))
+}
+
+/// The packages user 0 granted do-not-disturb access, from `dumpsys notification`'s `Allowed
+/// condition providers:` list (ManagedServices' approvals for the condition providers, which is
+/// where `cmd notification allow_dnd` and `NotificationManager.setNotificationPolicyAccessGranted`
+/// record the grant on every API level; an API 36 image no longer mirrors it into
+/// [`POLICY_ACCESS_SETTING`], #2932). Only the `isPrimary: true` entries count: the secondary ones
+/// are listeners' and assistants' packages, which hold access through those roles and which the
+/// setting never listed. `None` when the dump has no such list.
+pub fn policy_access(dump: &str) -> Option<Vec<String>> {
+    let mut lines = dump.lines().skip_while(|l| l.trim() != "Allowed condition providers:");
+    let header = lines.next()?;
+    let depth = header.len() - header.trim_start().len();
+    let mut out = Vec::new();
+    for line in lines.take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > depth) {
+        // `com.a:com.b (user: 0 isPrimary: true)`
+        let Some((list, tags)) = line.trim().rsplit_once(" (") else { continue };
+        let tags: Vec<&str> = tags.trim_end_matches(')').split_whitespace().collect();
+        let tag = |k: &str| tags.windows(2).find(|w| w[0] == k).map(|w| w[1]);
+        if tag("user:") == Some("0") && tag("isPrimary:") == Some("true") {
+            out.extend(parse_list(list));
+        }
+    }
+    Some(out)
 }
 
 /// Why `cmd notification` refused, if its output says so (it exits 0 either way).
@@ -213,6 +240,48 @@ mod tests {
         assert!(refusal("java.lang.IllegalArgumentException: no such component\n").is_some());
         assert_eq!(refusal("Listener allowed\n"), None);
         assert_eq!(refusal(""), None);
+    }
+
+    /// `dumpsys notification --noredact`'s listener, assistant and condition provider approvals,
+    /// with com.android.chrome given do-not-disturb access and then without it, on each API level
+    /// (testdata/dnd-access/README.md).
+    #[test]
+    fn dnd_access_is_the_primary_condition_provider_approvals() {
+        let fixtures = [
+            (
+                "api36",
+                include_str!("../testdata/dnd-access/api36-chrome-allowed.txt"),
+                include_str!("../testdata/dnd-access/api36-chrome-disallowed.txt"),
+            ),
+            (
+                "api30",
+                include_str!("../testdata/dnd-access/api30-chrome-allowed.txt"),
+                include_str!("../testdata/dnd-access/api30-chrome-disallowed.txt"),
+            ),
+        ];
+        for (api, allowed, disallowed) in fixtures {
+            let read = |dump: &str| policy_access(dump).unwrap_or_else(|| panic!("{api}: no condition providers"));
+            let (on, off) = (read(allowed), read(disallowed));
+            assert!(on.iter().any(|p| p == "com.android.chrome"), "{api}: {on:?}");
+            assert!(!off.iter().any(|p| p == "com.android.chrome"), "{api}: {off:?}");
+            assert_eq!(on.len(), off.len() + 1, "{api}: only chrome changed");
+            // Listeners and assistants (theirs and the secondary approvals) aren't counted.
+            assert!(on.iter().all(|p| !p.contains('/')), "{api}: {on:?}");
+        }
+        // API 36's secondary approvals: packages of listeners and the assistant.
+        let dump = include_str!("../testdata/dnd-access/api36-chrome-allowed.txt");
+        assert!(dump.contains("com.google.android.apps.nexuslauncher (user: 0 isPrimary: false)"));
+        assert!(!policy_access(dump).expect("read").iter().any(|p| p == "com.google.android.apps.nexuslauncher"));
+    }
+
+    #[test]
+    fn dnd_access_reads_user_0_and_an_empty_list() {
+        let dump = "  Condition providers:\n    Allowed condition providers:\n      com.a:com.b (user: 0 isPrimary: true)\n      com.c (user: 10 isPrimary: true)\n      com.d (user: 0 isPrimary: false)\n    Has user set:\n      com.e (user: 0 isPrimary: true)\n";
+        assert_eq!(policy_access(dump).expect("read"), ["com.a", "com.b"]);
+        // No approvals: the list is there and empty.
+        assert_eq!(policy_access("    Allowed condition providers:\n    Has user set:\n"), Some(Vec::new()));
+        // A dump without the list (a failed or foreign dump) says so.
+        assert_eq!(policy_access("Current Notification Manager state:\n"), None);
     }
 
     // `dumpsys notification --noredact` from an API 36 AVD, trimmed (README.md beside them):

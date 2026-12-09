@@ -606,7 +606,11 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
 
 On macOS: `brew install shellcheck shfmt lychee typos-cli actionlint yamllint`. CI installs pinned
+<<<<<<< ours
 versions in `.github/workflows/ci.yml`'s `checks` job; bump them there. shellcheck is 0.12.0
+=======
+versions in `.github/workflows/ci.yml`'s `docs-scripts` job; bump them there. shellcheck is 0.12.0
+>>>>>>> theirs
 (its release tarball, SHA-256 checked, the version Homebrew ships; `scripts/cloud-env-setup.sh` installs the
 same one). 0.12 added SC2337, so an older local shellcheck won't flag what CI does.
 

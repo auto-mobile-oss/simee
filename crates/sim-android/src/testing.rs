@@ -1516,7 +1516,10 @@ shell)
     # its package mode, and `uidops.<OP>` per op set for its uid, printed first as AppOpsService's
     # shell does on API 36 (`Uid mode: ` before the first only); `NOPE` is an op the device doesn't know (an error on a
     # zero exit, as `appops` does it). `notification_policy`: `notif.listeners` and `notif.dnd`
-    # hold one entry a line, joined by the secure settings that read them; `notif.log` lists the
+    # hold one entry a line: the listeners joined by their secure setting, the do-not-disturb
+    # grants by `dumpsys notification`'s condition providers (an API 36 device leaves the setting
+    # unset, #2932; `notif.dnd-setting` lists them in the setting instead, and the dump without
+    # the condition providers); `notif.log` lists the
     # commands run; `perm.post` is POST_NOTIFICATIONS' grant once `pm` set it (a revoke also sets
     # the uid's op to ignore and the app's importance to NONE, as an API 36 device does);
     # `notif.importance` overrides that importance; `notif.broken` fails the dump.
@@ -1556,7 +1559,8 @@ shell)
       echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
       [ -e "$d/notif.dnd" ] && { grep -vx "$c" "$d/notif.dnd" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.dnd"; }; true;;
     "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
-    "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    "settings get secure 'enabled_notification_policy_access_packages'")
+      if [ -e "$d/notif.dnd-setting" ] && [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
     "dumpsys notification --noredact")
       [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
       imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
@@ -1566,7 +1570,11 @@ shell)
         "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
-        "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
+        "        NotificationChannel{mId='other', mName=Other, mImportance=3}"
+      [ -e "$d/notif.dnd-setting" ] && exit 0
+      printf '%s\n' '  Condition providers:' '    Allowed condition providers:'
+      [ -s "$d/notif.dnd" ] && echo "      $(paste -sd: "$d/notif.dnd") (user: 0 isPrimary: true)"
+      printf '%s\n' '      com.example.listener (user: 0 isPrimary: false)' '    Has user set:';;
     # `users` and `getprop` (#2474): `users.list` beside the script is `pm list users`' answer (user 0 and
     # a work profile without it), `users.current` the current user (0), `users.broken` makes `pm` print
     # an error on a zero exit and `users.nocurrent` makes `am` print its usage; `getprop` lists a few
@@ -2261,6 +2269,10 @@ impl FakeSettingsAgent {
             "links" => Self::links(req),
             "content" => Self::content(req, rows, user),
             "ime" => Self::ime(req, rows, user),
+            // `users`' native path (#2474): the same two users the fake adb's `pm list users` lists.
+            "users" => json!({"ok": true, "current": 0, "users": [
+                {"id": 0, "name": "Owner", "flags": 0xc13, "running": true},
+                {"id": 10, "name": "Work", "flags": 0x1030, "running": false}]}),
             other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
         }
     }
