@@ -2674,7 +2674,7 @@ fn poll_finishes(w: &mut Window, t: f64) -> bool {
 }
 
 /// Pane `p`'s body and screen when it shows its device in 3D: where the compositor draws.
-fn pane_body(w: &Window, p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
+fn pane_body(w: &Window, p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_body::body::Body>, (u32, u32), Rotation)> {
     if !(p.view3d && crate::scene::supported()) {
         return None;
     }
@@ -2687,13 +2687,13 @@ fn pane_body(w: &Window, p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_cor
 /// A connection's device body, as the main window finds its own ([`crate::scene::body_with`]):
 /// decided by the device as the main window last listed it (`listed`; the connection's own copy
 /// while it lists nothing), so a running Android device's comes from its AVD as read.
-fn device_body(listed: &[DeviceInfo], c: &Popped) -> Option<std::sync::Arc<sim_core::body::Body>> {
+fn device_body(listed: &[DeviceInfo], c: &Popped) -> Option<std::sync::Arc<sim_body::body::Body>> {
     let info = listed.iter().find(|d| d.udid == c.info.udid).unwrap_or(&c.info);
     crate::scene::body_with(info, c.android.as_ref())
 }
 
 /// The body pop-out pane `p` is drawn as: its device's, in that device's case color (#1515).
-pub fn drawn(w: &Window, p: &crate::split_view::PaneScene) -> std::sync::Arc<sim_core::body::Body> {
+pub fn drawn(w: &Window, p: &crate::split_view::PaneScene) -> std::sync::Arc<sim_body::body::Body> {
     w.finishes.styled(&p.device, p.body.clone())
 }
 
@@ -5103,11 +5103,11 @@ mod tests {
     /// panes are; with none chosen, the body's own.
     #[test]
     fn a_pop_out_3d_pane_is_drawn_in_its_devices_finish() {
-        use sim_core::finish::{self, Choice};
+        use sim_body::finish::{self, Choice};
         let mut main = main_window(crate::demo);
         act(&mut main, Action::PopOut("pixel_9".into()));
         let mut win = take_window(&mut main, "pixel_9");
-        let body = sim_core::body::get("pixel_9").expect("a Pixel 9");
+        let body = sim_body::body::get("pixel_9").expect("a Pixel 9");
         let scene = |device: &str| crate::split_view::PaneScene {
             mark: crate::split_view::SCENE_MARK,
             focused: false,
@@ -5537,7 +5537,7 @@ mod tests {
         let mut main = main_window(two_running);
         act(&mut main, Action::PopOut("A1".into()));
         let mut win = take_window(&mut main, "A1");
-        win.state.nav.held.press(sim_core::headnav::NavKey::Forward);
+        win.state.nav.held.press(sim_body::headnav::NavKey::Forward);
         assert!(!win.state.nav.held.is_idle());
         win.update(|w, tx| on_focus(w, true, tx));
         assert!(!win.state.nav.held.is_idle(), "gaining focus keeps them");
@@ -5582,7 +5582,7 @@ mod tests {
     /// with no frame between (the moment a loaded CI runner hit), and the turn still goes first.
     #[test]
     fn nav_calls_waits_for_a_turn_queued_behind_a_call_in_flight() {
-        use sim_core::headnav::Step;
+        use sim_body::headnav::Step;
         let mut main = main_window(crate::vision_pro_scene);
         act(&mut main, Action::PopOut("G7".into()));
         let mut win = take_window(&mut main, "G7");
@@ -5611,7 +5611,7 @@ mod tests {
     /// on the pop-out's own line, for its device.
     #[test]
     fn a_popped_out_vision_pro_looks_around() {
-        use sim_core::headnav::{BUTTON_TURN, MOVE_STEP};
+        use sim_body::headnav::{BUTTON_TURN, MOVE_STEP};
         let mut main = main_window(crate::vision_pro_scene);
         act(&mut main, Action::PopOut("G7".into()));
         let mut win = take_window(&mut main, "G7");

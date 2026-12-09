@@ -1,5 +1,5 @@
 //! Running `xctrace` (Instruments' command line) with a deadline: a recording on one process of
-//! one device, and the export of its tables. `sim_core::xctrace` has the arguments, the pairs it
+//! one device, and the export of its tables. `sim_trace::xctrace` has the arguments, the pairs it
 //! refuses and the parser; this file only starts the tool and reads what it wrote.
 //!
 //! Every run has a deadline, because a recording that never finishes saving is a known failure
@@ -11,8 +11,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sim_core::agtrace::Summary;
-use sim_core::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
+use sim_trace::agtrace::Summary;
+use sim_trace::xctrace::{self, SWIFTUI_GROUPS, SWIFTUI_TEMPLATE, SWIFTUI_UPDATES, Version};
 
 use crate::memtools;
 use crate::perf::RawTrace;
@@ -137,8 +137,8 @@ mod tests {
 
     use super::*;
 
-    const UPDATES: &str = include_str!("../../sim-core/testdata/xctrace-swiftui-updates-xcode27.2.xml");
-    const GROUPS: &str = include_str!("../../sim-core/testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
+    const UPDATES: &str = include_str!("../../sim-trace/testdata/xctrace-swiftui-updates-xcode27.2.xml");
+    const GROUPS: &str = include_str!("../../sim-trace/testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
 
     /// A stand-in `xctrace`: a shell script that answers `version`, `record` and `export` as
     /// `behavior` says, and logs its arguments.

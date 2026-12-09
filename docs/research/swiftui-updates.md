@@ -55,7 +55,7 @@ runtime's shared cache for switches found `AG_TRACE`, `AG_TRACE_FILE`, `AG_TRACE
 `AG_TRACE=1` in an app's environment makes it write `$TMPDIR/trace-0001.ag-trace` from launch
 (`AG_TRACE_FILE` is the name's prefix, or an absolute path's). `2` adds value and dirty events
 (`AG_TRACE=3`: 2.7 times the bytes), `4` adds stack frames to the events that make nodes and edges.
-The file is a protobuf stream with no header; `crates/sim-core/src/agtrace.rs` documents what was
+The file is a protobuf stream with no header; `crates/sim-trace/src/agtrace.rs` documents what was
 decoded, all of it from files this runtime wrote:
 
 - an event has a kind, a timestamp in seconds on the host's uptime clock, and arguments;

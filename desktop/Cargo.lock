@@ -4284,6 +4284,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-a11y",
+ "simee-body",
  "simee-bundle",
  "simee-core",
  "simee-coresim",
@@ -4292,6 +4293,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-host",
  "simee-hostclock",
+ "simee-trace",
  "simee-winpipe",
 ]
 
@@ -4308,6 +4310,7 @@ dependencies = [
  "simee-android",
  "simee-apple-tooling",
  "simee-audio",
+ "simee-body",
  "simee-bundle",
  "simee-camera",
  "simee-core",
@@ -4323,6 +4326,7 @@ dependencies = [
  "simee-netshape",
  "simee-recording",
  "simee-rtc",
+ "simee-trace",
  "simee-winpipe",
 ]
 
@@ -4343,6 +4347,16 @@ dependencies = [
  "serde",
  "serde_json",
  "simee-apple-tooling",
+ "simee-core",
+]
+
+[[package]]
+name = "simee-body"
+version = "0.4.0"
+dependencies = [
+ "png 0.18.1",
+ "serde",
+ "serde_json",
  "simee-core",
 ]
 
@@ -4397,6 +4411,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -4436,6 +4451,7 @@ dependencies = [
  "signal-hook",
  "simee-android",
  "simee-api",
+ "simee-body",
  "simee-camera",
  "simee-core",
  "simee-coresim",
@@ -4573,6 +4589,14 @@ name = "simee-rtc"
 version = "0.4.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]

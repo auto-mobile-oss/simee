@@ -427,7 +427,7 @@ SIMEE_UI_UPDATES_AVD=<avd> SIMEE_UI_UPDATES_APP=<package> \
 simee ui-updates <device> <package> --source trace --duration 5
 ```
 
-The fixtures in `crates/sim-core/testdata/compose-trace` are captures of the sample (8 changes,
+The fixtures in `crates/sim-trace/testdata/compose-trace` are captures of the sample (8 changes,
 release builds, API 36) and of the Play Store's sign-in page, cut down by
 [compose-trace/fixture.py](compose-trace/fixture.py): it keeps the app's print events, the track
 events and the clock snapshots byte for byte and drops the rest.

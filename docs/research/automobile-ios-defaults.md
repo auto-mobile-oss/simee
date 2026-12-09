@@ -55,7 +55,7 @@ measurements, and `clone` exists as a method.
 
 A second launchd profile, `automobile`, beside `slim`:
 
-- The data is a table in `crates/sim-core/src/launchd_profiles.rs` (`AUTOMOBILE`: three `Job`s
+- The data is a table in `crates/sim-trace/src/launchd_profiles.rs` (`AUTOMOBILE`: three `Job`s
   with AutoMobile's measured savings and what breaks), checked at compile time like `SLIM`.
   liveactivitiesd moved from `KEPT` to `SLIM_KEPT` (left on by `slim`), since AutoMobile itself
   turns it off and no simee method needs it.

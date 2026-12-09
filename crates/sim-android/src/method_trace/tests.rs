@@ -26,7 +26,7 @@ impl Rig {
     }
 
     fn fixture(&self) {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/art-trace/compose-tiny.trace");
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/art-trace/compose-tiny.trace");
         std::fs::copy(&from, self.dir.join("trace")).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
     }
 
@@ -117,7 +117,7 @@ fn a_missing_file_is_reported() {
 fn another_trace_version_is_named() {
     let rig = Rig::new("version");
     let mut bytes =
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/art-trace/compose-tiny.trace")).expect("fixture");
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/art-trace/compose-tiny.trace")).expect("fixture");
     bytes[4] = 0x05;
     rig.set("trace", &bytes);
     assert!(rig.trace("com.example.app").is_err_and(|e| e.contains("version 0xf05") || e.contains("version")));

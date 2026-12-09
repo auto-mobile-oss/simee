@@ -5,9 +5,9 @@
 //! a Vision Pro Look around and head turns, a head unit only what it has.
 
 use rune::Icon;
+use sim_body::headnav::{BUTTON_TURN, Step};
 use sim_core::device::DeviceInfo;
 use sim_core::form_factor::{FormFactor, Posture};
-use sim_core::headnav::{BUTTON_TURN, Step};
 use sim_core::hid::Button;
 use sim_core::platform::Platform;
 

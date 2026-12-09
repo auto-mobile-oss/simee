@@ -28,6 +28,7 @@ mod android_crash;
 mod android_display_profile;
 mod android_fault;
 mod android_files;
+mod android_ime;
 mod android_intent;
 mod android_locale;
 mod android_logs;
