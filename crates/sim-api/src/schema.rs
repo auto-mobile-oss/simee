@@ -232,6 +232,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
+        // screen_lock (#2473): the credentials are strings; `none` clears the lock.
+        "pin" | "password" | "old" if method == "screen_lock" => Str,
+        "none" if method == "screen_lock" => Bool,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,

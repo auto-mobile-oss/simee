@@ -944,6 +944,26 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: set the screen lock to a PIN or password, or clear it. The credential is secret:
+    /// it is never logged or echoed (but a command line is visible to other users' `ps`).
+    ScreenLock {
+        device: String,
+        /// A PIN: digits, at least 4.
+        #[arg(long)]
+        pin: Option<String>,
+        /// A password: printable ASCII, at least 4.
+        #[arg(long)]
+        password: Option<String>,
+        /// Clear the lock.
+        #[arg(long)]
+        none: bool,
+        /// The credential in force now, which changing or clearing a set lock needs.
+        #[arg(long)]
+        old: Option<String>,
+        /// Which path runs it: `native` (not built yet), `stock` (`locksettings` over adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: copy a host file to the device (`adb push`): `push-file <device> <host> <device-path>`.
     PushFile {
         device: String,
@@ -2784,6 +2804,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
         }
+        Cmd::ScreenLock { device, pin, password, none, old, backend } => {
+            let params = screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("screen_lock", params)?)?)?;
+        }
         Cmd::PushFile { device, host_path, device_path, backend } => {
             let params = transfer_params(&device, "device_path", &device_path, &host_path, false, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("push_file", params)?)?)?;
@@ -4042,6 +4066,23 @@ fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, us
     params
 }
 
+/// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
+fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 3], none: bool, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    for (name, value) in creds {
+        if let Some(v) = value {
+            params[name] = json!(v);
+        }
+    }
+    if none {
+        params["none"] = json!(true);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `push_file`'s and `pull_file`'s parameters: the device side under `key` (`device_path`, or
 /// `bundle_id` for APKs), the host path made absolute (the server may run in another working
 /// directory), `apks` when asked and the backend.
@@ -4710,6 +4751,23 @@ mod tests {
             _ => panic!("rotate --lock didn't parse"),
         }
         assert!(parse(&["rotate", "Pixel", "--user-rotation", "x"]).is_err());
+    }
+
+    /// #2473: `simee screen-lock` sends only what was given.
+    #[test]
+    fn screen_lock_sends_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["screen-lock", "Pixel", "--pin", "4821", "--old", "1111", "--backend", "stock"]) {
+            Ok(Cmd::ScreenLock { device, pin, password, none, old, backend }) => assert_eq!(
+                screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref()),
+                json!({"device": "Pixel", "pin": "4821", "old": "1111", "backend": "stock"})
+            ),
+            _ => panic!("screen-lock didn't parse"),
+        }
+        match parse(&["screen-lock", "Pixel", "--none"]) {
+            Ok(Cmd::ScreenLock { none, .. }) => assert!(none),
+            _ => panic!("--none didn't parse"),
+        }
     }
 
     /// #1807: `simee launch --malloc-stack-logging` sends the `launch` method's flag, and only when given.

@@ -197,6 +197,25 @@ mod tests {
 
     const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
 
+    /// `shutdown --force`'s CarPlay check against a device whose `launchctl` never answers (a
+    /// stopped `launchd_sim`, #2800): bounded the way `force_shutdown` bounds it, it is abandoned
+    /// at the bound instead of holding the sweep forever.
+    #[test]
+    fn a_carplay_check_whose_launchctl_blocks_is_abandoned_before_the_sweep() {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let answer = sim_core::device_stuck::bounded(std::time::Duration::from_millis(300), move || {
+            let mut launchctl = |_: &[String], _: &[(String, String)]| {
+                let _ = blocked.recv();
+                Err::<(String, String), String>("launchd_sim stopped".into())
+            };
+            app_running(&mut launchctl)
+        });
+        assert!(answer.is_none(), "{answer:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        drop(release);
+    }
+
     #[test]
     fn inject_keeps_other_libraries_and_stops_only_a_running_carplayapp() {
         let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart" || c[0] == "kill");

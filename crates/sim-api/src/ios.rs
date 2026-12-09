@@ -2870,8 +2870,14 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
     if device.state() == DeviceState::Shutdown {
         return Ok(json!({"swept": 0, "killed": 0}));
     }
-    if device.state() == DeviceState::Booted {
-        carplay_before_shutdown(device);
+    if device.state() == DeviceState::Booted && !carplay_before_force(device) {
+        eprintln!(
+            "simee: forced shutdown of {} ({}): CarPlay's detach didn't answer within {} s (is its launchd_sim stopped?); \
+             going on without it",
+            info.name,
+            info.udid,
+            sim_core::device_stuck::FORCE_BEFORE_SWEEP.as_secs()
+        );
     }
     let root = sim_coresim::procs::launchd_sim(&info.udid);
     let forced = sim_core::device_stuck::force_stop(&mut ForceIos(device), root);
@@ -2908,6 +2914,19 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
         );
     }
     Err(e)
+}
+
+/// `shutdown --force`'s CarPlay detach ([`carplay_before_shutdown`]) on its own thread, bounded by
+/// [`sim_core::device_stuck::FORCE_BEFORE_SWEEP`] (#2800): it calls into the device, and a stopped
+/// or wedged `launchd_sim` never answers, so the sweep that stops it would never run. Whether it
+/// answered in time; one that didn't is left on its thread and fails once the sweep stops the
+/// `launchd_sim` it waits on.
+fn carplay_before_force(device: &Device) -> bool {
+    let device = device.sendable();
+    sim_core::device_stuck::bounded(sim_core::device_stuck::FORCE_BEFORE_SWEEP, move || {
+        carplay_before_shutdown(&device.into_device());
+    })
+    .is_some()
 }
 
 /// `shutdown --force`'s host for an iOS device: the simulator service's calls and the host's
