@@ -199,6 +199,10 @@ struct Look {
     focus: Option<(i64, String)>,
     /// iOS: the center of the keyboard's return key, in screen pixels, when the frame shows it.
     return_key_at: Option<(f64, f64)>,
+    /// A refusal from a read that worked (no keyboard, another return key, a disabled key): the
+    /// act reports it as a failure, so `auto` doesn't hand the call to stock, which would only
+    /// read the same screen. A look that can't read at all fails instead, and stock may run.
+    refusal: Option<String>,
 }
 
 /// The native path's look: one observe read, and every refusal, before anything is sent, so `auto`
@@ -208,20 +212,24 @@ struct Look {
 /// through and answered as null.
 fn native_look(reader: &mut dyn Reader, platform: Platform, device: &str, req: Request) -> Result<Look, String> {
     let (before, frame) = read(reader, device, platform)?;
-    let Request::Action(action) = req else { return Ok(Look { before, focus: None, return_key_at: None }) };
-    soft::check(action, before.shown, before.return_key.as_deref())?;
+    let Request::Action(action) = req else { return Ok(Look { before, focus: None, return_key_at: None, refusal: None }) };
+    if let Err(why) = soft::check(action, before.shown, before.return_key.as_deref()) {
+        let why = if platform == Platform::Ios && !before.shown { format!("{why}{IOS_HARDWARE_HINT}") } else { why };
+        return Ok(Look { before, focus: None, return_key_at: None, refusal: Some(why) });
+    }
     if platform != Platform::Android {
         let return_key_at = match ios_return_key(&frame, &before) {
             Some(key) if key.get("enabled").and_then(Value::as_bool) == Some(false) => {
-                return Err(format!(
+                let why = format!(
                     "the keyboard's {} key is disabled (iOS turns it off while the field is empty, for example)",
                     before.return_key.as_deref().unwrap_or("return")
-                ));
+                );
+                return Ok(Look { before, focus: None, return_key_at: None, refusal: Some(why) });
             }
             Some(key) => center(key.get("bounds")),
             None => None,
         };
-        return Ok(Look { before, focus: None, return_key_at });
+        return Ok(Look { before, focus: None, return_key_at, refusal: None });
     }
     if before.return_key.is_none() {
         return Err("the keyboard doesn't name its return key (an IME that doesn't expose its keys, or a hardware keyboard in use), so the field's action can't be checked".into());
@@ -229,7 +237,7 @@ fn native_look(reader: &mut dyn Reader, platform: Platform, device: &str, req: R
     let focus = frame.get("focus").filter(|f| !f.is_null()).ok_or("the keyboard is shown but no node has input focus")?;
     let window = focus.get("window").and_then(Value::as_i64).ok_or("the frame's focus names no window")?;
     let key = focus.get("node").and_then(Value::as_str).ok_or("the frame's focus names no node")?;
-    Ok(Look { before, focus: Some((window, key.to_owned())), return_key_at: None })
+    Ok(Look { before, focus: Some((window, key.to_owned())), return_key_at: None, refusal: None })
 }
 
 /// iOS: the keyboard window's return key node: a key (`XCUIElementType` 20) labeled as the
@@ -265,6 +273,9 @@ fn native_act(
     req: Request,
     look: Look,
 ) -> Result<Value, String> {
+    if let Some(why) = look.refusal {
+        return Err(why);
+    }
     let before = look.before;
     match req {
         Request::State { hide: false } => Ok(state_json(&before)),
@@ -297,6 +308,9 @@ fn native_act(
             })?;
             let mut out = state_json(&after);
             out["hidden"] = json!(true);
+            if platform == Platform::Ios {
+                out["warning"] = json!(IOS_HARDWARE_WARNING);
+            }
             Ok(out)
         }
         Request::Action(action) => {
@@ -326,7 +340,11 @@ fn native_act(
                 },
                 _ => return Err("nothing to act on: the look found no focused node or key path".into()),
             };
-            Ok(json!({"action": action.as_str(), "return_key": before.return_key, "via": via}))
+            let mut out = json!({"action": action.as_str(), "return_key": before.return_key, "via": via});
+            if via == "HID return key" {
+                out["warning"] = json!(IOS_HARDWARE_WARNING);
+            }
+            Ok(out)
         }
     }
 }
@@ -337,6 +355,13 @@ fn native(reader: &mut dyn Reader, keys: Option<&mut dyn Keys>, platform: Platfo
     let look = native_look(reader, platform, device, req)?;
     native_act(reader, keys, platform, device, req, look)
 }
+
+/// Added to an iOS `ime_action` refusal for a hidden keyboard: a hide (or a HID Return) leaves the
+/// simulator in hardware-keyboard mode, which keeps the software keyboard down on every later field.
+const IOS_HARDWARE_HINT: &str = " (if a hide or a HID Return ran earlier, the simulator is in hardware-keyboard mode and keeps the software keyboard down: `hardware_keyboard {on: false}` brings it back)";
+
+/// The `warning` on an iOS result that left the simulator in hardware-keyboard mode.
+const IOS_HARDWARE_WARNING: &str = "the simulator is now in hardware-keyboard mode: the software keyboard stays down on later fields until `hardware_keyboard {on: false}`";
 
 /// The HID usage iOS's hide presses: F13, a key nothing types or binds. With the hardware keyboard
 /// connected (`hardware_keyboard`, the simulator's default), a key from it puts the software
@@ -384,6 +409,11 @@ fn stock_look(sh: &impl Shell, req: Request) -> Result<Editor, String> {
     let before = dump(sh)?;
     if let Request::Action(action) = req {
         soft::check(action, before.shown, before.return_key())?;
+        // Enter goes to whatever has focus: with no action named (a TYPE_NULL view, a WebView or
+        // custom editor, no EditorInfo served) it isn't the field's action, so nothing is sent.
+        if before.return_key().is_none() {
+            return Err("the focused field names no editor action (its input type is none, or no EditorInfo is served), so Enter wouldn't be its action: nothing was sent".into());
+        }
     }
     Ok(before)
 }

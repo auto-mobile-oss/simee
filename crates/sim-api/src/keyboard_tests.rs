@@ -208,6 +208,7 @@ fn ios_presses_return_for_the_action_and_a_key_to_hide() {
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Go)).expect("pressed");
     assert_eq!(out["via"], "HID return key");
     assert_eq!(keys.0, [soft::HID_RETURN]);
+    assert!(out["warning"].as_str().is_some_and(|w| w.contains("hardware_keyboard {on: false}")), "{out}");
     // iOS has no other path: a return key it can't tell is let through, and answered as null.
     let mut unknown = frame(true, None);
     unknown["platform"] = json!("ios");
@@ -222,6 +223,12 @@ fn ios_presses_return_for_the_action_and_a_key_to_hide() {
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::State { hide: true }).expect("hidden");
     assert_eq!((&out["hidden"], keys.0.as_slice()), (&json!(true), [IOS_HIDE_USAGE].as_slice()), "{out}");
     assert!(r.sent.is_empty(), "iOS sends no reader actions");
+    assert!(out["warning"].as_str().is_some_and(|w| w.contains("hardware-keyboard mode")), "{out}");
+    let mut down = frame(false, None);
+    down["platform"] = json!("ios");
+    let e = native(&mut FakeReader::new(vec![down]), Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Done))
+        .expect_err("no keyboard");
+    assert!(e.contains("no software keyboard") && e.contains("hardware_keyboard {on: false}"), "{e}");
 }
 
 #[test]
@@ -284,4 +291,32 @@ fn native_and_stock_agree_on_one_screen() {
     let n = native(&mut r, None, Platform::Android, "p", Request::Action(ImeAction::Next)).expect("native");
     let s = stock(&g, Request::Action(ImeAction::Next)).expect("stock");
     assert!(sim_core::backend::parity_diff(&n, &s, ignore).is_empty(), "{n} {s}");
+}
+
+/// The keyboard is up but the served field has no input type: Enter wouldn't be its action.
+#[test]
+fn stock_refuses_an_action_when_the_field_names_none() {
+    let g = FakeGuest::new(&[&dump(true, 0, 0)]);
+    let e = stock(&g, Request::Action(ImeAction::Done)).expect_err("no action");
+    assert!(e.contains("names no editor action") && e.contains("nothing was sent"), "{e}");
+    assert!(!g.ran.borrow().contains(&soft::ENTER_COMMAND.to_owned()), "no Enter sent");
+    assert!(stock(&g, Request::State { hide: false }).is_ok(), "a plain read still answers");
+}
+
+/// A refusal from a read that worked is an act failure (no fallback for a mutating method); a
+/// keyboard that names no return key is a look failure (stock may read it).
+#[test]
+fn a_native_refusal_of_a_read_screen_is_not_a_look_failure() {
+    let mut r = FakeReader::new(vec![frame(true, Some("search"))]);
+    let look = native_look(&mut r, Platform::Android, "p", Request::Action(ImeAction::Send)).expect("looked");
+    assert!(look.refusal.as_deref().is_some_and(|m| m.contains("`search`, not `send`")), "{look:?}");
+    let look = native_look(&mut FakeReader::new(vec![frame(false, None)]), Platform::Android, "p", Request::Action(ImeAction::Done))
+        .expect("looked");
+    assert!(look.refusal.is_some());
+    let e = native_look(&mut FakeReader::new(vec![frame(true, None)]), Platform::Android, "p", Request::Action(ImeAction::Done))
+        .expect_err("can't read");
+    assert!(e.contains("doesn't name its return key"), "{e}");
+    let e = native(&mut FakeReader::new(vec![frame(true, Some("search"))]), None, Platform::Android, "p", Request::Action(ImeAction::Send))
+        .expect_err("refused");
+    assert!(e.contains("`search`, not `send`"), "{e}");
 }
