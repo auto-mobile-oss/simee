@@ -17,7 +17,7 @@ fn observe(json: &str) -> Observation {
 }
 
 fn read(seq: u64) -> Read<'static> {
-    Read { device: "UDID-1", epoch: "00000000000000aa", seq, captured_ns: 1000 * seq, device_uptime_ms: 10 * seq }
+    Read { device: "UDID-1", epoch: "00000000000000aa", seq, captured_ns: 1000 * seq, device_uptime_ms: 10 * seq, rotation: 0 }
 }
 
 fn frame(o: &Observation, seq: u64) -> Value {
@@ -136,4 +136,103 @@ fn clashing_window_ids_and_keys_are_made_unique() {
     let ids: HashSet<i64> = v["windows"].as_array().expect("windows").iter().map(|w| w["id"].as_i64().expect("id")).collect();
     assert_eq!(ids.len(), o.windows.len());
     assert!(ids.iter().all(|&id| (0..=0x7fff_ffff).contains(&id)));
+}
+
+/// An observation as the helper answered it with one process failing (`ios_ax_tests.rs`'s capture
+/// shape): an app whose accessibility server isn't loaded, beside SpringBoard.
+fn with_failed_app() -> Observation {
+    let json = json!({"t": "observe", "v": 1, "ms": 12.5, "processes": [
+        {"pid": 7, "bundle": "a.b", "role": "app", "error": "com.apple.dt.xctest.automation-support.error 5 (AX -25215)"},
+        {"pid": 9, "role": "app"},
+        {"pid": 8, "role": "springboard", "tree": {"class": "SpringBoard", "type": 1, "children": [{"class": "SBWindow", "type": 2}]}},
+    ]});
+    match parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => panic!("not an observation"),
+    }
+}
+
+#[test]
+fn a_landscape_interface_turns_the_display_and_says_how_far() {
+    let o = observe(KEYBOARD);
+    // The display is the portrait screen's pixels turned with the interface; upside down is the
+    // portrait size again. The frame says the quarter turns.
+    for (rotation, size) in [(0, (1206, 2622)), (1, (2622, 1206)), (2, (1206, 2622)), (3, (2622, 1206))] {
+        let v = observe_frame(&o, IPHONE_17, &Read { rotation, ..read(1) });
+        let typed = ObserveFrame::from_value(&v).expect("typed");
+        let d = &typed.displays[0];
+        assert_eq!(((d.width, d.height, d.rotation), display_size(IPHONE_17, rotation)), ((size.0 as i32, size.1 as i32, rotation), size));
+        Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
+    }
+    // A turn past 3 is the same turn.
+    let v = observe_frame(&o, IPHONE_17, &Read { rotation: 5, ..read(1) });
+    assert_eq!(v["displays"][0]["rotation"], 1);
+}
+
+#[test]
+fn a_window_with_no_frame_fills_the_display_as_it_is_turned() {
+    let mut o = observe(KEYBOARD);
+    o.windows[0].bounds = None;
+    let v = observe_frame(&o, IPHONE_17, &Read { rotation: 3, ..read(1) });
+    let first = v["windows"].as_array().expect("windows").iter().find(|w| w["pid"] == json!(o.windows[0].pid)).expect("window");
+    assert_eq!(first["bounds"], json!({"x": 0, "y": 0, "width": 2622, "height": 1206}));
+    // The helper's own bounds are in the interface's space already: sent as read.
+    let kept = observe_frame(&observe(KEYBOARD), IPHONE_17, &Read { rotation: 3, ..read(1) });
+    let plain = frame(&observe(KEYBOARD), 1);
+    let boxes = |v: &Value| v["windows"].as_array().expect("windows").iter().map(|w| w["bounds"].clone()).collect::<Vec<_>>();
+    assert_eq!(boxes(&kept), boxes(&plain));
+}
+
+#[test]
+fn a_failed_process_is_in_the_frames_errors_and_a_clean_read_has_none() {
+    let o = with_failed_app();
+    let v = frame(&o, 1);
+    assert_eq!(
+        v["errors"],
+        json!([
+            {"pid": 7, "app": "a.b", "error": "com.apple.dt.xctest.automation-support.error 5 (AX -25215)"},
+            {"pid": 9, "app": null, "error": "no tree"}
+        ])
+    );
+    let typed = ObserveFrame::from_value(&v).expect("typed");
+    assert_eq!(typed.errors.len(), 2);
+    assert_eq!((typed.errors[1].app.as_deref(), typed.errors[1].pid), (None, 9));
+    Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
+    // The other processes' windows are still there.
+    assert_eq!(v["windows"].as_array().expect("windows").len(), 1);
+
+    assert_eq!(frame(&observe(KEYBOARD), 1)["errors"], json!([]), "a clean read says so");
+}
+
+#[test]
+fn errors_and_a_turn_ride_on_a_diff_that_applies() {
+    let clean = {
+        let mut o = with_failed_app();
+        o.errors.clear();
+        o
+    };
+    let failed = with_failed_app();
+    let turned = |o: &Observation, rotation, seq| Frame::new(&observe_frame(o, IPHONE_17, &Read { rotation, ..read(seq) })).expect("frame");
+    let (a, b, c) = (turned(&clean, 0, 1), turned(&failed, 0, 2), turned(&failed, 1, 3));
+
+    let d = a.diff(&b);
+    assert!(!d.is_empty(), "a process failing is a change");
+    assert_eq!(d.errors.as_ref().map(Vec::len), Some(2));
+    assert!(d.displays.is_none());
+    let mut held = a.clone();
+    held.apply(&d).expect("applies");
+    assert_eq!(held.to_value(), b.to_value());
+    assert!(b.diff(&b).is_empty());
+    assert!(b.diff(&b).errors.is_none(), "the same failures are not sent again");
+
+    let d = b.diff(&c);
+    assert!(d.errors.is_none());
+    assert_eq!(d.displays.as_ref().map(|v| (v[0].width, v[0].height, v[0].rotation)), Some((2622, 1206, 1)));
+    let mut held = b.clone();
+    held.apply(&d).expect("applies");
+    assert_eq!(held.to_value(), c.to_value());
+
+    // Recovering sends the empty list.
+    let d = c.diff(&turned(&clean, 1, 4));
+    assert_eq!(d.errors, Some(vec![]));
 }

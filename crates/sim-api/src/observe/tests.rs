@@ -525,6 +525,29 @@ fn observe_reads_and_passes_the_readers_error_through() {
 }
 
 #[test]
+fn observe_has_one_path_and_stock_answers_unsupported_naming_what_is_missing() {
+    let mut fake = Fake::default();
+    let dev = device("backend");
+    for platform in [Platform::Ios, Platform::Android] {
+        for backend in [None, Some("auto"), Some("native")] {
+            let p = backend.map_or_else(|| json!({}), |b| json!({"backend": b}));
+            let got = call(&mut fake, platform, &dev, "observe", &p).expect("observe");
+            assert_eq!(got["backend_used"], "native", "{platform:?} {backend:?}: {got}");
+            assert!(got.get("fallback_reason").is_none(), "{got}");
+        }
+        let reads = fake.asserts.lock().expect("lock").len();
+        let e = call(&mut fake, platform, &dev, "observe", &json!({"backend": "stock"})).expect_err("no stock path");
+        assert!(e.starts_with("unsupported: observe has no stock path"), "{e}");
+        let missing =
+            if platform == Platform::Ios { "`simctl` has no accessibility tree" } else { "`adb` has no resident UiAutomation reader" };
+        assert!(e.contains(missing), "{e}");
+        assert_eq!(fake.asserts.lock().expect("lock").len(), reads, "nothing was read for a stock request");
+    }
+    let e = call(&mut fake, Platform::Ios, &dev, "observe", &json!({"backend": "adb"})).expect_err("not a backend");
+    assert!(e.contains("auto|native|stock"), "{e}");
+}
+
+#[test]
 fn a_cursor_gives_the_diffs_after_it_and_joining_gives_the_frame_now() {
     let mut fake = Fake::default();
     let dev = device("cursor");
