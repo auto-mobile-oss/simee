@@ -609,6 +609,27 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("launch", "{pid: number|null, activity?: string}"),
     ("terminate", "null"),
     (
+        "app_state",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "wait_for_app_state",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, matched: boolean, waited_ms: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "background_app",
+        r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,
+            suspended: boolean|null, was: string, pressed_home: boolean, killed: boolean, waited_ms: number, note?: string,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "crash_app",
+        r#"{bundle_id: string, pid: number, signal: string, crashed: boolean, state: string, report: string|null, waited_ms: number,
+            note?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "startup_time",
         "{kind: string, method: string, runs: number, median_ms: number, p90_ms: number, min_ms: number, max_ms: number, samples_ms: [number], discarded?: [string], activity?: string, os_transition_median_ms?: number}",
     ),

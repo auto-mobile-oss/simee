@@ -103,6 +103,19 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
     // core tool takes no `backend`, for the core tools/list's size budget).
     ("settle", Platform::Ios, Support::All, Support::All),
+    // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
+    // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
+    // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
+    // spawn`'s `launchctl list` and `launchctl kill`, the host's `ps -o stat=` and `foreground`'s
+    // stock read. simctl has no Home, so `background_app` has no stock path on iOS.
+    ("app_state", Platform::Android, Support::All, Support::All),
+    ("app_state", Platform::Ios, Support::All, Support::All),
+    ("wait_for_app_state", Platform::Android, Support::All, Support::All),
+    ("wait_for_app_state", Platform::Ios, Support::All, Support::All),
+    ("background_app", Platform::Android, Support::All, Support::All),
+    ("background_app", Platform::Ios, Support::All, Support::Missing),
+    ("crash_app", Platform::Android, Support::All, Support::All),
+    ("crash_app", Platform::Ios, Support::All, Support::All),
     // `observe` (#2430). Native: the resident reader (Android's UiAutomation server, iOS's in-device
     // accessibility helper). Stock: none; `simctl` and `adb` have no equivalent, so `backend: stock`
     // answers `unsupported`.
@@ -213,6 +226,10 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "settle" => {
             &["settle_s", "ui_s", "cpu_pct", "foreground_cpu_pct", "background_cpu_pct", "cpu_s", "background_cpu_s", "procs", "trace"]
         }
+        // How long each path took, and which report it found (the same one, read the same way).
+        "wait_for_app_state" | "background_app" => &["waited_ms"],
+        // A crash is of a new process each run: its pid and report differ.
+        "crash_app" => &["waited_ms", "pid", "report"],
         _ => &[],
     }
 }
@@ -263,6 +280,15 @@ mod tests {
                     )
                 }
             };
+            // An app's lifecycle (#2442): one module per platform runs each of its methods by name.
+            if crate::app_state::METHODS.contains(m) {
+                let module = match platform {
+                    Platform::Ios => include_str!("ios/app_state.rs"),
+                    Platform::Android => include_str!("android_app_state.rs"),
+                };
+                assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
             // wait after the pick; `boot`'s `ready: "ui"` runs after the boot).
             let arm = format!("\"{m}\" => crate::backend::run(\n");

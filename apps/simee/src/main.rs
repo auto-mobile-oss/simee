@@ -874,6 +874,52 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// An app's state as JSON: foreground, background, suspended or terminated, with its pid.
+    AppState {
+        device: String,
+        bundle_id: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Wait until an app is in a state (running, foreground, background, suspended, terminated);
+    /// prints the state as JSON with `matched` and `waited_ms`, and exits non-zero if it never came.
+    WaitForAppState {
+        device: String,
+        bundle_id: String,
+        state: String,
+        /// How long to wait, in milliseconds (default 5000, at most 60000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
+    BackgroundApp {
+        device: String,
+        bundle_id: String,
+        #[arg(long)]
+        kill: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Crash a running app with a signal (default SIGABRT) and wait for its crash report; prints
+    /// the result as JSON.
+    CrashApp {
+        device: String,
+        bundle_id: String,
+        /// SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGTRAP.
+        #[arg(long)]
+        signal: Option<String>,
+        /// How long to wait for the crash and its report, in milliseconds (default 60000, at most 180000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
     /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
@@ -2823,6 +2869,31 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["backend"] = json!(b);
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
+        }
+        Cmd::AppState { device, bundle_id, backend } => {
+            let r = call("app_state", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::WaitForAppState { device, bundle_id, state, timeout_ms, backend } => {
+            let r = call(
+                "wait_for_app_state",
+                json!({"device": device, "bundle_id": bundle_id, "state": state, "timeout_ms": timeout_ms, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["matched"] != json!(true) {
+                anyhow::bail!("{bundle_id} wasn't {state} within the timeout (it is {})", text(&r["state"]));
+            }
+        }
+        Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
+            let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::CrashApp { device, bundle_id, signal, timeout_ms, backend } => {
+            let r = call(
+                "crash_app",
+                json!({"device": device, "bundle_id": bundle_id, "signal": signal, "timeout_ms": timeout_ms, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
@@ -5058,6 +5129,10 @@ mod tests {
             "startup_time",
             "apps",
             "app_info",
+            "app_state",
+            "wait_for_app_state",
+            "background_app",
+            "crash_app",
             "appearance",
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
