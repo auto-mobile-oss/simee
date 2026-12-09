@@ -6,16 +6,29 @@
 
 pub mod budget;
 pub mod capability;
+mod check_pattern;
 pub mod conflict;
 pub mod contract;
+mod derive;
 pub mod events;
+mod fields;
+mod gates;
 pub mod json;
+mod object_rules;
 pub mod patch;
 mod platform;
+mod platform_blocks;
+mod platform_gates;
 pub mod pointer;
 mod policy;
+mod repeat;
 pub mod revisions;
+mod routes;
 mod semantic;
+mod shared_element;
+mod state_types;
+mod strings;
+mod template;
 pub mod validate;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

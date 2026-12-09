@@ -165,12 +165,12 @@ fn invalid_specs_are_rejected_as_the_corpus_says() {
     assert!(stale.is_empty(), "now matching; remove from corpus-baseline.txt:\n{}", stale.join("\n"));
 }
 
-/// The gates ported so far never name a capability the corpus does not record for a valid spec.
+/// The gate table names exactly the capabilities the corpus records for every valid spec.
 #[test]
-fn ported_capability_gates_agree_with_the_corpus() {
+fn capability_gates_agree_with_the_corpus() {
     let inventory: Value =
         serde_json::from_str(&std::fs::read_to_string(root().join("prototype-spec/corpus.json")).expect("inventory")).expect("JSON");
-    let mut exact = 0;
+    let mut mismatched = Vec::new();
     for (name, spec) in fixtures("valid") {
         let spec = if spec.is_object() {
             spec
@@ -182,8 +182,9 @@ fn ported_capability_gates_agree_with_the_corpus() {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         let computed: BTreeSet<String> = simee_prototype::capability::gate_capabilities(&spec, None).into_iter().collect();
-        assert!(computed.is_subset(&recorded), "{name}: gates name {computed:?}, the corpus records {recorded:?}");
-        exact += usize::from(computed == recorded);
+        if computed != recorded {
+            mismatched.push(format!("{name}: gates name {computed:?}, the corpus records {recorded:?}"));
+        }
     }
-    assert!(exact >= 88, "gates match the recorded set of {exact} valid specs");
+    assert!(mismatched.is_empty(), "{} valid specs:\n{}", mismatched.len(), mismatched.join("\n"));
 }

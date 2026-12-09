@@ -1,12 +1,16 @@
 //! Capability gates: which renderer capabilities a spec needs, so a renderer that does not
 //! advertise one refuses the spec with a precise message instead of drawing it wrong.
 //!
-//! A gate names a capability and finds the authored fields that need it. The table here holds
-//! the gates ported so far; `required_capabilities` and the `supported_capabilities` option
-//! work for any gate added to it.
+//! A gate names a capability and finds the authored fields that need it. `GATES` is AutoMobile's
+//! `PROTOTYPE_SPEC_CAPABILITY_GATES` in its order (the features' own gates live in `gates.rs` and
+//! `platform_gates.rs`); `table` appends the platform module gates generated from the contract's
+//! `platformModules`, as AutoMobile's `PROTOTYPE_PLATFORM_MODULE_GATES` does.
 
+use crate::gates as g;
+use crate::platform_gates as p;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 /// The renderer a spec is for, when the caller knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +53,7 @@ fn nodes(spec: &Value) -> Vec<(&Map<String, Value>, String)> {
     crate::semantic::walk_nodes(spec)
 }
 
-const GLASS_NAMESPACE_FIELDS: [&str; 4] = ["glassGroup", "glassUnion", "glassTransition", "backgroundExtension"];
+pub(crate) const GLASS_NAMESPACE_FIELDS: [&str; 4] = ["glassGroup", "glassUnion", "glassTransition", "backgroundExtension"];
 
 /// Authored styles, including conditional styles: `surface` and `glass`, and iOS glass namespaces.
 fn glass_fields(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
@@ -112,7 +116,13 @@ pub const GATES: &[Gate] = &[
         fields: scroll_edge_fields,
         message: |fields, _| plain_message("prototype_scroll_edge_effect_v1", fields),
     },
+    g::LOOPS,
+    g::MOTION_TOKENS,
+    g::CONTENT_TRANSITION,
     Gate { capability: "prototype_links_v1", fields: links_fields, message: |fields, _| plain_message("prototype_links_v1", fields) },
+    p::ROUTES,
+    g::KEYFRAMES,
+    g::CUSTOM_SHADERS,
     Gate {
         capability: "prototype_design_platform_v1",
         fields: design_platform_fields,
@@ -123,7 +133,104 @@ pub const GATES: &[Gate] = &[
             )
         },
     },
+    g::ICON_EFFECTS,
+    g::MOTION_V3,
+    g::STYLE_POLISH_V2,
+    g::ADAPTIVE,
+    g::DRAWER,
+    g::TOOLTIP,
+    g::M3_EXPRESSIVE,
+    g::STRINGS,
+    g::REMOTE_IMAGE,
+    g::SEMANTICS,
+    g::NESTED_REPEAT,
+    g::DERIVE,
+    g::FORMAT,
+    g::STRING_CONDITIONS,
+    g::SCROLL_MOTION,
+    g::PLATFORM_NAMESPACE,
+    g::THEME_MODES,
+    g::DATA_MODEL,
+    g::TEXT_FIELD_OPTIONS,
+    g::TEXT_FIELD_ACTIONS,
+    g::TEXT_FIELD_LEADING_ICON,
+    g::FLOW_GRID,
+    g::PAGER_STATE_KEY,
+    g::BAR_SCROLL,
+    g::PAGER_OPTIONS,
+    g::GESTURES,
+    g::CAROUSEL,
+    g::REFRESH,
+    g::SWIPE_ACTIONS,
+    g::SEARCH_BAR,
+    g::BACKDROP,
+    g::MEDIA_ITEMS,
+    g::LOADING_STATES,
+    g::WINDOW_CONTROLS,
+    g::LAYOUT_DIRECTION,
+    g::HIDE_KEYBOARD,
+    g::WINDOW_MOTION,
+    g::MOTION_V2,
+    g::CHOREOGRAPHY,
+    g::EFFECTS,
+    g::LAZY_LIST,
+    g::CHART,
+    g::CHAT_SCROLL,
+    g::RICH_TEXT,
+    g::LINKIFY,
+    g::MENUS,
+    p::STACK,
+    g::REDUCED_MOTION,
+    g::SHARED_ELEMENT_V2,
+    g::SHARED_ELEMENT,
+    g::STACK_PATTERNS,
+    g::STACK_TRANSITIONS,
+    g::EMIT_CONTEXT,
+    g::CHECKS,
+    g::DATA_ACTIONS_V3,
+    g::DATA_ACTIONS_V2,
+    g::DATA_ACTIONS,
+    g::TIMERS,
+    g::STORAGE,
+    p::NETWORK,
+    p::NETWORK_DEVICE,
+    p::PLATFORM,
+    p::NETWORK_UPLOAD,
 ];
+
+pub(crate) type Fields = Box<dyn Fn(&Value, Option<Renderer>) -> Vec<String> + Send + Sync>;
+pub(crate) type Message = Box<dyn Fn(&[String], Option<Renderer>) -> String + Send + Sync>;
+
+/// One gate of the whole table: a `GATES` entry or a generated platform module gate.
+pub struct TableGate {
+    pub capability: String,
+    pub(crate) fields: Fields,
+    pub(crate) message: Message,
+}
+
+impl TableGate {
+    /// The authored paths that need this capability, in tree order.
+    pub fn fields(&self, spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
+        (self.fields)(spec, renderer)
+    }
+}
+
+/// `GATES`, then one gate per `platformModules` module (its backends and device channels after
+/// it), then one per call or event capability.
+pub fn table() -> &'static [TableGate] {
+    static TABLE: OnceLock<Vec<TableGate>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table: Vec<TableGate> = GATES
+            .iter()
+            .map(|gate| {
+                let (fields, message) = (gate.fields, gate.message);
+                TableGate { capability: gate.capability.to_owned(), fields: Box::new(fields), message: Box::new(message) }
+            })
+            .collect();
+        table.extend(p::module_gates());
+        table
+    })
+}
 
 /// Capabilities a spec declares in `requires`, in either of its two forms.
 pub fn declared_capabilities(spec: &Value) -> Vec<String> {
@@ -138,12 +245,12 @@ pub fn declared_capabilities(spec: &Value) -> Vec<String> {
 
 /// Every capability a spec needs: the gate table's, then the declared ones the table did not name.
 pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Required> {
-    let mut required: Vec<Required> = GATES
+    let mut required: Vec<Required> = table()
         .iter()
         .filter_map(|gate| {
             let fields = (gate.fields)(spec, renderer);
             (!fields.is_empty()).then(|| Required {
-                capability: gate.capability.to_owned(),
+                capability: gate.capability.clone(),
                 message: (gate.message)(&fields, renderer),
                 fields,
             })
@@ -164,19 +271,16 @@ pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Re
 /// Capability names the gate table alone requires, sorted: the set the shared corpus records.
 pub fn gate_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
     let names: BTreeSet<String> =
-        GATES.iter().filter(|gate| !(gate.fields)(spec, renderer).is_empty()).map(|gate| gate.capability.to_owned()).collect();
+        table().iter().filter(|gate| !(gate.fields)(spec, renderer).is_empty()).map(|gate| gate.capability.clone()).collect();
     names.into_iter().collect()
 }
 
-/// The error for a renderer that lacks capabilities the spec needs, naming them in order.
+/// The error for a renderer that lacks capabilities the spec needs (`unsupportedCapabilitiesError`
+/// with the gate capabilities, as AutoMobile's corpus computes them): the gate table's, sorted,
+/// then the declared ones, each named once.
 pub(crate) fn unsupported_error(spec: &Value, supported: &BTreeSet<String>) -> Option<String> {
     let mut missing: Vec<String> = Vec::new();
-    for gate in GATES.iter().filter(|g| !(g.fields)(spec, None).is_empty()) {
-        if !supported.contains(gate.capability) && !missing.iter().any(|m| m == gate.capability) {
-            missing.push(gate.capability.to_owned());
-        }
-    }
-    for capability in declared_capabilities(spec) {
+    for capability in gate_capabilities(spec, None).into_iter().chain(declared_capabilities(spec)) {
         if !supported.contains(&capability) && !missing.contains(&capability) {
             missing.push(capability);
         }
