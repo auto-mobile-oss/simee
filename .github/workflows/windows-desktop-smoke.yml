@@ -33,6 +33,7 @@ on:
       - "crates/sim-api/**"
       - "crates/sim-apple-tooling/**"
       - "crates/sim-audio/**"
+      - "crates/sim-body/**"
       - "crates/sim-bundle/**"
       - "crates/sim-camera/**"
       - "crates/sim-core/**"

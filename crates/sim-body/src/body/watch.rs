@@ -461,7 +461,7 @@ fn straps(body: &Body, band: f32) -> Vec<Block> {
 #[cfg(test)]
 mod checks {
     use super::*;
-    use crate::form_factor::Kind;
+    use sim_core::form_factor::Kind;
 
     /// The bodies the pins and checks below run over: the table's watches, the generic Wear OS
     /// shapes, a small round Wear OS and an Apple Watch the table doesn't list.

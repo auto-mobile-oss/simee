@@ -124,13 +124,13 @@ pub const GENERIC: Profile = Profile {
 pub const DUO_OPEN: [f32; 9] = [0.08, 0.14, 0.22, 0.28, 0.36, 0.46, 0.55, 0.65, 0.76];
 /// Its medium hand close: a fast start easing into closed.
 pub const DUO_CLOSE: [f32; 9] = [0.12, 0.26, 0.38, 0.49, 0.59, 0.67, 0.74, 0.82, 0.90];
-/// Its postures as the API's `fold` names them ([`crate::duo`]), at the angles the view draws them
+/// Its postures as the API's `fold` names them ([`sim_core::duo`]), at the angles the view draws them
 /// at: closed, the book, and open where open rests ([`IPHONE_DUO`]'s `opened`).
-pub const DUO_POSTURES: [(&str, f32); 3] = [("closed", 0.0), ("half-opened", crate::duo::BOOK as f32), ("opened", 177.0)];
+pub const DUO_POSTURES: [(&str, f32); 3] = [("closed", 0.0), ("half-opened", sim_core::duo::BOOK as f32), ("opened", 177.0)];
 
 /// The iPhone Duo: about 0.6 s each way on the recorded curves; open rests at 177°; it takes any
 /// angle as a drag goes (`fold {angle, continuous}`: the runtime's device-state relay, which
-/// SpringBoard's continuous fold follows; [`crate::hinge_relay`]), and its content swaps screens
+/// SpringBoard's continuous fold follows; [`sim_core::hinge_relay`]), and its content swaps screens
 /// at about 85°.
 pub const IPHONE_DUO: Profile = Profile {
     opened: 177.0,
@@ -141,10 +141,10 @@ pub const IPHONE_DUO: Profile = Profile {
 };
 
 /// The iPhone Duo on a runtime its continuous hinge isn't verified on
-/// ([`crate::hinge_relay::refusal`]): its display tool sweeps to postures.
+/// ([`sim_core::hinge_relay::refusal`]): its display tool sweeps to postures.
 pub const IPHONE_DUO_POSTURES: Profile = Profile { sync: Sync::Postures(&DUO_POSTURES), ..IPHONE_DUO };
 
-/// The motion profile of the body `id` (`sim_core::body::Body::id`).
+/// The motion profile of the body `id` (`sim_body::body::Body::id`).
 pub fn profile(id: &str) -> &'static Profile {
     match id {
         "iPhone-Duo" => &IPHONE_DUO,
@@ -157,7 +157,7 @@ pub fn profile(id: &str) -> &'static Profile {
 /// ([`IPHONE_DUO_POSTURES`]).
 pub fn profile_on(id: &str, runtime_id: &str) -> &'static Profile {
     match profile(id) {
-        p if *p == IPHONE_DUO && crate::hinge_relay::refusal(runtime_id).is_some() => &IPHONE_DUO_POSTURES,
+        p if *p == IPHONE_DUO && sim_core::hinge_relay::refusal(runtime_id).is_some() => &IPHONE_DUO_POSTURES,
         p => p,
     }
 }

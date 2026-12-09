@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::device::DeviceInfo;
-use crate::fold;
-use crate::form_factor::{Kind, matrix};
-use crate::overlay::Keepout;
-use crate::rotation::Rotation;
-use crate::safe_area::Source as SafeSource;
+use sim_core::device::DeviceInfo;
+use sim_core::fold;
+use sim_core::form_factor::{Kind, matrix};
+use sim_core::overlay::Keepout;
+use sim_core::rotation::Rotation;
+use sim_core::safe_area::Source as SafeSource;
 
 /// How closely a drawn screen matches simee's pixels (aspect and px/ppi size): 0.1%.
 const EXACT: f32 = 0.001;
@@ -37,7 +37,7 @@ fn apple_type(id: &str, name: &str, family: &str, (w, h): (u32, u32), scale: u32
         screen_height: f64::from(h),
         screen_scale: f64::from(scale),
         platform: Platform::Ios,
-        form_factor: crate::form_factor::apple_type_form_factor(&format!("com.apple.CoreSimulator.SimDeviceType.{id}"), family),
+        form_factor: sim_core::form_factor::apple_type_form_factor(&format!("com.apple.CoreSimulator.SimDeviceType.{id}"), family),
     }
 }
 
@@ -382,7 +382,7 @@ fn hinge_config(ty: u8, sub_type: u8, ranges: &str, area: Option<&str>) -> impl 
 
 /// The body of an unlisted foldable whose AVD has this hinge.
 fn avd_foldable(name: &str, get: impl Fn(&str) -> Option<String>) -> Arc<Body> {
-    let profile = crate::form_factor::android_profile(&get);
+    let profile = sim_core::form_factor::android_profile(&get);
     assert_eq!(profile.kind.form_factor, FormFactor::Foldable);
     for_android_hinge(name, &profile, fold::Hinge::from_config(&get).as_ref()).expect("body")
 }
@@ -688,7 +688,7 @@ fn an_unlisted_foldable_takes_its_avds_hinge() {
     // Without a hinge description the body is the vertical 0-180° book it always was; so is a
     // profile that is not a foldable, whatever hinge it is handed.
     let get = hinge_config(0, 0, "0-180", None);
-    let profile = crate::form_factor::android_profile(&get);
+    let profile = sim_core::form_factor::android_profile(&get);
     let book = for_android("flip", &profile).expect("body");
     check_fold(&book, true, (0.0, 180.0));
     assert_eq!(for_profile(&profile).map(|b| b.id.clone()), Some(book.id.clone()));
@@ -1018,7 +1018,7 @@ fn a_live_pixel_avd_gets_its_own_row_at_any_resolution() {
     for (id, px, density, lenses) in phones {
         for scale in [None, Some(720), Some(540)] {
             let config = avd_config(id, px, density, scale);
-            let profile = crate::form_factor::android_profile(&config);
+            let profile = sim_core::form_factor::android_profile(&config);
             assert_eq!(profile.kind.form_factor, FormFactor::Phone, "{id}");
             let b = for_android_image(id, &profile, None, "google_apis").expect("body");
             assert_eq!(b.id, id, "{id} at {scale:?}: the row, not a generic body");
@@ -1026,7 +1026,7 @@ fn a_live_pixel_avd_gets_its_own_row_at_any_resolution() {
             assert_eq!(cameras, lenses, "{id} at {scale:?}");
         }
         // Another panel under the same name (a different aspect) is not the row.
-        let odd = crate::form_factor::android_profile(avd_config(id, (1080, 1920), 420, None));
+        let odd = sim_core::form_factor::android_profile(avd_config(id, (1080, 1920), 420, None));
         assert!(matches!(for_android(id, &odd).expect("generic").source, Source::Generic(_)), "{id}");
     }
 }
@@ -1333,7 +1333,7 @@ fn with_extras() -> Vec<Arc<Body>> {
 fn every_measured_iphone_cutout_has_a_body_with_that_cutout() {
     // The overlay draws the cutout from ios_display; a type with no body row would draw it over a
     // generic slab with none (#1409).
-    for d in crate::ios_display::TABLE.iter().filter(|d| d.cutout.is_some()) {
+    for d in sim_core::ios_display::TABLE.iter().filter(|d| d.cutout.is_some()) {
         let b = get(d.id).unwrap_or_else(|| panic!("{} has a measured cutout but no body row", d.id));
         let kind = d.cutout.map(|(k, _)| k);
         assert_eq!(b.screens[0].cutout.map(|c| c.kind), kind, "{}", d.id);
@@ -1344,7 +1344,7 @@ fn every_measured_iphone_cutout_has_a_body_with_that_cutout() {
 fn the_iphone_18_pro_island_is_the_measured_one() {
     let b = get("iPhone-18-Pro").expect("row");
     let island = b.screens[0].cutout.expect("island");
-    let (_, _, size) = crate::ios_display::get("iPhone-18-Pro").and_then(|d| d.cutout_mm(460.0)).expect("measured");
+    let (_, _, size) = sim_core::ios_display::get("iPhone-18-Pro").and_then(|d| d.cutout_mm(460.0)).expect("measured");
     assert_eq!(island.kind, CutoutKind::Island);
     assert_eq!(island.size, size);
     let wide = get("iPhone-17-Pro").expect("row").screens[0].cutout.expect("island");
@@ -1521,14 +1521,15 @@ fn every_sculpt_is_closed_and_faces_out() {
     });
 }
 
-fn listed_device(platform: Platform, ty: &str, state: crate::device::DeviceState) -> DeviceInfo {
+fn listed_device(platform: Platform, ty: &str, state: sim_core::device::DeviceState) -> DeviceInfo {
     let (sub, runtime) = match platform {
         Platform::Ios => {
-            (crate::platform::SubPlatform::Apple(crate::platform::AppleOs::Ios), "com.apple.CoreSimulator.SimRuntime.iOS-26-0")
+            (sim_core::platform::SubPlatform::Apple(sim_core::platform::AppleOs::Ios), "com.apple.CoreSimulator.SimRuntime.iOS-26-0")
         }
-        Platform::Android => {
-            (crate::platform::SubPlatform::Android(crate::platform::AndroidOs::Mobile), "system-images;android-36;google_apis;arm64-v8a")
-        }
+        Platform::Android => (
+            sim_core::platform::SubPlatform::Android(sim_core::platform::AndroidOs::Mobile),
+            "system-images;android-36;google_apis;arm64-v8a",
+        ),
     };
     DeviceInfo {
         udid: "U".into(),
@@ -1549,9 +1550,10 @@ fn listed_device(platform: Platform, ty: &str, state: crate::device::DeviceState
 /// then, and a running device whose AVD can't be read has no body to guess.
 #[test]
 fn only_a_running_android_device_reads_its_own_screen() {
-    use crate::device::DeviceState::{Booted, Shutdown};
+    use sim_core::device::DeviceState::{Booted, Shutdown};
     // A pixel_9 AVD at a custom resolution (another panel's aspect): its own screen isn't the row's.
-    let custom = || Ok(Live { profile: crate::form_factor::android_profile(avd_config("pixel_9", (1080, 1920), 420, None)), hinge: None });
+    let custom =
+        || Ok(Live { profile: sim_core::form_factor::android_profile(avd_config("pixel_9", (1080, 1920), 420, None)), hinge: None });
     let never = || -> Result<Live, String> { panic!("read a device whose screen doesn't decide") };
 
     let off = listed_device(Platform::Android, "pixel_9", Shutdown);
@@ -1589,18 +1591,18 @@ fn an_unknown_id_names_the_nearest_bodies() {
 
 #[test]
 fn every_iphone_and_ipad_in_the_body_table_has_a_measured_display() {
-    use crate::form_factor::FormFactor;
-    use crate::platform::Platform;
+    use sim_core::form_factor::FormFactor;
+    use sim_core::platform::Platform;
     for b in all().iter().filter(|b| b.platform == Platform::Ios) {
         if !matches!(b.form_factor, FormFactor::Phone | FormFactor::Tablet) {
             continue;
         }
-        let d = crate::ios_display::get(&b.id).unwrap_or_else(|| panic!("{} has no measured display", b.id));
+        let d = sim_core::ios_display::get(&b.id).unwrap_or_else(|| panic!("{} has no measured display", b.id));
         let s = &b.screens[0];
         assert_eq!(s.px, ((d.points.0 * d.scale) as u32, (d.points.1 * d.scale) as u32), "{}: the body's screen is iOS's", b.id);
         // The body's island is the one iOS keeps out, to the pixel.
         if let (Some(c), Some((CutoutKind::Island, r))) = (s.cutout, d.cutout_px(s.px)) {
-            let per_px = crate::screen_spec::MM_PER_INCH / s.ppi;
+            let per_px = sim_core::screen_spec::MM_PER_INCH / s.ppi;
             let top = (s.size()[1] / 2.0 - c.center[1] - c.size[1] / 2.0) / per_px;
             assert!((top - r[1]).abs() < 0.05 && (c.size[0] / per_px - r[2]).abs() < 0.05, "{}: {top} vs {r:?}", b.id);
         }
@@ -1611,7 +1613,7 @@ fn every_iphone_and_ipad_in_the_body_table_has_a_measured_display() {
 fn an_iphone_17_keeps_out_what_ios_reports_upright_and_turned() {
     // The table's iPhone 17 body and the iPhone 17's measured display, on its full frame.
     let body = get("iPhone-17").expect("body");
-    let d = crate::ios_display::get("iPhone-17").expect("measured");
+    let d = sim_core::ios_display::get("iPhone-17").expect("measured");
     let panel = (1206, 2622);
     let k = Keepout::of(&body.screens[0], panel, Rotation::Deg0).with_display(d, panel, Rotation::Deg0);
     let (_, r) = k.cutout.expect("island");
@@ -1633,12 +1635,12 @@ fn an_iphone_17_keeps_out_what_ios_reports_upright_and_turned() {
 
 #[test]
 fn the_model_answers_where_no_report_can_be_read() {
-    use crate::form_factor::FormFactor;
-    use crate::platform::{AppleOs, Platform, SubPlatform};
+    use sim_core::form_factor::FormFactor;
+    use sim_core::platform::{AppleOs, Platform, SubPlatform};
     let info = DeviceInfo {
         udid: "U".into(),
         name: "n".into(),
-        state: crate::device::DeviceState::Booted,
+        state: sim_core::device::DeviceState::Booted,
         runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
         device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".into(),
         available: true,
@@ -1652,9 +1654,9 @@ fn the_model_answers_where_no_report_can_be_read() {
     assert!(m.insets.top > 0.0 && m.insets.left == 0.0 && m.cutouts.len() == 1, "{m:?}");
     let side = safe_area_model(&info, (1206, 2622), Rotation::Deg90, None).expect("a body");
     assert_eq!(m.scale, Some(3.0), "the kind's reference density");
-    let own = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(crate::form_factor::Density::Dpi(480))).expect("a body");
+    let own = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(sim_core::form_factor::Density::Dpi(480))).expect("a body");
     assert_eq!(own.scale, Some(3.0));
-    let avd = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(crate::form_factor::Density::Dpi(320))).expect("a body");
+    let avd = safe_area_model(&info, (1206, 2622), Rotation::Deg0, Some(sim_core::form_factor::Density::Dpi(320))).expect("a body");
     assert_eq!(avd.scale, Some(2.0), "the AVD's own density wins");
     assert_eq!(side.size, (2622, 1206));
     assert!(side.insets.right > 0.0 && side.insets.top == 0.0, "the island's side keeps out: {side:?}");

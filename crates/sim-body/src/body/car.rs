@@ -4,7 +4,7 @@
 //! The form factor's module, as [`super::table`] asks of each: [`ENABLED`], [`rows`] and
 //! [`generic`]. The keys (home, back, volume) are `Role::Button` [`super::Block`]s on the front
 //! face, the knob a round `Role::Knob`, and the dash a `Role::Trim` slab behind the unit with vent
-//! slots (more `Trim`), matching [`crate::form_factor::InputMethod::HeadUnit`]. The desktop's
+//! slots (more `Trim`), matching [`sim_core::form_factor::InputMethod::HeadUnit`]. The desktop's
 //! `carplay` scene shows the device type `CarPlay-800x480` in the iPhone's place, and the
 //! `carplay-pair` scene beside the iPhone.
 //!
@@ -209,7 +209,7 @@ fn head_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form_factor::Kind;
+    use sim_core::form_factor::Kind;
 
     fn close(a: f32, b: f32, tolerance: f32) -> bool {
         (a - b).abs() <= tolerance

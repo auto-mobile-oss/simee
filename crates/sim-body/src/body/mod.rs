@@ -26,9 +26,9 @@
 //! metal as metal. A row's colors are close to a finish its maker sells; a generic body's are a
 //! neutral graphite.
 //!
-//! [`Kind::profile`]: crate::form_factor::Kind::profile
-//! [`fold::devices`]: crate::fold::devices
-//! [`duo`]: crate::duo
+//! [`Kind::profile`]: sim_core::form_factor::Kind::profile
+//! [`fold::devices`]: sim_core::fold::devices
+//! [`duo`]: sim_core::duo
 
 mod arrange;
 mod car;
@@ -54,13 +54,13 @@ pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 pub use sculpt::{Form, Knurl, Sculpt};
 
-use crate::device::{DeviceInfo, DeviceState, DeviceTypeInfo};
-use crate::fold::Hinge;
-use crate::form_factor::{Density, FormFactor, Profile, Shape};
-use crate::platform::Platform;
-use crate::rotation::Rotation;
-use crate::safe_area::{self, SafeArea};
-pub use crate::screen_spec::{Cutout, CutoutKind, Display, Face, MM_PER_INCH, Published, Screen};
+use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo};
+use sim_core::fold::Hinge;
+use sim_core::form_factor::{Density, FormFactor, Profile, Shape};
+use sim_core::platform::Platform;
+use sim_core::rotation::Rotation;
+use sim_core::safe_area::{self, SafeArea};
+pub use sim_core::screen_spec::{Cutout, CutoutKind, Display, Face, MM_PER_INCH, Published, Screen};
 
 /// Where a body's numbers come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -619,12 +619,12 @@ pub fn for_android_image(device_name: &str, profile: &Profile, hinge: Option<&Hi
 }
 
 /// The body of an iPhone's CarPlay display of `px` pixels (what the simulator's car screen reports:
-/// [`crate::carplay::plan`]): the table's row when it has one for that size (800x480; iOS 27's
+/// [`sim_core::carplay::plan`]): the table's row when it has one for that size (800x480; iOS 27's
 /// 720x480), else a head unit round a display of that size at CarPlay's nominal density, so the
 /// screen is drawn at its own aspect ratio, never stretched to another size.
 pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
     all().iter().find(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Auto && b.shows(px)).cloned().or_else(|| {
-        let profile = crate::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
+        let profile = sim_core::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
         for_profile(&profile.with_screen(px.0, px.1, Density::Scale(2)))
     })
 }

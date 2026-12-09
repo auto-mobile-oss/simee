@@ -4,7 +4,7 @@
 //! both of its screens for about 1.5 s while its display tool sweeps the hinge and swaps screens.
 //! A view that draws each display on its own face of a 3D body ([`crate::hinge`]) keeps each
 //! display's last frame for its face. During a posture change ([`Hold::changing`], bounded by
-//! [`HOLD_AFTER`]) a blank live frame ([`crate::duo::lit`] false) doesn't replace that kept frame, and the live
+//! [`HOLD_AFTER`]) a blank live frame ([`sim_core::duo::lit`] false) doesn't replace that kept frame, and the live
 //! face shows the kept one instead ([`Show::Kept`]) until the device sends a lit frame again.
 //! Outside a posture change a dark screen (a dark wallpaper, the screen off) shows as it is.
 //!
@@ -28,7 +28,7 @@ pub const STEADY: f64 = 0.2;
 /// never returns), seconds, counted from the latest `fold` call: past it the change ends by the clock as
 /// if the call had returned (#907). A `fold` takes seconds, and the display tool's own lock is 10 s.
 pub const MAX_RUN: f64 = 15.0;
-/// One pixel in this many, each way, is read for a frame's verdict ([`crate::duo::lit`]): 1/256 of
+/// One pixel in this many, each way, is read for a frame's verdict ([`sim_core::duo::lit`]): 1/256 of
 /// a screen, a few thousand reads.
 pub const BLANK_STEP: usize = 16;
 

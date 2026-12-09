@@ -16,7 +16,7 @@
 use super::camera;
 use super::frame::{Shot, frame_uv};
 use crate::body::{Display, Finish, Mesh, Role, Surface};
-use crate::frame::Frame;
+use sim_core::frame::Frame;
 
 /// The stage's color behind the body (sRGB): the desktop window's dark stage.
 pub const STAGE: [u8; 3] = [0x1c, 0x1c, 0x1e];
@@ -364,10 +364,10 @@ fn fill(
 mod tests {
     use super::*;
     use crate::body::{self, Detail};
-    use crate::rotation::Rotation;
     use crate::scene::View;
     use crate::scene::camera::{Camera, Turn};
     use crate::scene::frame::{Subject, place, solve_staged};
+    use sim_core::rotation::Rotation;
 
     fn red(w: u32, h: u32) -> Frame {
         Frame { width: w, height: h, rgba: [255, 0, 0, 255].repeat((w * h) as usize) }
@@ -467,9 +467,10 @@ mod tests {
         let screen = Frame { width: w, height: h, rgba };
         let f = draw("iPhone-17-Pro", View::ThreeQuarter, Turn::default(), (120, 160), Some(&screen), Some(STAGE));
         if std::env::var_os("SIMEE_UPDATE_GOLDEN").is_some() {
-            std::fs::write(path, crate::frame::encode_png(&f).expect("png")).expect("write the reference");
+            std::fs::write(path, sim_core::frame::encode_png(&f).expect("png")).expect("write the reference");
         }
-        let want = crate::frame::decode_png(&std::fs::read(path).expect("the reference (SIMEE_UPDATE_GOLDEN=1 writes it)")).expect("png");
+        let want =
+            sim_core::frame::decode_png(&std::fs::read(path).expect("the reference (SIMEE_UPDATE_GOLDEN=1 writes it)")).expect("png");
         assert_eq!((want.width, want.height), (f.width, f.height));
         let off = f.rgba.iter().zip(&want.rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
         assert!(off * 200 < f.rgba.len(), "{off} of {} channels differ by more than 8 levels", f.rgba.len());

@@ -16,9 +16,9 @@
 
 use super::*;
 use super::{car, colors, headset, tv, watch};
-use crate::duo;
-use crate::fold;
-use crate::form_factor::Kind;
+use sim_core::duo;
+use sim_core::fold;
+use sim_core::form_factor::Kind;
 
 const APPLE: &str = "Apple tech specs (apple.com/iphone/compare, apple.com/ipad/compare): outer size, display diagonal and pixel density; corner radii, frame edge, camera housing, lenses and button positions estimated";
 const PIXEL: &str = "Google Pixel tech specs (store.google.com, each phone's Tech Specs): outer size, display diagonal, resolution and pixel density; corner radii, frame edge, camera bar, lenses, punch hole and button positions estimated";
@@ -311,7 +311,7 @@ fn iphone(p: &Phone) -> Body {
     let top = sh / 2.0;
     // The island where iOS reports it for the type (11 to 20 points down, by model). A notch's
     // reported keep-out is wider than the notch, so the model keeps its own.
-    let measured = crate::ios_display::get(p.id).and_then(|d| d.cutout_mm(p.ppi)).filter(|(k, ..)| *k == CutoutKind::Island);
+    let measured = sim_core::ios_display::get(p.id).and_then(|d| d.cutout_mm(p.ppi)).filter(|(k, ..)| *k == CutoutKind::Island);
     screen.cutout = p.cutout.map(|kind| match (kind, measured) {
         (CutoutKind::Island, Some((_, center, size))) => Cutout { kind, center, size },
         // An island iOS hasn't been asked about: about 125x37 points, 11 points down.

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::form_factor::FormFactor;
+use sim_core::form_factor::FormFactor;
 
 // One module per environment preset: its `PRESET`, and what only it needs (#1766).
 pub mod city;

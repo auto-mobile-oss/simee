@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::sculpt::{Form, Sculpt};
 use super::{Body, Display, Face, Side};
-use crate::form_factor::Shape;
+use sim_core::form_factor::Shape;
 
 /// How finely a body is meshed: the points on each rounded corner and the steps across each
 /// rounded-over edge. A scene of many devices, or drawn in software, takes [`Detail::Low`].

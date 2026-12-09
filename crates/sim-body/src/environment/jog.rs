@@ -25,7 +25,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Coating, MotionKind, Pose, Preset, Weather};
-use crate::form_factor::FormFactor;
+use sim_core::form_factor::FormFactor;
 
 pub const PRESET: Preset = Preset {
     name: "jogging",

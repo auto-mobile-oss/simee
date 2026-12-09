@@ -29,7 +29,7 @@ const HW_ASPECT: f32 = 6.0;
 const HW_HORIZON: f32 = 0.55;
 const HW_EYE: f32 = 1.2;
 const HW_F: f32 = 1.5;
-// The share of the sky's light the cabin returns (sim_core::environment::CABIN_FILL).
+// The share of the sky's light the cabin returns (sim_body::environment::CABIN_FILL).
 const HW_CABIN_FILL: f32 = 0.05;
 // US lanes are 12 ft (3.66 m); broken lines are 10 ft dashes in a 40 ft cycle (MUTCD 3A).
 const HW_LANE: f32 = 3.66;
@@ -47,7 +47,7 @@ fn hw_curve(z: f32, k: f32) -> f32 {
 }
 
 // The share of the world the device's glass mirrors through the car's tinted windows in direction
-// d (sim_core::environment::cabin_open; HW_WINDOW is its WINDOW_TRANSMISSION).
+// d (sim_body::environment::cabin_open; HW_WINDOW is its WINDOW_TRANSMISSION).
 const HW_WINDOW: f32 = 0.5;
 fn hw_cabin_open(d: vec3f) -> f32 {
     return HW_WINDOW * smoothstep(-0.10, -0.02, d.y) * (1.0 - smoothstep(0.42, 0.52, d.y));

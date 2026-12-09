@@ -49,6 +49,7 @@ on:
       - "crates/sim-hostclock/**"
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
+      - "crates/sim-body/**"
       - "crates/sim-recording/**"
       - "crates/sim-rtc/**"
       - "crates/sim-trace/**"

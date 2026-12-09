@@ -1665,7 +1665,7 @@ fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
         Some(row) => sim_core::safe_area::SafeArea::ios(row, raw, turn),
-        None => sim_core::body::safe_area_model(&info, raw, turn, None)
+        None => sim_body::body::safe_area_model(&info, raw, turn, None)
             .ok_or_else(|| format!("{}: simee has no screen model for {}", info.name, info.device_type_id))?,
     };
     let mut v = area.to_json();

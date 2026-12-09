@@ -245,7 +245,7 @@ fn voice_remote([x, floor, z]: [f32; 3]) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::form_factor::Kind;
+    use sim_core::form_factor::Kind;
 
     fn row(id: &str) -> Arc<Body> {
         get(id).unwrap_or_else(|| panic!("{id} is a row"))

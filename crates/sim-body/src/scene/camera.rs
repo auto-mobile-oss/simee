@@ -1,6 +1,6 @@
 //! The scene's camera and the device's transform in it (#155), and the matrices they become: the
 //! one camera both the desktop's 3D view and the API (`scene_describe`, `scene_render`) solve.
-//! Column-major 4x4 matrices (`m[column][row]`), as `sim_core::body::HingeAxis::transform`
+//! Column-major 4x4 matrices (`m[column][row]`), as `sim_body::body::HingeAxis::transform`
 //! returns them; right-handed, depth 0..1 (wgpu).
 //!
 //! A [`Camera`] is a plain value: where it looks from (yaw, pitch), how far it is zoomed and

@@ -13,8 +13,8 @@ use super::pick::{Pick, Solid, Target};
 use super::raster::{self, Look};
 use super::{CameraPose, Turn};
 use crate::body::{self, Body, Detail, Display, Face, Finish, Mesh, Source, Surface};
-use crate::frame::Frame;
-use crate::rotation::Rotation;
+use sim_core::frame::Frame;
+use sim_core::rotation::Rotation;
 
 /// The slot a client gets when it names no size: a laptop window's 3D stage.
 pub const DEFAULT_SIZE: (u32, u32) = (1280, 800);
