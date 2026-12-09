@@ -185,6 +185,7 @@ pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vendor_fix;
 pub mod vision;
+pub mod wake_unlock;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;

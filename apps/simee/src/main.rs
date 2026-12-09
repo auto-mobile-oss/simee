@@ -1530,6 +1530,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Wake the screen and dismiss the lock screen (Android: with the PIN when the lock is secure);
+    /// prints the result: the steps it took and the screen's state after
+    WakeAndUnlock {
+        device: String,
+        /// Android: the screen lock's PIN (digits). It is never logged or echoed, but a command line
+        /// is visible to other users' `ps`: `--pin -` reads it from the first line of stdin instead.
+        #[arg(long)]
+        pin: Option<String>,
+        /// The whole call's limit in seconds (default 20).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// auto (default), native or stock (Android: the `adb` binary; iOS has only native).
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
     /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
     /// what it selected. Running, kept and linked devices and anything in use are never selected
@@ -3318,6 +3333,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
         Cmd::HitTest(a) => observe_cli::hit_test(a, &mut call, out)?,
+        Cmd::WakeAndUnlock { device, pin, timeout, backend } => {
+            let pin = match pin {
+                Some(p) if p == "-" => Some(pin_from(&mut std::io::stdin().lock())?),
+                pin => pin,
+            };
+            let params = wake_and_unlock_params(&device, pin, timeout, backend);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("wake_and_unlock", params)?)?)?;
+        }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::Foreground { device, backend, json } => {
@@ -4263,6 +4286,30 @@ fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, us
     params
 }
 
+/// `--pin -`'s PIN: the first line of `input`, its line ending cut. The error never holds it.
+fn pin_from(input: &mut impl std::io::BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line).context("reading the PIN from stdin")?;
+    let pin = line.trim_end_matches(['\r', '\n']).to_owned();
+    anyhow::ensure!(!pin.is_empty(), "`--pin -` read no PIN from stdin");
+    Ok(pin)
+}
+
+/// `wake_and_unlock`'s parameters: only what was given.
+fn wake_and_unlock_params(device: &str, pin: Option<String>, timeout: Option<u64>, backend: Option<String>) -> Value {
+    let mut params = json!({"device": device});
+    if let Some(pin) = pin {
+        params["pin"] = json!(pin);
+    }
+    if let Some(t) = timeout {
+        params["timeout_s"] = json!(t);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `screen_lock`'s parameters: each credential given, `none` when asked, and the backend.
 fn screen_lock_params(device: &str, creds: [(&str, Option<String>); 3], none: bool, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -4948,6 +4995,32 @@ mod tests {
             _ => panic!("rotate --lock didn't parse"),
         }
         assert!(parse(&["rotate", "Pixel", "--user-rotation", "x"]).is_err());
+    }
+
+    /// #2450: `simee wake-and-unlock` sends only what was given, the PIN as a string.
+    #[test]
+    fn a_pin_from_stdin_is_its_first_line() {
+        assert_eq!(pin_from(&mut &b"4821\n0000\n"[..]).expect("pin"), "4821");
+        assert_eq!(pin_from(&mut &b"0123\r\n"[..]).expect("pin"), "0123");
+        assert!(pin_from(&mut &b""[..]).is_err());
+    }
+
+    #[test]
+    fn wake_and_unlock_sends_only_what_was_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        match parse(&["wake-and-unlock", "Pixel", "--pin", "0482", "--timeout", "9", "--backend", "stock"]) {
+            Ok(Cmd::WakeAndUnlock { device, pin, timeout, backend }) => assert_eq!(
+                wake_and_unlock_params(&device, pin, timeout, backend),
+                json!({"device": "Pixel", "pin": "0482", "timeout_s": 9, "backend": "stock"})
+            ),
+            _ => panic!("wake-and-unlock didn't parse"),
+        }
+        match parse(&["wake-and-unlock", "booted"]) {
+            Ok(Cmd::WakeAndUnlock { device, pin, timeout, backend }) => {
+                assert_eq!(wake_and_unlock_params(&device, pin, timeout, backend), json!({"device": "booted"}))
+            }
+            _ => panic!("wake-and-unlock didn't parse"),
+        }
     }
 
     /// #2473: `simee screen-lock` sends only what was given.

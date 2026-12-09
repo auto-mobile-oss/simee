@@ -1815,6 +1815,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
          fails leaves its fields null; the call fails only when every read did",
     ),
+    // Wake and unlock (#2450): AutoMobile starts every session with it.
+    (
+        "wake_and_unlock",
+        "device, pin?, timeout_s?(20), backend?(auto|native|stock); iOS: set?",
+        "Wake the screen, dismiss the lock screen and say what the screen shows after: {unlocked: true, was_asleep, \
+         was_locked, steps (wake, dismiss, enter_pin, in the order they ran), state (as foreground answers it; on iOS only \
+         its lock and screen fields)}. A device already awake and unlocked is left alone. A secure lock (Android: a PIN, \
+         pattern or password) needs pin (digits), typed only once SystemUI says the PIN bouncer is on screen (waited for \
+         up to 5 s) and never retried, logged or echoed; it is on no host process's command line (native sends it over \
+         simee's adb socket, stock on `adb shell`'s input), but inside the guest `input text`'s command line holds it \
+         while it runs. A secure lock without one, a PIN bouncer that never shows (a pattern or password lock; nothing \
+         is typed), a wrong PIN, a keyguard behind an activity shown over it (a call, an alarm, the secure camera; \
+         nothing is typed), a lock state that can't be read, or a lock screen still up after two dismissals is an error \
+         saying which. Android: `input keyevent KEYCODE_WAKEUP`, `wm dismiss-keyguard`, `input text` and KEYCODE_ENTER, \
+         the lock read as foreground reads it and the bouncer from SystemUI's dump; native runs them over simee's own adb client (no adb \
+         binary; devices simee's emu runs), stock through the `adb` binary. iOS: simulators have no passcode (pin is \
+         refused): Home wakes the screen and a swipe up from the bottom edge dismisses the lock screen, with SpringBoard's \
+         lockstate and hasBlankedScreen read between steps; the stock tools send no input, so iOS has only native",
+    ),
     // The software keyboard (#2436): AutoMobile reads and closes it around text entry.
     (
         "keyboard",
@@ -2690,6 +2709,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "global_action",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
+    // Wake and unlock (#2450): adb's wake key and dismiss-keyguard; iOS's Home and a swipe up.
+    "wake_and_unlock",
     // The software keyboard (#2436): observe frames on both, Android's dumpsys over adb.
     "keyboard",
     "ime_action",
@@ -7260,6 +7281,11 @@ pub(crate) mod tests {
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
         ),
         ("push_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "wake_and_unlock",
+            "its native path is simee's adb client, which the shared fake runs no adbd for, and its reads are dumpsys in the guest: \
+             android_wake_unlock.rs runs it on a fake guest",
+        ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
         (
             "screen_lock",

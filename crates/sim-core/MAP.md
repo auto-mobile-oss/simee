@@ -99,6 +99,7 @@
 - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864)
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)
 - `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
+- `wake_unlock.rs` (`wake_and_unlock`'s step plan, #2450: wake if off, done if no keyguard, refuse a keyguard an activity shows over, dismiss, then wait out a swipe lock (dismissed twice at most) or type the PIN once SystemUI says the PIN bouncer is on screen (`android_pin_bouncer`), nothing typed if it never shows; `Pin`, never printed; over the `Unlock` trait so it runs on a fake device in `wake_unlock/tests.rs`)
 - `wav.rs` (a captured WAV read back: its level and strongest tone)
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
 - `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight)
