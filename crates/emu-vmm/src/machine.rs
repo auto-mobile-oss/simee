@@ -407,6 +407,8 @@ pub struct MachineConfig {
     /// virtio-balloon with free page reporting (`-balloon`; not on the stock board), and the
     /// host's handle on it.
     pub balloon: Option<Arc<virtio::balloon::Control>>,
+    /// Host `madvise` hints for guest RAM (`-thp`, `-ksm`; Linux KVM only).
+    pub ram_advice: emu_hvf::RamAdvice,
     /// The host TCP port bridged to the guest's adbd (stock: console port + 1), bound by the
     /// caller once and kept across guest resets.
     pub adb: Option<Arc<pipe::adb::AdbListener>>,
@@ -615,6 +617,9 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         eprintln!("emu: guest memory granule {} KiB{why}", vm.granule_kib());
     }
     let mem = Arc::new(GuestRam::new(RAM_BASE, cfg.ram_bytes)?);
+    for (hint, err) in mem.advise(cfg.ram_advice) {
+        eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
+    }
     vm.map_ram(&mem)?;
     crate::guest_ram::register(&mem);
     let gic = vm.create_gic(GIC_DIST_BASE, GIC_REDIST_BASE)?;

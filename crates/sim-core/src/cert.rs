@@ -249,9 +249,9 @@ pub fn datetime_ms(unix_ms: i64) -> String {
 }
 
 /// One DER element: its tag, its contents, what follows it, and the whole element.
-type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+pub(crate) type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
-fn element(b: &[u8]) -> Option<Element<'_>> {
+pub(crate) fn element(b: &[u8]) -> Option<Element<'_>> {
     let (&tag, rest) = b.split_first()?;
     let (&first, mut rest) = rest.split_first()?;
     let len = if first < 0x80 {
@@ -273,7 +273,7 @@ fn element(b: &[u8]) -> Option<Element<'_>> {
 }
 
 /// The elements in `b`, one after another; `None` if one doesn't parse.
-fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
+pub(crate) fn elements(mut b: &[u8]) -> Option<Vec<Element<'_>>> {
     let mut out = Vec::new();
     while !b.is_empty() {
         let e = element(b)?;

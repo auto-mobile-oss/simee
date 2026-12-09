@@ -1,0 +1,521 @@
+//! `park` and `unpark` on Android (#2717): a settled emu device's guest clock frozen with the
+//! console's `clock freeze` (simee's extension; every vCPU held at the gate, so the guest runs
+//! nothing) and let run again with `clock resume`, its wall clock then stepped forward by the time
+//! it stood still. The record and its arithmetic are `sim_core::park_emu`'s; the records live in
+//! `<simee state>/parked/android/<avd>.json` beside the iOS ledgers, written under the file's lock,
+//! so any simee process can unpark what another parked, and `crate::park::any_parked` sees them.
+//!
+//! While frozen, adb stays connected but every shell hangs: a method that reaches the device
+//! unparks it first ([`ensure_unparked`]); only host-side reads (`info`, `thumbnail`) leave it
+//! parked. The stock emulator has no `clock` command, and only Hypervisor.framework binds the clock
+//! (KVM's is unbound, #2571): either refuses with emu's own reason.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sim_android::{Android, Device};
+use sim_core::device_system::ClockRequest;
+use sim_core::park_emu::{self, ANDROID_DIR, MIN_STEP_MS, Record};
+
+use crate::params::opt_bool;
+use crate::park::{BOARD, Flight, Prior, ms};
+
+/// How long `park` waits for a device to settle before it refuses one that isn't (iOS's).
+const SETTLE_CHECK_S: u64 = 30;
+/// `unpark`'s `ready_timeout_s` default, and the readiness wait of a method that unparks first.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// One readiness probe's own limit: a guest still frozen never answers, so a probe gives up and
+/// the next one tries, until the readiness deadline.
+const PROBE_LIMIT: Duration = Duration::from_secs(2);
+
+/// The Android park records: one directory, `<simee state>/parked/android`.
+#[derive(Clone, Debug)]
+pub(crate) struct Records {
+    dir: PathBuf,
+}
+
+impl Records {
+    pub(crate) fn at(dir: impl Into<PathBuf>) -> Records {
+        Records { dir: dir.into() }
+    }
+
+    /// The records under simee's state directory.
+    pub(crate) fn default_records() -> Result<Records, String> {
+        crate::park::default_dir().map(|d| Records::at(d.join(ANDROID_DIR)))
+    }
+
+    fn file(avd: &str) -> Result<String, String> {
+        park_emu::record_file(avd).ok_or_else(|| format!("`{avd}` is not an AVD name"))
+    }
+
+    /// Holds `avd`'s record for this caller: a park and an unpark of one device never interleave.
+    fn lock(&self, avd: &str) -> Result<sim_android::StateLock, String> {
+        sim_android::StateLock::take(&self.dir, &Records::file(avd)?)
+    }
+
+    /// `avd`'s record, `None` when it isn't parked. One that can't be parsed is an error: its guest
+    /// may be frozen, so it is never dropped silently.
+    pub(crate) fn read(&self, avd: &str) -> Result<Option<Record>, String> {
+        let path = self.dir.join(Records::file(avd)?);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn write(&self, record: &Record) -> Result<(), String> {
+        let text = serde_json::to_string(record).map_err(|e| e.to_string())?;
+        sim_android::write_state_file(&self.dir, &Records::file(&record.avd)?, Some(&text))
+    }
+
+    fn remove(&self, avd: &str) -> Result<(), String> {
+        sim_android::write_state_file(&self.dir, &Records::file(avd)?, None)
+    }
+
+    /// Whether any Android device has a record: one directory read.
+    pub(crate) fn any(&self) -> bool {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return false };
+        entries
+            .flatten()
+            .any(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).is_some_and(|a| park_emu::record_file(a).is_some()))
+    }
+}
+
+/// Whether any Android device is parked, by its record.
+pub(crate) fn any_parked() -> bool {
+    Records::default_records().is_ok_and(|r| r.any())
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The running emu's PID, or why the device can't park: it isn't running, or the stock emulator
+/// runs it (no `clock` command).
+fn emu_pid(d: &Device) -> Result<i32, String> {
+    let r = d.running.as_ref().ok_or_else(|| format!("{} isn't booted: only a booted, settled device parks", d.info.name))?;
+    if !r.simee {
+        return Err(format!(
+            "{} is running under the stock emulator ({}, PID {}); parking freezes the guest's clock, which needs simee's emu. \
+             Shut it down and boot it with `simee boot {}`",
+            d.info.name,
+            r.serial(),
+            r.pid,
+            d.info.udid
+        ));
+    }
+    Ok(r.pid)
+}
+
+/// One `clock` console command and the status it answers with.
+fn clock(d: &Device, op: &str) -> Result<emu_proto::guest_time::Status, String> {
+    park_emu::status_of(&d.console(&[format!("clock {op}")])?).map_err(|e| format!("{}: emu's `clock {op}` failed: {e}", d.info.name))
+}
+
+/// `park`'s `force` (default false).
+pub(crate) fn park_options(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "force")?.unwrap_or(false))
+}
+
+/// `unpark`'s `ready` (default true) and `ready_timeout_s` (default 30).
+pub(crate) fn unpark_options(p: &Value) -> Result<(bool, Duration), String> {
+    let timeout = match p.get("ready_timeout_s") {
+        None | Some(Value::Null) => READY_TIMEOUT,
+        Some(v) => Duration::from_secs(v.as_u64().ok_or_else(|| format!("ready_timeout_s must be whole seconds, not {v}"))?),
+    };
+    Ok((opt_bool(p, "ready")?.unwrap_or(true), timeout))
+}
+
+/// Whether the call in flight `f` names the AVD `avd`: by its name or its adb serial. `booted`
+/// is never resolved here: a park can't tell which device it meant without listing them.
+fn names(android: &Android, f: &Flight, avd: &str) -> bool {
+    f.query == avd || android.avd_of_serial(&f.query).and_then(Result::ok).is_some_and(|a| a == avd)
+}
+
+/// `park`: refuses a device that isn't booted under simee's emu, or (without `force`) one that
+/// doesn't settle within 30 s (`settle`), or one a call in this process is using (busy); then
+/// freezes its guest's clock and records it. A device parked already is left as it is.
+pub(crate) fn park(
+    android: &Android,
+    d: &Device,
+    p: &Value,
+    settle: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    park_in(&Records::default_records()?, android, d, p, settle)
+}
+
+fn park_in(
+    records: &Records,
+    android: &Android,
+    d: &Device,
+    p: &Value,
+    settle: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let force = park_options(p)?;
+    let pid = emu_pid(d)?;
+    let avd = d.info.udid.clone();
+    if records.read(&avd)?.is_some_and(|r| r.is_of(pid)) && park_emu::is_frozen(&clock(d, "status")?) {
+        return Ok(json!({"device": avd, "frozen": true, "stop_ms": 0.0, "note": "already parked"}));
+    }
+    let mut checked = None;
+    if !force {
+        let settled = settle(&json!({"timeout_s": SETTLE_CHECK_S})).map_err(|e| {
+            format!(
+                "{} isn't settled, so parking it would freeze work it is doing: {e} (park a settled spare, or pass force: true)",
+                d.info.name
+            )
+        })?;
+        checked = settled.get("settle_s").cloned();
+    }
+    let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| format!("{} is {e}", d.info.name))?;
+    let lock = records.lock(&avd)?;
+    let started = Instant::now();
+    let status = clock(d, "freeze")?;
+    let stop_ms = ms(started);
+    let record = Record { avd: avd.clone(), pid, since_s: now_s(), lead_ns: status.lead_ns };
+    if let Err(e) = records.write(&record) {
+        // Unrecorded, nothing would ever step its clock back: let it run again.
+        let _ = clock(d, "resume");
+        return Err(format!("{} wasn't parked: its record couldn't be written: {e}", d.info.name));
+    }
+    drop(lock);
+    let mut r = json!({"device": avd, "frozen": true, "stop_ms": stop_ms});
+    if let Some(at) = checked {
+        r["settle_check_s"] = at;
+    }
+    Ok(r)
+}
+
+/// `unpark`: lets a frozen guest run again and drops its record; with `ready` (the default) waits
+/// up to `ready_timeout_s` for adb's shell to answer, then steps the guest's wall clock forward by
+/// the time it was frozen. A record of another emu (the device rebooted) is stale: dropped, and
+/// nothing is stepped. A readiness wait that runs out is reported with the result.
+pub(crate) fn unpark(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
+    let (wait, timeout) = unpark_options(p)?;
+    unpark_device(&Records::default_records()?, android, d, wait, timeout)
+}
+
+fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, timeout: Duration) -> Result<Value, String> {
+    let avd = d.info.udid.clone();
+    let lock = records.lock(&avd)?;
+    let record = records.read(&avd)?;
+    let pid = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid);
+    let trusted = record.as_ref().filter(|r| pid.is_some_and(|pid| r.is_of(pid)));
+    let started = Instant::now();
+    let mut resumed = None;
+    if pid.is_some() {
+        let status = clock(d, "status")?;
+        if park_emu::is_frozen(&status) {
+            resumed = Some(clock(d, "resume")?);
+        }
+    }
+    let cont_ms = ms(started);
+    if record.is_some() {
+        records.remove(&avd)?;
+    }
+    drop(lock);
+    let frozen_ms = trusted.zip(resumed).map(|(r, s)| r.frozen_ms(s.lead_ns));
+    let mut r = json!({
+        "device": avd,
+        "parked": resumed.is_some(),
+        "cont_ms": cont_ms,
+        "parked_s": trusted.map(|r| now_s().saturating_sub(r.since_s)),
+        "frozen_ms": frozen_ms,
+        "ready_ms": Value::Null,
+    });
+    if record.is_some() && trusted.is_none() {
+        r["stale_record"] = json!(true);
+    }
+    if resumed.is_none() {
+        return Ok(r);
+    }
+    // The wall clock is set through adb's shell, so it waits for the device to answer anyway.
+    let step = frozen_ms.filter(|&f| f >= MIN_STEP_MS);
+    if !wait && step.is_none() {
+        return Ok(r);
+    }
+    let adb = d.adb(android)?;
+    match ready(&adb, timeout) {
+        Ok(answer_ms) => {
+            r["answer_ms"] = json!(answer_ms);
+            if let Some(step) = step {
+                match crate::android_system::clock(&adb, ClockRequest::Offset { ms: step as i64 }, crate::android_system::host_epoch_s()) {
+                    Ok(_) => r["clock_stepped_ms"] = json!(step),
+                    Err(e) => r["clock_error"] = json!(format!("the guest's clock is {step} ms behind and couldn't be stepped: {e}")),
+                }
+            }
+            if wait {
+                r["ready"] = json!(true);
+                r["ready_ms"] = json!(ms(started));
+            }
+        }
+        Err(e) => {
+            r["ready"] = json!(false);
+            r["ready_error"] = json!(e);
+            if let Some(step) = step {
+                r["clock_error"] = json!(format!("the guest's clock is {step} ms behind: not stepped, as the device didn't answer"));
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// Readiness after a resume: adb's shell answers `echo ok`. Each try has its own limit, as a
+/// guest still frozen holds a shell open; tries repeat until `timeout`. Returns the ms it took.
+fn ready(adb: &sim_android::apps::Adb, timeout: Duration) -> Result<f64, String> {
+    let start = Instant::now();
+    let mut last = String::new();
+    while start.elapsed() < timeout {
+        let left = timeout.saturating_sub(start.elapsed()).min(PROBE_LIMIT);
+        match adb.shell_output("echo ok", left) {
+            Ok((true, out)) if out.trim() == "ok" => return Ok(ms(start)),
+            Ok((_, out)) => last = out.trim().to_owned(),
+            Err(e) => last = e,
+        }
+        std::thread::sleep(Duration::from_millis(50).min(timeout.saturating_sub(start.elapsed())));
+    }
+    Err(format!("adb's shell didn't answer within {} s: {last}", timeout.as_secs()))
+}
+
+/// Before a device method on the AVD `avd` (`sim_core::park::before`, narrowed for Android by
+/// `sim_core::park_emu::answers_parked`): a parked device is left so for a host-side read, a
+/// `passive` call that needs it is refused, and anything else unparks it first, waiting for adb
+/// when the method needs the device running. A record of another emu is dropped.
+pub(crate) fn ensure_unparked(s: &mut crate::android::Session, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
+    let Ok(records) = Records::default_records() else { return Ok(Prior::Untouched) };
+    let android = s.backend().clone();
+    ensure_unparked_in(&records, &android, avd, method, passive)
+}
+
+fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
+    use sim_core::park::Before;
+    let before = sim_core::park::before(method);
+    if before == Before::Nothing {
+        return Ok(Prior::Untouched);
+    }
+    let Ok(Some(record)) = records.read(avd) else { return Ok(Prior::Untouched) };
+    let Ok(d) = android.device(avd) else { return Ok(Prior::Untouched) };
+    let running = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid);
+    if !running.is_some_and(|pid| record.is_of(pid)) {
+        // The emu that froze it is gone: nothing is frozen. Dropped under its lock.
+        if let Ok(_lock) = records.lock(avd)
+            && records.read(avd).ok().flatten().is_some_and(|r| !running.is_some_and(|pid| r.is_of(pid)))
+        {
+            let _ = records.remove(avd);
+        }
+        return Ok(Prior::Untouched);
+    }
+    if before == Before::Answer && park_emu::answers_parked(method) {
+        return Ok(Prior::Parked);
+    }
+    if passive {
+        return Err(format!(
+            "{avd} is parked, and `{method}` needs it running: this read never unparks a device (an MCP resource or subscription \
+             leaves it parked). Call the `{method}` tool, or `unpark` it first"
+        ));
+    }
+    let wait = before != Before::Continue;
+    unpark_device(records, android, &d, wait, READY_TIMEOUT)
+        .map_err(|e| format!("{avd} is parked and couldn't be unparked for `{method}`: {e}"))?;
+    Ok(Prior::Unparked { wait })
+}
+
+/// Whether each of the running `devices` is parked, and since when: its record, trusted while the
+/// emu that wrote it still runs it. Nothing asks the console: `devices` is polled.
+pub(crate) fn parked_states(devices: &[Device]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
+    Records::default_records().map(|r| parked_states_in(&r, devices)).unwrap_or_default()
+}
+
+fn parked_states_in(records: &Records, devices: &[Device]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
+    let mut out = std::collections::HashMap::new();
+    for d in devices {
+        let Some(pid) = d.running.as_ref().filter(|r| r.simee).map(|r| r.pid) else { continue };
+        let record = records.read(&d.info.udid).ok().flatten().filter(|r| r.is_of(pid));
+        out.insert(d.info.udid.clone(), (record.is_some(), record.map(|r| r.since_s)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_are_one_json_file_per_avd_and_any_sees_only_them() {
+        let root = sim_core::scratch::Scratch::short("sim-api-android-park-records");
+        let records = Records::at(root.join("android"));
+        assert!(!records.any(), "no directory yet");
+        let r = Record { avd: "spare-1".into(), pid: 7, since_s: 1_795_000_000, lead_ns: -5 };
+        let lock = records.lock("spare-1").expect("lock");
+        records.write(&r).expect("write");
+        drop(lock);
+        assert_eq!(records.read("spare-1").expect("read"), Some(r));
+        assert!(records.any());
+        records.remove("spare-1").expect("remove");
+        assert_eq!(records.read("spare-1").expect("read"), None);
+        // A lock file, a stray and a name that isn't an AVD's aren't records.
+        std::fs::write(root.join("android/spare-2.json.lock"), b"").expect("lock file");
+        std::fs::write(root.join("android/.hidden.json"), b"{}").expect("stray");
+        assert!(!records.any());
+        assert!(records.read("../x").is_err());
+        std::fs::write(root.join("android/bad.json"), b"not json").expect("bad");
+        assert!(records.read("bad").expect_err("unparsable").contains("bad.json"));
+    }
+
+    // The fake emulator and adb are Unix-only (a console on TCP, adb as a shell script).
+    #[cfg(unix)]
+    use sim_android::testing::{FakeEmulator, fake_adb, fake_emulator, fake_stock_emulator};
+
+    /// AVD `pk-<tag>` on an API 36 image, with the fake adb, and its park records under the scratch.
+    /// Each test's AVD has its own name: the board of calls in flight is the process's, and other
+    /// tests' calls name `phone`.
+    #[cfg(unix)]
+    fn rig(tag: &str) -> (Android, sim_core::scratch::Scratch, Records) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-park-{tag}"));
+        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create(&format!("pk-{tag}"), "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _ = fake_adb(&android);
+        let records = Records::at(root.join("parked/android"));
+        (android, root, records)
+    }
+
+    #[cfg(unix)]
+    fn clock_commands(emu: &FakeEmulator) -> Vec<String> {
+        emu.console.lock().expect("console").iter().filter(|c| c.starts_with("clock")).cloned().collect()
+    }
+
+    #[cfg(unix)]
+    fn unsettled(_: &Value) -> Result<Value, String> {
+        Err("system_server used 40% of a core".into())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_park_freezes_the_guest_clock_and_an_unpark_resumes_it() {
+        let (android, _root, records) = rig("cycle");
+        let n = "pk-cycle";
+        let emu = fake_emulator(&android, n);
+        emu.clock.lock().expect("clock").1 = -2_000_000_000;
+        let d = android.device(n).expect(n);
+        // Unsettled, it is refused and nothing is frozen; settled, the settle check is reported.
+        let e = park_in(&records, &android, &d, &json!({}), unsettled).expect_err("unsettled");
+        assert!(e.contains("isn't settled") && e.contains("40% of a core") && e.contains("force: true"), "{e}");
+        assert!(clock_commands(&emu).is_empty());
+        let r = park_in(&records, &android, &d, &json!({}), |p| {
+            assert_eq!(p["timeout_s"], 30);
+            Ok(json!({"settle_s": 1.5}))
+        })
+        .expect("park");
+        assert_eq!((&r["device"], &r["frozen"], &r["settle_check_s"]), (&json!(n), &json!(true), &json!(1.5)), "{r}");
+        assert_eq!(clock_commands(&emu), ["clock freeze"], "no record: nothing to ask first");
+        let record = records.read(n).expect("read").expect("recorded");
+        assert_eq!((record.pid, record.lead_ns), (std::process::id() as i32, -2_000_000_000));
+        // Parked again: left as it is.
+        let again = park_in(&records, &android, &d, &json!({}), unsettled).expect("again");
+        assert_eq!(again["note"], "already parked");
+        // 0.4 s frozen: below a wall clock step, so adb is asked only whether it answers.
+        emu.clock.lock().expect("clock").1 = -2_400_000_000;
+        let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
+        assert_eq!((&u["parked"], &u["frozen_ms"], &u["ready"]), (&json!(true), &json!(400), &json!(true)), "{u}");
+        assert!(u["ready_ms"].is_number() && u.get("clock_stepped_ms").is_none() && u.get("stale_record").is_none(), "{u}");
+        assert!(!emu.clock.lock().expect("clock").0, "running again");
+        assert_eq!(records.read(n).expect("read"), None);
+        // Not parked: nothing to resume.
+        let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
+        assert_eq!((&u["parked"], &u["frozen_ms"], &u["ready_ms"]), (&json!(false), &Value::Null, &Value::Null), "{u}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unpark_after_a_long_freeze_steps_the_wall_clock_or_says_why_not() {
+        let (android, _root, records) = rig("step");
+        let n = "pk-step";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("forced park skips the settle check");
+        emu.clock.lock().expect("clock").1 = -123_100_000_000;
+        // The fake guest has no `date` or `cmd alarm`: the step fails, and the unpark stands.
+        let u = unpark_device(&records, &android, &d, false, Duration::from_secs(5)).expect("unpark");
+        assert_eq!((&u["parked"], &u["frozen_ms"]), (&json!(true), &json!(123_100)), "{u}");
+        let why = u["clock_error"].as_str().expect("clock_error");
+        assert!(why.starts_with("the guest's clock is 123100 ms behind and couldn't be stepped"), "{why}");
+        assert!(u.get("ready").is_none() && u["answer_ms"].is_number(), "{u}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_record_of_another_emu_is_stale_and_unparks_nothing() {
+        let (android, _root, records) = rig("stale");
+        let n = "pk-stale";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let lock = records.lock(n).expect("lock");
+        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0 }).expect("write");
+        drop(lock);
+        // A method that needs the device finds the record stale and drops it.
+        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Untouched));
+        assert_eq!(records.read(n).expect("read"), None);
+        let lock = records.lock(n).expect("lock");
+        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0 }).expect("write");
+        drop(lock);
+        let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
+        assert_eq!((&u["parked"], &u["stale_record"], &u["parked_s"]), (&json!(false), &json!(true), &Value::Null), "{u}");
+        assert_eq!(clock_commands(&emu), ["clock status"]);
+        assert_eq!(records.read(n).expect("read"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_call_on_a_parked_device_unparks_it_unless_the_host_answers() {
+        let (android, _root, records) = rig("before");
+        let n = "pk-before";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        assert_eq!(ensure_unparked_in(&records, &android, n, "devices", false), Ok(Prior::Untouched));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "info", true), Ok(Prior::Parked));
+        // A screenshot reads the host's frame on iOS; on Android it reaches adb or the guest.
+        let e = ensure_unparked_in(&records, &android, n, "screenshot", true).expect_err("passive");
+        assert!(e.starts_with(&format!("{n} is parked, and `screenshot` needs it running")), "{e}");
+        assert!(emu.clock.lock().expect("clock").0, "still frozen");
+        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Unparked { wait: true }));
+        assert!(!emu.clock.lock().expect("clock").0, "resumed");
+        assert_eq!(records.read(n).expect("read"), None);
+        assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(false, None)));
+        // A shutdown continues it without waiting; `devices` says it was parked, and since when.
+        park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
+        let since = records.read(n).expect("read").expect("record").since_s;
+        assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(true, Some(since))));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "shutdown", false), Ok(Prior::Unparked { wait: false }));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_simee_emu_parks_a_booted_device() {
+        let (android, _root, records) = rig("refuse");
+        let n = "pk-refuse";
+        let d = android.device(n).expect(n);
+        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("not booted");
+        assert!(e.contains("isn't booted"), "{e}");
+        let _stock = fake_stock_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let e = park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("stock");
+        assert!(e.contains("running under the stock emulator") && e.contains("needs simee's emu"), "{e}");
+    }
+
+    #[test]
+    fn options_default_to_a_checked_park_and_a_ready_unpark() {
+        assert_eq!(park_options(&json!({})), Ok(false));
+        assert_eq!(park_options(&json!({"force": true})), Ok(true));
+        assert_eq!(unpark_options(&json!({})), Ok((true, READY_TIMEOUT)));
+        assert_eq!(unpark_options(&json!({"ready": false, "ready_timeout_s": 5})), Ok((false, Duration::from_secs(5))));
+        assert!(unpark_options(&json!({"ready_timeout_s": -1})).is_err());
+    }
+}
