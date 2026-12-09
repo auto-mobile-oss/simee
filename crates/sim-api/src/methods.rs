@@ -1568,7 +1568,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(assert|off)",
+        "device; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
@@ -1582,7 +1582,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off)",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \

@@ -78,7 +78,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "store" | "cursor" => Str,
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" || method == "watch" => Bool,
-        // observe and watch on iOS (#2180): `report` or `assert` the device's automation mode.
+        // observe and watch on iOS (#2180, #2228): `assert` or `off` (`report`, its deprecated name) the
+        // device's automation mode.
         "automation" if method == "observe" || method == "watch" => Str,
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
