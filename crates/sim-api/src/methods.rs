@@ -1179,6 +1179,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
     ),
     (
+        "ime",
+        "device, action?(list|enable|disable|set|current|reset), id?, backend?(auto|native|stock)",
+        "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
+         enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
+         defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
+         Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore \
+         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. \
+         Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
+         isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "connectivity",
         "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
         "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
@@ -1585,7 +1596,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(assert|off)",
+        "device; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
@@ -1599,7 +1610,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off)",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2542,6 +2553,8 @@ const ANDROID_ONLY: &[&str] = &[
     "clock",
     // A content provider's rows and calls (#2476).
     "content",
+    // Input methods over adb (`android_ime.rs`, #2438).
+    "ime",
     // Intents and app links over adb (`android_intent.rs`, #2440).
     "intent",
     "app_links",

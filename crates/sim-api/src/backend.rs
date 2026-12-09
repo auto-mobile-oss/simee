@@ -32,6 +32,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `content` (#2476). Native: the app_process server's `ContentResolver` (not built yet).
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Missing, Support::All),
+    // `ime` (#2438). Native: the app_process server's `InputMethodManager` (not built yet).
+    // Stock: adb's `ime` and `settings get secure default_input_method`.
+    ("ime", Platform::Android, Support::Missing, Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.

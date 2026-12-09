@@ -681,6 +681,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             result?: string|null, bundle?: {*: string|null}|null}"#,
     ),
     (
+        "ime",
+        r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
+            installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "clock",
         r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
             skew_s: number, commands: [string]}"#,

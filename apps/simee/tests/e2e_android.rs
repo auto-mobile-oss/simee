@@ -273,6 +273,22 @@ fn content_queries_and_writes_a_provider() {
     assert!(!sim(&["content", &avd, "query", uri, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `ime` (#2438): the installed methods are listed, the default is set to an enabled one and read
+/// back with the previous one, and the original default is put back. Native is refused.
+#[test]
+fn ime_lists_and_sets_the_default() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let list = json(&["ime", &avd, "list", "--json"]);
+    assert_eq!(list["backend_used"], "stock", "{list}");
+    let Some(was) = list["current"].as_str().map(str::to_owned) else { return };
+    assert!(list["installed"].as_array().is_some_and(|i| i.iter().any(|m| m == was.as_str())), "{list}");
+    let set = json(&["ime", &avd, "set", &was, "--json"]);
+    assert_eq!((&set["current"], &set["previous"]), (&serde_json::json!(was), &serde_json::json!(was)), "{set}");
+    assert!(!sim(&["ime", &avd, "set", "no.such/.Ime"]).status.success(), "an unknown method is refused");
+    assert!(!sim(&["ime", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.

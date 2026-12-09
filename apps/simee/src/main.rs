@@ -1020,6 +1020,20 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android's input methods: `ime <device>` lists them; `ime <device> set <id>` makes an enabled
+    /// one the default and prints the one it replaced; also enable, disable, current and reset.
+    Ime {
+        device: String,
+        /// list (default), enable, disable, set, current or reset.
+        action: Option<String>,
+        /// `package/class`, as list shows it; for enable, disable and set.
+        id: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Android: a content provider's `query`, `insert`, `update`, `delete` or `call` through the
     /// guest's `content` command: `content <device> query content://settings/system --projection
     /// name --projection value --where "name='font_scale'"`. `--values` and `--extras` take a JSON
@@ -2772,6 +2786,32 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     ("screen timeout ms", "screen_timeout_ms"),
                 ] {
                     writeln!(out, "{label}: {}", show(&r[key]))?;
+                }
+            }
+        }
+        Cmd::Ime { device, action, id, backend, json } => {
+            let r = call("ime", json!({"device": device, "action": action, "id": id, "backend": backend}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                let current = r["current"].as_str().unwrap_or("none");
+                let enabled = |m: &str| r["enabled"].as_array().is_some_and(|e| e.iter().any(|v| v == m));
+                if let Some(all) = r["installed"].as_array() {
+                    for m in all.iter().filter_map(|m| m.as_str()) {
+                        let mark = if m == current {
+                            "*"
+                        } else if enabled(m) {
+                            "+"
+                        } else {
+                            " "
+                        };
+                        writeln!(out, "{mark} {m}")?;
+                    }
+                } else {
+                    writeln!(out, "{current}")?;
+                }
+                if let Some(prev) = r.get("previous") {
+                    writeln!(out, "previous: {}", prev.as_str().unwrap_or("none"))?;
                 }
             }
         }
@@ -4716,6 +4756,7 @@ mod tests {
             "system",
             "clock",
             "content",
+            "ime",
             "app_compat",
             "memory_warning",
             "repair_input",
