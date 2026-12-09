@@ -41,7 +41,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{AppSpec, Cx, Drag, El, Icon, KeyEvent, NativeSurface, Phase, Pixels, SurfaceFit, Tx, Waker, col, el, icon, row, text};
+use rune::{AppSpec, Cx, Drag, El, Icon, KeyEvent, NativeSurface, Phase, Pixels, Tx, Waker, col, el, icon, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::{Button, Direction};
@@ -2859,8 +2859,7 @@ fn screen(d: &Popped) -> El {
     let device = match (&d.live, &d.screen) {
         // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
         (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
-        (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
-        (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
+        (None, Some(sc)) => crate::view::android_screen(device, sc, turn, ratio, corners),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),
         (None, None) => device.pixels(&d.pixels),
     };

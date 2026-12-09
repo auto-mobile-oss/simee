@@ -101,6 +101,75 @@ fn receive(inbox: &sim_coresim::SurfaceInbox, seq: u32, link: &Arc<UnixStream>) 
     }
 }
 
+/// A display connection's IOSurfaces (macOS): the port an emulator that has them (`emu -gpu
+/// metal`) sends each frame's surface to, and the connection's write side for `release <seq>`.
+/// A client that reads frames with `sim_android::display::Frames::newest_into` hands each
+/// `Next::Surface` record to [`SurfaceLink::take`].
+#[cfg(target_os = "macos")]
+pub struct SurfaceLink {
+    /// `None` once a surface didn't fit its record: frames come as pixels from then on.
+    inbox: Option<sim_coresim::SurfaceInbox>,
+    link: Arc<UnixStream>,
+}
+
+#[cfg(target_os = "macos")]
+impl SurfaceLink {
+    /// Checks in a port for the emulator at the other end of `display` (only it may send to it)
+    /// and asks it for surfaces (`surfaces <name>`): send this before `hello`. `None` when no port
+    /// could be made; an emulator without surfaces ignores the line.
+    pub fn ask(display: &mut AndroidDisplay) -> std::result::Result<Option<SurfaceLink>, String> {
+        let Some(inbox) = display
+            .try_clone()
+            .ok()
+            .and_then(|s| sim_coresim::surface_port::peer_pid(&s))
+            .and_then(|pid| sim_coresim::SurfaceInbox::check_in(pid).ok())
+        else {
+            return Ok(None);
+        };
+        let link = Arc::new(display.try_clone()?);
+        display.send(&Input::Surfaces(inbox.name().to_owned()))?;
+        Ok(Some(SurfaceLink { inbox: Some(inbox), link }))
+    }
+
+    /// Asks the emulator for pixels from the next frame on (`surfaces -`): a surface came that
+    /// the client can't use. Any surface record still on its way is released unread.
+    pub fn stop(&mut self) {
+        surfaces_off(&self.link);
+        self.inbox = None;
+    }
+
+    /// The surface of the frame `header` announced as surface `seq`, held until the
+    /// [`HeldSurface`] drops. `None` when it never came (it is released) or isn't the frame its
+    /// record describes (released, and the emulator is asked for pixels from now on): the frame
+    /// is lost and the next one comes as usual.
+    pub fn take(&mut self, header: &sim_core::stream::FrameHeader, seq: u32) -> Option<HeldSurface> {
+        let Some(inbox) = &self.inbox else {
+            release(&self.link, seq);
+            return None;
+        };
+        match receive(inbox, seq, &self.link) {
+            Some(held) if fits(&held.surface, header) => Some(held),
+            Some(held) => {
+                eprintln!(
+                    "simee: a {:?} {:?} surface for a {}x{} frame; taking frames as pixels",
+                    held.surface.size(),
+                    String::from_utf8_lossy(&held.surface.pixel_format()),
+                    header.width,
+                    header.height
+                );
+                drop(held);
+                self.stop();
+                None
+            }
+            // Never came: let the emulator have it back.
+            None => {
+                release(&self.link, seq);
+                None
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     mailbox: Mutex<Mailbox>,
@@ -148,25 +217,14 @@ impl FrameReader {
         let source = |e: String| Error::Source(e);
         let mut display = AndroidDisplay::connect(avd_dir).map_err(source)?;
         display.request_shared().map_err(source)?;
-        // Surfaces where the emulator has them; an emulator without ignores the line. Only the
-        // emulator at the other end of this connection may send them.
+        // Surfaces where the emulator has them; an emulator without ignores the line.
         #[cfg(target_os = "macos")]
-        let mut inbox = display
-            .try_clone()
-            .ok()
-            .and_then(|s| sim_coresim::surface_port::peer_pid(&s))
-            .and_then(|pid| sim_coresim::SurfaceInbox::check_in(pid).ok());
-        #[cfg(target_os = "macos")]
-        if let Some(inbox) = &inbox {
-            display.send(&Input::Surfaces(inbox.name().to_owned())).map_err(source)?;
-        }
+        let mut surfaces = SurfaceLink::ask(&mut display).map_err(source)?;
         // `hello 0` pauses the stream (a hidden window's); full size is a width no frame exceeds.
         let max_width = if max_width == 0 { u32::MAX } else { max_width };
         display.send(&Input::Hello { max_width }).map_err(source)?;
         let mut frames = Frames::new(display.try_clone().map_err(source)?).with_fallback(display.try_clone().map_err(source)?);
         let link = display.try_clone().map_err(source)?;
-        #[cfg(target_os = "macos")]
-        let releases = Arc::new(display.try_clone().map_err(source)?);
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let reader = std::thread::Builder::new()
@@ -179,28 +237,9 @@ impl FrameReader {
                             let (h, rgba, surface) = match next {
                                 Next::Pixels(h) => (h, std::mem::take(&mut buf), None),
                                 #[cfg(target_os = "macos")]
-                                Next::Surface { header, seq } => match inbox.as_ref().and_then(|i| receive(i, seq, &releases)) {
-                                    Some(held) if fits(&held.surface, &header) => (header, Vec::new(), Some(held)),
-                                    // Not the frame its record says: it goes back (dropped), and
-                                    // frames come as pixels from now on.
-                                    Some(held) => {
-                                        eprintln!(
-                                            "simee: a {:?} {:?} surface for a {}x{} frame; taking frames as pixels",
-                                            held.surface.size(),
-                                            String::from_utf8_lossy(&held.surface.pixel_format()),
-                                            header.width,
-                                            header.height
-                                        );
-                                        drop(held);
-                                        surfaces_off(&releases);
-                                        inbox = None;
-                                        continue;
-                                    }
-                                    // Never came: let the emulator have it back.
-                                    None => {
-                                        release(&releases, seq);
-                                        continue;
-                                    }
+                                Next::Surface { header, seq } => match surfaces.as_mut().and_then(|l| l.take(&header, seq)) {
+                                    Some(held) => (header, Vec::new(), Some(held)),
+                                    None => continue,
                                 },
                                 #[cfg(not(target_os = "macos"))]
                                 Next::Surface { .. } => continue,

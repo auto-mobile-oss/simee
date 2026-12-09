@@ -72,6 +72,15 @@ impl Surface {
         // SAFETY: `self.0` is a live, retained IOSurface.
         unsafe { IOSurfaceGetPixelFormat(&*self.0) }.to_be_bytes()
     }
+
+    /// Copies the surface's contents (BGRA) as an RGBA frame, read under a read-only lock: a
+    /// one-shot copy for what needs pixels (a color picker) from a surface shown zero-copy.
+    pub fn capture(&self) -> Result<Frame> {
+        let frame = |bgra: &[u8], width: usize, height: usize, stride: usize| {
+            Some(Frame { width: width as u32, height: height as u32, rgba: bgra_to_rgba(bgra, width, height, stride)? })
+        };
+        read_locked(&self.0, frame).map(|(frame, _)| frame)
+    }
 }
 
 /// A device display backed by a framebuffer surface.
@@ -321,35 +330,42 @@ impl Display {
     /// from `with` means the geometry is inconsistent.
     fn read<R>(&self, with: impl FnOnce(&[u8], usize, usize, usize) -> Option<R>) -> Result<(R, Stamp)> {
         let surface = self.surface().ok_or_else(|| Error::NoDisplay("no framebuffer surface yet".into()))?;
-        let s: *const AnyObject = &*surface;
-        // SAFETY: `s` is a live IOSurface (retained by `surface`) for all calls below.
-        let format = unsafe { IOSurfaceGetPixelFormat(s) };
-        if format != FORMAT_BGRA {
-            return Err(Error::NoDisplay(format!("unsupported pixel format {:?}", String::from_utf8_lossy(&format.to_be_bytes()))));
-        }
-        let mut seed = 0u32;
-        // SAFETY: as above; `seed` is a valid out pointer for the call.
-        if unsafe { IOSurfaceLock(s, LOCK_READ_ONLY, &mut seed) } != 0 {
-            return Err(Error::NoDisplay("cannot lock framebuffer".into()));
-        }
-        // SAFETY: the surface is locked, so its geometry and base address are stable.
-        let (width, height, stride, len, base) = unsafe {
-            (IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), IOSurfaceGetBytesPerRow(s), IOSurfaceGetAllocSize(s), IOSurfaceGetBaseAddress(s))
-        };
-        // SAFETY: as above, the surface is still locked.
-        let id = unsafe { IOSurfaceGetID(s) };
-        let result = if base.is_null() {
-            None
-        } else {
-            // SAFETY: while locked, `base` points to `len` readable bytes owned by the surface; the
-            // slice does not outlive the lock.
-            with(unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) }, width, height, stride)
-        };
-        // SAFETY: balances the successful lock above.
-        unsafe { IOSurfaceUnlock(s, LOCK_READ_ONLY, std::ptr::null_mut()) };
-        let stamp = Stamp { surface: id, seed, width: width as u32, height: height as u32 };
-        result.map(|r| (r, stamp)).ok_or_else(|| Error::NoDisplay("framebuffer geometry is inconsistent".into()))
+        read_locked(&surface, with)
     }
+}
+
+/// Runs `with` on `surface`'s BGRA bytes (and its width, height and bytes per row) while it is
+/// locked for reading, with its [`Stamp`] (the seed the lock reported, the ID and size read under
+/// it). `None` from `with` means the geometry is inconsistent.
+fn read_locked<R>(surface: &AnyObject, with: impl FnOnce(&[u8], usize, usize, usize) -> Option<R>) -> Result<(R, Stamp)> {
+    let s: *const AnyObject = surface;
+    // SAFETY: `s` is a live IOSurface (borrowed from a retained handle) for all calls below.
+    let format = unsafe { IOSurfaceGetPixelFormat(s) };
+    if format != FORMAT_BGRA {
+        return Err(Error::NoDisplay(format!("unsupported pixel format {:?}", String::from_utf8_lossy(&format.to_be_bytes()))));
+    }
+    let mut seed = 0u32;
+    // SAFETY: as above; `seed` is a valid out pointer for the call.
+    if unsafe { IOSurfaceLock(s, LOCK_READ_ONLY, &mut seed) } != 0 {
+        return Err(Error::NoDisplay("cannot lock framebuffer".into()));
+    }
+    // SAFETY: the surface is locked, so its geometry and base address are stable.
+    let (width, height, stride, len, base) = unsafe {
+        (IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), IOSurfaceGetBytesPerRow(s), IOSurfaceGetAllocSize(s), IOSurfaceGetBaseAddress(s))
+    };
+    // SAFETY: as above, the surface is still locked.
+    let id = unsafe { IOSurfaceGetID(s) };
+    let result = if base.is_null() {
+        None
+    } else {
+        // SAFETY: while locked, `base` points to `len` readable bytes owned by the surface; the
+        // slice does not outlive the lock.
+        with(unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) }, width, height, stride)
+    };
+    // SAFETY: balances the successful lock above.
+    unsafe { IOSurfaceUnlock(s, LOCK_READ_ONLY, std::ptr::null_mut()) };
+    let stamp = Stamp { surface: id, seed, width: width as u32, height: height as u32 };
+    result.map(|r| (r, stamp)).ok_or_else(|| Error::NoDisplay("framebuffer geometry is inconsistent".into()))
 }
 
 /// A registered frame callback ([`Display::watch_frames`]); dropping it unregisters the callback.

@@ -740,7 +740,13 @@ impl State {
                     let input_version = device.running.as_ref().map_or(1, |r| backend.display_input_version(r));
                     let find = android::lookup(backend, info.udid.clone());
                     let console = work::Worker::start("simee-android-console", find, self.outbox.clone());
-                    match android::Screen::connect(&info.udid, dir, android::stream_max_width(self.offline_size), console) {
+                    match android::Screen::open(
+                        &info.udid,
+                        dir,
+                        android::stream_max_width(self.offline_size),
+                        console,
+                        android::surfaces_wanted(),
+                    ) {
                         Ok(sc) => {
                             sc.set_input_version(input_version);
                             sc.set_visible(self.visible);
