@@ -307,20 +307,42 @@ fn content_queries_and_writes_a_provider() {
     assert_eq!(q(&[])["backend_used"], "native", "auto prefers native from API 30");
 }
 
-/// `ime` (#2438): the installed methods are listed, the default is set to an enabled one and read
-/// back with the previous one, and the original default is put back. Native is refused.
+/// `ime` (#2438, #2770) by each path: the installed methods are listed, the default is set to an
+/// enabled one and read back with the previous one, another method is enabled, set and disabled
+/// again (as the current user too), an unknown one is refused, and the original default is put
+/// back. Auto runs native (API 30+); stock is adb's `ime`.
 #[test]
 fn ime_lists_and_sets_the_default() {
     let Some(avd) = avd() else { return };
     let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
-    let list = json(&["ime", &avd, "list", "--json"]);
-    assert_eq!(list["backend_used"], "stock", "{list}");
-    let Some(was) = list["current"].as_str().map(str::to_owned) else { return };
-    assert!(list["installed"].as_array().is_some_and(|i| i.iter().any(|m| m == was.as_str())), "{list}");
-    let set = json(&["ime", &avd, "set", &was, "--json"]);
-    assert_eq!((&set["current"], &set["previous"]), (&serde_json::json!(was), &serde_json::json!(was)), "{set}");
-    assert!(!sim(&["ime", &avd, "set", "no.such/.Ime"]).status.success(), "an unknown method is refused");
-    assert!(!sim(&["ime", &avd, "--backend", "native"]).status.success(), "no native path yet");
+    for backend in ["stock", "native"] {
+        let list = json(&["ime", &avd, "list", "--backend", backend, "--json"]);
+        assert_eq!(list["backend_used"], backend, "{list}");
+        let Some(was) = list["current"].as_str().map(str::to_owned) else { return };
+        assert!(list["installed"].as_array().is_some_and(|i| i.iter().any(|m| m == was.as_str())), "{list}");
+        let set = json(&["ime", &avd, "set", &was, "--user", "current", "--backend", backend, "--json"]);
+        assert_eq!((&set["current"], &set["previous"]), (&serde_json::json!(was), &serde_json::json!(was)), "{set}");
+        assert!(
+            !sim(&["ime", &avd, "set", "no.such/.Ime", "--backend", backend]).status.success(),
+            "{backend}: an unknown method is refused"
+        );
+        // Another installed method: enabled, made the default, then put back and disabled again.
+        let other = list["installed"].as_array().and_then(|i| i.iter().filter_map(|m| m.as_str()).find(|m| *m != was)).map(str::to_owned);
+        if let Some(other) = other {
+            let was_enabled = list["enabled"].as_array().is_some_and(|e| e.iter().any(|m| m == other.as_str()));
+            let on = json(&["ime", &avd, "enable", &other, "--backend", backend, "--json"]);
+            assert!(on["enabled"].as_array().is_some_and(|e| e.iter().any(|m| m == other.as_str())), "{on}");
+            let to = json(&["ime", &avd, "set", &other, "--backend", backend, "--json"]);
+            assert_eq!((&to["current"], &to["previous"]), (&serde_json::json!(other), &serde_json::json!(was)), "{to}");
+            ok(&["ime", &avd, "set", &was, "--backend", backend]);
+            if !was_enabled {
+                let off = json(&["ime", &avd, "disable", &other, "--backend", backend, "--json"]);
+                assert!(!off["enabled"].as_array().is_some_and(|e| e.iter().any(|m| m == other.as_str())), "{off}");
+            }
+        }
+        assert_eq!(json(&["ime", &avd, "current", "--backend", backend, "--json"])["current"], serde_json::json!(was));
+    }
+    assert_eq!(json(&["ime", &avd, "--json"])["backend_used"], "native", "auto prefers native from API 30");
 }
 
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`

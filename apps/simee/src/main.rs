@@ -1203,6 +1203,9 @@ enum Cmd {
         action: Option<String>,
         /// `package/class`, as list shows it; for enable, disable and set.
         id: Option<String>,
+        /// A user id or `current` (the default).
+        #[arg(long)]
+        user: Option<String>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -3189,8 +3192,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Ime { device, action, id, backend, json } => {
-            let r = call("ime", json!({"device": device, "action": action, "id": id, "backend": backend}))?;
+        Cmd::Ime { device, action, id, user, backend, json } => {
+            let r = call("ime", json!({"device": device, "action": action, "id": id, "user": user, "backend": backend}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {

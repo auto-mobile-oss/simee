@@ -17,7 +17,8 @@
 //! process on the device ([`Adb::agent_request`]; the requests are `sim_core::intent`'s and
 //! `sim_core::app_links`'). And `content`'s (#2775): a provider's query, insert, update, delete and
 //! call through its `IContentProvider`, as the `content` command makes them
-//! (`sim_core::content_provider`'s request).
+//! (`sim_core::content_provider`'s request). And `ime`'s (#2770): `IInputMethodManager`'s lists and
+//! the input_method service's shell command, as `ime` makes them (`sim_core::device_ime`'s request).
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};

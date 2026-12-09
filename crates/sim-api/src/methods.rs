@@ -1280,14 +1280,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "ime",
-        "device, action?(list|enable|disable|set|current|reset), id?, backend?(auto|native|stock)",
+        "device, action?(list|enable|disable|set|current|reset), id?, user?, backend?(auto|native|stock)",
         "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
          enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
          defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
          Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore \
-         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. \
-         Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
-         isn't built yet, so auto runs stock. Not on iOS",
+         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. user is an id or current \
+         (the default, as `ime` acts). backend: stock is adb's `ime` and `settings` (`ime list` prints only the current user's methods, so another \
+         user is refused there); native is simee's guest agent (the app_process server `settings` uses) from API 30: \
+         IInputMethodManager's lists for any user, and the input_method service's shell command (what `ime` is) for \
+         enable, disable, set and reset, as shell. Both read the default from the secure setting `default_input_method`; \
+         commands names what ran (`ime ...` or `input_method ...`); a SecurityException refusal acted on nothing, so auto \
+         runs stock for that call. Not on iOS",
     ),
     (
         "connectivity",
@@ -7282,7 +7286,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" => vec![("backend", json!("stock"))],
+            "intent" | "ime" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             _ => Vec::new(),

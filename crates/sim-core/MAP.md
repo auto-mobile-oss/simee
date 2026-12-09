@@ -33,7 +33,7 @@
 - `ctrlproxy.rs` (CtrlProxy's WebSocket protocol, #2457: the request envelope checked against the Kotlin protocol's message types in `ctrlproxy/spec.rs`, replies, errors and push events; the transport is `sim-android`'s `ctrlproxy`)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
-- `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`)
+- `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`, a `user`, and for the native path, #2770, the guest agent's request and reply and the one result both paths answer)
 - `device_lease.rs` (device leases, #2461: acquire, renew, release, force and observers with an injected clock; which callers a lease refuses)
 - `device_system.rs` (Android device-wide state behind `system` and `clock`, #2446: do not disturb, animation scales, brightness and screen timeout checked and turned into settings puts, `zen_mode` read, and the guest clock's request, `date`/`cmd alarm set-time` commands and output)
 - `device_path.rs` (Android device paths for `push_file` and `pull_file`: the rules a path must meet, `pm path`'s command (quoted) and the reading of its output)

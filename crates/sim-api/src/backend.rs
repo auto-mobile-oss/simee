@@ -33,9 +33,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
     ("content", Platform::Android, Support::Since(30), Support::All),
-    // `ime` (#2438). Native: the app_process server's `InputMethodManager` (not built yet).
-    // Stock: adb's `ime` and `settings get secure default_input_method`.
-    ("ime", Platform::Android, Support::Missing, Support::All),
+    // `ime` (#2438, #2770). Native: simee's guest agent (the settings agent, an app_process
+    // server): IInputMethodManager's lists and the input_method service's shell command for the
+    // changes, as shell, from API 30, the agent's floor. Stock: adb's `ime` and `settings get
+    // secure default_input_method`.
+    ("ime", Platform::Android, Support::Since(30), Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.
@@ -260,6 +262,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "app_links" => &["commands"],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],
+        // The `ime` command lines, or the input_method shell commands the agent ran.
+        "ime" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
         // Timings and how many reads each took (#2485).

@@ -62,6 +62,19 @@
 // call, unparcelled first as `content` does), {"ok":true,"uri":<inserted|null>} (an insert), or
 // {"ok":true,"count":<rows>} (an update or delete).
 //
+// And `ime`'s native path (#2770), the input methods as `ime` reads and changes them:
+//   {"v","op":"ime","action":"list"|"enable"|"disable"|"set"|"current"|"reset","id"?,
+//    "user":<id, -2 current>}
+// IInputMethodManager's getEnabledInputMethodList and getInputMethodList (the lists `ime list -s`
+// and `-a -s` print), the default method read from the secure setting `default_input_method` (as
+// the stock path reads it: there is no call that prints it), and, for enable, disable, set and
+// reset, the input_method service's own shell command through IBinder.shellCommand (IMMS keeps
+// those off IInputMethodManager: `ime` itself is `cmd input_method`), with its output captured.
+// Replies {"ok":true,"before":<the default before, id|null>,"output":"<the command's output>",
+// "code":<its exit code|null>,"enabled":[id,..],"installed":[id,..] (list only),
+// "current":<the default after, id|null>}; the host reads the output for a refusal and the state
+// back, as it does after the stock `ime`.
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
@@ -75,6 +88,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 
 import org.json.JSONArray;
@@ -82,6 +96,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -280,6 +295,14 @@ public final class SimeeSettings {
 
     static boolean userCheckFailed;
 
+    /** `user` as an id: -2 is the user in the foreground (as `--user current`); -1 for a user that doesn't exist. */
+    static int resolveUser(int user) throws Exception {
+        if (user == -2) {
+            return (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+        }
+        return user >= 0 && userExists(user) ? user : -1;
+    }
+
     static Bundle providerCall(String method, String arg, Bundle extras) throws Exception {
         Object[] a;
         switch (callKind) {
@@ -389,6 +412,9 @@ public final class SimeeSettings {
         }
         if (op.equals("content")) {
             return Content.run(req);
+        }
+        if (op.equals("ime")) {
+            return Ime.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1261,6 +1287,163 @@ public final class SimeeSettings {
                 }
             }
             return b;
+        }
+    }
+
+    // ---- ime (#2770) -------------------------------------------------------------------------------
+
+    static final class Ime {
+        static final String KEY = "default_input_method";
+
+        static JSONObject run(JSONObject req) throws Exception {
+            String action = req.optString("action");
+            boolean change = action.equals("enable") || action.equals("disable") || action.equals("set") || action.equals("reset");
+            if (!change && !action.equals("list") && !action.equals("current")) {
+                return error("bad", "action must be list, enable, disable, set, current or reset, not `" + action + "`");
+            }
+            String id = Intents.str(req, "id");
+            boolean needsId = action.equals("enable") || action.equals("disable") || action.equals("set");
+            if (needsId && (id == null || id.isEmpty())) {
+                return error("bad", action + " needs an id");
+            }
+            int user;
+            try {
+                user = resolveUser(req.optInt("user", -2));
+            } catch (Exception e) {
+                return thrown(action, e);
+            }
+            if (user < 0) {
+                return error("bad", "Invalid user: " + req.optInt("user", -2));
+            }
+            JSONObject out = new JSONObject();
+            Object imm;
+            // Until the command has run, any failure (a SecurityException included) changed nothing.
+            try {
+                imm = systemService("input_method", "com.android.internal.view.IInputMethodManager$Stub");
+                Object before = currentId(user);
+                out.put("before", before == null ? JSONObject.NULL : before);
+                out.put("output", "");
+                out.put("code", JSONObject.NULL);
+                if (change) {
+                    // `ime <args>` is `cmd input_method ime <args>`.
+                    String[] args = needsId
+                            ? new String[] {"ime", action, "--user", String.valueOf(user), id}
+                            : new String[] {"ime", action, "--user", String.valueOf(user)};
+                    shell(args, out);
+                }
+            } catch (Exception e) {
+                return thrown(action, e);
+            }
+            // The command may have run: a failure now is reported as one that did not refuse, so the
+            // host never re-runs the change.
+            try {
+                out.put("enabled", ids(imm, "getEnabledInputMethodList", user, false));
+                if (action.equals("list")) {
+                    out.put("installed", ids(imm, "getInputMethodList", user, true));
+                }
+                Object now = currentId(user);
+                out.put("current", now == null ? JSONObject.NULL : now);
+            } catch (Exception e) {
+                return thrown(change ? action + " (after the command ran)" : action, e);
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** The default method's id, or null when none is set. */
+        static String currentId(int user) throws Exception {
+            Bundle extras = new Bundle();
+            extras.putInt("_user", user);
+            Bundle r;
+            synchronized (LOCK) {
+                r = providerCall("GET_secure", KEY, extras);
+            }
+            String v = r == null ? null : r.getString("value");
+            return v == null || v.isEmpty() || v.equals("null") ? null : v;
+        }
+
+        /**
+         * The ids IInputMethodManager lists for `user`. Releases differ in the arguments (API 34
+         * added a direct-boot awareness, 0 for auto, which the shell's `ime list` passes) and, from
+         * API 36, in the result (a safe list that unpacks to a List), so the overload every
+         * argument fits is called, as [Content.providerCall] does.
+         */
+        static JSONArray ids(Object imm, String name, int user, boolean awareness) throws Exception {
+            Object r = null;
+            boolean called = false;
+            Object[][] tries = awareness ? new Object[][] {{user, 0}, {user}} : new Object[][] {{user}};
+            for (Object[] a : tries) {
+                Method best = null;
+                for (Method m : imm.getClass().getMethods()) {
+                    if (m.getName().equals(name) && Content.fits(m.getParameterTypes(), a) && (best == null || Content.prefer(m, best))) {
+                        best = m;
+                    }
+                }
+                if (best != null) {
+                    r = invoke(best, imm, a);
+                    called = true;
+                    break;
+                }
+            }
+            if (!called) {
+                throw new IllegalStateException("ime on API " + Build.VERSION.SDK_INT + ": IInputMethodManager has no `" + name + "` this agent knows");
+            }
+            if (r != null && !(r instanceof java.util.List)) {
+                Method unpack = r.getClass().getMethod("extractFrom", r.getClass());
+                r = unpack.invoke(null, r);
+            }
+            JSONArray ids = new JSONArray();
+            if (r != null) {
+                for (Object info : (java.util.List<?>) r) {
+                    ids.put(((android.view.inputmethod.InputMethodInfo) info).getId());
+                }
+            }
+            return ids;
+        }
+
+        /**
+         * Runs `args` as the input_method service's shell command (what `cmd input_method` does),
+         * with its output and exit code in `out`. The output pipe holds a refusal's one line. The
+         * call is one synchronous transaction: the service has run the command, and sent its result,
+         * when it returns, so there is no timeout here; the host's per-request limit bounds it.
+         */
+        static void shell(String[] args, JSONObject out) throws Exception {
+            IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "input_method");
+            if (binder == null) {
+                throw new IllegalStateException("no system service `input_method`");
+            }
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            ParcelFileDescriptor none = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY);
+            int[] code = {0};
+            boolean[] got = {false};
+            android.os.ResultReceiver receiver = new android.os.ResultReceiver(null) {
+                @Override
+                protected void onReceiveResult(int resultCode, Bundle resultData) {
+                    code[0] = resultCode;
+                    got[0] = true;
+                }
+            };
+            try {
+                Method m = IBinder.class.getMethod("shellCommand", FileDescriptor.class, FileDescriptor.class, FileDescriptor.class,
+                        String[].class, Class.forName("android.os.ShellCallback"), android.os.ResultReceiver.class);
+                invoke(m, binder, none.getFileDescriptor(), pipe[1].getFileDescriptor(), pipe[1].getFileDescriptor(), args, null, receiver);
+            } catch (Exception | Error e) {
+                pipe[0].close();
+                throw e;
+            } finally {
+                pipe[1].close();
+                none.close();
+            }
+            ByteArrayOutputStream text = new ByteArrayOutputStream();
+            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    text.write(buf, 0, n);
+                }
+            }
+            out.put("output", new String(text.toByteArray(), StandardCharsets.UTF_8));
+            out.put("code", got[0] ? (Object) code[0] : JSONObject.NULL);
         }
     }
 }
