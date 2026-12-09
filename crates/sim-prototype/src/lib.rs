@@ -13,6 +13,7 @@ pub mod events;
 pub mod json;
 pub mod patch;
 mod platform;
+mod platform_blocks;
 pub mod pointer;
 mod policy;
 pub mod revisions;

@@ -755,10 +755,11 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
         return Err(error);
     }
-    // The platform checks run after the layout checks and before the node references: the
-    // secure storage block, then each platform call, then the secure storage action rules.
+    // The platform checks run after the layout checks and before the node references: the root
+    // blocks (secure storage among them), then each platform call, then the secure storage
+    // action rules.
     let semantic = crate::semantic::layout_errors(spec, &ctx)
-        .or_else(|| crate::policy::secure_storage_errors(spec))
+        .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::call_errors(spec))
         .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx))
         .or_else(|| crate::semantic::reference_errors(&ctx))

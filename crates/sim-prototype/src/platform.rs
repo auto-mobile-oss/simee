@@ -4,9 +4,9 @@
 //! `prototypePermissionRules.ts` and `prototypeRequest.ts`'s `into` rule. The strict policy's
 //! share asset check (`shareAssetsError`) is here too, since it reruns the share rules.
 //!
-//! Only the call uses of AutoMobile's platform check are ported: its root blocks (channels, auth,
-//! commerce, notifications, media, map, webView, camera), handlers, `{platform}` reads, `{event}`
-//! bindings and per-module call rules are not yet. Component definitions are not scanned: the
+//! The call uses of AutoMobile's platform check are ported here and its root blocks in
+//! `platform_blocks.rs`; handlers, `{platform}` reads, `{event}` bindings and per-module call
+//! rules are not yet. Component definitions are not scanned: the
 //! checks see the spec as AutoMobile sees it after expansion, where `components` is gone.
 
 use crate::contract::{Rule, contract};
