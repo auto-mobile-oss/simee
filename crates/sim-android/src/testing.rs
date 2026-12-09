@@ -637,8 +637,32 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     // `exec-out screencap -p`'s screen: the fake emulator's 2x1 screenshot.
     let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
     std::fs::write(dir.join("screencap.png"), sim_core::frame::encode_png(&frame).expect("png")).expect("screencap.png");
+    // The guest's clock tools, which exec's lines would otherwise run as the host's (`date -u` on a
+    // root host sets the real clock): `shims/` leads the PATH of every exec line.
+    let shims = dir.join("shims");
+    std::fs::create_dir_all(&shims).expect("shims");
+    write_script(&shims.join("date"), FAKE_DATE);
+    write_script(&shims.join("cmd"), FAKE_CMD);
     FakeAdb { log: dir.join("adb.log") }
 }
+
+/// The guest's `date`: reads the host's time plus the offset `cmd alarm set-time` left beside it.
+/// Setting it the `date -u` way isn't faked and fails loudly, as does any other form.
+const FAKE_DATE: &str = r#"off=$(cat "$(dirname "$0")/clock.offset" 2>/dev/null || echo 0)
+case "$*" in
+  "+%s") echo $(( $(/bin/date +%s) + off ));;
+  "+%z") /bin/date +%z;;
+  *) echo "fake date: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+/// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); anything else
+/// fails loudly.
+const FAKE_CMD: &str = r#"case "$*" in
+  "alarm set-time "*) echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$(dirname "$0")/clock.offset"; echo true;;
+  *) echo "fake cmd: unhandled: $*" >&2; exit 2;;
+esac
+"#;
 
 /// A fake adb in a fresh SDK under `/tmp` (one per call), for tests of calls that go through adb
 /// alone. Dropping it removes the SDK.
@@ -1958,14 +1982,14 @@ shell)
     # script, adb takes a second to reach the device first.
     "r='simee_start() "*)
       [ -e "$(dirname "$0")/exec.slow" ] && sleep 1
-      /bin/sh -c "$2" & wait $!; exit $?;;
+      PATH="$(dirname "$0")/shims:$PATH" /bin/sh -c "$2" & wait $!; exit $?;;
     # `exec {root: true}` (#2474): the same line under `su 0 sh -c`, logged as `root.log` beside the
     # script (the stop line too), and run as the shell would run what `su` hands it.
     "su 0 sh -c "*"simee_start() "*)
       echo "$2" >> "$(dirname "$0")/root.log"
-      /bin/sh -c "${2#su 0 }" & wait $!; exit $?;;
+      PATH="$(dirname "$0")/shims:$PATH" /bin/sh -c "${2#su 0 }" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
-    "simee_start() "*) exec /bin/sh -c "$2";;
+    "simee_start() "*) PATH="$(dirname "$0")/shims:$PATH" exec /bin/sh -c "$2";;
     # sim_api's `content` (#2476): a settings query lists two rows, any other provider is empty; a
     # write prints nothing; a call answers a Bundle; a provider the shell can't open throws (exit 0,
     # as the real command does).
