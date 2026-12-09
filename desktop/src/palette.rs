@@ -1104,7 +1104,9 @@ mod tests {
                 [(Host::Windows, Look::Host), (Host::Windows, Look::Windows), (Host::Macos, Look::Windows), (Host::Macos, Look::Host)]
             {
                 let _host = as_host(host);
-                let windows = host == Host::Windows || look == Look::Windows || crate::host_terms::HOST == Host::Windows;
+                // Under test the build's own host never makes the look Windows' (`HOST_IS_WINDOWS`
+                // is off), and `as_host` sets the frame's: the same answer on every machine.
+                let windows = host == Host::Windows || look == Look::Windows;
                 for (scene, button) in
                     [(crate::admission::many_scene as fn(&mut State), "admission-boot-some"), (crate::record::quit_scene, "quit-save-yes")]
                 {
