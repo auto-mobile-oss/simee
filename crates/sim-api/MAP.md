@@ -4,7 +4,7 @@
 
 the JSON-lines unix socket API:
 
-- `android_content.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call over adb's `content` command, output read for the failures it exits 0 on; native declared missing; parsing in `sim_core::content_provider`)
+- `android_content.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call over adb's `content` command, output read for the failures it exits 0 on (stock, `user: current` resolved with `am get-current-user`), or through simee's guest agent's IContentProvider calls (native, #2775, API 30+); parsing in `sim_core::content_provider`)
 - `android_ime.rs` (`ime` on Android, #2438: list, enable, disable, set, current and reset over adb's `ime` and `settings`, each change read back; `set` reports the previous method; native declared missing)
 - `android_system.rs` (`system` and `clock` on Android, #2446: do not disturb, animation scales, brightness, screen timeout and the guest wall clock set over adb and read back, on `android_settings_provider`; native declared missing)
 - `android_settings_provider.rs` (`settings` on Android, #2444: get, put, delete and list in the system, secure and global tables, per user; native through simee's settings agent (`sim_android::settings_agent`, #2603, API 30+), stock `adb shell settings`, both a `Provider`; put and delete read the key back)

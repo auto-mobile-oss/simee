@@ -6,7 +6,12 @@
 //! `content` prints rows as text, so a value is a string (`NULL` is null) and a value that itself
 //! contains `, name=` is ambiguous. A query that names its `projection` is read against those
 //! names in order, which settles it; without one the columns are the words before `=` after a
-//! `, `. The command often exits 0 on failure, so [`failure`] reads its output for one.
+//! `, ` outside a matched pair of brackets. The command often exits 0 on failure, so [`failure`]
+//! reads its output for one.
+//!
+//! The native path (#2775) is simee's guest agent calling the provider's `IContentProvider`:
+//! [`Request::agent_request`] is its request and [`agent_json`] reads its reply into the same
+//! shape, each row whole.
 
 use serde_json::{Map, Value, json};
 
@@ -205,16 +210,7 @@ impl Request {
                 v.extend([f.to_owned(), format!("{k}:{}:{}", t.letter(), t.text())]);
             }
         };
-        v.push(
-            match &self.action {
-                Action::Query { .. } => "query",
-                Action::Insert { .. } => "insert",
-                Action::Update { .. } => "update",
-                Action::Delete { .. } => "delete",
-                Action::Call { .. } => "call",
-            }
-            .to_owned(),
-        );
+        v.push(self.action_name().to_owned());
         flag(&mut v, "--uri", self.uri.clone());
         if let Some(user) = &self.user {
             flag(&mut v, "--user", user.arg());
@@ -302,8 +298,36 @@ fn name_len(s: &str) -> Option<usize> {
     ok.then_some(end)
 }
 
+/// Which bytes of `text` lie between a bracket and the one that closes it (`{`, `[` or `(` and any
+/// of `}`, `]`, `)`). A bracket with no partner encloses nothing (#2775): a value such as `a [draft`
+/// or `b)` must not hide the columns after it.
+fn enclosed(text: &[u8]) -> Vec<bool> {
+    let mut depth = vec![0i32; text.len() + 1];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, b) in text.iter().enumerate() {
+        match b {
+            b'{' | b'[' | b'(' => open.push(i),
+            b'}' | b']' | b')' => {
+                if let Some(o) = open.pop() {
+                    depth[o] += 1;
+                    depth[i] -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut level = 0;
+    depth[..text.len()]
+        .iter()
+        .map(|d| {
+            level += d;
+            level > 0
+        })
+        .collect()
+}
+
 /// Splits `text` (`a=1, b=x, c=`) into its entries. With `names`, they are those words in order;
-/// without, an entry starts after each `, ` that is followed by `word=` outside any bracket.
+/// without, an entry starts after each `, ` that is followed by `word=` outside a matched bracket pair.
 fn split_entries(text: &str, names: &[String]) -> Vec<(String, String)> {
     let mut starts: Vec<usize> = Vec::new();
     if !names.is_empty() {
@@ -328,14 +352,11 @@ fn split_entries(text: &str, names: &[String]) -> Vec<(String, String)> {
             return Vec::new();
         }
         starts.push(0);
-        let mut depth = 0i32;
         let bytes = text.as_bytes();
+        let inside = enclosed(bytes);
         for i in 0..bytes.len() {
-            match bytes[i] {
-                b'{' | b'[' | b'(' => depth += 1,
-                b'}' | b']' | b')' => depth -= 1,
-                b',' if depth <= 0 && bytes.get(i + 1) == Some(&b' ') && name_len(&text[i + 2..]).is_some() => starts.push(i + 2),
-                _ => {}
+            if bytes[i] == b',' && !inside[i] && bytes.get(i + 1) == Some(&b' ') && name_len(&text[i + 2..]).is_some() {
+                starts.push(i + 2);
             }
         }
     }
@@ -408,6 +429,133 @@ pub fn call_json(out: &str) -> Value {
         .and_then(|b| b.strip_suffix("}]"))
         .map(|inner| split_entries(inner, &[]).into_iter().map(|(k, v)| (k, value(v))).collect::<Map<_, _>>());
     json!({"result": full, "bundle": bundle})
+}
+
+// ---- The native path (#2775) -------------------------------------------------------------------
+
+impl Typed {
+    /// The agent's `{type, value}` for this value: the same letters `content` takes.
+    fn agent(&self) -> Value {
+        let value = match self {
+            Typed::Str(s) => json!(s),
+            Typed::Int(n) | Typed::Long(n) => json!(n),
+            Typed::Double(f) => json!(f),
+            Typed::Bool(b) => json!(b),
+            Typed::Null => Value::Null,
+        };
+        json!({"type": self.letter().to_string(), "value": value})
+    }
+}
+
+fn agent_typed(items: &[(String, Typed)]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|(k, t)| {
+            let mut v = t.agent();
+            v["key"] = json!(k);
+            v
+        })
+        .collect()
+}
+
+impl Request {
+    /// The action's word: `query`, `insert`, `update`, `delete` or `call`.
+    pub fn action_name(&self) -> &'static str {
+        match &self.action {
+            Action::Query { .. } => "query",
+            Action::Insert { .. } => "insert",
+            Action::Update { .. } => "update",
+            Action::Delete { .. } => "delete",
+            Action::Call { .. } => "call",
+        }
+    }
+
+    /// The settings agent's request for the native path (`{"op": "content", ..}`, without its
+    /// version): the same fields `content` takes, typed. `user` is the id, `-2` for the current
+    /// user, and the system user (0) when none was given, as `content` defaults.
+    pub fn agent_request(&self) -> Value {
+        let mut o = json!({
+            "op": "content",
+            "action": self.action_name(),
+            "uri": self.uri,
+            "user": crate::settings_provider::agent_user(self.user.as_ref()),
+        });
+        match &self.action {
+            Action::Query { projection, selection, sort } => {
+                o["projection"] = if projection.is_empty() { Value::Null } else { json!(projection) };
+                o["where"] = json!(selection);
+                o["sort"] = json!(sort);
+            }
+            Action::Insert { values } => o["values"] = json!(agent_typed(values)),
+            Action::Update { values, selection } => {
+                o["values"] = json!(agent_typed(values));
+                o["where"] = json!(selection);
+            }
+            Action::Delete { selection } => o["where"] = json!(selection),
+            Action::Call { method, arg, extras } => {
+                o["method"] = json!(method);
+                o["arg"] = json!(arg);
+                o["extras"] = json!(agent_typed(extras));
+            }
+        }
+        o
+    }
+
+    /// What the native path reports as its `command`: the provider call it made, in place of the
+    /// `content` command line.
+    pub fn agent_call(&self) -> String {
+        format!("IContentProvider.{}({})", self.action_name(), self.uri)
+    }
+}
+
+/// The agent's reply to a [`Request::agent_request`] as the stock path answers: a query's
+/// `{columns, count, rows}` (every value a string or null, as `content` prints it, but each row
+/// whole however its values read), a call's `{result, bundle}` read from the Bundle's own text
+/// exactly as `content` prints it, and a write's `{output}` (`content` prints nothing for one).
+pub fn agent_json(req: &Request, reply: &Value) -> Result<Value, String> {
+    let bad = |what: &str| format!("the agent's {} reply {what}", req.action_name());
+    match &req.action {
+        Action::Query { projection, .. } => {
+            let names: Vec<&str> = reply
+                .get("columns")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad("has no `columns`"))?
+                .iter()
+                .map(|c| c.as_str().ok_or_else(|| bad("names a column that isn't a string")))
+                .collect::<Result<_, _>>()?;
+            let rows = reply
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad("has no `rows`"))?
+                .iter()
+                .map(|row| {
+                    let cells =
+                        row.as_array().filter(|c| c.len() == names.len()).ok_or_else(|| bad("has a row that isn't one cell per column"))?;
+                    let mut out = Map::new();
+                    for (name, cell) in names.iter().zip(cells) {
+                        if !(cell.is_string() || cell.is_null()) {
+                            return Err(bad("has a cell that isn't a string or null"));
+                        }
+                        out.insert((*name).to_owned(), cell.clone());
+                    }
+                    Ok(Value::Object(out))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            // The stock path's columns: the projection asked for, else the first row's.
+            let columns: Vec<String> = if projection.is_empty() {
+                rows.first().and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default()
+            } else {
+                projection.clone()
+            };
+            Ok(json!({"columns": columns, "count": rows.len(), "rows": rows}))
+        }
+        Action::Call { .. } => match reply.get("result") {
+            Some(Value::Null) => Ok(json!({"result": null, "bundle": null})),
+            Some(Value::String(text)) => Ok(call_json(&format!("Result: {text}"))),
+            _ => Err(bad("has no string or null `result`")),
+        },
+        _ => Ok(json!({"output": ""})),
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +661,19 @@ mod tests {
     }
 
     #[test]
+    fn a_value_with_an_unmatched_bracket_does_not_swallow_the_next_columns() {
+        // #2775: an opening bracket with no close kept every later `, name=` inside it.
+        let rows = parse_rows("Row: 0 _id=1, title=a [draft, value=x, note=(y\nRow: 1 _id=2, title=b), value=z\n", &[]);
+        assert_eq!(rows[0], json!({"_id": "1", "title": "a [draft", "value": "x", "note": "(y"}));
+        assert_eq!(rows[1], json!({"_id": "2", "title": "b)", "value": "z"}));
+        // A matched pair still keeps what's inside it whole, beside an unmatched one.
+        let rows = parse_rows("Row: 0 a={x=1, y=2}, b=[open, c=3\n", &[]);
+        assert_eq!(rows[0], json!({"a": "{x=1, y=2}", "b": "[open", "c": "3"}));
+        let call = call_json("Result: Bundle[{a=[1, b=2}]\n");
+        assert_eq!(call["bundle"], json!({"a": "[1", "b": "2"}));
+    }
+
+    #[test]
     fn a_value_with_a_newline_continues_its_row() {
         let rows = parse_rows("Row: 0 _id=1, note=line one\nline two\nRow: 1 _id=2, note=x\n", &[]);
         assert_eq!(rows[0]["note"], "line one\nline two");
@@ -558,5 +719,65 @@ mod tests {
         assert_eq!(failure("delete", "Deleted 1 rows\n"), None);
         assert_eq!(failure("query", "Row: 0 name=Exception: not an error\n"), None, "data is data");
         assert_eq!(failure("call", "Result: Bundle[{error=java.lang.X: y}]\n"), None);
+    }
+
+    #[test]
+    fn the_agent_request_carries_each_field_typed() {
+        let q = req(
+            json!({"action": "query", "uri": "content://settings/system", "projection": ["name"], "where": "name='a'", "user": "current"}),
+        )
+        .expect("parses")
+        .agent_request();
+        assert_eq!(
+            q,
+            json!({"op": "content", "action": "query", "uri": "content://settings/system", "user": -2,
+                   "projection": ["name"], "where": "name='a'", "sort": null})
+        );
+        let i = req(json!({"action": "insert", "uri": "content://x/y", "values": {"a": "s", "b": 5000000000i64, "c": null, "d": {"type": "d", "value": 1}}}))
+            .expect("parses")
+            .agent_request();
+        assert_eq!(i["user"], 0, "the system user when none is given, as `content` defaults");
+        assert_eq!(
+            i["values"],
+            json!([{"key": "a", "type": "s", "value": "s"}, {"key": "b", "type": "l", "value": 5000000000i64},
+                   {"key": "c", "type": "n", "value": null}, {"key": "d", "type": "d", "value": 1.0}])
+        );
+        let c = req(json!({"action": "call", "uri": "content://p", "method": "m", "extras": {"k": true}, "user": 10})).expect("parses");
+        assert_eq!(c.agent_request()["extras"], json!([{"key": "k", "type": "b", "value": true}]));
+        assert_eq!((c.agent_request()["user"].as_i64(), c.agent_request()["arg"].is_null()), (Some(10), true));
+        assert_eq!(c.agent_call(), "IContentProvider.call(content://p)");
+    }
+
+    #[test]
+    fn the_agents_rows_read_as_the_stock_paths() {
+        let r = req(json!({"action": "query", "uri": "content://x/y", "projection": ["name", "value"]})).expect("parses");
+        let reply = json!({"ok": true, "columns": ["name", "value"], "rows": [["a, value=b", "x\ny"], ["c", null]]});
+        let out = agent_json(&r, &reply).expect("reads");
+        assert_eq!(out["count"], 2);
+        assert_eq!(out["columns"], json!(["name", "value"]));
+        assert_eq!(out["rows"][0], json!({"name": "a, value=b", "value": "x\ny"}), "a row stays whole");
+        assert_eq!(out["rows"][1], json!({"name": "c", "value": null}));
+        // Without a projection the columns are the first row's, as stock reads them.
+        let all = req(json!({"action": "query", "uri": "content://x/y"})).expect("parses");
+        let out = agent_json(&all, &json!({"columns": ["_id", "b"], "rows": [["1", "2"]]})).expect("reads");
+        assert_eq!(out["columns"], json!(["_id", "b"]));
+        assert_eq!(
+            agent_json(&all, &json!({"columns": ["a"], "rows": []})).expect("reads"),
+            json!({"columns": [], "count": 0, "rows": []})
+        );
+        assert!(agent_json(&all, &json!({"columns": ["a"], "rows": [["1", "2"]]})).expect_err("ragged").contains("one cell per column"));
+        assert!(agent_json(&all, &json!({"rows": []})).expect_err("no columns").contains("columns"));
+        assert!(agent_json(&all, &json!({"columns": ["a"], "rows": [[1]]})).expect_err("a number").contains("string or null"));
+    }
+
+    #[test]
+    fn the_agents_call_and_writes_read_as_the_stock_paths() {
+        let c = req(json!({"action": "call", "uri": "content://p", "method": "m"})).expect("parses");
+        let text = "Bundle[{success=true, result=[1]}]";
+        assert_eq!(agent_json(&c, &json!({"result": text})).expect("reads"), call_json(&format!("Result: {text}\n")));
+        assert_eq!(agent_json(&c, &json!({"result": null})).expect("reads"), json!({"result": null, "bundle": null}));
+        assert!(agent_json(&c, &json!({})).is_err());
+        let d = req(json!({"action": "delete", "uri": "content://x/y"})).expect("parses");
+        assert_eq!(agent_json(&d, &json!({"ok": true})).expect("reads"), json!({"output": ""}));
     }
 }

@@ -269,9 +269,10 @@ fn system_and_clock_set_and_read_back() {
     assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
 }
 
-/// `content` (#2476) on a real guest through adb's `content` command (auto runs stock; native is
-/// refused): a query reads the settings provider's rows, a failure `content` prints under exit 0
-/// is an error, and a settings row inserted, updated and deleted through the provider round-trips.
+/// `content` (#2476, #2775) on a real guest, by each path: a query reads the settings provider's
+/// rows, a failure `content` prints under exit 0 is an error, and a settings row inserted, updated
+/// and deleted through the provider round-trips, as the current user too. Auto runs native (API
+/// 30+), stock is adb's `content` command.
 #[test]
 fn content_queries_and_writes_a_provider() {
     let Some(avd) = avd() else { return };
@@ -285,17 +286,25 @@ fn content_queries_and_writes_a_provider() {
         json(&args)
     };
     let selection = format!("name='{key}'");
-    assert_eq!(q(&["--where", &selection])["count"], 0);
-    let put = json(&["content", &avd, "insert", uri, "--values", &format!(r#"{{"name": "{key}", "value": "one"}}"#), "--json"]);
-    assert_eq!(put["backend_used"], "stock", "{put}");
-    assert_eq!(q(&["--where", &selection])["rows"][0], serde_json::json!({"name": key, "value": "one"}));
-    ok(&["content", &avd, "update", uri, "--values", r#"{"value": "two"}"#, "--where", &selection]);
-    assert_eq!(q(&["--where", &selection])["rows"][0]["value"], "two");
-    ok(&["content", &avd, "delete", uri, "--where", &selection]);
-    assert_eq!(q(&["--where", &selection])["count"], 0);
-    let denied = sim(&["content", &avd, "query", "content://com.android.providers.settings.nope/x"]);
-    assert!(!denied.status.success(), "a provider that isn't there is an error, not an empty result");
-    assert!(!sim(&["content", &avd, "query", uri, "--backend", "native"]).status.success(), "no native path yet");
+    for backend in ["stock", "native"] {
+        assert_eq!(q(&["--where", &selection, "--backend", backend])["count"], 0);
+        let values = format!(r#"{{"name": "{key}", "value": "one"}}"#);
+        let put = json(&["content", &avd, "insert", uri, "--values", &values, "--backend", backend, "--json"]);
+        assert_eq!(put["backend_used"], backend, "{put}");
+        assert_eq!(
+            q(&["--where", &selection, "--user", "current", "--backend", backend])["rows"][0],
+            serde_json::json!({"name": key, "value": "one"})
+        );
+        // The settings provider updates a row only when the values name it.
+        let values = format!(r#"{{"name": "{key}", "value": "two"}}"#);
+        ok(&["content", &avd, "update", uri, "--values", &values, "--where", &selection, "--backend", backend]);
+        assert_eq!(q(&["--where", &selection, "--backend", backend])["rows"][0]["value"], "two");
+        ok(&["content", &avd, "delete", uri, "--where", &selection, "--user", "current", "--backend", backend]);
+        assert_eq!(q(&["--where", &selection, "--backend", backend])["count"], 0);
+        let denied = sim(&["content", &avd, "query", "content://com.android.providers.settings.nope/x", "--backend", backend]);
+        assert!(!denied.status.success(), "{backend}: a provider that isn't there is an error, not an empty result");
+    }
+    assert_eq!(q(&[])["backend_used"], "native", "auto prefers native from API 30");
 }
 
 /// `ime` (#2438): the installed methods are listed, the default is set to an enabled one and read

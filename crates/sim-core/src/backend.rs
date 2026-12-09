@@ -138,9 +138,23 @@ pub fn plan(requested: Requested, declared: &Declared, os: Option<u32>) -> Resul
     }
 }
 
+/// Marks an `act`'s error as a refusal the device gave before it changed anything (a provider's
+/// permission check throwing SecurityException): [`run`] then treats it as a check that failed,
+/// so `auto` may try the other path even for a mutating method. The marker never reaches the
+/// caller's message.
+const REFUSED: &str = "\u{0}refused\u{0}";
+
+/// `why` as an `act` error meaning the device refused the call before acting on it (#2775): only
+/// for a refusal the device itself says happened before any change, never a timeout or a lost
+/// connection, which may have run.
+pub fn refused(why: impl Into<String>) -> String {
+    format!("{REFUSED}{}", why.into())
+}
+
 /// How a path that didn't produce a result ended. Only [`run`] makes one: a path's `check`
-/// failing is [`Attempt::NotRun`], its `act` failing is [`Attempt::Failed`], so a path can't claim
-/// that nothing ran after it touched the device.
+/// failing is [`Attempt::NotRun`], its `act` failing is [`Attempt::Failed`] (unless the act says
+/// the device [`refused`] it before acting), so a path can't claim that nothing ran after it
+/// touched the device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Attempt {
     /// The check refused before anything reached the device: the other path may run.
@@ -203,7 +217,10 @@ pub fn run<C, T, N, S>(
     ) -> Result<T, Attempt> {
         let (check, act) = way.ok_or_else(|| Attempt::NotRun("this path ran already".into()))?;
         let found = check(ctx).map_err(Attempt::NotRun)?;
-        act(ctx, found).map_err(Attempt::Failed)
+        act(ctx, found).map_err(|e| match e.strip_prefix(REFUSED) {
+            Some(why) => Attempt::NotRun(why.to_owned()),
+            None => Attempt::Failed(e),
+        })
     }
     let (mut native, mut stock) = (Some(native), Some(stock));
     let mut go = |path: Path, ctx: &mut C| match path {
@@ -402,6 +419,21 @@ mod tests {
         let (ran, out) = run_with(&p, true, Err(Attempt::NotRun("adbd unreachable".into())), Ok("s"));
         assert_eq!(ran, [Path::Native, Path::Stock], "nothing ran: safe to try stock");
         assert_eq!(out.expect("ran").1.fallback_reason.as_deref(), Some("native failed: adbd unreachable"));
+    }
+
+    #[test]
+    fn a_mutating_act_the_device_refused_before_acting_falls_back() {
+        let p = plan(Requested::Auto, &Declared { mutating: true, ..BOTH }, None).expect("plan");
+        let native = (|_: &mut Vec<Path>| Ok(()), |_: &mut Vec<Path>, ()| -> Result<String, String> { Err(refused("SecurityException")) });
+        let stock = (|_: &mut Vec<Path>| Ok(()), |_: &mut Vec<Path>, ()| Ok("s".to_owned()));
+        let (value, report) = run(&p, true, &mut Vec::new(), native, stock).expect("stock ran");
+        assert_eq!(value, "s");
+        assert_eq!(report, Report { used: Path::Stock, fallback_reason: Some("native failed: SecurityException".into()) });
+
+        let only = plan(Requested::Native, &BOTH, None).expect("native");
+        let native = (|_: &mut Vec<Path>| Ok(()), |_: &mut Vec<Path>, ()| -> Result<String, String> { Err(refused("denied")) });
+        let stock = (|_: &mut Vec<Path>| Ok(()), |_: &mut Vec<Path>, ()| Ok("s".to_owned()));
+        assert_eq!(run(&only, true, &mut Vec::new(), native, stock).expect_err("no fallback"), "denied", "the marker never shows");
     }
 
     #[test]

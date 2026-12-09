@@ -230,6 +230,54 @@ fn intent_native_and_stock_agree_on_android() {
     }
 }
 
+/// `content` both ways (#2775): a settings row written through stock with a value whose brackets
+/// don't match and that holds `, name=`, then read back by each path with and without a
+/// projection, as the current user and as user 0: the same rows. A `call` (the settings
+/// provider's GET_system) answers the same Bundle; a write by each path leaves the same row.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn content_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let uri = "content://settings/system";
+    let key = format!("simee_parity_content_{}", std::process::id());
+    let selection = format!("name='{key}'");
+    let mut session = sim_api::Session::default();
+    let mut call = |p: Value| sim_api::call_method(&mut session, "content", &p);
+    let insert = json!({"device": avd, "action": "insert", "uri": uri, "values": {"name": key, "value": "a [draft"}, "backend": "stock"});
+    call(insert).expect("insert");
+    for p in [
+        json!({"device": avd, "action": "query", "uri": uri, "where": selection}),
+        json!({"device": avd, "action": "query", "uri": uri, "where": selection, "projection": ["name", "value"], "user": "current"}),
+        json!({"device": avd, "action": "query", "uri": uri, "where": selection, "user": 0}),
+        json!({"device": avd, "action": "call", "uri": "content://settings", "method": "GET_system", "arg": key}),
+    ] {
+        let run = parity("content", &p);
+        assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}", run.diffs);
+        if p["action"] == "query" {
+            assert_eq!(run.native["count"], 1, "{}", run.native);
+            assert_eq!(run.native["rows"][0]["value"], "a [draft", "{}", run.native);
+        }
+        eprintln!("content parity on {avd}: {p} -> {}", run.native);
+    }
+    // A native write reads back the same through stock (the settings provider updates a row only
+    // when the values name it).
+    let update = json!({"device": avd, "action": "update", "uri": uri, "values": {"name": key, "value": "b, name=x"}, "where": selection, "backend": "native"});
+    call(update).expect("native update");
+    let read =
+        parity("content", &json!({"device": avd, "action": "query", "uri": uri, "where": selection, "projection": ["name", "value"]}));
+    assert!(read.diffs.is_empty(), "{:?}", read.diffs);
+    assert_eq!(read.stock["rows"][0]["value"], "b, name=x");
+    call(json!({"device": avd, "action": "delete", "uri": uri, "where": selection, "backend": "native"})).expect("native delete");
+    let gone = parity("content", &json!({"device": avd, "action": "query", "uri": uri, "where": selection}));
+    assert_eq!((gone.native["count"].as_u64(), gone.stock["count"].as_u64()), (Some(0), Some(0)));
+    for backend in ["native", "stock"] {
+        let e = call(json!({"device": avd, "action": "query", "uri": "content://com.example.simee.nope/x", "backend": backend}));
+        assert!(e.is_err(), "{backend}: a provider that isn't there is an error: {e:?}");
+    }
+}
+
 /// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.

@@ -2185,7 +2185,64 @@ impl FakeSettingsAgent {
             }
             "intent" => Self::intent(req),
             "links" => Self::links(req),
+            "content" => Self::content(req, rows, user),
             other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
+        }
+    }
+
+    /// `content`'s native path (#2775) over the same tables, for `content://settings/<namespace>`:
+    /// a query's `name` and `value` columns (a `where` of `name='k'` picks one row), an insert or
+    /// update of `name` and `value`, a delete by the same `where`, and a call that answers null.
+    /// `content://guarded/...` refuses every action with a SecurityException, as a provider that
+    /// lets root (stock `content` under a root adbd) through but not the agent's shell identity.
+    /// Any other authority is a provider that isn't there.
+    fn content(req: &serde_json::Value, rows: &mut SettingsRows, user: i64) -> serde_json::Value {
+        use serde_json::json;
+        let uri = req["uri"].as_str().unwrap_or_default();
+        if uri.starts_with("content://guarded/") {
+            let action = req["action"].as_str().unwrap_or_default();
+            let why = format!("{action}: java.lang.SecurityException: Permission Denial: writing {uri} requires root");
+            return json!({"ok": false, "code": "failed", "error": why});
+        }
+        let Some(ns) = uri.strip_prefix("content://settings/").map(str::to_owned) else {
+            return json!({"ok": false, "code": "failed", "error": format!("query: Could not find provider: {uri}")});
+        };
+        let picked = req["where"].as_str().and_then(|w| w.strip_prefix("name='")).and_then(|w| w.strip_suffix('\'')).map(str::to_owned);
+        let keep = |k: &str| picked.as_deref().is_none_or(|p| p == k);
+        let value = |name: &str| {
+            req["values"].as_array().and_then(|v| v.iter().find(|e| e["key"] == name)).map(|e| match &e["value"] {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+        };
+        match req["action"].as_str().unwrap_or_default() {
+            "query" => {
+                let listed: Vec<serde_json::Value> =
+                    rows.iter().filter(|((u, n, k), _)| *u == user && *n == ns && keep(k)).map(|((_, _, k), v)| json!([k, v])).collect();
+                json!({"ok": true, "columns": ["name", "value"], "rows": listed})
+            }
+            "insert" => {
+                let name = value("name").unwrap_or_default();
+                rows.insert((user, ns.clone(), name.clone()), value("value").unwrap_or_default());
+                json!({"ok": true, "uri": format!("{uri}/{name}")})
+            }
+            "update" => {
+                let new = value("value").unwrap_or_default();
+                let mut count = 0;
+                for ((u, n, k), v) in rows.iter_mut() {
+                    if *u == user && *n == ns && keep(k) {
+                        *v = new.clone();
+                        count += 1;
+                    }
+                }
+                json!({"ok": true, "count": count})
+            }
+            "delete" => {
+                let before = rows.len();
+                rows.retain(|(u, n, k), _| !(*u == user && *n == ns && keep(k)));
+                json!({"ok": true, "count": before - rows.len()})
+            }
+            _ => json!({"ok": true, "result": null}),
         }
     }
 

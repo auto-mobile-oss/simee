@@ -15,7 +15,9 @@
 //! The same agent carries `intent` and `app_links`' native path (#2617): a typed intent sent
 //! through the binder calls `am` makes, and `DomainVerificationManager`, as shell, with no second
 //! process on the device ([`Adb::agent_request`]; the requests are `sim_core::intent`'s and
-//! `sim_core::app_links`').
+//! `sim_core::app_links`'). And `content`'s (#2775): a provider's query, insert, update, delete and
+//! call through its `IContentProvider`, as the `content` command makes them
+//! (`sim_core::content_provider`'s request).
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
