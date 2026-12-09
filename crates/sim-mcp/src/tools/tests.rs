@@ -327,6 +327,20 @@ fn every_tool_has_an_output_schema_its_results_fit() {
 }
 
 #[test]
+fn a_result_carrying_the_unpark_warning_fits_its_output_schema() {
+    // Auto-unpark on Android adds `unparked` and a `warning` (#2717), joined with a method's own.
+    let warning = json!({"unparked": true, "warning": "would type twice; unparked, but the clock wasn't stepped"});
+    for name in ["open_url", "type", "tap"] {
+        for era in [Era::Modern, Era::Legacy] {
+            let out = result(name, Ok(warning.clone()), era);
+            let schema = output_schema(name, era);
+            let content = &out["structuredContent"];
+            assert_eq!(misfit(&schema, content, name), None, "{name} {era:?}: {content} against {schema}");
+        }
+    }
+}
+
+#[test]
 fn screenshot_does_not_take_a_host_path() {
     let tools = all();
     let shot = tool(&tools, "screenshot");

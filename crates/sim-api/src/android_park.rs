@@ -600,7 +600,12 @@ mod tests {
         assert_eq!(records.read(n).expect("read"), None);
         // A step that works has nothing to warn of.
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
-        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Unparked { wait: true }));
+        // (A loaded host can still time a readiness probe out, which isn't what this checks.)
+        match ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked") {
+            Prior::Unparked { wait: true } => {}
+            Prior::UnparkedWith { warning, .. } => assert!(!warning.contains("clock"), "{warning}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

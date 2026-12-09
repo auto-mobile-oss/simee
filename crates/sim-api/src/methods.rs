@@ -53,7 +53,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "runtimes",
         "platform?; iOS: explain?, set?",
-        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most)",
+        "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most). Every iOS runtime carries `supported_device_types` (its device type identifiers)",
     ),
     (
         "tooling_inventory",
@@ -3010,13 +3010,22 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Prior::Untouched => result,
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
-        Prior::UnparkedWith { warning, .. } => result.map(|r| match with_flag(r, "unparked", true) {
-            Value::Object(mut o) => {
-                o.insert("warning".into(), Value::String(warning));
-                Value::Object(o)
-            }
-            other => other,
-        }),
+        Prior::UnparkedWith { warning, .. } => result.map(|r| with_warning(with_flag(r, "unparked", true), &warning)),
+    }
+}
+
+/// `result` with `warning` in its `warning`, after one the method made itself (joined with `; `).
+fn with_warning(result: Value, warning: &str) -> Value {
+    match result {
+        Value::Object(mut o) => {
+            let joined = match o.get("warning").and_then(Value::as_str) {
+                Some(own) => format!("{own}; {warning}"),
+                None => warning.to_owned(),
+            };
+            o.insert("warning".into(), Value::String(joined));
+            Value::Object(o)
+        }
+        other => other,
     }
 }
 
@@ -5637,6 +5646,16 @@ pub(crate) mod tests {
         let err = call(&mut s, "park", &json!({"device": "pixel"})).expect_err("not running");
         assert!(err.contains("isn't booted: only a booted, settled device parks"), "{err}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_unpark_warning_joins_the_methods_own() {
+        let unparked = |r| with_warning(with_flag(r, "unparked", true), "unparked, but the clock wasn't stepped");
+        assert_eq!(unparked(Value::Null)["warning"], "unparked, but the clock wasn't stepped");
+        let both = unparked(json!({"warning": "would type twice"}));
+        assert_eq!(both["warning"], "would type twice; unparked, but the clock wasn't stepped");
+        assert_eq!(both["unparked"], true);
+        assert_eq!(with_warning(json!(["a"]), "w"), json!(["a"]), "a list has nowhere to say it");
     }
 
     #[test]

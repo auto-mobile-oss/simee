@@ -555,9 +555,10 @@ fn output(tool: &str) -> Value {
 }
 
 /// A result with nothing to report: `{}`, or `{unparked: true}` when its device was parked and
-/// the call unparked it first (#653).
+/// the call unparked it first (#653), with a `warning` when that didn't finish cleanly (#2717).
 fn nothing() -> Value {
-    json!({"type": "object", "properties": {"unparked": {"type": "boolean"}}, "additionalProperties": false})
+    json!({"type": "object", "properties": {"unparked": {"type": "boolean"}, "warning": {"type": "string"}},
+        "additionalProperties": false})
 }
 
 /// `schema` with a `null` result written as `{}`, which is what [`structured`] makes of one.
