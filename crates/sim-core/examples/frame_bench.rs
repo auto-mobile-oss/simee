@@ -4,7 +4,7 @@
 //!     cargo run --release -p simee-core --example frame_bench [image.png ...]
 use std::time::Instant;
 
-use simee_core::frame::{Frame, encode_png};
+use simee_core::frame::{Frame, RgbFrame, encode_png};
 use simee_core::pixels::{PixelFormat, downscale, to_rgba};
 
 fn main() {
@@ -107,6 +107,25 @@ fn bench(name: &str, w: u32, h: u32, rgba: Vec<u8>, conversions: bool) {
         for factor in [2, 3] {
             time(&format!("downscale /{factor} (display socket)"), 20, &mut || downscale(w, h, &rgba, factor).2.len());
         }
+    }
+    if conversions {
+        // The screenshot's stages from a BGRA surface: the old two conversions, then the one pass.
+        let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let (wu, hu) = (w as usize, h as usize);
+        time("old: BGRA->RGBA + encode_png", 10, &mut || {
+            let rgba = to_rgba(&bgra, wu, hu, wu * 4, PixelFormat::Bgrx).expect("rgba");
+            encode_png(&Frame { width: w, height: h, rgba }).expect("png").len()
+        });
+        time("new: BGRA->RGB + encode", 10, &mut || {
+            RgbFrame::from_bgra(&bgra, wu, hu, wu * 4).expect("rgb").encode_png().expect("png").0.len()
+        });
+        let (mut convert, mut deflate) = (0.0, 0.0);
+        for _ in 0..10 {
+            let (_, stages) = RgbFrame::from_bgra(&bgra, wu, hu, wu * 4).expect("rgb").encode_png().expect("png");
+            convert += stages.convert.as_secs_f64() * 100.0;
+            deflate += stages.deflate.as_secs_f64() * 100.0;
+        }
+        println!("{:<34} convert {convert:.2} ms, deflate+write {deflate:.2} ms (mean of 10)", "new stages");
     }
     let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let frame = Frame { width: w, height: h, rgba };
