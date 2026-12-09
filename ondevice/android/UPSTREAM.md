@@ -8,6 +8,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `control-proxy` | CtrlProxy: the accessibility service, IME and device admin receiver (`dev.jasonpearson.automobile.ctrlproxy`) |
 | `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
+| `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `control-proxy-baselineprofile` | the baseline profile generator CtrlProxy packages (never runs in CI) |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |
@@ -36,8 +37,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   `attemptAiRecovery` fails at once and recovery is always disabled. The tests that drove the Koog
   agent are not imported. Its jar and daemon package versions come from `VERSION_NAME`, not
   `package.json`.
-- The ProtoViewer release build logic (`automobile.protoviewer-play-release`, its tests and version
-  vectors) is not imported: ProtoViewer is not part of this import. The Maven publishing plugins stay,
+- ProtoViewer comes with its release build logic (`automobile.protoviewer-play-release`, its tests and
+  `ondevice/test/fixtures/protoviewer-version-codes.txt`) but without its agent (owner decision, #2527:
+  the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
+  (`ondevice/android/LICENSE`) where upstream reads the repository root's. The Maven publishing plugins stay,
   because `protocol`, `junit-runner` and `test-plan-validation` apply `automobile.published-library`;
   the POM metadata names simee and Apache-2.0.
 - Trimming the SDK to its in-app features is #2478.
