@@ -194,12 +194,73 @@ impl AdbService {
     /// Tells a running adb server about us (`host:emulator:<port>`), so `adb devices` lists
     /// `emulator-<port-1>` right away instead of on its next scan.
     pub fn announce_port(port: u16) {
-        let server_port: u16 = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037);
-        if let Ok(mut s) = TcpStream::connect((Ipv4Addr::LOCALHOST, server_port)) {
+        if let Ok(mut s) = TcpStream::connect((Ipv4Addr::LOCALHOST, adb_server_port())) {
             let req = format!("host:emulator:{port}");
             let _ = s.write_all(format!("{:04x}{req}", req.len()).as_bytes());
         }
     }
+
+    /// Follows the adb server's device list (`host:track-devices`) while it lists
+    /// `emulator-<console_port>`: blocks, waking only when the list changes, and returns when the
+    /// server goes away or a list leaves this instance out; at once when no server answers or it
+    /// doesn't list it yet. Whether the server listed it at all. This lets a running instance
+    /// re-announce itself only when a server may not know it (#2722), with no timer meanwhile.
+    pub fn follow_listing(console_port: u16) -> bool {
+        follow_listing_at(adb_server_port(), console_port)
+    }
+}
+
+/// The adb server's port: `ANDROID_ADB_SERVER_PORT`, else 5037.
+fn adb_server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037)
+}
+
+/// How long the adb server may take to answer `host:track-devices` before it is taken as absent.
+const TRACK_ANSWER: Duration = Duration::from_secs(5);
+
+/// [`AdbService::follow_listing`] against the server on `server_port`.
+fn follow_listing_at(server_port: u16, console_port: u16) -> bool {
+    use std::io::Read;
+    let Ok(mut s) = TcpStream::connect((Ipv4Addr::LOCALHOST, server_port)) else { return false };
+    let req = "host:track-devices";
+    if s.set_read_timeout(Some(TRACK_ANSWER)).is_err() || s.write_all(format!("{:04x}{req}", req.len()).as_bytes()).is_err() {
+        return false;
+    }
+    let mut status = [0u8; 4];
+    if s.read_exact(&mut status).is_err() || &status != b"OKAY" {
+        return false;
+    }
+    let mut listed = false;
+    loop {
+        let Ok(list) = read_hex_frame(&mut s) else { return listed };
+        if !lists_emulator(&list, console_port) {
+            return listed;
+        }
+        if !listed {
+            // Listed: from here the server speaks only when its list changes.
+            listed = true;
+            if s.set_read_timeout(None).is_err() {
+                return listed;
+            }
+        }
+    }
+}
+
+/// One adb host-protocol frame: four hex digits of length, then that many bytes.
+fn read_hex_frame(r: &mut impl std::io::Read) -> std::io::Result<String> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let len = std::str::from_utf8(&len).ok().and_then(|h| usize::from_str_radix(h, 16).ok()).ok_or(ErrorKind::InvalidData)?;
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Whether an adb server device list (`<serial>\t<state>` lines) names the emulator whose console
+/// is on `console_port`, in any state.
+fn lists_emulator(list: &str, console_port: u16) -> bool {
+    let serial = format!("emulator-{console_port}");
+    list.lines().any(|l| l.split('\t').next() == Some(serial.as_str()))
 }
 
 /// Whether the host client is still connected (without consuming its bytes).
@@ -698,6 +759,66 @@ mod tests {
         let mut b = vec![0u8; n];
         s.read_exact(&mut b).expect("read");
         b
+    }
+
+    fn frame(text: &str) -> Vec<u8> {
+        format!("{:04x}{text}", text.len()).into_bytes()
+    }
+
+    /// A stand-in adb server: answers one `host:track-devices` with `lists`, one frame each, then
+    /// holds the connection until `close` is sent.
+    fn fake_server(lists: Vec<&'static str>) -> (u16, Sender<()>, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (close, closed) = channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().expect("accept");
+            let req = read_hex_frame(&mut c).expect("request");
+            c.write_all(b"OKAY").expect("okay");
+            for l in lists {
+                c.write_all(&frame(l)).expect("list");
+            }
+            let _ = closed.recv();
+            req
+        });
+        (port, close, server)
+    }
+
+    /// Listed, an instance waits on the server's tracking connection with no timer, and comes
+    /// back when the server goes away (#2722): then it re-announces.
+    #[test]
+    fn following_the_listing_blocks_while_listed_and_returns_when_the_server_goes() {
+        let (port, close, server) = fake_server(vec!["emulator-5560\toffline\n", "emulator-5554\tdevice\nemulator-5560\tdevice\n"]);
+        let (done_tx, done) = channel();
+        std::thread::spawn(move || done_tx.send(follow_listing_at(port, 5560)));
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "listed: still following");
+        drop(close);
+        assert!(done.recv_timeout(Duration::from_secs(5)).expect("returned"), "it was listed");
+        assert_eq!(server.join().expect("server"), "host:track-devices");
+    }
+
+    /// A list that leaves the instance out (a fresh server, or one that dropped it) returns at
+    /// once, as does a host with no server at all.
+    #[test]
+    fn following_the_listing_returns_when_the_instance_is_not_listed() {
+        let (port, close, server) = fake_server(vec!["emulator-5554\tdevice\n"]);
+        assert!(!follow_listing_at(port, 5560), "never listed");
+        drop(close);
+        server.join().expect("server");
+        let (port, close, server) = fake_server(vec!["emulator-5560\tdevice\n", ""]);
+        assert!(follow_listing_at(port, 5560), "listed, then an empty list");
+        drop(close);
+        server.join().expect("server");
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        assert!(!follow_listing_at(free, 5560), "no server");
+    }
+
+    #[test]
+    fn an_adb_list_names_an_emulator_by_its_whole_serial() {
+        assert!(lists_emulator("emulator-5560\tdevice\n", 5560));
+        assert!(lists_emulator("emulator-5554\toffline\nemulator-5560\tunauthorized\n", 5560));
+        assert!(!lists_emulator("emulator-55600\tdevice\n", 5560));
+        assert!(!lists_emulator("", 5560));
     }
 
     #[test]

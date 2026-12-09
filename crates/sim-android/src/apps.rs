@@ -463,6 +463,14 @@ impl Adb {
         }
     }
 
+    /// Runs one `input` command of [`sim_core::input`] (#2452), allowing it `lasting` beyond the
+    /// usual query deadline (a swipe blocks for its duration). `input` exits 0 on most failures,
+    /// so its output is read for them.
+    pub fn input(&self, command: &str, lasting: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + lasting)?;
+        sim_core::input::check_output(command, &out)
+    }
+
     /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         let url = checked_url(url)?;

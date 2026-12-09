@@ -259,6 +259,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `park`
   - `unpark`
   - `admission_check`
+  - `device_lease`
   - `settle`
   - `profile`
   - `clone`

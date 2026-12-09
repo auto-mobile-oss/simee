@@ -24,7 +24,7 @@ repository root, with the same relative paths from a module (`../../`): `ondevic
 AutoMobile is Apache-2.0 and has outside contributors, so the imported tree stays Apache-2.0:
 `ondevice/android/LICENSE` is the license text and `ondevice/NOTICE` names AutoMobile. The imported
 sources carry no per-file headers; the license covers `ondevice/android`, `ondevice/schemas`,
-`ondevice/test` and `ondevice/benchmark`. The rest of simee, including `ondevice/ios`, is MIT.
+`ondevice/test` and `ondevice/benchmark`. The rest of simee, including `ondevice/ios`, is Apache-2.0 too (LICENSE).
 
 ## Changes from upstream
 

@@ -83,7 +83,7 @@ const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 /// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets):
 /// a server never reads them, so they don't keep a client from using it.
 const CLIENT_ONLY: &[&str] =
-    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_E2E_"];
+    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_LEASE_OWNER", "SIMEE_E2E_"];
 
 /// Whether variable `key` is part of the environment a server must share with its clients.
 fn in_environment(key: &str) -> bool {

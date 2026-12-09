@@ -150,6 +150,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
+        // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
+        // Every method takes `owner` too: the holder a call acts as.
+        "owner" => Str,
+        "ttl_s" if method == "device_lease" => Num,
+        "persist" if method == "device_lease" => Bool,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
