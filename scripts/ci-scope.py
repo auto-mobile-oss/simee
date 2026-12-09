@@ -28,7 +28,10 @@ workspace crate the desktop depends on at opt-level 0 (its registry dependencies
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
 the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
-that fetch MediaMTX and Chrome, Cargo.lock, and what every job reads), the `kvm-x86` job (what
+that fetch MediaMTX and Chrome, Cargo.lock, and what every job reads), `desktop_mac` and
+`streaming_mac` (the Mac's narrower reads of those two, which the desktop steps and the WHEP steps
+of `lint-test` use: `desktop_mac` skips a shared file `desktop-linux` builds too, and
+`streaming_mac` the closure crates' files the tests don't name, see STREAMING_MAC_CRATES), the `kvm-x86` job (what
 `simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
 lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
@@ -1086,7 +1089,7 @@ def script_scopes(rust_refs, linux_refs=None):
 
 # Set by scopes(): the scopes a ci.yml edit needs, or None for all of them (ci_yml_scopes).
 CI_SCOPES = None
-JOBS = ("lint", "desktop", "emu", "streaming", "kvm", "arm64", "ondevice", "linux")
+JOBS = ("lint", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 
@@ -1094,10 +1097,34 @@ TESTS, ALL = "tests", "all"
 # scripts that fetch (or run) MediaMTX and Chrome. `simee-whep-tests` is the crate they live in.
 STREAMING_PATHS = re.compile(r"^(tests/mediamtx/|scripts/(?:chrome-fetch|mediamtx-fetch|mediamtx)\.sh$)")
 STREAMING_CRATE = "simee-whep-tests"
+# `streaming_mac`: the Mac's WHEP run (VideoToolbox, CryptoKit) reads the crates the tests are about
+# (the encoder and the publisher, besides the test crate) in full. Of the other crates in the
+# tests' closure it reads the modules the tests name (`sim_api::video`, `sim_mcp::http`) and the
+# code only macOS compiles; the Linux `mediamtx` job runs the rest (`streaming`).
+STREAMING_MAC_CRATES = {STREAMING_CRATE, "simee-encode", "simee-rtc"}
+STREAM_USE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)::([a-z_][a-z0-9_]*)\b")
 # The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
 # guest with (`kvm-arm64-smoke`).
 KVM_CRATE = "simee-emu-kvm"
 ARM64_SMOKE_CRATE = "simee-emu-vmm"
+
+
+def stream_modules(crates):
+    """The files of the crates in the streaming tests' closure that the tests name: a path such as
+    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api."""
+    by_ident = {k.replace("-", "_"): crates[n] for k, n in workspace_packages().items() if n in crates}
+    out = set()
+    test_crate = crates.get(STREAMING_CRATE)
+    if test_crate is None:
+        return out
+    for f in walk_files(test_crate.dir):
+        if f.endswith(".rs"):
+            for m in STREAM_USE.finditer(read(f)):
+                c = by_ident.get(m.group(1))
+                if c is not None and c is not test_crate:
+                    out.add("%s/src/%s.rs" % (c.dir, m.group(2)))
+                    out.add("%s/src/%s/" % (c.dir, m.group(2)))
+    return out
 
 
 def tree_scopes(paths):
@@ -1110,6 +1137,7 @@ def tree_scopes(paths):
     # What the streaming tests build and run, dev dependencies included (the encoder's tests
     # read the publisher's parser, and its examples the AVD directory).
     stream = closure(crates, STREAMING_CRATE, dev=True)
+    stream_files = stream_modules(crates)
     # The two KVM jobs' crates, and the files of theirs that some Linux build compiles.
     linux = {"kvm": closure(crates, KVM_CRATE, dev=True), "arm64": set()}
     for n in arch_crates(crates) | {ARM64_SMOKE_CRATE}:
@@ -1122,6 +1150,8 @@ def tree_scopes(paths):
     users = {n: {m for m in crates if n in closure(crates, m, dev=True)} for n in crates}
     crate_of = lambda f: next((n for d, n in by_dir if f.startswith(d)), None)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
+    # What the desktop closure compiles on macOS and on Linux (desktop-linux covers the latter).
+    desk_on = {"mac": {}, "linux": {}}
     for n, c in crates.items():
         # A file counts for the lint when it compiles on Apple silicon or on Intel.
         for env in (MAC, MAC_X86):
@@ -1130,9 +1160,10 @@ def tree_scopes(paths):
         if n in emu:
             release.update(compiled(c, MAC, kinds=("lib", "bin", "build"), overrides={"test": False}))
         if n in desk:
-            for env in (MAC, LINUX):
+            for env, side in ((MAC, "mac"), (LINUX, "linux")):
                 for f, on in compiled(c, env, kinds=("lib", "build"), overrides={"test": False}).items():
                     desk_build[f] = desk_build.get(f, False) or on
+                    desk_on[side][f] = desk_on[side].get(f, False) or on
     # The `linux` job lints, documents and tests the whole workspace on x86_64 Linux: a file
     # counts there unless the module trees show it can't compile on Linux on any architecture
     # even with its own #![cfg] edited (a file under a gated `mod`, so a macOS-only backend's).
@@ -1176,6 +1207,11 @@ def tree_scopes(paths):
             continue
         here.add(p)
         hit = set(included.get(p, ()))
+        # `desktop_mac` and `streaming_mac` are the narrow reads of the two scopes: a path reaches
+        # them by the narrow rules below, or wherever it reaches the wide scope some other way
+        # (an include, a script, the lockfile, everything).
+        if "desktop" in hit:
+            hit.add("desktop_mac")
         owner = crate_of(p)
         # The tests p reaches: every crate's (None), or those of the crates in `tested`.
         tested = set()
@@ -1186,7 +1222,7 @@ def tree_scopes(paths):
         if p in linux_refs:
             hit.add("linux")
         if STREAMING_PATHS.match(p):
-            hit.add("streaming")
+            hit |= {"streaming", "streaming_mac"}
         if ONDEVICE.match(p):
             hit.add("ondevice")
         if p == CI_YML and CI_SCOPES is not None:
@@ -1195,15 +1231,19 @@ def tree_scopes(paths):
             hit |= set(JOBS)
             tested = None
         elif p == "Cargo.lock" or p.startswith(".config/"):
-            hit |= {"lint", "emu", "streaming", "kvm", "arm64", "linux"} if p == "Cargo.lock" else {"lint", "streaming", "linux"}
+            hit |= ({"lint", "emu", "streaming", "kvm", "arm64", "linux"} if p == "Cargo.lock" else {"lint", "streaming", "linux"}) | {"streaming_mac"}
+            if p == "Cargo.lock":
+                hit.add("desktop_mac")
             tested = None
         elif p in used_scripts:
             hit |= used_scripts[p]
+            if "desktop" in hit:
+                hit.add("desktop_mac")
             if "lint" in used_scripts[p]:
                 tested = None
         elif p.startswith("desktop/"):
             if not p.endswith(".md"):
-                hit.add("desktop")
+                hit |= {"desktop", "desktop_mac"}
         elif owner:
             if not p.endswith(".md"):
                 if p.endswith(".rs") and p in on_mac:
@@ -1215,6 +1255,11 @@ def tree_scopes(paths):
                     tested |= users[owner]
                 if owner in stream:
                     hit.add("streaming")
+                    mac_only = on_mac.get(p, False) and not on_linux.get(p, False)
+                    known = p.endswith(".rs") and p in on_mac
+                    if (owner in STREAMING_MAC_CRATES or mac_only or not known
+                            or p in stream_files or any(p.startswith(d) for d in stream_files if d.endswith("/"))):
+                        hit.add("streaming_mac")
                 # A Rust file the module trees know counts only if some Linux build compiles it.
                 hit |= {job for job in linux if owner in linux[job] and linux_build[job].get(p, True)}
                 if on_linux.get(p, True):
@@ -1228,6 +1273,11 @@ def tree_scopes(paths):
                     hit.add("emu")
                 if owner in desk and not outside_build and desk_build.get(p, unknown):
                     hit.add("desktop")
+                    # A file desktop-linux builds too is covered there; the Mac reads what only it compiles.
+                    if desk_on["mac"].get(p, unknown) and not desk_on["linux"].get(p, False):
+                        hit.add("desktop_mac")
+        elif STREAMING_PATHS.match(p):
+            pass  # MediaMTX's config: the streaming scopes above, and what include_str!s it (the lint)
         elif not NONE.search(p):
             hit |= set(JOBS)
             tested = None

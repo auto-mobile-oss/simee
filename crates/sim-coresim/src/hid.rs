@@ -1,8 +1,9 @@
 //! HID input: touches, hardware buttons, keyboard keys, and each form factor's own inputs (the
 //! Siri Remote and its touch surface, the Digital Crown, watch gestures, the CarPlay screen, the
-//! iPad's pointer and Apple Pencil).
+//! iPad's pointer and Apple Pencil). Once the device's input switched to `dtuhidd`, touches and
+//! keys go through it instead ([`Hid::use_dtuhidd`], #2741).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use std::time::Duration;
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{msg_send, sel};
+use objc2::{Message as _, msg_send, sel};
 use objc2_foundation::NSError;
 use sim_core::form_factor::FormFactor;
 use sim_core::geometry::Point;
@@ -22,6 +23,7 @@ use sim_core::indigo::{self, PointerButton};
 use sim_core::scroll::WheelPhase;
 use sim_core::vision::{self, Hand, Pose, Ray};
 
+use crate::dtuhid;
 use crate::error::{Error, Result};
 use crate::rt::{self, CGPoint, Library, Obj};
 
@@ -146,6 +148,25 @@ pub struct Hid {
     keyboard: KeyboardFn,
     /// The pointer (mouse) service's target, once this session has created it.
     pointer: Cell<Option<u32>>,
+    /// The device, for the `dtuhidd` connection.
+    device: Obj,
+    /// The connection to the device's `dtuhidd` digitizer service, made on first use.
+    dtuhidd: RefCell<Option<dtuhid::Connection>>,
+    /// Whether the device's input switched to `dtuhidd` ([`Hid::use_dtuhidd`]).
+    via_dtuhidd: Cell<bool>,
+    /// Why the last input was refused under the switch ([`Hid::take_refusal`]).
+    refusal: RefCell<Option<Refusal>>,
+}
+
+/// Why an input was refused while the device's input is switched to `dtuhidd`: the caller turns it
+/// into `sim_core::dtuhidd::blocked`, which says how to repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// `dtuhidd` has no message for the input, and the legacy way would drop it
+    /// (`sim_core::dtuhidd::route`).
+    NotCarried(String),
+    /// `dtuhidd` couldn't be reached.
+    Unreachable(String),
 }
 
 impl Hid {
@@ -176,7 +197,116 @@ impl Hid {
         // SAFETY: see above.
         let keyboard =
             unsafe { std::mem::transmute::<*mut c_void, KeyboardFn>(kit.symbol(c"IndigoHIDMessageForKeyboardArbitrary")?.as_ptr()) };
-        Ok(Self { client, kit, form_factor, runtime_id, scale, mouse, button, keyboard, pointer: Cell::new(None) })
+        Ok(Self {
+            client,
+            kit,
+            form_factor,
+            runtime_id,
+            scale,
+            mouse,
+            button,
+            keyboard,
+            pointer: Cell::new(None),
+            device: device.retain(),
+            dtuhidd: RefCell::new(None),
+            via_dtuhidd: Cell::new(false),
+            refusal: RefCell::new(None),
+        })
+    }
+
+    /// Whether the device's input switch (`sim_core::dtuhidd::ACTIVE`) is set: from now on each
+    /// input goes where `sim_core::dtuhidd::route` says. On an iPhone or iPad the main screen's
+    /// touches (one or two fingers), keys and buttons with a HID usage go through the device's
+    /// `dtuhidd` (connected on the first of them, never before a legacy send); everything else is
+    /// refused ([`Hid::take_refusal`] says why), since the legacy path would drop it while
+    /// reporting success. Other form factors never use `dtuhidd`: only their buttons are sent.
+    /// Clears the last refusal.
+    pub fn use_dtuhidd(&self, on: bool) {
+        self.via_dtuhidd.set(on);
+        self.refusal.take();
+    }
+
+    /// Why the last input was refused under the switch, taken (`None` once read, or when nothing
+    /// was refused since [`Hid::use_dtuhidd`]).
+    pub fn take_refusal(&self) -> Option<Refusal> {
+        self.refusal.take()
+    }
+
+    /// Where `input` goes now: `Ok(true)` through `dtuhidd`, `Ok(false)` the legacy way, or the
+    /// refusal ([`Refusal::NotCarried`]).
+    fn route(&self, input: sim_core::dtuhidd::Input) -> Result<bool> {
+        use sim_core::dtuhidd::Route;
+        match sim_core::dtuhidd::route(self.via_dtuhidd.get(), self.form_factor, input) {
+            Route::Legacy => Ok(false),
+            Route::Dtuhidd => Ok(true),
+            Route::Refuse(why) => Err(self.refuse(why)),
+        }
+    }
+
+    /// Input the legacy path alone carries (`what` names it): refused while the switch is set.
+    fn legacy_only(&self, what: &'static str) -> Result<()> {
+        self.route(sim_core::dtuhidd::Input::Other(what)).map(|_| ())
+    }
+
+    fn refuse(&self, why: String) -> Error {
+        let message = format!(
+            "{why}, and this device's input switched to dtuhidd, which drops it the legacy way: run `simee repair-input` \
+             (API: repair_input) or pass repair: true"
+        );
+        *self.refusal.borrow_mut() = Some(Refusal::NotCarried(why));
+        Error::Unsupported(message)
+    }
+
+    /// Whether touches and keys go through `dtuhidd` ([`Hid::use_dtuhidd`]).
+    pub fn uses_dtuhidd(&self) -> bool {
+        self.via_dtuhidd.get()
+    }
+
+    /// Runs `f` with the `dtuhidd` connection, made (again) when there is none or the daemon
+    /// dropped the last one. A gesture can't go on over a new connection (the daemon forgot its
+    /// contact), so only a call that `starts` one may reconnect.
+    fn with_dtuhidd(&self, starts: bool, f: impl FnOnce(&mut dtuhid::Connection) -> Result<()>) -> Result<()> {
+        let mut slot = self.dtuhidd.borrow_mut();
+        if slot.as_ref().is_some_and(dtuhid::Connection::broken) {
+            *slot = None;
+            if !starts {
+                return Err(Error::Service { op: "dtuhidd", message: "the daemon dropped the connection during the gesture".into() });
+            }
+        }
+        let connection = match &mut *slot {
+            Some(c) => c,
+            None => match dtuhid::Connection::open(&self.device) {
+                Ok(c) => slot.insert(c),
+                Err(e) => {
+                    *self.refusal.borrow_mut() = Some(Refusal::Unreachable(e.to_string()));
+                    return Err(e);
+                }
+            },
+        };
+        f(connection)
+    }
+
+    /// Sends one `dtuhidd` message, counted for [`wait_sent`] like the legacy sends.
+    fn send_dtuhidd(&self, wire: &sim_core::dtuhidd::Wire, starts: bool) -> Result<()> {
+        self.with_dtuhidd(starts, |connection| {
+            if !PENDING.on.load(Ordering::Relaxed) {
+                return connection.send(wire, None);
+            }
+            PENDING.sent();
+            let result = connection.send(wire, Some(Box::new(|| PENDING.finish())));
+            if result.is_err() {
+                PENDING.finish();
+            }
+            result
+        })
+    }
+
+    /// A main-screen touch through `dtuhidd`.
+    fn dtuhidd_touch(&self, points: &[(f64, f64)], phase: Phase, edge: Option<ScreenEdge>) -> Result<()> {
+        let edge = edge.map_or(0, ScreenEdge::apple_edge);
+        let wire = sim_core::dtuhidd::touch(points, phase, edge)
+            .ok_or_else(|| Error::Unsupported(format!("dtuhidd takes one or two fingers, not {}", points.len())))?;
+        self.send_dtuhidd(&wire, phase == Phase::Down)
     }
 
     /// An optional message builder, looked up when first needed: a runtime without it fails that
@@ -185,7 +315,22 @@ impl Hid {
         self.kit.symbol(name).map(|p| p.as_ptr())
     }
 
+    /// Sends a legacy message, unless the device's input switched to `dtuhidd`, which disconnects
+    /// the legacy services: then the message is freed and the input refused, never dropped while
+    /// reporting success. Each input routes first ([`Hid::route`]); this is the backstop.
     fn send(&self, message: Message) -> Result<()> {
+        if self.via_dtuhidd.get() {
+            if !message.is_null() {
+                // SAFETY: the message is malloc'd and wasn't handed to the client.
+                unsafe { libc_free(message) };
+            }
+            return Err(self.refuse("dtuhidd has no message for this input".into()));
+        }
+        self.send_legacy(message)
+    }
+
+    /// Sends a legacy message whatever the switch says: for input [`Hid::route`] sent the legacy way.
+    fn send_legacy(&self, message: Message) -> Result<()> {
         if message.is_null() {
             return Err(Error::Service { op: "HID", message: "message builder returned nothing".into() });
         }
@@ -259,6 +404,9 @@ impl Hid {
     /// digitizer, or the screen `screen_id` names (an iPhone Duo's inner one). A move the
     /// service coalesced (null) is dropped as one finger's is. More fingers: [`Hid::touch_fingers`].
     pub fn touch_pair(&self, screen_id: Option<u32>, a: Point, b: Point, phase: Phase) -> Result<()> {
+        if self.route(sim_core::dtuhidd::Input::Touch { fingers: 2, inner_screen: screen_id.is_some() })? {
+            return self.dtuhidd_touch(&[(a.x, a.y), (b.x, b.y)], phase, None);
+        }
         let message = self.pair_message(screen_id, a, b, phase);
         if message.is_null() && phase == Phase::Move {
             return Ok(());
@@ -293,6 +441,8 @@ impl Hid {
         if rest.is_empty() {
             return self.touch_pair(screen_id, *a, *b, phase);
         }
+        // Never `true`: dtuhidd's touches have two fingers at most.
+        self.route(sim_core::dtuhidd::Input::Touch { fingers: points.len(), inner_screen: screen_id.is_some() })?;
         let message = self.pair_message(screen_id, *a, *b, phase);
         if message.is_null() {
             return if phase == Phase::Move { Ok(()) } else { self.send(message) };
@@ -309,6 +459,9 @@ impl Hid {
     /// Sends one touch sample. `at` is normalized to `0..=1` on both axes, origin top-left.
     /// Moves sent less than ~16 ms apart are coalesced by the service and silently dropped.
     pub fn touch(&self, at: Point, phase: Phase) -> Result<()> {
+        if self.route(sim_core::dtuhidd::Input::Touch { fingers: 1, inner_screen: false })? {
+            return self.dtuhidd_touch(&[(at.x, at.y)], phase, None);
+        }
         self.touch_target(TARGET_TOUCH, at, phase, None)
     }
 
@@ -316,6 +469,9 @@ impl Hid {
     /// starts on the bezel: what the system's edge gestures (home, Control Center, Notification
     /// Center, the iPad's menu bar) take. Every sample of the contact carries the edge.
     pub fn edge_touch(&self, at: Point, phase: Phase, edge: ScreenEdge) -> Result<()> {
+        if self.route(sim_core::dtuhidd::Input::Touch { fingers: 1, inner_screen: false })? {
+            return self.dtuhidd_touch(&[(at.x, at.y)], phase, Some(edge));
+        }
         self.touch_target(TARGET_TOUCH, at, phase, Some(edge))
     }
 
@@ -323,6 +479,7 @@ impl Hid {
     /// screen ID is `screen_id` ([`crate::Display::screen_id`]), from `edge` if given: the iPhone
     /// Duo's inner screen, which the main digitizer doesn't reach.
     pub fn screen_touch(&self, screen_id: u32, at: Point, phase: Phase, edge: Option<ScreenEdge>) -> Result<()> {
+        self.route(sim_core::dtuhidd::Input::Touch { fingers: 1, inner_screen: true })?;
         self.touch_target(sim_core::duo::digitizer_target(screen_id), at, phase, edge)
     }
 
@@ -331,6 +488,7 @@ impl Hid {
     /// touch screen reports no force, tilt or hover for it (`docs/form-factors.md`). iPad only.
     pub fn pencil(&self, at: Point, phase: Phase) -> Result<()> {
         self.require(FormFactor::Tablet, "Apple Pencil")?;
+        self.legacy_only("Apple Pencil")?;
         let message = self.touch_message(TARGET_TOUCH, at, phase, None);
         if message.is_null() {
             return if phase == Phase::Move { Ok(()) } else { self.send(message) };
@@ -350,6 +508,7 @@ impl Hid {
             return Ok(target);
         }
         self.require(FormFactor::Tablet, "the pointer")?;
+        self.legacy_only("pointer")?;
         // SAFETY: the builder takes nothing and returns a malloc'd message.
         let create = unsafe { std::mem::transmute::<*mut c_void, ServiceFn>(self.builder(c"IndigoHIDMessageToCreateMouseService")?) };
         // SAFETY: no arguments; returns a message or null.
@@ -432,12 +591,14 @@ impl Hid {
     /// One touch sample on the CarPlay screen (normalized like [`Hid::touch`]). The CarPlay HID
     /// service must exist first ([`Hid::carplay_service`]).
     pub fn carplay_touch(&self, at: Point, phase: Phase) -> Result<()> {
+        self.legacy_only("CarPlay screen")?;
         self.touch_target(TARGET_CARPLAY, at, phase, None)
     }
 
     /// Creates (or removes) the guest's CarPlay HID service, which the CarPlay screen's touches go
     /// to. Once per boot, after the CarPlay display is attached.
     pub fn carplay_service(&self, on: bool) -> Result<()> {
+        self.legacy_only("CarPlay screen")?;
         let message = if on {
             // SAFETY: the builder takes BOOL (has a touch screen) and returns a malloc'd message.
             let create =
@@ -457,9 +618,16 @@ impl Hid {
     /// Presses or releases a hardware button, the way this device's form factor has it: the Siri
     /// Remote's buttons on Apple TV (whose arrows are keyboard arrows), the crown's press on a watch.
     pub fn button(&self, button: Button, direction: Direction) -> Result<()> {
+        if self.route(sim_core::dtuhidd::Input::Button(button))?
+            && let Some(usage) = sim_core::dtuhidd::button_usage(button)
+        {
+            return self.send_dtuhidd(&sim_core::dtuhidd::button(usage, direction), true);
+        }
         if let Some(press) = button.apple_press(self.form_factor) {
+            // The route sent it the legacy way: the flag is clear, or this is a watch's or TV's
+            // button, whose service the switch leaves connected (no dtuhidd client connects there).
             // SAFETY: plain integer arguments; returns a malloc'd message or null.
-            return self.send(unsafe { (self.button)(press.source, press.value(direction), press.target) });
+            return self.send_legacy(unsafe { (self.button)(press.source, press.value(direction), press.target) });
         }
         if self.form_factor == Some(FormFactor::Tv)
             && let Some(usage) = button.apple_remote_key()
@@ -472,6 +640,9 @@ impl Hid {
 
     /// Presses or releases a keyboard key by HID usage.
     pub fn key(&self, usage: u32, direction: Direction) -> Result<()> {
+        if self.route(sim_core::dtuhidd::Input::Key)? {
+            return self.send_dtuhidd(&sim_core::dtuhidd::key(usage, direction), true);
+        }
         // SAFETY: plain integer arguments; returns a malloc'd message or null.
         self.send(unsafe { (self.keyboard)(usage, raw(direction)) })
     }
@@ -480,6 +651,7 @@ impl Hid {
     /// scrolls content up), split into bounded steps. Apple Watch only.
     pub fn crown(&self, delta: f64) -> Result<()> {
         self.require(FormFactor::Watch, "the Digital Crown")?;
+        self.legacy_only("Digital Crown")?;
         // Not IndigoHIDMessageForScrollEvent: sent to the digitizer, it aborts backboardd.
         // SAFETY: the builder takes the rotational delta (double) and returns a malloc'd message.
         let crown = unsafe { std::mem::transmute::<*mut c_void, CrownFn>(self.builder(c"IndigoHIDMessageForDigitalCrownEvent")?) };
@@ -503,6 +675,7 @@ impl Hid {
     /// Performs a watch gesture (one message, no down/up). Apple Watch only.
     pub fn watch_gesture(&self, gesture: WatchGesture) -> Result<()> {
         self.require(FormFactor::Watch, "watch gestures")?;
+        self.legacy_only("watch gesture")?;
         // SAFETY: the builder takes the gesture code and returns a malloc'd message.
         let build = unsafe { std::mem::transmute::<*mut c_void, GestureFn>(self.builder(c"IndigoHIDMessageForWatchGesture")?) };
         // SAFETY: plain argument; returns a message or null.
@@ -513,6 +686,7 @@ impl Hid {
     /// focus engine moves only for a whole began → moved… → ended sequence. Apple TV only.
     pub fn remote_touch(&self, at: Point, phase: Phase) -> Result<()> {
         self.require(FormFactor::Tv, "the Siri Remote's touch surface")?;
+        self.legacy_only("Siri Remote touch surface")?;
         // SAFETY: the builder takes (CGPoint by value, target) and returns a malloc'd message.
         let build = unsafe { std::mem::transmute::<*mut c_void, TrackpadFn>(self.builder(c"IndigoHIDMessageForTrackpadMoveEvent")?) };
         let point = CGPoint { x: at.x.clamp(0.0, 1.0), y: at.y.clamp(0.0, 1.0) };
@@ -535,6 +709,7 @@ impl Hid {
     pub fn vision_camera(&self, pose: Pose) -> Result<()> {
         self.require(FormFactor::Vision, "the visionOS camera")?;
         self.require_vision_runtime()?;
+        self.legacy_only("visionOS")?;
         // SAFETY: no arguments or preconditions; the plugin stamps its messages with this clock.
         let stamp = unsafe { mach_absolute_time() };
         self.send_bytes(&vision::camera_message(pose, stamp))
@@ -546,6 +721,7 @@ impl Hid {
     pub fn vision_manipulator(&self, gaze: Ray, left: Hand, right: Hand) -> Result<()> {
         self.require(FormFactor::Vision, "visionOS gaze and pinch")?;
         self.require_vision_runtime()?;
+        self.legacy_only("visionOS")?;
         // SAFETY: as in `vision_camera`.
         let stamp = unsafe { mach_absolute_time() };
         self.send_bytes(&vision::manipulator_message(gaze, left, right, stamp))
