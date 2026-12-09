@@ -54,11 +54,11 @@ for a claimed release) are open design decisions for #2461.
 
 Needs a JDK (11 or newer) and `tla2tools.jar` from the
 [TLA+ releases](https://github.com/tlaplus/tlaplus/releases). `-deadlock` is needed because the
-call bounds make terminal states expected; `-metadir` keeps TLC's state files out of the tree.
+call bounds make terminal states expected; `-noGenerateSpecTE` stops TLC writing `*_TTrace_*` trace files when a check fails (the three seeded configs do), and `-metadir` keeps its state files out of the tree.
 
 ```bash
 cd docs/specs
-java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers auto \
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -noGenerateSpecTE -workers auto \
   -metadir /tmp/tlc -config BrokerLease.cfg BrokerLease.tla
 ```
 
