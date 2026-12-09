@@ -40,6 +40,7 @@ pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod act;
+mod app_state;
 mod golden;
 mod park;
 mod paste;
@@ -5139,6 +5140,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             (|s: &mut Session| s.device(p), |s: &mut Session, d: Device| foreground(s, &d)),
             (|s: &mut Session| foreground_stock_check(s, p), |_: &mut Session, d: Device| foreground_stock(&d)),
         ),
+        // An app's lifecycle (#2442). Two backends (#2428): native is libproc, `foreground`'s
+        // native read, the HID and kill(2); stock is `simctl spawn`'s launchctl, the host's ps and
+        // `foreground`'s stock read.
+        m if crate::app_state::METHODS.contains(&m) => app_state::call(s, m, p),
         "wait_idle" => wait_idle(s, p),
         "startup_time" => startup_time(s, p),
         "frames" => {
@@ -6086,6 +6091,9 @@ mod tests {
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
+                // An app's lifecycle (#2442): a state's name and a crash signal's.
+                "wait_for_app_state" => p["state"] = json!("running"),
+                "crash_app" => p["signal"] = json!("SIGABRT"),
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.

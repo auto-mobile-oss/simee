@@ -63,6 +63,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "hit_test" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
+        // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
+        // change what's running and may lose the app's unsaved state, as `kill` does.
+        "app_state" | "wait_for_app_state" => Read,
+        "background_app" | "crash_app" => Danger,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -505,6 +509,7 @@ pub fn group(method: &str) -> Option<Group> {
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // Android's users and system properties (#2474).
         "users" | "getprop" => Settings,
         "appearance"

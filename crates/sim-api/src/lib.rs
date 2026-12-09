@@ -19,6 +19,7 @@
 
 mod a11y;
 mod android;
+mod android_app_state;
 mod android_car;
 mod android_clipboard;
 mod android_compat;
@@ -48,6 +49,7 @@ mod android_ui_updates;
 mod android_vm_profile;
 mod app_bundle;
 mod app_info;
+mod app_state;
 pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
