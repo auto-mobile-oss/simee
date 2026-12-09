@@ -1,0 +1,69 @@
+# Specifications
+
+Formal models of simee's concurrency design, checked with [TLC](https://github.com/tlaplus/tlaplus),
+the TLA+ model checker. They model the design, not the code: a passing check says the design as
+written has no counterexample within the bounds below, not that the Rust matches it.
+
+## BrokerLease
+
+`BrokerLease.tla` models one device's lease, device lock, journaled writes and the maintainer's
+release, as [docs/design/session-broker.md](../design/session-broker.md) describes them in
+"Lease", "Lock order" and "Crash recovery" (#2461, #2462). Part of #2280, tracked in #2792.
+
+What is modeled: clients call in the gate's order (take the device lock, one transaction for the
+gate check and the journal intent, the setter, record applied, unlock), acquire a lease, force a
+takeover (reverts the old holder's journal under the device lock), and crash (the kernel drops the
+lock; a connection lease's holder is gone). Expiry is an event. The maintainer claims a lapsed
+lease, reverts its journal under the device lock, frees the lease, and can crash and resume.
+
+Not modeled yet: host-key stacks, the release's reread-and-retry ("Lock order"), several devices,
+real time. The proptest conformance test that drives `sim_core::broker` through the spec's actions
+(#2461) is not here: that module is not on `main`.
+
+### Invariants and properties
+
+| Name | Kind | Says |
+| --- | --- | --- |
+| `RevertComplete` | invariant | a released lease leaves none of its writes on the device |
+| `NoForeignWrite` | invariant | no unjournaled write lands on a device someone holds |
+| `NoRevive` | action property | a lapsed lease is never revived |
+| `EventuallyReleased` | liveness | a lapsed lease is eventually free |
+| `ReleasedIfMaintainerRecovers` | liveness | the same, if the maintainer crashes only finitely often |
+
+### Switches
+
+- `AcquireTakesLock`: whether a plain (non-`force`) `device_lease` waits for in-flight calls.
+- `RevertTakesLock`: whether the release's revert holds the device lock. The design says it does;
+  keep it a named invariant.
+
+### Configs
+
+| Config | Expected |
+| --- | --- |
+| `BrokerLease.cfg` | safety, design as written: no error |
+| `BrokerLeaseLiveness.cfg` | `ReleasedIfMaintainerRecovers`: no error (about 25 s) |
+| `BrokerLeaseNoResumeBudget.cfg` | `EventuallyReleased` violated: claim, crash, claim loop (finding 2) |
+| `BrokerLeaseAcquireNoLock.cfg` | `NoForeignWrite` violated in 5 states (finding 1) |
+| `BrokerLeaseRevertNoLock.cfg` | `RevertComplete` violated in 10 states (finding 3) |
+
+The last three are the seeded design gaps: each must fail, and the failure is the evidence for the
+rule in the design doc. Findings 1 and 2 (does a plain acquire take the device lock; a resume budget
+for a claimed release) are open design decisions for #2461.
+
+### Check it
+
+Needs a JDK (11 or newer) and `tla2tools.jar` from the
+[TLA+ releases](https://github.com/tlaplus/tlaplus/releases). `-deadlock` is needed because the
+call bounds make terminal states expected; `-metadir` keeps TLC's state files out of the tree.
+
+```bash
+cd docs/specs
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers auto \
+  -metadir /tmp/tlc -config BrokerLease.cfg BrokerLease.tla
+```
+
+Bounds: 3 clients, 2 calls each, 3 leases.
+
+Last run (TLC 2026.12.06 (rev ee917f6), JRE 21, 4.5 MB jar, Linux x86_64, `-workers auto`, 2026-12-09):
+safety config 1,453,372 states generated (556,474 distinct), depth 37, no error, about 6 s;
+liveness config the same state count, no error, about 26 s.
