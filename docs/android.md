@@ -1136,6 +1136,17 @@ What this shows:
   same AVD: 7.6, 7.5, 7.7 s with the fix and 7.7, 7.7 s for `main` (its first boot, the first run of
   a freshly copied binary, took 22.3 s); medians 7.6 against 7.7 s (smoke timings on a shared
   host, not a quiet-host benchmark).
+- **google-xr 34's abort has the same cause, and the same kind of fix (#1542, 2026-12-09).** Its
+  allocator (`android-xr` revision 7, a larger build of the same source) also stores `YU12` or 0
+  as the handle's fourcc; emu replaces that store with a jump to seven instructions in the page
+  after `.plt` that make it, then store `YV12` over it for a YV12 buffer
+  (`sim_core::vendor_fix::ALLOCATOR_YV12_XR34`). On one AVD, `EMU_RENDERER_FEATURES=YuvCache:enabled`,
+  release emu, the decode check went from 16 frames and SurfaceFlinger's "Failed to create a valid
+  texture ... format:842094169" abort (built without the fix) to 241 and 240 frames with no abort
+  and SurfaceFlinger never restarting (two boots with it). Both captures read `wrong` either way:
+  the check's top-left layer doesn't show in google-xr's home environment, so the bars themselves
+  aren't confirmed on this image. The YUV cache still stays off for google-xr by default
+  (`NO_YUV_CACHE_TAG`) until that is settled.
 
 ## Automotive
 
