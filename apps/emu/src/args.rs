@@ -126,6 +126,11 @@ options:
                     own. Without a group (the default) Bluetooth is a controller with no peers
   -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
                     stay free and emu gives them back to the host, so an idle device shrinks
+  -thp on|off|auto  transparent huge pages for guest RAM on Linux KVM (madvise): fewer stage-2
+                    faults and TLB misses. auto (the default) is on, and off with -balloon,
+                    whose fine-grained discard huge pages work against
+  -ksm              advise guest RAM mergeable so the host's KSM can share identical pages between
+                    devices (Linux KVM; for farms; needs /sys/kernel/mm/ksm/run = 1)
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOR, webcam:NAME); default hw.camera.back
@@ -229,6 +234,10 @@ pub struct Opts {
     pub bt_netsim: Option<String>,
     /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
     pub balloon: bool,
+    /// `-thp on|off`: transparent huge pages for guest RAM (Linux KVM); none is auto, on unless `-balloon`.
+    pub thp: Option<bool>,
+    /// `-ksm`: let the host kernel merge identical guest RAM pages across devices (Linux KVM).
+    pub ksm: bool,
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
     pub disk_fsync: bool,
     pub create_avd: Option<String>,
@@ -360,6 +369,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "netfast" => o.network = Default::default(),
             "balloon" => o.balloon = true,
+            "ksm" => o.ksm = true,
+            "thp" => {
+                o.thp = match value(flag)?.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    "auto" => None,
+                    other => bail!("-thp takes on, off or auto, not '{other}'"),
+                }
+            }
             "bt-netsim" => {
                 let v = value(flag)?;
                 sim_core::netsim::check_group(&v).map_err(|e| anyhow::anyhow!("invalid -bt-netsim value: {e}"))?;
@@ -620,6 +638,11 @@ mod tests {
         let o = p("-avd pixel -balloon -port 5570");
         assert!(o.balloon && o.ignored.is_empty());
         assert_eq!(o.port, Some(5570), "-balloon takes no value");
+        assert_eq!((p("-avd pixel").thp, p("-avd pixel").ksm), (None, false));
+        let o = p("-avd pixel -thp off -ksm");
+        assert_eq!((o.thp, o.ksm, o.ignored.is_empty()), (Some(false), true, true));
+        assert_eq!(p("-avd pixel -thp on").thp, Some(true));
+        assert_eq!(p("-avd pixel -thp auto").thp, None);
     }
 
     /// Every backticked `{prog} …` command inside a string literal of the workspace's Rust sources

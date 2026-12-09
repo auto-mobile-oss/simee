@@ -441,7 +441,8 @@ impl Adb {
 
     /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
     /// APK's signing block in three small `exec-out` reads (the end of central directory record,
-    /// the block's footer, the block), never the whole APK. Not installed is an error; a signing
+    /// the block's footer, the block), never the whole APK; an APK with no block (signed with v1
+    /// alone) is read for its signature files instead (the directory, each file's header and bytes). Not installed is an error; a signing
     /// block that can't be read is [`AppSources::signing_error`].
     pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
         let package = package_name(package)?;
@@ -451,30 +452,61 @@ impl Adb {
         }
         let base = self.apk_paths(package)?.into_iter().next();
         // Signing is extra: an unreadable or ZIP64 APK answers empty signing and says why.
-        let (signing_block, signing_error) = match &base {
-            Some(apk) => match self.signing_block(apk) {
-                Ok(block) => (block, None),
-                Err(e) => (None, Some(e)),
+        let (signing_block, v1_signatures, signing_error) = match &base {
+            Some(apk) => match self.signing(apk) {
+                Ok((block, v1)) => (block, v1, None),
+                Err(e) => (None, Vec::new(), Some(e)),
             },
-            None => (None, None),
+            None => (None, Vec::new(), None),
         };
-        Ok(AppSources { dumpsys, base_apk: base, signing_block, signing_error })
+        Ok(AppSources { dumpsys, base_apk: base, signing_block, v1_signatures, signing_error })
     }
 
-    /// The signing block of the APK at `apk` on the device; `None` when it has none.
-    fn signing_block(&self, apk: &str) -> Result<Option<Vec<u8>>, String> {
-        use sim_core::apk_sign::{FOOTER_LEN, MAX_BLOCK, TAIL_LEN, block_len, central_directory_offset};
+    /// The signing of the APK at `apk` on the device: its v2/v3 block, or with none (`None`) the
+    /// v1 signature files of an APK signed with that alone (#2675).
+    fn signing(&self, apk: &str) -> Result<ApkSigning, String> {
+        use sim_core::apk_sign::{TAIL_LEN, end_record};
         let q = shell_quote(apk);
-        // `tail -c +N` counts from 1.
-        let range = |start: u64, len: u64| format!("tail -c +{} {q} | head -c {len}", start + 1);
         let tail = self.exec_out(&format!("tail -c {TAIL_LEN} {q}"), TAIL_LEN as usize + 1)?;
-        let cd = central_directory_offset(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
+        let (cd, cd_size) = end_record(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
+        if let Some(block) = self.signing_block(&q, cd)? {
+            return Ok((Some(block), Vec::new()));
+        }
+        Ok((None, self.v1_signatures(&q, cd, cd_size)?))
+    }
+
+    /// `len` bytes at `start` of the file `q` (shell-quoted); `tail -c +N` counts from 1.
+    fn range(&self, q: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
+        self.exec_out(&format!("tail -c +{} {q} | head -c {len}", start + 1), len as usize + 1)
+    }
+
+    /// The v2/v3 signing block just before the central directory at `cd`; `None` when it has none.
+    fn signing_block(&self, q: &str, cd: u64) -> Result<Option<Vec<u8>>, String> {
+        use sim_core::apk_sign::{FOOTER_LEN, block_len};
         let Some(footer_at) = cd.checked_sub(FOOTER_LEN) else { return Ok(None) };
-        let footer = self.exec_out(&range(footer_at, FOOTER_LEN), FOOTER_LEN as usize + 1)?;
+        let footer = self.range(q, footer_at, FOOTER_LEN)?;
         let Some(len) = block_len(&footer) else { return Ok(None) };
         let Some(start) = cd.checked_sub(len) else { return Ok(None) };
-        let block = self.exec_out(&range(start, len), MAX_BLOCK as usize + 1)?;
+        let block = self.range(q, start, len)?;
         Ok((block.len() as u64 == len).then_some(block))
+    }
+
+    /// The `META-INF/*.RSA|DSA|EC` files of the APK `q`, inflated: the central directory, then
+    /// each file's local header and bytes, small ranges all (#2675).
+    fn v1_signatures(&self, q: &str, cd: u64, cd_size: u64) -> Result<Vec<Vec<u8>>, String> {
+        use sim_core::apk_sign::{LOCAL_HEADER_LEN, MAX_DIRECTORY, data_offset, signature_entries, v1_signature};
+        if cd_size > MAX_DIRECTORY {
+            return Ok(Vec::new());
+        }
+        let directory = self.range(q, cd, cd_size)?;
+        let mut files = Vec::new();
+        for entry in signature_entries(&directory) {
+            let local = self.range(q, entry.offset, LOCAL_HEADER_LEN)?;
+            let Some(at) = data_offset(&entry, &local) else { continue };
+            let data = self.range(q, at, entry.compressed)?;
+            files.extend(v1_signature(&entry, &data));
+        }
+        Ok(files)
     }
 
     /// `dumpsys jobscheduler`, for `package`'s jobs when one is given (#2513): the whole dump of
@@ -806,6 +838,9 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.
+/// An APK's v2/v3 block, and with none its v1 signature files.
+type ApkSigning = (Option<Vec<u8>>, Vec<Vec<u8>>);
+
 /// What [`Adb::app_sources`] read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSources {
@@ -815,6 +850,8 @@ pub struct AppSources {
     pub base_apk: Option<String>,
     /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
     pub signing_block: Option<Vec<u8>>,
+    /// With no block, the base APK's v1 (JAR) signature files, inflated (#2675).
+    pub v1_signatures: Vec<Vec<u8>>,
     /// Why the signing block couldn't be read (an unreadable or ZIP64 APK); `None` when it was
     /// read or the APK has none.
     pub signing_error: Option<String>,
