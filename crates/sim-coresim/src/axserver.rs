@@ -280,7 +280,7 @@ impl AxServer {
             return Err(automation_error("this runtime's helper can't say whether automation mode is on, so it can't assert it"));
         };
         let path = marker.ok_or_else(|| Error::Invalid(NO_STATE_DIR.into()))?;
-        recover(&path, self.udid.as_deref().unwrap_or_default(), AutomationMode::Assert, restorer)?;
+        recover(&path, self.udid.as_deref().unwrap_or_default(), AutomationMode::Assert, restorer).map_err(undo_refused)?;
         let body = self.request_raw(&ios_automation::request(AutomationMode::Report), Duration::ZERO)?;
         let answer = ios_automation::parse_answer(&body).map_err(|e| automation_error(&e))?;
         self.automation.prior = Some(answer.prior);
@@ -731,6 +731,17 @@ fn finish(path: &Path, token: &str, restored: bool) {
     .ok();
 }
 
+/// A failed undo of a stale marker, as an automation refusal: the setter's own errors (a device
+/// that can't be reopened, an exec that failed or timed out) are kept as they are only when they
+/// are already of the automation kind, so a caller that gives way to automation errors gives way
+/// to these too, and none of them reads as `busy` (no holder will let the marker go).
+fn undo_refused(e: Error) -> Error {
+    match e {
+        Error::Service { op: "automation", .. } => e,
+        e => automation_error(&format!("undoing a stale marker: {e}")),
+    }
+}
+
 fn automation_error(message: &str) -> Error {
     Error::Service { op: "automation", message: message.to_string() }
 }
@@ -1059,6 +1070,45 @@ mod tests {
         drop(server);
         helper.join().expect("helper");
         assert!(marker.0.exists(), "left for the next start that can undo it");
+    }
+
+    #[test]
+    fn a_stale_marker_whose_undo_fails_otherwise_is_an_automation_refusal_not_busy() {
+        let failures: [fn() -> Error; 4] = [
+            || Error::NotFound("AB-CD".into()),
+            || Error::Invalid("pipe: broken".into()),
+            || Error::TimedOut { op: "exec", after: Duration::from_secs(10) },
+            || Error::Unusable("no runtime root".into()),
+        ];
+        for (n, failure) in failures.into_iter().enumerate() {
+            let marker = TempMarker::new(&format!("stale-undo-{n}"));
+            let gone = Marker {
+                udid: "AB-CD".into(),
+                owner_pid: i32::MAX as u32,
+                owner_start_ns: 1,
+                token: "x".into(),
+                prior: ON,
+                turned_off: false,
+            };
+            claim(&marker.0, &gone, "AB-CD").expect("writes");
+            let (mut server, helper) = stand_in(automation_device);
+            let restorer: Restorer = Box::new(move |to| match to {
+                None => Ok(ON),
+                Some(_) => Err(failure()),
+            });
+            server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+            match server.assert_automation_at(Some(marker.0.clone())) {
+                Err(Error::Service { op: "automation", message }) => {
+                    assert!(!message.starts_with("busy: "), "{message}");
+                    assert!(message.starts_with("undoing a stale marker: "), "{message}");
+                }
+                other => panic!("{n}: {other:?}"),
+            }
+            assert_eq!(server.automation_mode(), AutomationMode::Report);
+            drop(server);
+            helper.join().expect("helper");
+            assert!(marker.0.exists(), "left for the next start that can undo it");
+        }
     }
 
     #[test]

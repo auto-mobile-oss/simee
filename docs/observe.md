@@ -618,7 +618,9 @@ simee reports it on every frame and, on `observe` and `watch`, asserts it by def
   going back don't wake the watch), so its next diff carries `automation: true`. Asking looks at
   the device's marker before the helper: while the holder holds it, that is all it costs, and the
   switches are read only once the marker is gone, so they are never the holder's. A marker whose
-  owner is gone is undone and the mode taken; one that can't be undone isn't asked about again. Seen on an
+  owner is gone is undone and the mode taken; one that can't be undone isn't asked about again. An
+  owner counts as gone when this user can't see its process, so a marker written by another user
+  or host sharing the state directory is undone too (the state directory is per user). Seen on an
   iPhone 17 Pro simulator, iOS 27.2, 2026-12-08: a reporting helper still read every window after
   the holder put the switches back, so the read's `automation`, not its windows, tells. A helper restarted by an `automation: "off"` call keeps asserting as the default
   does, giving way rather than failing `busy`. `automation: "off"`
