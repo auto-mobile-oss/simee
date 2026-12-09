@@ -1002,9 +1002,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?",
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
+         flags?, user?, wait_foreground?",
         "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity, extras, flags, user as in `intent`; \
+         wait_foreground waits for the front",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     (
