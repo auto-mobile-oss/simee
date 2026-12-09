@@ -19,9 +19,13 @@ on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::d
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device, automation?}`: one read of every window, answered as an observe frame ([The
-  envelope](#the-envelope)). There is no fallback reader in v1: when the reader can't run, `observe`
-  fails with one of the [error codes](#errors).
+- `observe {device, automation?, backend?}`: one read of every window, answered as an observe frame
+  ([The envelope](#the-envelope)) with `backend_used: "native"`. There is no fallback reader in v1:
+  when the reader can't run, `observe` fails with one of the [error codes](#errors). The resident
+  reader is the one path: `backend: auto` and `native` run it, and `backend: stock` answers
+  `unsupported` and says what the stock tool lacks (`simctl` has no accessibility tree, no
+  interface orientation and no per-process read errors; `adb` has no resident UiAutomation reader),
+  before anything is read.
 - `automation` (iOS, on `observe` and `watch`): left out, the call turns the device's automation
   mode on (without it the helper reads no windows) and holds it until the reader stops, which puts
   it back ([Automation mode](#automation-mode-ios)). Where another simee process already asserts
@@ -200,6 +204,8 @@ Every observe frame is one envelope:
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
+| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
+| `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
@@ -227,7 +233,12 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 - iOS: the interface orientation of the scene the windows are in (not the device orientation, which
   can be face up or locked): `portrait` 0, `landscapeRight` 1, `portraitUpsideDown` 2, `landscapeLeft`
   3 (`UIInterfaceOrientation.landscapeRight` is `UIDeviceOrientation.landscapeLeft`, the device turned
-  a quarter turn counterclockwise).
+  a quarter turn counterclockwise). simee reads it from the screen's own `uiOrientation`
+  (SpringBoard's, through CoreSimulator) at every frame, so a rotation by anyone shows in the next
+  one, and the display's `width` and `height` are the portrait screen's swapped when it is
+  sideways (an iPhone 17 is 1206x2622 turned 0 or 2 and 2622x1206 turned 1 or 3). An app's window
+  bounds are already in that turned space; SpringBoard's root windows keep their portrait-sized
+  frames (see the gaps).
 
 ## Windows
 
@@ -1013,16 +1024,20 @@ Where the code and this spec still differ, or the spec leaves a choice open.
    message text, not a code it sends: the client reports the server's start failure as text.
    `not_built` is decided at the reader's start only: a connect or first frame that fails after
    the server started keeps its own code (#2173).
-6. iOS (#2180): `rotation` is always 0 and the display's `width` and `height` are the portrait
-   screen's: the helper doesn't read the interface orientation yet. `layer` is the window's place
+6. iOS (#2180, #2430): an iPhone's interface stays in the orientation of its last landscape app
+   when the device is turned upside down (SpringBoard keeps it), so `rotation` follows the screen's
+   own orientation, not the device's. SpringBoard's root windows (and their trees) keep their
+   portrait-sized frames when an app is in landscape: the helper reports them so, and they are not
+   rotated into the display's space (not verified against a SpringBoard element drawn sideways).
+   `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again
    at the next trigger, or by the watch's retry (0.5 s backing off to 4 s, for at most 30 s from
 the read in which a process first failed; one that first fails later starts the 30 s again, while one that answers once and fails again does not). Until
    then the watch keeps that process's last good windows, at its process's place among the others
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
-   going away and coming back; `observe` leaves them out. The observation's `errors` list isn't
-   sent in the frame yet.
+   going away and coming back; `observe` leaves them out, and says them in the frame's `errors`, as does
+   every diff in which the list changed.
 7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Decided for iOS
    (#2429): `act` runs the accessibility helper's actions (`AXUIElementPerformAction` on the element
    the call's own read found) and simee's HID input where UIKit has none ([Actions on

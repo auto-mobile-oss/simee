@@ -321,11 +321,42 @@ pub(crate) mod fixture {
         }
     }
 
-    pub fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("emu-container-{tag}-{}", std::process::id()));
+    /// A test's scratch directory, removed when it drops, panic or not (#2754).
+    #[derive(Debug)]
+    pub struct Tmp(PathBuf);
+
+    impl Tmp {
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Tmp {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Tmp {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    pub fn tmp(tag: &str) -> Tmp {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("emu-container-{tag}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("mkdir");
-        d
+        Tmp(d)
     }
 }
 

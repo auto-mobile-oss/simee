@@ -1579,7 +1579,7 @@ mod tests {
         );
     }
 
-    fn tmp(tag: &str) -> PathBuf {
+    fn tmp(tag: &str) -> crate::image::fixture::Tmp {
         crate::image::fixture::tmp(tag)
     }
 

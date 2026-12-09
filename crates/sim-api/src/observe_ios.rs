@@ -61,6 +61,8 @@ use crate::observe::{Automation, Change, Conns, IosActed, Reader, Stream, code, 
 pub(crate) struct Helper {
     server: Arc<Mutex<AxServer>>,
     udid: Arc<str>,
+    /// The device set the device is in (`None`: the default set), to read its interface orientation.
+    set: Option<Arc<str>>,
     epoch: Arc<AtomicU64>,
     seq: Arc<AtomicU64>,
     /// The apps on screen front to back, as this device's reads have seen them come on screen
@@ -84,10 +86,11 @@ enum Yield {
 }
 
 impl Helper {
-    fn new((server, yielded): (AxServer, Yield), udid: &str) -> Helper {
+    fn new((server, yielded): (AxServer, Yield), udid: &str, set: Option<&str>) -> Helper {
         Helper {
             server: Arc::new(Mutex::new(server)),
             udid: Arc::from(udid),
+            set: set.map(Arc::from),
             epoch: Arc::new(AtomicU64::new(new_epoch())),
             seq: Arc::new(AtomicU64::new(0)),
             order: Arc::new(Mutex::new(AppOrder::default())),
@@ -133,6 +136,17 @@ impl Helper {
         asserts
     }
 
+    /// The interface's clockwise quarter turns from portrait now (`Orientation::wire_rotation`): the
+    /// screen's own orientation through CoreSimulator, read at every frame (a rotation by anyone,
+    /// the desktop or Simulator.app included, shows in the next one). 0 where the device or its
+    /// screen can't be opened: the frame is then the portrait one the helper's bounds don't match
+    /// only until the next read.
+    fn interface_rotation(&self) -> u8 {
+        Context::open(self.set.as_deref())
+            .and_then(|ctx| ctx.device(&self.udid))
+            .map_or(0, |device| crate::ios::interface_orientation(&device).wire_rotation())
+    }
+
     /// The helper's reader instance now.
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
@@ -148,7 +162,8 @@ impl Helper {
         let now = sim_hostclock::mono_ns();
         let epoch = format!("{:016x}", self.epoch());
         // A simulator's uptime is the host's: its processes read the host's mach clock.
-        let read = Read { device: &self.udid, epoch: &epoch, seq, captured_ns: now, device_uptime_ms: now / 1_000_000 };
+        let rotation = self.interface_rotation();
+        let read = Read { device: &self.udid, epoch: &epoch, seq, captured_ns: now, device_uptime_ms: now / 1_000_000, rotation };
         ios_wire::observe_frame(o, server.screen(), &read)
     }
 
@@ -265,7 +280,7 @@ impl IosReader {
     ) -> Result<T, String> {
         IOS_CONNS.with_renew(
             udid,
-            || self.start(udid, automation).map(|started| Helper::new(started, udid)),
+            || self.start(udid, automation).map(|started| Helper::new(started, udid, self.set.as_deref())),
             |h| h.restart(|asserted| self.start(udid, restart_asserts(asserted, automation))),
             |h| {
                 let mut server = h.lock();

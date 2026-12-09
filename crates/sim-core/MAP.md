@@ -25,6 +25,7 @@
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `content_provider.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call checked into `content` command words, `Row:` lines read as rows, `Result: Bundle[...]` as entries, and the failures `content` prints under exit 0)
+- `ctrlproxy.rs` (CtrlProxy's WebSocket protocol, #2457: the request envelope checked against the Kotlin protocol's message types in `ctrlproxy/spec.rs`, replies, errors and push events; the transport is `sim-android`'s `ctrlproxy`)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`)
@@ -80,6 +81,7 @@
 - `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
+- `scratch.rs` (a test's scratch directory, fresh under the temp directory and removed on drop even when the test panics; #2754)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
 - `screen_lock.rs` (Android's screen lock credential, #2473: `locksettings set-pin|set-password|clear` commands, a request that never prints or logs its credential, and the reading of output that exits 0 on failure)
 - `screen_spec.rs` (a device screen as plain data, mm: display, face, pixels, density, outline and cutout; below the 3D body table, which builds on it, so the device model never names the body module; `tests/layers.rs` fails if it does; #2637)

@@ -299,6 +299,13 @@ impl<S> TestStore<S> {
 }
 
 #[cfg(test)]
+impl<S: AsRef<Path>> AsRef<Path> for TestStore<S> {
+    fn as_ref(&self) -> &Path {
+        self.store.as_ref()
+    }
+}
+
+#[cfg(test)]
 impl<S> std::ops::Deref for TestStore<S> {
     type Target = S;
     fn deref(&self) -> &S {
