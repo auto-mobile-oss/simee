@@ -1,0 +1,13 @@
+# The desktop is its own workspace, so nextest reads this file, not the root's `.config/nextest.toml`.
+# CI's `lint-test` job runs the desktop's tests with `--profile ci` (ci.yml's NEXTEST_PROFILE): a
+# test that fails once on a loaded runner is retried and shows as FLAKY instead of failing the job
+# (#2820). Keep the `ci` profile in step with the root file's.
+[profile.default]
+fail-fast = true
+slow-timeout = { period = "10s", terminate-after = 3 }
+
+[profile.ci]
+fail-fast = false
+retries = 1
+failure-output = "immediate-final"
+slow-timeout = { period = "30s", terminate-after = 4 }
