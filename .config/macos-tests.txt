@@ -1,7 +1,9 @@
 # The crates CI tests on macOS (the `lint-test` job, `cargo nextest run -p <each>`): those that can
 # behave differently there, because their own code is macOS-specific or because they depend on a
 # crate that is. The `linux` job tests the whole workspace, and `lint-test` lints the whole
-# workspace on macOS; tests of crates not listed here run only on Linux.
+# workspace on macOS; tests of crates not listed here run only on Linux. On a pull request the step
+# also narrows each listed crate to the tests that can differ on macOS (`scripts/ci-scope.py
+# mac-filter`, docs/development.md); main and the nightly run every test of every crate listed.
 # `scripts/ci-scope.py check` (CI's fmt job, scripts/check.sh) fails when a crate is missing;
 # `scripts/ci-scope.py macos-crates` says why each one is in. A crate that needn't be here may
 # stay with a reason in a comment after its name.

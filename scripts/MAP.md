@@ -40,7 +40,7 @@
 - `tcg-bench.py` (an image under plain QEMU TCG with stock's disk layout: the software-mode CPU spike, no KVM or GPU needed).
 
 - `test-check-map.sh`: `check-map.py` on a fixture tree
-- `test-ci-scope.sh`: `ci-scope.py changes` on this tree: which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
+- `test-ci-scope.sh`: `ci-scope.py changes` on this tree (and `mac-filter` on a synthetic one): which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
 - `test-hive-repair.sh`: `hive-repair.sh` on a fake restored home: what it finds, repairs once and leaves alone
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal

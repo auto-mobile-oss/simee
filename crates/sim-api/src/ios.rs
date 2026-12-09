@@ -6602,7 +6602,9 @@ mod tests {
         let mut s = crate::methods::Session::default();
         let ctx = s.ios.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
-        let runtime = ctx.runtimes().expect("runtimes").into_iter().rfind(|r| r.available && r.identifier.contains(".iOS-")).expect("iOS");
+        // One that runs the type: the last-listed iOS runtime can be a device-specific one (#2893).
+        let runtimes = ctx.runtimes().expect("runtimes");
+        let runtime = sim_core::device::default_runtime(&runtimes, ty.form_factor, Some(&ty.identifier)).expect("an iOS runtime").clone();
         let make = |s: &mut crate::methods::Session, name: &str| {
             let p = json!({"name": name, "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
             crate::methods::call(s, "create", &p).expect("create")["udid"].as_str().expect("udid").to_owned()
@@ -6671,7 +6673,9 @@ mod tests {
         let mut s = Session::default();
         let ctx = s.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
-        let runtime = ctx.runtimes().expect("runtimes").into_iter().rfind(|r| r.available && r.identifier.contains(".iOS-")).expect("iOS");
+        // One that runs the type: the last-listed iOS runtime can be a device-specific one (#2893).
+        let runtimes = ctx.runtimes().expect("runtimes");
+        let runtime = sim_core::device::default_runtime(&runtimes, ty.form_factor, Some(&ty.identifier)).expect("an iOS runtime").clone();
         let (name, renamed) = (format!("simee-lookup-{}", std::process::id()), format!("simee-lookup-{}-renamed", std::process::id()));
         let udid = ctx.create(&name, &ty.identifier, &runtime.identifier).expect("create").udid();
         let _spare = Spare(udid.clone());

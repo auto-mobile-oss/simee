@@ -819,6 +819,24 @@ scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
 
+**Fewer tests on the Mac's pull request run.** Within the crates the scope picks, a pull request's
+`lint-test` passes `-E "$(ci-scope.py mac-filter <crates>)"` to nextest: the tests that can behave
+differently on macOS, not every test of every listed crate. `mac-filter` keeps, per crate, every test
+of the macOS-only crates (`simee-coresim` and `MAC_ONLY_CRATES`: emu-hvf, audio, gfxstream), every test
+of a crate with a dispatch point (a module declared once per platform, as sim-api's `ios` and
+`ios_unavailable`: a cfg-neutral test there can reach either side) or Apple source, and in the others the
+tests under a module file that compiles only on macOS or has a cfg that differs from Linux's (the module
+path of that file, so `tests.rs` follows its parent), plus every test of an integration binary or a bin with
+such a file. A cfg in a crate's root file keeps its whole lib. Main's per-merge runs, the merge queue and
+the nightly run every test, and the Linux jobs always do. What it cannot see: a cfg-neutral test in a
+crate with no dispatch point that reaches macOS behavior through a dependency (`simee-mcp` through
+`simee-api`), or through a cfg'd `use` alias; the nightly full run catches those. `ci-scope.py
+mac-filter --explain` says why each crate is kept whole; a filter that cannot be built runs every test.
+Measured on Linux with `cargo nextest list` over three merged changes (2db45d6d, 167722f0, e52024cc), the
+filter keeps 62%, 98% and 61% of the listed crates' tests (the macOS-only modules' tests don't list on
+Linux, so the real share is a little higher). No run-time saving is published until a macOS run measures
+one.
+
 **Merge queue.** `ci.yml` also runs on `merge_group`, so main can require `ci-ok` through a
 ruleset with the merge queue on. A group runs what its pull requests would: `ci-scope.py range`
 gives the `changes` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
