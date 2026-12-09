@@ -1192,8 +1192,9 @@ struct Input {
     dtuhidd: sim_core::dtuhidd::Probe,
     /// Whether the call in hand asked to repair a `dtuhidd` switch before its input (`repair`).
     repair: bool,
-    /// Whether the switch drops the call in hand's input ([`sim_core::dtuhidd::affects`]).
-    affected: bool,
+    /// Whether the call in hand's touches and keys go through `dtuhidd` (#2741): set by
+    /// [`Input::guard`], applied to the HID client by [`Input::try_run`].
+    via_dtuhidd: bool,
 }
 
 /// A device's built-in displays, kept by its input worker: the main one and an iPhone Duo's inner
@@ -1381,9 +1382,10 @@ impl Input {
     }
 
     /// Reads the device's `dtuhidd` flag (at most once per [`sim_core::dtuhidd::CHECK_INTERVAL`])
-    /// and refuses the input while it is set, or repairs first when the call asked (#1177): with
-    /// the flag set, the legacy HID services simee's input goes through are disconnected and
-    /// touches and keys vanish while every call reports success.
+    /// and, while it is set, sends touches, keys and buttons through `dtuhidd` (#2741), or repairs
+    /// first when the call asked (#1177): with the flag set, the legacy HID services simee's input
+    /// goes through are disconnected and touches and keys vanish while every call reports success
+    /// (buttons too, once a `dtuhidd` client has connected).
     fn guard(&mut self, udid: &str) -> Result<(), String> {
         use sim_core::dtuhidd::{self, Decision};
         let now = Instant::now();
@@ -1400,15 +1402,18 @@ impl Input {
                 read
             }
         };
-        match dtuhidd::decide(udid, active, self.affected, self.repair) {
-            Decision::Send => Ok(()),
-            Decision::Refuse(why) => Err(why),
-            // Repaired, but switched again at once (Device Hub may re-post it): refuse rather than
-            // send into the path that drops input.
-            Decision::Repair => match self.repair(udid)? {
-                (_, Some(true), _) => Err(dtuhidd::blocked(udid)),
-                _ => Ok(()),
-            },
+        let decision = dtuhidd::decide(active, self.repair);
+        self.via_dtuhidd = decision == Decision::Dtuhidd;
+        match decision {
+            Decision::Send | Decision::Dtuhidd => Ok(()),
+            // Repaired, but switched again at once (Device Hub may re-post it): send through
+            // dtuhidd rather than into the path that drops input.
+            Decision::Repair => {
+                if let (_, Some(true), _) = self.repair(udid)? {
+                    self.via_dtuhidd = true;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -1418,8 +1423,8 @@ impl Input {
         use sim_core::dtuhidd;
         let (before, after, elapsed) = self.repair(udid)?;
         Ok(json!({
-            "before": dtuhidd::status(udid, before),
-            "after": dtuhidd::status(udid, after),
+            "before": dtuhidd::status(before),
+            "after": dtuhidd::status(after),
             "elapsed_ms": elapsed.as_millis() as u64,
         }))
     }
@@ -1523,7 +1528,7 @@ impl Input {
         panel: bool,
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let Self { set, open, ctx, device, changes, watch, hid, screens, held_mark, .. } = self;
+        let Self { set, open, ctx, device, changes, watch, hid, screens, held_mark, via_dtuhidd, .. } = self;
         let (device, key) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
         pointer_mark::Kept::drop_stale(held_mark, key);
         let at = match screen {
@@ -1541,7 +1546,17 @@ impl Input {
             )?),
             None => None,
         };
-        hid.with(key, || device.hid().map_err(err), |hid| send(hid, at))
+        let via_dtuhidd = *via_dtuhidd;
+        hid.with(
+            key,
+            || device.hid().map_err(err),
+            |hid| {
+                // The switch disconnected the legacy services: these touches and keys go through
+                // dtuhidd, or nowhere (#2741).
+                hid.use_dtuhidd(via_dtuhidd).map_err(|e| sim_core::dtuhidd::blocked(udid, &e.to_string()))?;
+                send(hid, at)
+            },
+        )
     }
 }
 
@@ -2570,7 +2585,6 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let result = INPUT.run_within(&udid.clone(), extra, move |input| {
         input.on_set(set, open);
         input.repair = repair;
-        input.affected = sim_core::dtuhidd::affects(&method);
         sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
     })?;
     result.map_err(|e| as_typed(e, p))
@@ -2585,7 +2599,6 @@ fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), St
     INPUT.run_within(&udid.clone(), extra, move |input| {
         input.on_set(set, open);
         input.repair = false;
-        input.affected = sim_core::dtuhidd::affects("key");
         sim_coresim::autoreleasepool(|| input.run(&udid, false, |hid, _| send_keys(hid, &keys)))
     })?
 }
@@ -5628,7 +5641,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // Whether simee's input arrives, or is dropped since the device switched to dtuhidd (#1177).
             let input = (info.state == DeviceState::Booted).then(|| {
                 let active = d.notification_state(sim_core::dtuhidd::ACTIVE).ok().map(sim_core::dtuhidd::is_active);
-                sim_core::dtuhidd::status(&info.udid, active)
+                sim_core::dtuhidd::status(active)
             });
             Ok(json!({"device": info, "data_path": d.data_path(), "runtime_root": d.runtime_root().ok(), "input": input}))
         }

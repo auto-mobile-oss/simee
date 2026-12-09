@@ -15,6 +15,7 @@ pub mod axwatch;
 mod bundle;
 mod carplay;
 mod display;
+mod dtuhid;
 mod error;
 mod hid;
 mod hinge;

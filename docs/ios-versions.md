@@ -296,30 +296,49 @@ does it (`notifyutil -s com.apple.coredevice.dtuhidd.active 1` and `-p` in the d
 | `launchctl kickstart -k system/com.apple.backboardd` | Touches arrive again. SpringBoard restarts with backboardd: a tap 6 s after the restart was lost, one at 9 s arrived, and SpringBoard posted `com.apple.springboard.finishedstartup` at 7 s |
 | Flag set after a backboardd restart | Only the keyboard service was disconnected and taps still arrived. Which services the switch takes depends on the device's history, so simee refuses every input but buttons while the flag is set |
 
-What simee does now (`sim_core::dtuhidd`):
+What simee does now (`sim_core::dtuhidd`, and `sim-coresim`'s `dtuhid.rs` since #2741):
 
 - Before each input call it reads the flag through `-[SimDevice darwinNotificationGetState:name:error:]`,
-  at most once every 2 s per device. While the flag is set, `tap`, `swipe`, `touch`, `type`, `key`,
-  `stylus`, `pointer` and the other HID input fail with an error that names `dtuhidd`, says what
-  sets it and how to repair it. `button` is still sent. A CoreSimulator without that selector reads
-  as clear.
+  at most once every 2 s per device. A CoreSimulator without that selector reads as clear.
+- While the flag is set, the main screen's touches (one or two fingers, from an edge or not), keys
+  and an iPhone's or iPad's buttons (home, lock and side, Siri, volume, play/pause) go to
+  `dtuhidd` itself (#2741): an XPC connection from the host to the device's
+  `com.apple.coredevice.feature.remote.hid.digitizer` service, looked up in the device's bootstrap
+  namespace and connected with libxpc's `xpc_endpoint_create_mach_port_4sim` and
+  `xpc_connection_enable_sim2host_4sim` (looked up at runtime). Each event is a plain XPC
+  dictionary (`IndigoDigitizerEvent`, `IndigoKeyboardButtonEvent`, `IndigoButtonEvent` in an
+  envelope), the format idb publishes (`FBSimulatorControl/HID/DTUHIDModels.swift`). The first
+  input waits for the daemon to answer a barrier (it is launched on demand; up to 3 tries of 4 s).
+  No `backboardd` restart. A daemon that never answers fails the input with an error that names
+  `dtuhidd` and says how to repair. Input with no `dtuhidd` message here (three or more fingers,
+  the pencil, the pointer, an iPhone Duo's inner screen, Apple Pay, the Action button) is still sent
+  the legacy way, where the switch may drop it.
 - `repair_input` (`simee repair-input <device>`) clears and posts the flag, starts waiting for
   SpringBoard's `finishedstartup`, restarts `backboardd`, waits for the notification and then
   3 s more (a tap 1 s after the notification was still lost). That takes about 10 s and sends the
   app in front to the background. It returns the flag before and after. `repair: true` on an input
-  call repairs first and then sends the input.
-- `info` reports `input`: `{dtuhidd_active, path: legacy|dtuhidd|unknown, note?}` for a booted
-  device.
+  call repairs first and then sends the input the legacy way.
+- `info` reports `input`: `{dtuhidd_active, path: legacy|dtuhidd|unknown}` for a booted device:
+  `dtuhidd` while the flag is set, the path simee's input then takes.
 
-Live run (lane-owned iPhone 17 Pro, iOS 27.2, a fresh boot with the flag set): `button home`
+Live run before #2741 (lane-owned iPhone 17 Pro, iOS 27.2, a fresh boot with the flag set): `button home`
 arrived, `tap` failed with the dtuhidd error, `repair-input` printed "input path: dtuhidd before,
 legacy after (9780 ms)", and the next tap opened Settings. `tap {repair: true}` with the flag set
 also opened Settings.
 
-Not measured: the same on iOS 26.5 under Xcode 27's CoreSimulator (the runtimes don't ship
-`SimulatorHID`, so the overlay and its switch apply there too), watchOS and tvOS input, and running
-with Device Hub open. Device Hub may set the flag again after a repair, and simee then refuses
-input again.
+Live run of the `dtuhidd` transport (#2741, 2026-12-09, throwaway iPhone 17 Pro, Xcode 27.2's
+CoreSimulator, flag set after boot): on iOS 27.2 (24B8117), `tap` opened a Settings row (the
+device's `dtuhidd` started at that tap), `type wifi` filled Settings' search field, `swipe`
+scrolled, `swipe --edge bottom` went home, `pinch --scale 3` zoomed Maps, and `button home` went
+home. A legacy `button home` with the flag set still arrived before simee's first `dtuhidd` touch in
+that boot and was dropped after it, so buttons go through `dtuhidd` too. iOS 26.5 (23F77) under the
+same CoreSimulator also has `dtuhidd`: `tap` opened a Settings row through it. The e2e suite
+(`SIMEE_E2E_UDID=<udid> cargo test -p simee --test e2e`) passed on 27.2 with the flag set and
+again after `repair-input` (legacy); on 26.5 both transports gave the same result (6 of 7: the
+`foreground` test fails on 26.5 either way, reading SpringBoard in front of Settings).
+
+Not measured: watchOS and tvOS input under the flag (they stay on the legacy path), and running
+with Device Hub open.
 
 ## iPhone Duo
 

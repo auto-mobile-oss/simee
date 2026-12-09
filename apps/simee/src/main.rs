@@ -1292,9 +1292,9 @@ enum Cmd {
     },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
-    /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
-    /// (Xcode 27's Device Hub does; touches and keys are dropped until then). Restarts backboardd
-    /// and SpringBoard, about 10 s.
+    /// iOS: bring back the legacy input path after the device switched its input to dtuhidd
+    /// (Xcode 27's Device Hub does; simee's input goes through dtuhidd until then). Restarts
+    /// backboardd and SpringBoard, about 10 s.
     RepairInput { device: String },
     /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
     /// the orientation the device reports now, so a turn made elsewhere counts.
