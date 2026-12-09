@@ -114,7 +114,7 @@ jobs:
       contents: read
       actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
-      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
       # The base branch's routing script and nothing else, so the pull request can't change the
       # script, its environment or its outputs. Neither step can fail the run: a failed step
@@ -127,7 +127,7 @@ jobs:
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
         continue-on-error: true
         env:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}

@@ -234,8 +234,8 @@ change to CI's build:
 1. Take the three green `push` runs of `ci.yml` on main before the merge and the first three after
    the run that saved the new cache entries (warm against warm). A pull request's own runs are
    cold when the change moves rust-cache's key; compare those only against cold main runs.
-2. Per job, per run: `gh run view <id> --repo kaeawc/simee --json jobs` gives `startedAt` and
-   `completedAt`; per step, `gh api repos/kaeawc/simee/actions/runs/<id>/jobs` gives the steps'
+2. Per job, per run: `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives `startedAt` and
+   `completedAt`; per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs` gives the steps'
    `started_at` and `completed_at`; `gh run view --job <job id> --log | grep 'Finished'` splits a
    step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub

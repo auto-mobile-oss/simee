@@ -1,6 +1,6 @@
 # Where software mode spends its time (4 vCPUs, no KVM)
 
-Research for [#55](https://github.com/kaeawc/simee/issues/55): `emu -avd` on a Linux host with no
+Research for [#55](https://github.com/auto-mobile-oss/simee/issues/55): `emu -avd` on a Linux host with no
 hardware virtualization and no GPU, profiled phase by phase so the next performance work goes to
 the biggest cost. Every run is one AVD on one host over about 6 hours; the tables say how many
 boots each number has.
@@ -343,7 +343,7 @@ kernel, so it says nothing about arm64 images.
 
 ## 7. Can a booted guest be saved and restored? (#214)
 
-Research for [#214](https://github.com/kaeawc/simee/issues/214): CI's `boot (tcg)` job spends most
+Research for [#214](https://github.com/auto-mobile-oss/simee/issues/214): CI's `boot (tcg)` job spends most
 of its ~300 s in "Boot, screenshot, tap, stop" (227 s). If a booted guest could be saved once per
 image and restored in a pull request, the check would take seconds. Run on 2026-11-28 with the
 setup of `.github/workflows/software-mode.yml`, so the numbers are what that job would see on a
@@ -496,7 +496,7 @@ with `{"uri": "exec:zstd -d -c state.zst"}`, `cont`. The unmodified QEMU stops a
 
 Ranks 4 and 5 of section 5 each measured one config change once: 540x960 at 240 dpi
 (section 4: 8% more frames, p90 200 ms against 300) and `hw.lcd.vsync=30` (idle 0.04 to 0.12 cores
-lower). [#228](https://github.com/kaeawc/simee/issues/228) measured them together and each alone, against the default,
+lower). [#228](https://github.com/auto-mobile-oss/simee/issues/228) measured them together and each alone, against the default,
 on one 4-vCPU host: three rounds of five warm boots in turn (15 boots), 2026-11-28. The fifth arm
 is an AVD made by the shipped `-create-avd -profile software-lite`. The method, host and every
 run are in [benchmarks.md](../benchmarks.md#software-mode-a-smaller-screen-and-30-hz);

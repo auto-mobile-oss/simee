@@ -76,7 +76,7 @@ Before releasing:
   2. From an up-to-date main checkout: `scripts/publish.sh --dry-run`, then `scripts/publish.sh`.
      crates.io rate-limits new crates: on HTTP 429, wait and rerun; it skips what is up.
   3. For each crate listed above, add a trusted publisher in its crates.io settings:
-     repository kaeawc/simee, workflow release.yml, environment crates-io.
+     repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
   4. Delete the token on crates.io and run `cargo logout`.
 See docs/development.md "Releasing".
 STEPS
