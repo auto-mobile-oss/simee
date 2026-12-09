@@ -2,7 +2,7 @@
 //! parameters, the commands and the reading of what they print are pure; running them is
 //! `sim-api`'s `android_screen_lock`.
 //!
-//! A credential is a secret. [`Credential`]'s `Debug` prints nothing of it, and every string
+//! A credential is a secret. [`Lock`] and [`Request`] print none of it in `Debug`, and every string
 //! this module returns for a caller (an error, a recorded command) has it replaced by
 //! [`MASK`]: `locksettings` echoes the PIN it set (`Pin set to '1234'`), so its output is
 //! never passed on, only read.
