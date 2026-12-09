@@ -398,3 +398,110 @@ of `simee-core`'s slowest tests) is its own test binary, `simee-body`'s: 321 tes
 comparable with the macOS rows above; `cargo test -p simee-body -p simee-core -j2`). Wall and CPU
 times for the one-line-change rows are not yet remeasured for this step: they wait for the quiet-host
 rerun the baseline above asks for.
+
+## Split result: rebuild time before and after (#2641)
+
+Status: **not published, not the quiet-host protocol.** Measured 2026-12-09 in a 4-CPU, 3.8 GiB Linux VM (a Hive worker, x86_64,
+rustc 1.99.1, mold linker) with the VM otherwise idle, so these are not comparable with the macOS
+rows above and never enter [benchmarks.md](benchmarks.md). The epic's other baseline rows (clean
+`--timings` at full and `-j 4`, CI's `linux` and `linux-coverage` compile times) were taken on a Mac
+and on GitHub runners; they are not rerun here.
+
+"Before" is `5efaa684`, the commit preceding the first split merge (#2680, iOS tooling out of
+`sim-core`; #2699, #2697, #2700 and #2755 followed, and #2685 added the measurement modes).
+"After" is `f00c5d3b`, `main` with `sim-trace` and `sim-body` extracted. Each tree has its own
+target directory, built clean once and then warm; rounds are sequential, not interleaved (the disk
+holds one target directory per tree). Medians; the rounds are in brackets.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR=<dir per tree>
+cargo test --workspace --no-run -j 2          # clean, then warm
+echo "// measure N" >> crates/sim-core/src/lib.rs   # or the body file below
+cargo test --workspace --no-run -j 2          # timed; "compiled" counts `Compiling` lines
+git checkout <the file>
+```
+
+`CARGO_INCREMENTAL=0` because the disk and RAM don't hold incremental state for a test build;
+every compile is a whole-crate compile, which is what CI does too.
+
+| Measure | Before | After |
+|---|---|---|
+| `sim-core` source lines (`crates/sim-core/src/**/*.rs`, tests included) | 132,929 | 83,196 |
+| Clean `cargo test --workspace --no-run -j 2` (one run each) | 332 s | 377 s |
+| One-line change in `sim-core`'s `lib.rs`, wall (4 rounds) | 197.5 s [194.9-199.4] | 225.0 s [221.6-229.1] |
+| The same, crates compiled | 18 | 21 |
+| One-line change in the 3D body code, wall (3 rounds) | 200.4 s [199.3-201.3] | 131.0 s [128.7-131.1] |
+| The same, crates compiled | 18 (`sim-core` and 17 dependents) | 8 (`sim-body` and 7 dependents) |
+
+The body row edits `crates/sim-core/src/body/mod.rs` before and `crates/sim-body/src/lib.rs`
+after, the same code in two places. Where the 21 after-crates come from: the extractions put
+`simee-body`, `simee-recording` and `simee-apple-tooling` above `simee-core`, so a `sim-core`
+change recompiles them and the 17 crates that already depended on it. `a11y`, `emu-proto` and
+`sim-trace` sit below it and compile for neither change.
+
+What this says:
+
+- A change inside a module that moved gets cheaper: -35% wall and 10 fewer crates for a body
+  edit. Edits in `sim-trace`, `sim-recording`, `sim-apple-tooling`, `sim-a11y` and `emu-proto` have
+  the same shape (they stop recompiling `sim-core` and its other dependents); only the body edit
+  was timed here.
+- A change to what stays in `sim-core` got more expensive: +14% wall and three more crates,
+  because the new crates depend on it and are rebuilt with it. The split moved cost from the
+  edits to the modules that left toward the ones that stayed. The remaining `sim-core` is 83k lines
+  that 20 crates use, so the next lever is shrinking what those 20 depend on, not splitting out
+  more leaves that few of them use.
+- A clean build is not faster (377 s against 332 s, one run each, so within what a 4-CPU VM
+  varies): the same code compiles in more crates, with more per-crate overhead and a longer chain
+  (`sim-core`, `sim-body`, `sim-api`).
+
+## Next split candidate: `sim-api` (#2641)
+
+Scan of `main` at f00c5d3b with a throwaway script (the scan reads `crate::x` paths in each
+top-level module's files and in its `*_tests.rs` files, like
+[the `sim-core` scan](#the-module-coupling-scan); `scripts/sim-core-modules.py` is hard-wired to
+`sim-core`, and generalizing it is part of the step below). `sim-api` is 121,796 lines (18,687 in
+test files), 106 top-level modules, plus 1,664 in `lib.rs`; the epic's 106k is the older count.
+Only `simee`, `simee-mcp`, `simee-whep-tests` and the desktop depend on it, so a change inside it
+rebuilds those and nothing else: the cost is `sim-api`'s own lib and test unit, which every `simee`
+build waits for (10.5 s and 21 s on the Mac in the epic; not measured on this VM).
+
+| Cluster | Lines | Uses (other modules) | Used by |
+|---|---|---|---|
+| `record`, `scene_record`, `scene_play`, `transcode` | 18,600 | 16: `catalog`, `methods`, `perf`, `schema`, `stream`, `frames`... | 11 |
+| `android` and its `android_*` family | 13,600 | 46 | 10 |
+| `tooling`, `storage`, `storage_leftovers` | 11,600 | 7 | 8 |
+| `ios` (macOS only; Linux builds `ios_unavailable.rs`) | 10,100 | 19 | 13 |
+| `prefs` | 6,300 | 3: `ios`, `methods`, `params` | 6 |
+| `links` (with `links/wear`) | 5,000 | 5 | 4 |
+| `camera`, `camera_device` | 4,800 | 7: `forward`, `ios`, `launchd_env`, `methods`, `params`, `shutdown`, `transport` | 2 (`ios`, `methods`) |
+| `stream` | 3,200 | 4 | 5 |
+
+The coupling is one hub, not a layered tree. Nearly every module reaches back into two files:
+`params` (1,220 lines, argument helpers; 64 paths, used by 69 modules) and `methods` (7,727 lines,
+the method table). Of `methods`, 60 paths are `methods::call` and 47 are `methods::Session`,
+plus `dispatch` (17) and `resolve` (15): a method calls other methods through the table, so every
+cluster above sits in a cycle with `methods`, and none can leave `sim-api` until that cycle has a
+seam. `progress` (call hooks, 360 lines), `transport` (207), `shutdown` (518) and `params` have no
+such dependency on the methods and are what a lower crate would take.
+
+Recommendation: the numbers say yes, in two steps, and not before the first.
+
+1. **Break the hub.** A crate below `sim-api` (`sim-api-core`) with `params`, `progress`,
+   `transport`, `shutdown`, the `Session` type and a `call`/`resolve` seam the table fills in at
+   startup (a function pointer or trait object, not a dependency). About 3k lines move, and it
+   changes no behavior. Its payoff is measured only through step 2.
+2. **Then extract leaves, cleanest first:** `camera` and `camera_device` (4.8k lines; used only by
+   `ios` and `methods`), `prefs` and `links` together (11.3k; `links` uses `prefs`, and `ios`,
+   `db`, `app_info` and `app_bundle` use them), `tooling` with `storage` (11.6k, used by eight modules), `stream`
+   (3.2k). Leave `record` (18.6k, 16 modules, the most entangled) and `android` (46 modules) for
+   last, and `ios` where it is: it is the most-used cluster and macOS only.
+
+The expected win is smaller than `sim-core`'s: nothing besides four binaries depends on `sim-api`,
+so a split lowers a `sim-api` edit's lib-and-test rebuild by the size of the unit that stays, and
+does not shorten what dependents wait for until those units run in parallel (they do: crates at
+the same depth compile together). Before filing the epic, measure `sim-api`'s lib and test unit
+with `cargo build --timings` and `cargo test --no-run --timings` on a quiet host, and rerun the
+rows above; if the two units together are under about 20 s at `-j 4`, the extra crate boundaries
+cost more than they save, as the clean build above shows. This is a recommendation, not a filed
+epic: the issue asks for one only "if the numbers say so", and the numbers say the first step is a
+prerequisite whose payoff is unmeasured.
