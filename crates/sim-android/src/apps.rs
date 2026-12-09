@@ -297,18 +297,45 @@ impl Adb {
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
+        Ok(Launched { pid: self.wait_pid(package)?, activity })
+    }
+
+    /// Waits up to `pid_wait` for a process named for `package` (a checked name), as `launch` does.
+    pub fn wait_pid(&self, package: &str) -> Result<Option<u32>, String> {
+        let package = package_name(package)?;
         let deadline = Instant::now() + self.pid_wait;
         loop {
             let pid = self.pid(package)?;
             if pid.is_some() || Instant::now() >= deadline {
-                return Ok(Launched { pid, activity });
+                return Ok(pid);
+            }
+            sleep(PID_POLL);
+        }
+    }
+
+    /// Waits up to `limit` until `package` is the app in front (`foreground`'s resumed activity),
+    /// polling every `PID_POLL`; an error names who was in front last.
+    pub fn wait_foreground(&self, package: &str, limit: Duration) -> Result<(), String> {
+        let package = package_name(package)?;
+        let deadline = Instant::now() + limit;
+        loop {
+            let front = self.foreground()?.bundle_id;
+            if front.as_deref() == Some(package) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{package} didn't come to the front within {} ms (in front: {})",
+                    limit.as_millis(),
+                    front.as_deref().unwrap_or("nothing")
+                ));
             }
             sleep(PID_POLL);
         }
     }
 
     /// `package`'s launcher activity (a checked package name).
-    fn launcher_activity(&self, package: &str) -> Result<String, String> {
+    pub fn launcher_activity(&self, package: &str) -> Result<String, String> {
         let found =
             self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
         launcher_component(&found, package)
@@ -979,6 +1006,16 @@ mod tests {
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
         assert_eq!(f.calls.calls().len(), 3, "the bad name never reached adb: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn wait_foreground_returns_when_the_app_is_in_front_and_names_who_is_not() {
+        let f = fixture("frontwait");
+        // The fake guest keeps Settings in front.
+        f.adb.wait_foreground("com.android.settings", Duration::from_millis(50)).expect("in front");
+        let err = f.adb.wait_foreground("com.example.app", Duration::from_millis(250)).expect_err("behind");
+        assert!(err.contains("com.example.app didn't come to the front") && err.contains("in front: com.android.settings"), "{err}");
+        assert!(f.adb.wait_foreground("a b", Duration::ZERO).is_err(), "the package name is checked");
     }
 
     #[test]
