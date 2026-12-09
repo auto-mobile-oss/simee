@@ -15,7 +15,7 @@ use sim_core::settings_provider::{self as provider, Namespace, User};
 
 use crate::android_settings_provider::SettingsCmd;
 
-/// How long one native call may take: the agent's shell command waits up to 10 s itself.
+/// How long one native call may take: the agent's shell command is one synchronous transaction.
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// What `ime` needs of a guest: its `ime` command (one line of `sim_core::device_ime`'s words,
@@ -120,9 +120,9 @@ fn ids(sh: &impl Guest, argv: &[String]) -> Result<Vec<String>, String> {
     Ok(ime::parse_ids(&ime_cmd(sh, argv, &mut Vec::new())?))
 }
 
-/// The default method of `user` (the system user's when none is named, as `settings get` reads).
+/// The default method of `user` (the current user's when none is named, the user `ime` acts on).
 fn current(sh: &impl Guest, user: Option<&User>) -> Result<Option<String>, String> {
-    let req = provider::Request::parse("get", Namespace::Secure.as_str(), Some(ime::DEFAULT_KEY), None, user.cloned())?;
+    let req = provider::Request::parse("get", Namespace::Secure.as_str(), Some(ime::DEFAULT_KEY), None, Some(user.cloned().unwrap_or(User::Current)))?;
     Ok(provider::parse_get(&sh.settings(&req.args())?).as_deref().and_then(ime::parse_current))
 }
 
@@ -179,6 +179,9 @@ mod tests {
         ignores: bool,
         /// The user in the foreground.
         foreground: u32,
+        /// What user 0 (a read with no `--user`) has as its default, when it isn't the foreground
+        /// user's: the one state above belongs to the foreground user.
+        system_default: Option<String>,
     }
 
     fn fake() -> Fake {
@@ -188,6 +191,7 @@ mod tests {
             default: RefCell::new(Some(LATIN.into())),
             ignores: false,
             foreground: 0,
+            system_default: None,
         }
     }
 
@@ -195,6 +199,9 @@ mod tests {
         fn settings(&self, args: &[String]) -> Result<String, String> {
             self.log.borrow_mut().push(provider::command_line(args));
             match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["get", "secure", "default_input_method"] if self.system_default.is_some() => {
+                    Ok(self.system_default.clone().unwrap_or_default() + "\n")
+                }
                 ["get", "secure", "default_input_method"] | ["--user", _, "get", "secure", "default_input_method"] => {
                     Ok(self.default.borrow().clone().unwrap_or("null".into()) + "\n")
                 }
@@ -417,6 +424,12 @@ mod tests {
         let busy = FakeAgent(Err("the settings agent: set: java.lang.IllegalStateException: busy".into()));
         let e = run_native(&busy, &set).expect_err("failed");
         assert!(e.starts_with("ime set: ") && !e.contains('\u{0}'), "a failure that may have run is never retried: {e}");
+        // The same exception after the command ran (the lists or the read-back) is not a refusal:
+        // stock would run the change a second time.
+        let after = FakeAgent(Err("the settings agent: set (after the command ran): java.lang.SecurityException: gone".into()));
+        let e = run_native(&after, &set).expect_err("failed after the change");
+        assert_eq!(e, "ime set: the settings agent: set (after the command ran): java.lang.SecurityException: gone");
+        assert_ne!(e, sim_core::backend::refused(e.clone()), "not marked refused");
         let malformed = FakeAgent(Ok(json!({"ok": true})));
         assert!(run_native(&malformed, &set).expect_err("no lists").contains("enabled"));
     }
@@ -437,10 +450,29 @@ mod tests {
         let e = set(json!(0)).expect_err("another user");
         assert!(e.contains("lists only the current user's") && e.contains("user 10") && e.contains("backend native"), "{e}");
         assert!(g.log.borrow().iter().all(|l| !l.starts_with("ime set")), "nothing ran: {:?}", g.log.borrow());
-        // No user is as it was: the commands' own defaults.
+        // No user is the current user for the commands, and for the reads too.
         let plain = Fake { foreground: 10, ..fake() };
         call(&plain, json!({"action": "set", "id": LATIN})).expect("no user");
-        assert!(plain.log.borrow().iter().all(|l| !l.contains("--user")), "{:?}", plain.log.borrow());
+        assert!(plain.log.borrow().iter().all(|l| !l.starts_with("ime") || !l.contains("--user")), "{:?}", plain.log.borrow());
+        assert!(plain.log.borrow().iter().any(|l| l.contains("--user current get secure default_input_method")), "{:?}", plain.log.borrow());
+    }
+
+    #[test]
+    fn with_no_user_both_paths_act_on_and_read_the_current_user_where_it_is_not_user_0() {
+        // User 10 is in the foreground; user 0 (what a read with no `--user` sees) has another default.
+        let setup = |g: &Fake| {
+            g.enabled.borrow_mut().push(CUSTOM.into());
+            *g.default.borrow_mut() = Some(LATIN.into());
+        };
+        let (stock, native) = (Fake { foreground: 10, system_default: Some("com.sys/.Other".into()), ..fake() }, fake());
+        setup(&stock);
+        setup(&native);
+        let req = ImeRequest::parse(&json!({"action": "set", "id": CUSTOM})).expect("parses");
+        let bridge = Bridge { guest: &native, asked: RefCell::new(Vec::new()) };
+        let (stock, native) = (run_ime(&stock, &req).expect("stock set"), run_native(&bridge, &req).expect("native set"));
+        assert_eq!((stock["previous"].as_str(), stock["current"].as_str()), (Some(LATIN), Some(CUSTOM)), "{stock}");
+        let diffs = sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored("ime"));
+        assert!(diffs.is_empty(), "{diffs:?}\nnative {native}\nstock {stock}");
     }
 
     /// The captured output of `ime list -s` and `ime list -a -s` on real API 30 and API 36 images

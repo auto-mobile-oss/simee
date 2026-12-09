@@ -1945,7 +1945,7 @@ shell)
     # default_input_method` below says the same.
     "ime 'list' '-s'"|"ime 'list' '-a' '-s'") echo com.example.ime/.Service;;
     "ime 'set' 'com.example.ime/.Service'"|"ime 'enable' 'com.example.ime/.Service'") echo "Input method com.example.ime/.Service: done";;
-    "settings get secure default_input_method") echo com.example.ime/.Service;;
+    "settings get secure default_input_method"|"settings --user current get secure default_input_method") echo com.example.ime/.Service;;
     # sim_api's `system` reads keys no test set: no row.
     "settings get "*) echo null;;
     # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the

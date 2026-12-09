@@ -1294,8 +1294,6 @@ public final class SimeeSettings {
 
     static final class Ime {
         static final String KEY = "default_input_method";
-        /** The most the service's shell command is given to answer. */
-        static final int SHELL_TIMEOUT_S = 10;
 
         static JSONObject run(JSONObject req) throws Exception {
             String action = req.optString("action");
@@ -1318,8 +1316,10 @@ public final class SimeeSettings {
                 return error("bad", "Invalid user: " + req.optInt("user", -2));
             }
             JSONObject out = new JSONObject();
+            Object imm;
+            // Until the command has run, any failure (a SecurityException included) changed nothing.
             try {
-                Object imm = systemService("input_method", "com.android.internal.view.IInputMethodManager$Stub");
+                imm = systemService("input_method", "com.android.internal.view.IInputMethodManager$Stub");
                 Object before = currentId(user);
                 out.put("before", before == null ? JSONObject.NULL : before);
                 out.put("output", "");
@@ -1331,6 +1331,12 @@ public final class SimeeSettings {
                             : new String[] {"ime", action, "--user", String.valueOf(user)};
                     shell(args, out);
                 }
+            } catch (Exception e) {
+                return thrown(action, e);
+            }
+            // The command may have run: a failure now is reported as one that did not refuse, so the
+            // host never re-runs the change.
+            try {
                 out.put("enabled", ids(imm, "getEnabledInputMethodList", user, false));
                 if (action.equals("list")) {
                     out.put("installed", ids(imm, "getInputMethodList", user, true));
@@ -1338,7 +1344,7 @@ public final class SimeeSettings {
                 Object now = currentId(user);
                 out.put("current", now == null ? JSONObject.NULL : now);
             } catch (Exception e) {
-                return thrown(action, e);
+                return thrown(change ? action + " (after the command ran)" : action, e);
             }
             out.put("ok", true);
             return out;
@@ -1397,7 +1403,9 @@ public final class SimeeSettings {
 
         /**
          * Runs `args` as the input_method service's shell command (what `cmd input_method` does),
-         * with its output and exit code in `out`. The output pipe holds a refusal's one line.
+         * with its output and exit code in `out`. The output pipe holds a refusal's one line. The
+         * call is one synchronous transaction: the service has run the command, and sent its result,
+         * when it returns, so there is no timeout here; the host's per-request limit bounds it.
          */
         static void shell(String[] args, JSONObject out) throws Exception {
             IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "input_method");
@@ -1408,24 +1416,24 @@ public final class SimeeSettings {
             ParcelFileDescriptor none = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY);
             int[] code = {0};
             boolean[] got = {false};
-            CountDownLatch done = new CountDownLatch(1);
             android.os.ResultReceiver receiver = new android.os.ResultReceiver(null) {
                 @Override
                 protected void onReceiveResult(int resultCode, Bundle resultData) {
                     code[0] = resultCode;
                     got[0] = true;
-                    done.countDown();
                 }
             };
             try {
                 Method m = IBinder.class.getMethod("shellCommand", FileDescriptor.class, FileDescriptor.class, FileDescriptor.class,
                         String[].class, Class.forName("android.os.ShellCallback"), android.os.ResultReceiver.class);
                 invoke(m, binder, none.getFileDescriptor(), pipe[1].getFileDescriptor(), pipe[1].getFileDescriptor(), args, null, receiver);
+            } catch (Exception | Error e) {
+                pipe[0].close();
+                throw e;
             } finally {
                 pipe[1].close();
                 none.close();
             }
-            done.await(SHELL_TIMEOUT_S, TimeUnit.SECONDS);
             ByteArrayOutputStream text = new ByteArrayOutputStream();
             try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
                 byte[] buf = new byte[4096];
