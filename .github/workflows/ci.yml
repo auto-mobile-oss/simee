@@ -514,14 +514,14 @@ jobs:
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # The on-device Android build (ondevice/android, #2453): the debug APKs, on the runner image's
+  # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
     needs: changes
     if: needs.changes.outputs.ondevice == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -534,10 +534,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
-      - name: Build the debug APKs
-        run: scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+      - name: Build the debug APKs and run the unit tests
+        run: scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" android
       - name: Save the Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds the on-device projects (ondevice/, #2453) and prints where the artifacts are:
 #
-#   scripts/ondevice-build.sh [--out DIR] [android] [ios]   # default: every platform this host can build
+#   scripts/ondevice-build.sh [--out DIR] [--test] [android] [ios]   # default: every platform this host can build
 #
 #   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
 #            DIR/android/. Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
-#            ANDROID_SDK_ROOT, or the SDK Android Studio installs).
+#            ANDROID_SDK_ROOT, or the SDK Android Studio installs). With --test, also runs the
+#            modules' unit tests (`testDebugUnitTest` for the Android modules, `test` for the JVM ones).
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
 #            simulator; DerivedData goes to DIR/ios/DerivedData, and the host app, the UI-test
 #            runner app and the .xctestrun are listed. macOS with Xcode (DEVELOPER_DIR, else the
@@ -17,6 +18,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/ondevice/out"
+run_tests=0
 targets=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -28,6 +30,10 @@ while [[ $# -gt 0 ]]; do
       out=$2
       shift 2
       ;;
+    --test)
+      run_tests=1
+      shift
+      ;;
     android | ios)
       targets+=("$1")
       shift
@@ -37,7 +43,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "usage: scripts/ondevice-build.sh [--out DIR] [android] [ios]" >&2
+      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test] [android] [ios]" >&2
       exit 2
       ;;
   esac
@@ -63,7 +69,10 @@ build_android() {
     echo "android: no Android SDK: set ANDROID_HOME (docs/development.md \"On-device projects\")" >&2
     return 1
   fi
-  (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain assembleDebug) >&2
+  local tasks=(assembleDebug)
+  # Debug variants only: the release unit tests run R8 and the baseline-profile checks (minutes).
+  ((run_tests)) && tasks+=(testDebugUnitTest :protocol:test :test-plan-validation:test :junit-runner:test)
+  (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain "${tasks[@]}") >&2
   mkdir -p "$out/android"
   local apk
   while IFS= read -r apk; do

@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+  <!-- Package visibility for Android 11+ to access ContentProviders in other apps -->
+  <!-- This permission allows the accessibility service to query any installed package -->
+  <!-- Required for storage inspection to work with any app that has the AutoMobile SDK -->
+  <!-- Note: This is appropriate for a debugging/development tool like AutoMobile. -->
+  <!-- CtrlProxy is sideloaded via adb for device automation and is never distributed -->
+  <!-- through Google Play, so the Play policy behind QueryAllPackagesPermission does -->
+  <!-- not apply. A <queries> allowlist is impossible: target apps are arbitrary. -->
+  <uses-permission
+      android:name="android.permission.QUERY_ALL_PACKAGES"
+      tools:ignore="QueryAllPackagesPermission" />
+
+  <!-- Lets get_sdk_capabilities read an app in a work or secondary profile. This is a -->
+  <!-- development permission: declaring it grants nothing at install, but it makes -->
+  <!-- `adb shell pm grant <ctrlproxy> android.permission.INTERACT_ACROSS_USERS` possible. -->
+  <!-- Without the grant, cross-user reads report CROSS_USER_UNSUPPORTED. -->
+  <uses-permission
+      android:name="android.permission.INTERACT_ACROSS_USERS"
+      tools:ignore="ProtectedPermissions" />
+
+  <!-- CtrlProxy owns this signature permission; SDK hosts only consume it. -->
+  <permission
+      android:name="dev.jasonpearson.automobile.ctrlproxy.permission.NETWORK_CONTROL_V2"
+      android:protectionLevel="signature" />
+  <uses-permission android:name="dev.jasonpearson.automobile.ctrlproxy.permission.NETWORK_CONTROL_V2" />
+
+  <!-- Guest microphone capture for emulator audio injection, and prototype microphone use. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <!-- Prototype camera use (#18797). Requested at runtime only when a spec asks for it. -->
+  <uses-permission android:name="android.permission.CAMERA" />
+  <!-- Neither permission may make a camera or microphone a hard install requirement. -->
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+  <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+  <!-- Prototype request actions with via "device" make their own HTTP calls (#12528). -->
+  <uses-permission android:name="android.permission.INTERNET" />
+
+  <!-- Prototype platform location uses LocationManager (#14325). -->
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+  <!-- Prototype platform sensors uses the step counter when motion is granted (#14327). -->
+  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+
+  <!-- Prototype /platform/connectivity reads the default network and Data Saver (#14273). -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+  <!-- Android 17 (API 37) drops outbound connections to local-network addresses (RFC 1918, -->
+  <!-- loopback aliases such as the emulator host 10.0.2.2) from apps targeting 37 without this -->
+  <!-- runtime permission, which surfaces as a timeout, not an error (#13018). Grant it with -->
+  <!-- `adb shell pm grant dev.jasonpearson.automobile.ctrlproxy android.permission.ACCESS_LOCAL_NETWORK`. -->
+  <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
+  <!-- Permissions required for accessibility service -->
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+  <uses-permission android:name="android.permission.MANAGE_CA_CERTIFICATES" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Normal permission: haptics.perform (#14329). -->
+  <uses-permission android:name="android.permission.VIBRATE" />
+
+  <application
+        android:allowBackup="true"
+      android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+      android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+      android:networkSecurityConfig="@xml/network_security_config"
+      android:theme="@style/Theme.Automobileandroid">
+
+      <meta-data
+        android:name="dev.jasonpearson.automobile.ctrlproxy.SDK_EVENT_BATCH_ACK_SUPPORTED"
+        android:value="true" />
+
+      <meta-data
+        android:name="dev.jasonpearson.automobile.ctrlproxy.SDK_ANR_ACK_SUPPORTED"
+        android:value="true" />
+
+      <!-- Main Activity -->
+      <activity
+        android:name=".MainActivity"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.intent.action.MAIN" />
+          <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+      </activity>
+
+      <activity
+        android:name=".prototype.SavedPrototypeActivity"
+        android:enableOnBackInvokedCallback="true"
+        tools:ignore="UnusedAttribute"
+        android:exported="false"
+        android:documentLaunchMode="intoExisting"
+        android:excludeFromRecents="false"
+        android:theme="@style/Theme.Automobileandroid"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|fontScale|density|layoutDirection|keyboard|navigation" />
+
+      <!-- AutoMobile CtrlProxy Service -->
+      <service
+        android:name=".CtrlProxy"
+        android:label="@string/accessibility_service_name"
+        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent-filter>
+        <meta-data
+          android:name="android.accessibilityservice"
+          android:resource="@xml/accessibility_service_config" />
+      </service>
+
+      <service
+        android:name=".ime.CtrlProxyIme"
+        android:label="@string/ime_label"
+        android:permission="android.permission.BIND_INPUT_METHOD"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.view.InputMethod" />
+        </intent-filter>
+        <meta-data
+          android:name="android.view.im"
+          android:resource="@xml/method" />
+      </service>
+
+      <!-- DUMP permits the adb shell to control guest capture; third-party apps do not hold it. -->
+      <receiver
+        android:name=".GuestAudioCaptureReceiver"
+        android:exported="true"
+        android:permission="android.permission.DUMP">
+        <intent-filter>
+          <action android:name="dev.jasonpearson.automobile.GUEST_AUDIO_CAPTURE" />
+        </intent-filter>
+      </receiver>
+
+      <receiver
+        android:name=".AutoMobileDeviceAdminReceiver"
+        android:exported="true"
+        android:permission="android.permission.BIND_DEVICE_ADMIN">
+        <meta-data
+          android:name="android.app.device_admin"
+          android:resource="@xml/device_admin_policies" />
+        <intent-filter>
+          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+        </intent-filter>
+      </receiver>
+
+  </application>
+
+  <!-- Stylus and hover injection through UiAutomation (#13097). Started by the host with
+       `am instrument`; it declares no component other than this entry. -->
+  <instrumentation
+      android:name=".pointer.PointerInstrumentation"
+      android:targetPackage="dev.jasonpearson.automobile.ctrlproxy"
+      android:label="AutoMobile pointer injection" />
+
+</manifest>
