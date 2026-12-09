@@ -131,8 +131,10 @@ fn an_ios_layout_is_read_from_the_keys() {
     let mut url = text.clone();
     url.push(("/", None));
     assert_eq!(of_frame(&ios_keys(&url)).layout, Some(Layout::Url));
-    // The numbers plane of a text keyboard is still a text keyboard: it has the plane key.
-    let plane: Vec<(&str, Option<&str>)> = vec![("1", None), ("2", None), ("-", None), ("letters", Some("more")), ("Go", Some("Go"))];
+    // The numbers plane of a text keyboard is still a text keyboard: it has the plane key, and its
+    // `@` and `/` are on every text field's numbers plane.
+    let plane: Vec<(&str, Option<&str>)> =
+        vec![("1", None), ("2", None), ("-", None), ("/", None), ("@", None), ("letters", Some("more")), ("Go", Some("Go"))];
     let k = of_frame(&ios_keys(&plane));
     assert_eq!((k.layout, k.return_key.as_deref()), (Some(Layout::Text), Some("go")));
     let digits: Vec<(&str, Option<&str>)> = (0..10).map(|d| (["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][d], None)).collect();
@@ -142,8 +144,15 @@ fn an_ios_layout_is_read_from_the_keys() {
     assert_eq!(of_frame(&ios_keys(&decimal)).layout, Some(Layout::Decimal));
     let mut phone = digits.clone();
     phone.push(("+*#", None));
-    phone.push(("+", None));
-    assert_eq!(of_frame(&ios_keys(&phone)).layout, Some(Layout::Phone));
+    assert_eq!(of_frame(&ios_keys(&phone)).layout, Some(Layout::Phone), "a `+*#` key");
+    // iOS 27.2's phone pad: its plane key is labeled `Shift`, translated; the number pad's place is blank.
+    let mut phone = digits.clone();
+    phone.push(("Umschalt", None));
+    phone.push(("Löschen", None));
+    assert_eq!(of_frame(&ios_keys(&phone)).layout, Some(Layout::Phone), "two keys besides the digits");
+    let mut number = digits.clone();
+    number.push(("Löschen", None));
+    assert_eq!(of_frame(&ios_keys(&number)).layout, Some(Layout::Number), "delete alone");
     // A translated label: the identifier still names the kind.
     let k = of_frame(&ios_keys(&[("A", None), ("Suchen", Some("Search")), ("Notruf", Some("Emergency call"))]));
     assert_eq!((k.return_key.as_deref(), k.return_label.as_deref()), (Some("search"), Some("Suchen")));
@@ -210,5 +219,64 @@ fn gboards_action_key_is_the_android_return_key() {
     {
         let k = of_frame(&gboard(label));
         assert_eq!((k.return_key.as_deref(), k.return_label.as_deref()), (kind, Some(label)), "{label}");
+    }
+}
+
+// Every key of an iOS keyboard, `[label, identifier]` in the order the helper read them, per field
+// (Safari on a test page of `<input>`s, and Safari's address bar for web search), #2821. iOS 26.5
+// leaves the space key unlabeled and orders the URL keyboard's keys differently.
+const IOS_KEYS: [(&str, &str); 2] = [
+    ("26.5", include_str!("../testdata/a11y-ios-keyboard-keys-ios26.5.json")),
+    ("27.2", include_str!("../testdata/a11y-ios-keyboard-keys-ios27.2.json")),
+];
+
+fn captured_layouts(capture: &str) -> Vec<(String, Option<Layout>)> {
+    let all: Map<String, Value> = serde_json::from_str(capture).expect("key lists");
+    all.iter()
+        .map(|(name, keys)| {
+            let keys: Vec<(Option<String>, Option<String>)> = serde_json::from_value(keys.clone()).expect("keys");
+            let kids: Vec<Value> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, (label, id))| {
+                    json!({"key": format!("k{i}"), "role": "button", "label": label, "identifier": id,
+                        "native": {"automation_type": 20}, "children": []})
+                })
+                .collect();
+            let mut v = ios_keys(&[]);
+            v["windows"][0]["root"]["children"][0]["children"] = json!(kids);
+            (name.clone(), of_frame(&v).layout)
+        })
+        .collect()
+}
+
+#[test]
+fn every_captured_ios_keyboard_reads_its_layout() {
+    // A text keyboard's numbers plane is the same for every text field (and is what a
+    // numbers-and-punctuation field shows): `text`, never `email` for its `@` or `url` for its `/`.
+    let expected = [
+        ("text", Layout::Text),
+        ("text-123", Layout::Text),
+        ("email", Layout::Email),
+        ("email-123", Layout::Text),
+        ("url", Layout::Url),
+        ("url-123", Layout::Text),
+        ("search", Layout::Text),
+        ("search-123", Layout::Text),
+        ("websearch", Layout::Text),
+        ("password", Layout::Text),
+        ("number", Layout::Text),
+        ("numeric", Layout::Number),
+        ("decimal", Layout::Decimal),
+        ("tel", Layout::Phone),
+        ("tel-shift", Layout::Phone),
+    ];
+    for (version, capture) in IOS_KEYS {
+        let got = captured_layouts(capture);
+        assert_eq!(got.len(), expected.len(), "iOS {version}: one expectation per capture");
+        for (name, layout) in expected {
+            let read = got.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("iOS {version}: no capture {name}")).1;
+            assert_eq!(read, Some(layout), "iOS {version} {name}");
+        }
     }
 }

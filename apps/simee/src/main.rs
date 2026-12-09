@@ -1251,6 +1251,45 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: an app's app ops: `app-ops <device> com.example.app` lists them, `--op
+    /// POST_NOTIFICATION` reads one, and `--mode deny` sets it and reads it back.
+    AppOps {
+        device: String,
+        /// The app (its package name).
+        bundle_id: String,
+        /// An op name, like SCHEDULE_EXACT_ALARM.
+        #[arg(long)]
+        op: Option<String>,
+        /// allow, ignore, deny, default or foreground.
+        #[arg(long)]
+        mode: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android's notification policy: with no option, the listeners and do-not-disturb access (and,
+    /// with `--bundle-id`, the app's posting and channels); `--enabled true`, `--dnd-access true`
+    /// and `--listener pkg/.Svc --listener-access true` set and read back.
+    NotificationPolicy {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Whether the app may post (the POST_NOTIFICATION op, API 33+).
+        #[arg(long)]
+        enabled: Option<bool>,
+        /// Whether the app has do-not-disturb access.
+        #[arg(long)]
+        dnd_access: Option<bool>,
+        /// A notification listener's component, package/class.
+        #[arg(long)]
+        listener: Option<String>,
+        /// Allow (true) or disallow (false) `--listener`.
+        #[arg(long)]
+        listener_access: Option<bool>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
     /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
@@ -3149,6 +3188,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             let r = call("app_compat", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::AppOps { device, bundle_id, op, mode, backend } => {
+            let r = call("app_ops", json!({"device": device, "bundle_id": bundle_id, "op": op, "mode": mode, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        Cmd::NotificationPolicy { device, bundle_id, enabled, dnd_access, listener, listener_access, backend } => {
+            let p = json!({"device": device, "bundle_id": bundle_id, "enabled": enabled, "dnd_access": dnd_access,
+                "listener": listener, "listener_access": listener_access, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
         Cmd::RepairInput { device } => {
@@ -5162,6 +5210,8 @@ mod tests {
             "content",
             "ime",
             "app_compat",
+            "app_ops",
+            "notification_policy",
             "memory_warning",
             "repair_input",
             "foreground",
