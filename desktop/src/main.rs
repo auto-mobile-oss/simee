@@ -554,7 +554,8 @@ impl State {
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
-        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
+        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
+        self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
         // name doesn't open with it.

@@ -27,6 +27,9 @@ pub struct Scan {
     pub android: Option<Result<sim_android::Device, String>>,
     /// Each running emulator's AVD name and adb serial, for resolving `SIMEE_DEVICE=emulator-5554`.
     pub running: Vec<(String, String)>,
+    /// Why each listed AVD this host can't boot can't ([`sim_android::Device::boot_blocker`]),
+    /// by UDID; an AVD that can boot isn't here.
+    pub blockers: std::collections::BTreeMap<String, String>,
     /// Why there's nothing to list.
     pub error: Option<String>,
     /// When the scan began (`None` for one not taken): a finished stop yields to a scan that
@@ -42,6 +45,7 @@ impl Scan {
             && self.selected == other.selected
             && self.error == other.error
             && self.running == other.running
+            && self.blockers == other.blockers
             && running(self) == running(other)
     }
 }
@@ -56,7 +60,9 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
         },
         Err(e) => out.error = Some(e.to_owned()),
     }
-    let mut avds = android.devices();
+    let listed = android.listed_devices();
+    out.blockers = listed.iter().filter_map(|d| Some((d.info.udid.clone(), d.boot_blocker()?))).collect();
+    let mut avds: Vec<DeviceInfo> = listed.into_iter().map(|d| d.info).collect();
     out.running = android.running_serials();
     if scope.limits_android() {
         scope.retain_android(&mut avds, &out.running);
@@ -100,6 +106,8 @@ pub struct Main {
     /// The selected AVD as the last scan resolved it, and the UDID that scan was for.
     pub android: Option<sim_android::Device>,
     pub android_for: Option<String>,
+    /// Why each AVD the last scan listed can't boot on this host, by UDID (#2615).
+    pub blockers: std::collections::BTreeMap<String, String>,
     /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
     pub resolve_pending: bool,
     /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected
