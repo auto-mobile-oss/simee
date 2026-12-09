@@ -31,8 +31,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use emu_hvf::SharedMap;
+use emu_proto::frame_trace::{self, Stage};
 use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface};
-use sim_core::frame_trace::{self, Stage};
 use sim_core::gesture::Phase;
 use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
 use sim_core::rotation::Rotation;

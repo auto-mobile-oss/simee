@@ -1,10 +1,11 @@
 //! Pure, dependency-light simee building blocks. No FFI, no I/O (`net` and `hostfs` name the
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
-pub mod a11y;
+// Leaf crates below this one, re-exported so the old paths keep compiling.
+pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
+pub use sim_a11y as a11y;
 pub mod accessibility;
 pub mod adb_server;
-pub mod adb_wire;
 pub mod agtrace;
 pub mod android_image;
 pub mod android_settings;
@@ -71,7 +72,6 @@ pub mod fold;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;
-pub mod frame_trace;
 pub mod framebuffer;
 pub mod frames;
 pub mod fuzzy;
@@ -79,8 +79,6 @@ pub mod generated;
 pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
-pub mod grpc;
-pub mod guest_time;
 pub mod gym;
 pub mod hang;
 pub mod headnav;
@@ -117,7 +115,6 @@ pub mod media;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
-pub mod memory;
 pub mod multitouch;
 pub mod net;
 pub mod netsim;
@@ -154,7 +151,6 @@ pub mod screen_hold;
 pub mod screen_spec;
 pub mod screenshot;
 pub mod scroll;
-pub mod segment;
 pub mod settings_provider;
 pub mod settle;
 pub mod shell;
@@ -175,7 +171,6 @@ pub mod thumbnail;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vendor_fix;
-pub mod vhal;
 pub mod vision;
 pub mod wav;
 pub mod wear;

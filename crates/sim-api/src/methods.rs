@@ -2962,7 +2962,7 @@ fn observe_running(s: &mut Session) {
         &ios,
         |avd| android.running_info(avd),
         |avd| android.guest_ram_resident(avd),
-        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+        emu_proto::memory::double_counts_guest_ram(std::env::consts::OS),
         &crate::usage::host_ios_memory(&report),
     ) else {
         return;
@@ -3982,7 +3982,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
     // A watcher of the device reads after simee's own input and app calls (#2119).
-    if outcome.is_ok() && sim_core::a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
+    if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
     }
     let mut result = outcome?;
@@ -4002,7 +4002,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
 /// that device. Only a name, `booted` or an adb serial is looked up (`info`), and only while
 /// something in this process watches a device.
 fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
-    use sim_core::a11y::watch::{Cause, pokes};
+    use sim_a11y::watch::{Cause, pokes};
     let named = str_param(p, "device").unwrap_or("booted");
     if sim_core::device::is_udid(named) {
         if pokes::watched(named) {

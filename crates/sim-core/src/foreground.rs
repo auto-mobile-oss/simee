@@ -242,7 +242,7 @@ pub const IOS_LOCKSTATE: &str = "com.apple.springboard.lockstate";
 /// SpringBoard's screen blanking, a Darwin notification state: 1 while the screen is off.
 pub const IOS_BLANKED: &str = "com.apple.springboard.hasBlankedScreen";
 /// SpringBoard's bundle id: the foreground app when no app is in front.
-pub const SPRINGBOARD: &str = "com.apple.springboard";
+pub use crate::a11y::ios_ax::SPRINGBOARD;
 
 /// The app in front of an iOS observation whose windows are front to back
 /// ([`crate::a11y::ios_ax::AppOrder::apply`]): the first app window's process, else

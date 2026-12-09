@@ -444,7 +444,7 @@ pub struct MachineConfig {
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): a mac80211_hwsim radio whose `wlan0` associates with an access point,
     /// "AndroidWifi", in front of a second NAT.
     pub wifi: bool,

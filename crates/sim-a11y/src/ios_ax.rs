@@ -399,12 +399,15 @@ fn is_keyboard(w: &RawNode) -> bool {
     w.class.as_deref() == Some("UIRemoteKeyboardWindow") || any(w, &|n| n.kind == Some(kind::KEYBOARD))
 }
 
+/// SpringBoard's bundle id: the foreground app when no app is in front (`sim-core`'s `foreground` re-exports it).
+pub const SPRINGBOARD: &str = "com.apple.springboard";
+
 /// The focus: an element being edited (and its window); else an alert window (it takes the
 /// touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
-    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref() == Some(crate::foreground::SPRINGBOARD);
+    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref() == Some(SPRINGBOARD);
     let found = edited
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Application).map(|i| (i, None)))

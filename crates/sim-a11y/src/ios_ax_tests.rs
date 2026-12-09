@@ -3,9 +3,9 @@ use super::*;
 // Captured by the helper (crates/sim-coresim/native/axserver.m) on iPhone 17 simulators, 402 x 874
 // points at 3x: Settings with its search field being edited and the keyboard up (iOS 27.2), Maps
 // behind SpringBoard's location prompt (iOS 26.5), and Safari on example.com (iOS 27.2).
-const KEYBOARD: &str = include_str!("../../testdata/a11y-axserver-keyboard-ios27.2.json");
-const ALERT: &str = include_str!("../../testdata/a11y-axserver-alert-ios26.5.json");
-const WEB: &str = include_str!("../../testdata/a11y-axserver-web-ios27.2.json");
+const KEYBOARD: &str = include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json");
+const ALERT: &str = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
+const WEB: &str = include_str!("../testdata/a11y-axserver-web-ios27.2.json");
 
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 
@@ -395,13 +395,12 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     let focus = o.focus.clone().expect("focus");
     assert_eq!((o.windows[focus.window].pid, o.windows[focus.window].class.as_deref()), (1, Some("SBHomeScreenWindow")));
     assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
-    assert_eq!(crate::foreground::ios_front(&o), Some(("com.apple.springboard".to_owned(), 1)));
-    // An app in front of the home screen still takes the focus, and is the front app.
+    // An app in front of the home screen still takes the focus (`sim-core`'s `foreground` tests
+    // check the front app over the same windows).
     let mut o = read(&[sb, widgets, process(10, "a.settings", "app", &["UIWindow"])]);
     AppOrder::default().apply(&mut o);
     let focus = o.focus.clone().expect("focus");
     assert_eq!(o.windows[focus.window].pid, 10);
-    assert_eq!(crate::foreground::ios_front(&o), Some(("a.settings".to_owned(), 10)));
 }
 
 #[test]

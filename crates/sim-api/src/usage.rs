@@ -44,7 +44,7 @@ pub(crate) fn labeled(s: &mut Session, report: &Report) -> Result<Value, String>
         &ios,
         |avd| android.running_info(avd),
         |avd| android.guest_ram_resident(avd),
-        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+        emu_proto::memory::double_counts_guest_ram(std::env::consts::OS),
         &host_ios_memory(report),
     )
 }
@@ -61,7 +61,7 @@ pub(crate) fn host_ios_memory(report: &Report) -> Accounting {
 /// An `emu` row counts its guest RAM once (#1004): `guest_resident` (by AVD name) is what emu
 /// measured over its own mapping, and where the host double-counts it (`double_counts`: macOS,
 /// #1016; Linux samples are left alone) `footprint_bytes` loses that second count
-/// ([`sim_core::memory::single_count`]), the host's `devices_footprint_bytes` with it. The row
+/// ([`emu_proto::memory::single_count`]), the host's `devices_footprint_bytes` with it. The row
 /// says what it took off in `guest_ram_resident_bytes` (null: unmeasured, footprint as read).
 ///
 /// A simulator row's `resident_bytes` is null (#1101): RSS counts the shared dyld cache in every
@@ -106,7 +106,7 @@ pub(crate) fn rows(
         }
         if kind == Kind::Emu {
             let resident = guest_resident(&d.id);
-            let single = sim_core::memory::single_count(d.footprint_bytes, resident, double_counts);
+            let single = emu_proto::memory::single_count(d.footprint_bytes, resident, double_counts);
             devices_footprint -= d.footprint_bytes - single;
             row["footprint_bytes"] = json!(single);
             row["guest_ram_resident_bytes"] = json!(resident);

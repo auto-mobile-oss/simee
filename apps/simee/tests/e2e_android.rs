@@ -274,8 +274,8 @@ fn logs_stream_reads_the_guests_logcat() {
 fn observe_and_watch_read_every_window() {
     use std::time::{Duration, Instant};
 
+    use sim_a11y::wire::{Frame, ObserveFrame, window_hash};
     use sim_android::ui::Update;
-    use sim_core::a11y::wire::{Frame, ObserveFrame, window_hash};
 
     let Some(avd) = avd() else { return };
     let android = sim_android::Android::from_env();
@@ -400,7 +400,7 @@ fn observe_and_watch_read_every_window() {
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
     use serde_json::Value;
-    use sim_core::a11y::wire::{Node, ObserveFrame};
+    use sim_a11y::wire::{Node, ObserveFrame};
 
     let Some(avd) = avd() else { return };
     let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");

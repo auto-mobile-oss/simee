@@ -866,7 +866,7 @@ fn an_action_is_retried_on_a_new_connection_only_when_it_was_never_sent() {
 /// `observe_stop`, a restart): it may have acted, so `action`'s retry rule doesn't send it again.
 #[test]
 fn an_action_read_before_a_close_is_never_sent_again() {
-    use sim_core::a11y::wire::{FrameReader, encode_frame};
+    use sim_a11y::wire::{FrameReader, encode_frame};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");

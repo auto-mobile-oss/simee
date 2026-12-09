@@ -1,8 +1,8 @@
 use std::sync::mpsc;
 
 use super::*;
-use crate::a11y::Role;
-use crate::a11y::ios_ax::{Window, WindowKind};
+use crate::Role;
+use crate::ios_ax::{Window, WindowKind};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -167,7 +167,7 @@ fn every_watched_notification_has_a_name_and_1025_isnt_watched() {
     assert!(!IOS_NOTIFICATIONS.contains(&1025));
 }
 
-fn window(label: &str, bounds: crate::a11y::Bounds, ax: &str) -> Window {
+fn window(label: &str, bounds: crate::Bounds, ax: &str) -> Window {
     let mut root = A11yNode::new(Role::Group);
     let mut b = A11yNode::new(Role::Button);
     b.label = Some(label.into());
@@ -192,8 +192,8 @@ fn obs(w: Window) -> Observation {
 
 #[test]
 fn hashes_tell_moves_from_changes_and_ignore_ax_identity() {
-    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
-    let moved = crate::a11y::Bounds { x: 5, ..b };
+    let b = crate::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let moved = crate::Bounds { x: 5, ..b };
     let (s, f) = observation_hashes(&obs(window("OK", b, "{pid=9} {uid=1}")));
     // A rebuilt element (new AX identity) and a slower read hash the same.
     let mut again = obs(window("OK", b, "{pid=9} {uid=2}"));
@@ -209,7 +209,7 @@ fn hashes_tell_moves_from_changes_and_ignore_ax_identity() {
 
 /// SpringBoard's window, then the app's (focused), as the helper lists them.
 fn two_processes() -> Observation {
-    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let b = crate::Bounds { x: 0, y: 0, width: 10, height: 10 };
     let mut sb = window("Clock", b, "{pid=1} {uid=1}");
     sb.pid = 1;
     sb.bundle_id = Some("com.apple.springboard".into());
@@ -217,7 +217,7 @@ fn two_processes() -> Observation {
     sb.focused = false;
     let mut o = obs(sb);
     o.windows.push(window("OK", b, "{pid=9} {uid=2}"));
-    o.focus = crate::a11y::ios_ax::focus(&mut o.windows);
+    o.focus = crate::ios_ax::focus(&mut o.windows);
     o
 }
 
@@ -235,7 +235,7 @@ fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
     failed.windows.truncate(1);
     failed.focus = None;
     failed.windows[0].focused = false;
-    failed.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: Some("a.b".into()), error: "-25218".into() });
+    failed.errors.push(crate::ios_ax::ProcessError { pid: 9, bundle_id: Some("a.b".into()), error: "-25218".into() });
     let (fs, ff) = observation_hashes(&failed);
     assert_ne!((fs, ff), (s, f), "unkept, it looks like the window went");
 
@@ -262,14 +262,14 @@ fn a_failed_read_keeps_the_last_good_windows_and_is_no_change() {
     assert_eq!(gone.windows.len(), 1);
     // Nor is anything kept for a failed process that still listed a window.
     let mut partial = two_processes();
-    partial.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
+    partial.errors.push(crate::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
     keep_failed(&previous, &mut partial);
     assert_eq!(partial.windows.len(), 2);
 }
 
 #[test]
 fn a_kept_window_goes_back_at_its_own_process_place() {
-    let b = crate::a11y::Bounds { x: 0, y: 0, width: 10, height: 10 };
+    let b = crate::Bounds { x: 0, y: 0, width: 10, height: 10 };
     let of = |pid: i32, label: &str| {
         let mut w = window(label, b, "{pid=0} {uid=0}");
         w.pid = pid;
@@ -283,7 +283,7 @@ fn a_kept_window_goes_back_at_its_own_process_place() {
     // The app's read failed while SpringBoard put up two more windows (an alert, a banner).
     let mut next = obs(of(1, "Clock"));
     next.windows.extend([of(1, "Alert"), of(1, "Banner"), of(12, "C")]);
-    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "-25218".into() });
+    next.errors.push(crate::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "-25218".into() });
     keep_failed(&previous, &mut next);
     // At index 1 (its old place) it would split SpringBoard's windows.
     assert_eq!(pids(&next), [1, 1, 1, 9, 9, 12]);
@@ -292,8 +292,8 @@ fn a_kept_window_goes_back_at_its_own_process_place() {
 
     // A failed first process goes first; two failed processes keep their order.
     let mut next = obs(of(12, "C"));
-    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 1, bundle_id: None, error: "x".into() });
-    next.errors.push(crate::a11y::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
+    next.errors.push(crate::ios_ax::ProcessError { pid: 1, bundle_id: None, error: "x".into() });
+    next.errors.push(crate::ios_ax::ProcessError { pid: 9, bundle_id: None, error: "x".into() });
     keep_failed(&previous, &mut next);
     assert_eq!(pids(&next), [1, 9, 9, 12]);
 }
