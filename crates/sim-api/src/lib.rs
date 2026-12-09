@@ -19,6 +19,7 @@
 
 mod a11y;
 mod android;
+mod android_app_ops;
 mod android_car;
 mod android_clipboard;
 mod android_compat;

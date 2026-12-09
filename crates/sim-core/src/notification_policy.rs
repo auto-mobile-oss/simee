@@ -1,0 +1,192 @@
+//! `notification_policy` (#2472): who may listen to, and silence, an Android device's
+//! notifications, and whether an app may post. Listeners and do-not-disturb access are read from
+//! the secure settings that hold them and changed with `cmd notification`; an app's posting is the
+//! `POST_NOTIFICATION` app op (API 33+). `cmd` exits 0 on failure, so output is what says whether a
+//! command worked. Values reaching the guest's shell are validated and single quoted.
+
+use serde_json::{Value, json};
+
+use crate::intent::quote;
+
+/// The secure setting holding the enabled listeners' components, colon separated.
+pub const LISTENERS_SETTING: &str = "enabled_notification_listeners";
+/// The secure setting holding the packages with do-not-disturb access, colon separated.
+pub const POLICY_ACCESS_SETTING: &str = "enabled_notification_policy_access_packages";
+
+/// The shell command that reads secure setting `key`.
+pub fn read_setting_command(key: &str) -> String {
+    format!("settings get secure {}", quote(key))
+}
+
+/// A colon separated setting value as a list; `null` and empty are no entries.
+pub fn parse_list(out: &str) -> Vec<String> {
+    let v = out.trim();
+    if v == "null" { Vec::new() } else { v.split(':').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect() }
+}
+
+/// `component` if it is `package/class` (the class may start with `.` and hold `$`).
+pub fn component(c: &str) -> Result<&str, String> {
+    let ok = c.split_once('/').is_some_and(|(pkg, class)| {
+        crate::wear::package_name(pkg).is_ok()
+            && !class.is_empty()
+            && class.len() <= 256
+            && class.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '$'))
+    });
+    if ok { Ok(c) } else { Err(format!("`{c}` isn't a component (like com.example.app/.NotificationService)")) }
+}
+
+/// The listener's component as the setting stores it (`pkg/pkg.Class`), so a short class name
+/// compares equal to what was read back.
+pub fn expand_component(c: &str) -> String {
+    match c.split_once('/') {
+        Some((pkg, class)) if class.starts_with('.') => format!("{pkg}/{pkg}{class}"),
+        _ => c.to_owned(),
+    }
+}
+
+/// `cmd notification allow_listener|disallow_listener <component>`.
+pub fn listener_command(component: &str, allow: bool) -> String {
+    format!("cmd notification {} {}", if allow { "allow_listener" } else { "disallow_listener" }, quote(component))
+}
+
+/// `cmd notification allow_dnd|disallow_dnd <package>`.
+pub fn dnd_command(package: &str, allow: bool) -> String {
+    format!("cmd notification {} {}", if allow { "allow_dnd" } else { "disallow_dnd" }, quote(package))
+}
+
+/// Why `cmd notification` refused, if its output says so (it exits 0 either way).
+pub fn refusal(out: &str) -> Option<String> {
+    out.lines()
+        .map(str::trim)
+        .find(|l| {
+            l.starts_with("Error")
+                || l.starts_with("Unknown")
+                || l.contains("Exception")
+                || l.starts_with("Usage")
+                || l.starts_with("usage")
+                || l.contains("not found")
+        })
+        .map(str::to_owned)
+}
+
+/// One channel of an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub name: Option<String>,
+    pub importance: Option<i32>,
+}
+
+impl Channel {
+    pub fn to_json(&self) -> Value {
+        json!({"id": self.id, "name": self.name, "importance": self.importance})
+    }
+}
+
+/// `package`'s channels in `dumpsys notification`: the `NotificationChannel{mId='…', mName=…,
+/// mImportance=N …}` lines under the app's own record (a line starting `<package> (`), up to the
+/// next line indented no deeper than that record.
+pub fn parse_channels(dump: &str, package: &str) -> Vec<Channel> {
+    let header = format!("{package} (");
+    let mut out = Vec::new();
+    let mut depth = None;
+    for line in dump.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let text = line.trim_start();
+        match depth {
+            None if text.starts_with(&header) => depth = Some(indent),
+            Some(d) if !text.is_empty() && indent <= d => depth = text.starts_with(&header).then_some(indent),
+            Some(_) => {
+                if let Some(start) = text.find("NotificationChannel{") {
+                    let body = &text[start..];
+                    if let Some(id) = between(body, "mId='", "'") {
+                        let name = body.split_once("mName=").map(|(_, r)| r.split(", m").next().unwrap_or(r).trim().to_owned());
+                        let importance = body
+                            .split_once("mImportance=")
+                            .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit() && c != '-').next())
+                            .and_then(|n| n.parse().ok());
+                        out.push(Channel { id: id.to_owned(), name, importance });
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = s.split_once(open)?;
+    rest.split_once(close).map(|(v, _)| v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_split_on_colons_and_null_is_empty() {
+        assert_eq!(parse_list("com.a/.L:com.b/com.b.M\n"), ["com.a/.L", "com.b/com.b.M"]);
+        assert!(parse_list("null\n").is_empty());
+        assert!(parse_list("\n").is_empty());
+    }
+
+    #[test]
+    fn components_are_checked_and_expanded() {
+        assert!(component("com.example.app/.Svc$Inner").is_ok());
+        for bad in [
+            "com.example.app",
+            "x/.Svc",
+            "com.example.app/",
+            "com.example.app/.A;reboot",
+            "com.example.app/$(reboot)",
+            "com.example.app/.A'B",
+        ] {
+            assert!(component(bad).is_err(), "{bad}");
+        }
+        assert_eq!(expand_component("com.example.app/.Svc"), "com.example.app/com.example.app.Svc");
+        assert_eq!(expand_component("com.example.app/com.x.Svc"), "com.example.app/com.x.Svc");
+    }
+
+    #[test]
+    fn commands_are_single_quoted() {
+        assert_eq!(listener_command("com.a.b/.S$I", true), "cmd notification allow_listener 'com.a.b/.S$I'");
+        assert_eq!(dnd_command("com.a.b", false), "cmd notification disallow_dnd 'com.a.b'");
+        assert_eq!(read_setting_command(LISTENERS_SETTING), "settings get secure 'enabled_notification_listeners'");
+    }
+
+    #[test]
+    fn refusals_come_from_the_text() {
+        assert!(refusal("Error: Unknown command: nope\n").is_some());
+        assert!(refusal("java.lang.IllegalArgumentException: no such component\n").is_some());
+        assert_eq!(refusal("Listener allowed\n"), None);
+        assert_eq!(refusal(""), None);
+    }
+
+    // The shape of PreferencesHelper's section in `dumpsys notification`, written by hand: no
+    // device output is committed for it yet.
+    const DUMP: &str = "\
+  Notification Preferences:
+    com.example.app (10164) importance=DEFAULT
+      Channels:
+        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}
+        NotificationChannel{mId='misc', mName=Misc stuff, mImportance=2, mBypassDnd=false}
+    com.other.app (10170) importance=DEFAULT
+      Channels:
+        NotificationChannel{mId='other', mName=Other, mImportance=3}
+";
+
+    #[test]
+    fn channels_are_the_apps_own() {
+        let c = parse_channels(DUMP, "com.example.app");
+        assert_eq!(
+            c,
+            [
+                Channel { id: "alerts".into(), name: Some("Alerts".into()), importance: Some(4) },
+                Channel { id: "misc".into(), name: Some("Misc stuff".into()), importance: Some(2) },
+            ]
+        );
+        assert_eq!(parse_channels(DUMP, "com.other.app").len(), 1);
+        assert!(parse_channels(DUMP, "com.missing.app").is_empty());
+    }
+}

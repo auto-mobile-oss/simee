@@ -1438,6 +1438,46 @@ shell)
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding
+    # its mode; `NOPE` is an op the device doesn't know (an error on a zero exit, as `appops` does
+    # it). `notification_policy`: `notif.listeners` and `notif.dnd` hold one entry a line, joined
+    # by the secure settings that read them; `notif.log` lists the commands run.
+    "appops get 'com.example.app'")
+      ls "$d"/appops.* >/dev/null 2>&1 || { echo "No operations."; exit 0; }
+      for f in "$d"/appops.*; do echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done;;
+    "appops get 'com.example.app' "*)
+      op=$(echo "${2##* }" | tr -d "'")
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      if [ -e "$d/appops.$op" ]; then echo "$op: $(cat "$d/appops.$op"); time=+1m ago"; else echo "No operations."; fi;;
+    "appops set 'com.example.app' "*)
+      rest=${2#appops set \'com.example.app\' }
+      op=$(echo "${rest%% *}" | tr -d "'"); mode=$(echo "${rest##* }" | tr -d "'")
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      if [ -e "$d/appops.stuck" ]; then exit 0; fi
+      echo "$2" >> "$d/appops.log"; echo "$mode" > "$d/appops.$op";;
+    "appops "*) printf 'Package com.missing.app not found\n';;
+    "cmd notification allow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      case "$c" in *Gone*) printf 'java.lang.IllegalArgumentException: Unknown component\n'; exit 0;; esac
+      echo "$c" >> "$d/notif.listeners";;
+    "cmd notification disallow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.listeners" ] && { grep -vx "$c" "$d/notif.listeners" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.listeners"; }; true;;
+    "cmd notification allow_dnd "*) echo "$2" >> "$d/notif.log"; echo "${2##* }" | tr -d "'" >> "$d/notif.dnd";;
+    "cmd notification disallow_dnd "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.dnd" ] && { grep -vx "$c" "$d/notif.dnd" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.dnd"; }; true;;
+    "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
+    "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    "dumpsys notification --noredact")
+      printf '%s\n' \
+        '  Notification Preferences:' \
+        '    com.example.app (10164) importance=DEFAULT' \
+        '      Channels:' \
+        "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
+        '    com.other.app (10170) importance=DEFAULT' \
+        '      Channels:' \
+        "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
     # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
     # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
     # windowing state copies the file named for it over the dump when there is one:

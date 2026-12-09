@@ -73,6 +73,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `app_ops` and `notification_policy` (#2472). Stock: `appops`, `cmd notification` and
+    // `settings` over adb. Native, the app_process server's AppOpsManager and NotificationManager,
+    // is missing (the native path and its parity check stay open on #2472).
+    ("app_ops", Platform::Android, Support::Missing, Support::All),
+    ("notification_policy", Platform::Android, Support::Missing, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an

@@ -1025,6 +1025,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (adb, plan)| crate::android_compat::stock(&adb, &plan),
             ),
         ),
+        m if crate::android_app_ops::METHODS.contains(&m) => crate::android_app_ops::call(&android, &d, m, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440). Two backends (#2428): native is simee's guest agent
@@ -1312,6 +1313,8 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" => json!({}),
+            "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
+            "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" => json!({}),
@@ -1379,6 +1382,74 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_ops` and `notification_policy` (#2472) over adb: reads, sets that read back, the
+    /// refusals `appops` and `cmd` print on a zero exit, and values that never reach a shell.
+    #[test]
+    fn app_ops_and_notification_policy_run_stock_and_read_back() {
+        let (mut s, root, adb, _emulator) = session("appops");
+        let tools = root.join("sdk/platform-tools");
+        let app = json!({"bundle_id": "com.example.app"});
+        let with = |extra: Value| {
+            let mut p = app.clone();
+            for (k, v) in extra.as_object().expect("object") {
+                p[k] = v.clone();
+            }
+            p
+        };
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("none set");
+        assert_eq!((out["backend_used"].as_str(), out["ops"].as_array().map(Vec::len)), (Some("stock"), Some(0)), "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "SCHEDULE_EXACT_ALARM"}))).expect("read");
+        assert_eq!(out["mode"], "default", "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "SCHEDULE_EXACT_ALARM", "mode": "allow"}))).expect("set");
+        assert_eq!((&out["mode"], &out["previous_mode"], &out["changed"]), (&json!("allow"), &json!("default"), &json!(true)), "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "android:schedule_exact_alarm", "mode": "allow"}))).expect("again");
+        assert_eq!(out["changed"], false, "{out}");
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("list");
+        assert_eq!(out["ops"][0]["op"], "SCHEDULE_EXACT_ALARM", "{out}");
+        assert_eq!(out["ops"][0]["mode"], "allow", "{out}");
+        // `appops` exits 0 on an unknown op and on a missing app: both are errors.
+        let e = run(&mut s, "app_ops", with(json!({"op": "NOPE", "mode": "allow"}))).expect_err("unknown op");
+        assert!(e.contains("Unknown operation"), "{e}");
+        let e = run(&mut s, "app_ops", json!({"bundle_id": "com.missing.app"})).expect_err("no app");
+        assert!(e.contains("not found"), "{e}");
+        // A set that doesn't read back is an error.
+        std::fs::write(tools.join("appops.stuck"), "").expect("stuck");
+        let e = run(&mut s, "app_ops", with(json!({"op": "WRITE_SETTINGS", "mode": "deny"}))).expect_err("stuck");
+        assert!(e.contains("reads default after setting it to deny"), "{e}");
+        let _ = std::fs::remove_file(tools.join("appops.stuck"));
+        let e = run(&mut s, "app_ops", with(json!({"backend": "native"}))).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+        // Nothing hostile reaches a shell.
+        for p in [json!({"bundle_id": "x; reboot"}), with(json!({"op": "A;reboot"})), with(json!({"op": "A", "mode": "allow;reboot"}))] {
+            run(&mut s, "app_ops", p).expect_err("refused");
+        }
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{:?}", adb.calls());
+
+        // The policy: nothing set, then each setting read back.
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("read");
+        assert_eq!((&out["listeners"], &out["dnd_access"], &out["notifications_enabled"]), (&json!([]), &json!([]), &json!(true)), "{out}");
+        assert_eq!(out["channels"], json!([{"id": "alerts", "name": "Alerts", "importance": 4}]), "{out}");
+        let out = run(&mut s, "notification_policy", with(json!({"enabled": false, "dnd_access": true}))).expect("set");
+        assert_eq!((&out["notifications_enabled"], &out["dnd_access"]), (&json!(false), &json!(["com.example.app"])), "{out}");
+        assert_eq!(out["changes"].as_array().map(Vec::len), Some(2), "{out}");
+        let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
+        let out = run(&mut s, "notification_policy", listener).expect("allow listener");
+        assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
+        let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
+        assert!(log.contains("allow_listener 'com.example.app/.Svc$Inner'"), "{log}");
+        let out =
+            run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
+        assert_eq!(out["listeners"], json!([]), "{out}");
+        let e =
+            run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Gone", "listener_access": true})).expect_err("refused");
+        assert!(e.contains("Unknown component"), "{e}");
+        let e = run(&mut s, "notification_policy", json!({"enabled": true})).expect_err("needs an app");
+        assert!(e.contains("bundle_id"), "{e}");
+        let e = run(&mut s, "notification_policy", json!({"backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

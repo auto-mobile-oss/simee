@@ -7,6 +7,7 @@
 - and `hprof.rs` (a heap dump's class histogram)
 - `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
+- `app_ops.rs` (Android app ops, #2472: op and mode names checked, the shell-quoted `appops get|set` commands, `appops get`'s output read into ops, and its zero-exit refusals)
 - `app_info.rs` (`app_info`'s answers, #2443: `dumpsys package`'s versions, SDK levels, `DEBUGGABLE`, install times and the Activity Resolver Table's filters of one package, launcher activities and deep links on Android; an `Info.plist`'s versions and URL schemes, the entitlements' associated domains and `get-task-allow`, and the signature on iOS)
 - `app_links.rs` (Android app links, #2440: `app_links`' request checked, the `pm get-app-links|set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links` commands, and `get-app-links`' report read into domains and per-user selections; the native path's agent request and its reply read into the same report, #2617)
 - `apple_runtime.rs` (an installed simulator runtime as `simctl runtime list -j` prints it, parsed, #865: what `runtime_why` matches against and `simee-apple-tooling`'s inventory lists; the simctl and xcodes fixtures in `testdata/` also serve `simee-apple-tooling`'s tests)
@@ -64,6 +65,7 @@
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)
 - `mark/` (the simee mark: the cut, its light, colors and motion states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`)
 - `network.rs` (the stock console's `network speed|delay` presets, parsing and `network status` report)
+- `notification_policy.rs` (Android's notification policy, #2472: listeners and do-not-disturb access read from their secure settings, the shell-quoted `cmd notification allow_listener|allow_dnd` commands and their refusals, and an app's channels read from `dumpsys notification`)
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)

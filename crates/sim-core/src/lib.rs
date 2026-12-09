@@ -61,6 +61,7 @@ pub mod duo;
 pub mod dyld;
 pub mod emu_help;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
+pub mod app_ops;
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
 pub mod environment;
@@ -119,6 +120,7 @@ pub mod multitouch;
 pub mod net;
 pub mod netsim;
 pub mod network;
+pub mod notification_policy;
 pub mod overlay;
 pub mod pacing;
 pub mod park;

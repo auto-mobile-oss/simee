@@ -195,6 +195,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "task" if method == "window_mode" => Int,
         "bounds" if method == "window_mode" => Obj,
         "side" if method == "window_mode" => Str,
+        // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
+        "op" | "listener" => Str,
+        "enabled" | "dnd_access" | "listener_access" => Bool,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the

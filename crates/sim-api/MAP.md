@@ -10,6 +10,7 @@ the JSON-lines unix socket API:
 - `app_export` and `app_import` (`app_bundle.rs`: both platforms' API halves; iOS's host side in `ios.rs`)
 - `app_info.rs` (`app_info`, #2443: Android's stock path over adb (`dumpsys package` and the base APK's signing block), the iOS bundle reader both iOS paths share (Info.plist binary or XML, the executable's signature and entitlements), and iOS native's bundle-container lookup; the arms and iOS stock's `simctl get_app_container` are in `android.rs` and `ios.rs`)
 - `backend.rs` (two backends per capability, #2428: `DECLARED`, each method's native and stock paths per platform; `check_param` for `backend`; `run`, which a method calls with its two closures and which stamps `backend_used` and `fallback_reason`; `help`'s `backends`; the parity harness's per-method ignored fields)
+- `android_app_ops.rs` (`app_ops` and `notification_policy` on Android, #2472: stock only; `appops`, `cmd notification` and `settings` over the `adb` binary, each result read back and each zero-exit failure read from the output)
 - `idle.rs` (`wait_idle`'s options for both platforms, and Android's two paths, #2448: emu's frame count over its console or the app's `dumpsys gfxinfo` count, polled through `sim_core::idle::Counted`; the pick runs through `backend::run`, the wait after it)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
 - `METHODS` table and dispatcher (`methods.rs`)

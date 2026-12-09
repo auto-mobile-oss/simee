@@ -1857,6 +1857,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
     (
+        "app_ops",
+        "device, bundle_id, op?, mode?(allow|ignore|deny|default|foreground), backend?(auto|native|stock)",
+        "Android app ops (`appops`): with no op, every op the app has set: {bundle_id, ops: [{op, mode, detail}]}; with op \
+         (SCHEDULE_EXACT_ALARM, SYSTEM_ALERT_WINDOW, MANAGE_EXTERNAL_STORAGE, WRITE_SETTINGS, POST_NOTIFICATION (API 33+), or \
+         any op name `appops` knows, with or without the android: prefix), its mode ({bundle_id, op, mode}; an op the app \
+         never set is default); with mode too, sets it and reads it back ({bundle_id, op, mode, previous_mode, changed}; \
+         a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way). \
+         backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
+         stock. Not on iOS",
+    ),
+    (
+        "notification_policy",
+        "device, bundle_id?, enabled?, dnd_access?, listener?, listener_access?, backend?(auto|native|stock)",
+        "Android's notification policy. Reads {listeners: [component], dnd_access: [package], changes: [], and, with bundle_id, \
+         notifications_enabled (the POST_NOTIFICATION op, API 33+; null before it), channels: [{id, name, importance}] from \
+         `dumpsys notification`}. Sets and reads back: listener (a package/class component) with listener_access true or false \
+         (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
+         enabled true or false for bundle_id (POST_NOTIFICATION allow or deny, API 33+). A setting that doesn't read back is an error. \
+         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
+         (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "app_compat",
         "device, action(list|enable|disable|reset), bundle_id?, change?, backend?(auto|native|stock)",
         "Android compatibility changes (API 30+). list reads `dumpsys platform_compat`: each change's id, name, the target SDK it \
@@ -2515,6 +2537,9 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // App ops and the notification policy (#2472).
+    "app_ops",
+    "notification_policy",
     // Tasks and their windowing modes (#2483).
     "tasks",
     "window_mode",
