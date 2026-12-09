@@ -423,8 +423,10 @@ pub fn sheet_button(key: &str, label: &str, fill: Color, color: Color) -> El {
         .child(text(label.to_owned()).font(type_::LABEL).color(color))
 }
 
-/// The layer a dialog's `card` sits on, keyed `{key}-scrim`, modal, a press outside the card
-/// `dismiss` (#2021, `docs/design/desktop-windows.md` "Dialogs, focus and controls"):
+/// The layer a dialog's `card` sits on, keyed `{key}-scrim`, modal: Escape is `dismiss`, and a
+/// press outside the card answers nothing, as neither a macOS sheet nor a Fluent content dialog
+/// is light-dismissed (#2021, #2401, `docs/design/desktop-windows.md` "Dialogs, focus and
+/// controls"):
 ///
 /// - **macOS:** a sheet from the top of the dimmed window, as ever.
 /// - **Windows:** a content dialog, centered in the window below the title band over Windows'
@@ -480,7 +482,7 @@ pub fn dialog_buttons(buttons: Vec<El>, default: Option<usize>) -> Vec<El> {
 
 /// A question over the window: `title`, `body` and `buttons` (right-aligned, in the host's order
 /// from macOS's, [`dialog_buttons`], `default` focused) on a card, keys starting with `key`, on
-/// the host's [`dialog_layer`]; a press outside it is `dismiss`.
+/// the host's [`dialog_layer`]; Escape is `dismiss`.
 pub fn alert<S: 'static>(
     key: &str,
     title: String,
@@ -1126,8 +1128,11 @@ mod tests {
             }
         }
 
-        /// The dialogs drawn in the window's root, with their keys.
-        const DIALOGS: [(fn(&mut State), &str); 4] = [
+        /// A scene with a dialog up, and the dialog's key.
+        type Dialog = (fn(&mut State), &'static str);
+
+        /// The dialogs drawn in the window's root.
+        const DIALOGS: [Dialog; 4] = [
             (confirm_scene, "tool-confirm"),
             (crate::device_menu::confirm_scene, "confirm"),
             (crate::admission::many_scene, "admission"),
@@ -1147,41 +1152,53 @@ mod tests {
         fn nothing_done(rt: &rune::Runtime<State>, key: &str) {
             assert!(rt.state.actions.is_empty(), "{key}: {:?}", rt.state.actions);
             assert!(rt.state.palette.pending.is_none() && rt.state.device_menu.confirm.is_none(), "{key}: closed");
-            assert!(rt.state.status.is_none(), "{key}: no job: {:?}", rt.state.status);
+            // Admission's Cancel says so in the status; the device's would say it's deleting.
+            if key == "confirm" {
+                assert!(rt.state.status.is_none(), "{key}: no job: {:?}", rt.state.status);
+            }
             assert!(info(rt, &format!("{key}-sheet")).is_none() && info(rt, &format!("{key}-scrim")).is_none(), "{key}: gone");
         }
 
-        /// A press on Windows' smoke layer, outside the card, still reaches the dialog's dismiss
-        /// (the smoke is the scrim's child, #2401): every dialog closes, answering nothing.
+        /// A press on Windows' smoke layer, outside the card, answers nothing and keeps the
+        /// dialog up, as a Fluent content dialog does (it isn't light-dismissed): the modal blocks
+        /// the window beneath and takes no outside press (`modal(false, ..)`), so only its buttons
+        /// and Escape, its `dismiss`, close it (#2401). macOS's sheets behave the same.
         #[test]
-        fn a_press_on_the_smoke_dismisses_every_dialog() {
-            let _host = as_host(Host::Windows);
-            for (scene, key) in DIALOGS {
-                let mut rt = quiet(scene);
-                let smoke = rect(&rt, &format!("{key}-smoke"));
-                let card = rect(&rt, &format!("{key}-sheet"));
-                let (x, y) = (smoke[0] + 12.0, smoke[1] + 12.0);
-                assert!(x < card[0] && y < card[1], "{key}: the point is on the smoke, not the card");
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-                crate::registry::testing::settle(&mut rt);
-                nothing_done(&rt, key);
-                assert!(!rt.state.record.quit.asking(), "{key}: not quitting");
-            }
-        }
-
-        /// A press on the card itself doesn't dismiss: the smoke's dismiss is outside it only.
-        #[test]
-        fn a_press_on_the_card_keeps_the_dialog() {
-            let _host = as_host(Host::Windows);
-            for (scene, key) in DIALOGS {
-                let mut rt = quiet(scene);
-                let title = rect(&rt, &format!("{key}-sheet"));
-                let (x, y) = (title[0] + 4.0, title[1] + 4.0);
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-                crate::registry::testing::settle(&mut rt);
-                assert!(info(&rt, &format!("{key}-sheet")).is_some(), "{key}: still up");
+        fn a_press_on_the_smoke_keeps_the_dialog_and_answers_nothing() {
+            for host in [Host::Windows, Host::Macos] {
+                let _host = as_host(host);
+                for (scene, key) in DIALOGS {
+                    let mut rt = quiet(scene);
+                    let scrim = rect(&rt, &format!("{key}-scrim"));
+                    let card = rect(&rt, &format!("{key}-sheet"));
+                    let (x, y) = (scrim[0] + 12.0, scrim[1] + crate::panes::title_h() + 12.0);
+                    assert!(x < card[0] || y < card[1], "{host:?} {key}: the point is outside the card");
+                    if host == Host::Windows {
+                        let smoke = rect(&rt, &format!("{key}-smoke"));
+                        assert!(x > smoke[0] && y > smoke[1], "{key}: the point is on the smoke");
+                    }
+                    let before = (
+                        rt.state.palette.pending.is_some(),
+                        rt.state.device_menu.confirm.is_some(),
+                        rt.state.record.quit.asking(),
+                        rt.state.admission.sheet.is_some(),
+                    );
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                    crate::registry::testing::settle(&mut rt);
+                    assert!(info(&rt, &format!("{key}-sheet")).is_some(), "{host:?} {key}: still up");
+                    assert!(rt.state.actions.is_empty(), "{host:?} {key}: {:?}", rt.state.actions);
+                    let after = (
+                        rt.state.palette.pending.is_some(),
+                        rt.state.device_menu.confirm.is_some(),
+                        rt.state.record.quit.asking(),
+                        rt.state.admission.sheet.is_some(),
+                    );
+                    assert_eq!(before, after, "{host:?} {key}: nothing answered");
+                    // Escape still reaches the dismiss afterwards.
+                    crate::registry::testing::key(&mut rt, Key::Escape);
+                    nothing_done(&rt, key);
+                }
             }
         }
 
