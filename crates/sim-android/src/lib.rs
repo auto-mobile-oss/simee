@@ -3542,6 +3542,8 @@ mod tests {
                 assert_eq!(d.head_unit(), Ok(None));
             }
             assert!(gone(p.pid), "{name}: the DHU (PID {}) was stopped", p.pid);
+            // The script's `cat` is a child, not the recorded PID: it must not outlive it.
+            assert!(!dhu::group_alive(p.pid), "{name}: nothing the DHU started survives (group {})", p.pid);
             assert!(fake.forwards().is_empty(), "{name}: its forward was removed: {:?}", fake.forwards());
         }
         std::fs::remove_dir_all(&f.root).ok();
