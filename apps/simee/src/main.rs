@@ -1095,7 +1095,7 @@ enum Cmd {
         device: String,
         host_path: String,
         device_path: String,
-        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
         #[arg(long)]
         backend: Option<String>,
     },
