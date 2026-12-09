@@ -1017,6 +1017,8 @@ observations and not [benchmarks](benchmarks.md) rows):
   seed 1, 1, 2, 4, 8 and 16 ms after a callback that saw no change (`seed_watch.rs`), and polls the seed
   when no callback is registered or callbacks stop matching changes. Tested with fakes only: no installed
   runtime (26.5, 27.1, 27.2) turns callbacks off, and the encode rows haven't been re-run with it.
+  `SIMEE_ENCODE_NO_CALLBACK=1` (read once at startup; unset, empty, `0`, `false`, `no` or `off` leave
+  callbacks on) makes the encoder register none, so a device lane can run the polling path live.
 
 - **The device view's stream** (#1175): measured only on Linux with the synthetic device. Not yet:
   the iOS 27.2 first-frame and change-to-page numbers on a Mac under the quiet-host protocol,
