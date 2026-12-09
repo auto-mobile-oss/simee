@@ -70,6 +70,20 @@ mod tests {
         assert!(e.contains("ro.build.type=user") && e.contains("not run as the shell user"), "{e}");
     }
 
+    /// An adb that can reach no device (offline, not found, unauthorized) is an adb error, with
+    /// the adb binary's own words, not a device with no root.
+    #[test]
+    fn adbs_own_failures_through_the_binary_are_adb_errors() {
+        for said in ["error: device offline", "error: device 'emulator-5554' not found", "error: device unauthorized."] {
+            let rig = AdbRig::new("rootadberr");
+            rig.fake.adb_error(said);
+            let adb = rig.adb("emulator-5554");
+            let e = adb.root_access().expect_err("adb failed");
+            assert!(e.contains(said.trim_start_matches("error: ")) && !e.contains("can't run a program as root"), "{said}: {e}");
+            assert_eq!(adb.root_prefix().expect_err("same probe"), e);
+        }
+    }
+
     /// An adb that can't run is an adb error, not a device of an unknown build type.
     #[test]
     fn an_unreachable_device_is_an_adb_error_not_a_user_build() {

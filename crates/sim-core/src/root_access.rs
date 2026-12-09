@@ -34,6 +34,26 @@ pub fn refusal(build_type: &str, debuggable: &str, why: &str) -> String {
     )
 }
 
+/// Whether `text` is adb's own failure to reach the device (`error: device offline`, `device
+/// 'X' not found`, `device unauthorized`, ...) and not what a command on it printed. A command
+/// that isn't there (`su: inaccessible or not found`) is no adb failure: it means no root.
+pub fn is_adb_failure(text: &str) -> bool {
+    text.lines().map(str::trim).any(|l| {
+        let l = l.strip_prefix("adb: ").unwrap_or(l);
+        let l = l.strip_prefix("error: ").unwrap_or(l);
+        l.starts_with("device offline")
+            || l.starts_with("device unauthorized")
+            || l.starts_with("device still authorizing")
+            || (l.starts_with("device '") && l.ends_with("' not found"))
+            || l.starts_with("no devices/emulators found")
+            || l.starts_with("more than one device")
+            || l.starts_with("closed")
+            || l.starts_with("protocol fault")
+            || l.starts_with("cannot connect to daemon")
+            || l.starts_with("failed to check server version")
+    })
+}
+
 /// The refusal for `exec {root: true}` on an iOS simulator: it has no root to ask for, and the
 /// program must not run as the host user instead. `root: false` is fine.
 pub fn refuse_on_ios(root: bool) -> Result<(), String> {
@@ -64,6 +84,23 @@ mod tests {
         assert!(e.contains("ro.build.type=user") && e.contains("user build") && e.contains("not run as the shell user"), "{e}");
         assert!(refusal("userdebug", "1", "x").contains("debuggable"));
         assert!(refusal("", "", "x").contains("unknown build type"));
+    }
+
+    #[test]
+    fn adbs_own_failures_are_told_from_a_command_that_is_missing() {
+        for t in [
+            "error: device offline",
+            "adb: device offline",
+            "error: device 'emulator-5554' not found",
+            "error: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set",
+            "error: no devices/emulators found",
+            "error: more than one device/emulator",
+        ] {
+            assert!(is_adb_failure(t), "{t}");
+        }
+        for t in ["", "0", "2000", "/system/bin/sh: su: inaccessible or not found", "su: not found", "uid=2000(shell)"] {
+            assert!(!is_adb_failure(t), "{t}");
+        }
     }
 
     #[test]

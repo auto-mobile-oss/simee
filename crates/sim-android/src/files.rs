@@ -374,7 +374,14 @@ impl Adb {
     /// that is offline, a timeout), the inner one a device that answered and has no root.
     pub(crate) fn probe_root(&self, allow: Allow) -> Result<Result<Access, String>, String> {
         let q = self.deadlines.query;
-        let uid = |command: &str| self.run(&["shell", command], q).map(|(ok, text)| ok && text.trim() == "0");
+        // A nonzero exit is a device without `su` unless adb itself said it couldn't reach the device.
+        let uid = |command: &str| {
+            let (ok, text) = self.run(&["shell", command], q)?;
+            if !ok && sim_core::root_access::is_adb_failure(&text) {
+                return Err(last_line(&text).to_owned());
+            }
+            Ok(ok && text.trim() == "0")
+        };
         if uid("id -u")? {
             return Ok(Ok(Access::Root));
         }
