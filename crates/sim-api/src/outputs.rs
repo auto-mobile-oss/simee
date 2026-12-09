@@ -879,9 +879,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "observe",
-        "{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
+        r#"{wire: number, frame: string, platform: string, device: string, epoch: string, seq: number, captured_ns: number,
             device_uptime_ms: number, source: string, read_ms: number, automation?: boolean, displays: [object], focus: object|null,
-            windows: [object]}",
+            errors?: [{pid: number, app: string|null, error: string}], windows: [object], backend_used: "native"}"#,
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),

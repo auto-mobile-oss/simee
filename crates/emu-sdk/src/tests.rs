@@ -14,11 +14,8 @@ fn repo() -> Manifest {
     Manifest::parse(REPO, REPO_URL).expect("parse repository fixture")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("emu-sdk-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("mkdir");
-    d
+fn scratch(name: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("emu-sdk-{name}"))
 }
 
 #[test]
@@ -409,7 +406,7 @@ fn renderer_choice_skips_a_foreign_arch_prefers_newer_and_honors_the_override() 
     let custom = scratch("choice-custom");
     std::fs::write(custom.join(renderer::BACKEND), b"").expect("write");
     let c = renderer::choose(&sdk, Some(&custom)).expect("choice");
-    assert_eq!((c.lib64, c.source), (custom.clone(), renderer::Source::Override));
+    assert_eq!((c.lib64, c.source), (custom.to_path_buf(), renderer::Source::Override));
     let c = renderer::choose(&sdk, Some(&sdk.join("nowhere"))).expect("choice");
     assert_eq!(c.source, renderer::Source::SdkPackage);
     assert!(c.skipped[0].contains(renderer::OVERRIDE_ENV));

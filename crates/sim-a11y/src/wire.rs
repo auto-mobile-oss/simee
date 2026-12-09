@@ -222,6 +222,18 @@ pub struct Display {
     pub rotation: u8,
 }
 
+/// A process whose read failed (iOS: an app or SpringBoard whose accessibility server didn't
+/// answer); the other processes' windows are still in the frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadError {
+    pub pid: i64,
+    /// The process's bundle id, when the helper knows it.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// The reader's reason.
+    pub error: String,
+}
+
 /// The node with input focus.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
@@ -328,6 +340,9 @@ pub struct ObserveFrame {
     pub displays: Vec<Display>,
     #[serde(default)]
     pub focus: Option<Focus>,
+    /// iOS: the processes whose read failed, empty when none did. Absent on Android.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ReadError>,
     /// The software keyboard's state (`keyboard`, #2431); absent from a reader that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<Keyboard>,
@@ -414,6 +429,9 @@ pub struct DiffFrame {
     /// Absent: unchanged. `Some(None)` (JSON null): no node has input focus now.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub focus: Option<Option<Focus>>,
+    /// iOS: the processes whose read failed now (empty: none), present when the list changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<ReadError>>,
     /// The keyboard's state (#2431); present when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<Keyboard>,
@@ -434,6 +452,7 @@ impl DiffFrame {
             && self.order.is_none()
             && self.displays.is_none()
             && self.focus.is_none()
+            && self.errors.is_none()
             && self.keyboard.is_none()
     }
 }
@@ -905,6 +924,9 @@ impl Frame {
         if let Some(focus) = &diff.focus {
             next.head.insert("focus".into(), serde_json::to_value(focus).map_err(|e| e.to_string())?);
         }
+        if let Some(errors) = &diff.errors {
+            next.head.insert("errors".into(), serde_json::to_value(errors).map_err(|e| e.to_string())?);
+        }
         if let Some(keyboard) = &diff.keyboard {
             next.head.insert("keyboard".into(), serde_json::to_value(keyboard).map_err(|e| e.to_string())?);
         }
@@ -1008,6 +1030,7 @@ impl Frame {
             order: (self.order != next.order).then(|| next.order.clone()),
             displays: changed("displays").map(|d| serde_json::from_value(d).unwrap_or_default()),
             focus: changed("focus").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            errors: changed("errors").map(|e| serde_json::from_value(e).unwrap_or_default()),
             keyboard: changed("keyboard").and_then(|k| serde_json::from_value(k).ok()),
         }
     }

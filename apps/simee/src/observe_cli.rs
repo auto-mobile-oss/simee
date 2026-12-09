@@ -26,6 +26,10 @@ pub struct ObserveArgs {
     /// (`report`) never sets it. Every frame says `automation`.
     #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
+    /// Which path reads it: `native` (simee's resident reader) or `auto`, which is the same;
+    /// `stock` is answered `unsupported` (no stock tool reads this).
+    #[arg(long, value_parser = ["auto", "native", "stock"])]
+    pub backend: Option<String>,
 }
 
 /// `simee watch`'s arguments.
@@ -113,6 +117,9 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     let mut params = json!({"device": a.device});
     if let Some(mode) = a.automation {
         params["automation"] = json!(mode);
+    }
+    if let Some(backend) = a.backend {
+        params["backend"] = json!(backend);
     }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;

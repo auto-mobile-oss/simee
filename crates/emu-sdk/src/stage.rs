@@ -777,11 +777,8 @@ impl Sdk {
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        dir
+    fn tmp(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("emu-sdk-{name}"))
     }
 
     /// A failed rename undoes the ones before it, newest first, so nothing is left half moved.

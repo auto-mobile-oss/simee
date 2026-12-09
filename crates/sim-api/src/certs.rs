@@ -591,15 +591,13 @@ wpI3ow==
         assert_eq!(super::inspection_note(key, ROOT_SHA), None, "not inspecting");
         #[cfg(feature = "inspect")]
         {
-            let dir = std::env::temp_dir().join(format!("sa-certnote-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("dir");
-            let px = sim_netshape::proxy::Proxy::start(dir.join("p.conf")).expect("proxy");
+            let dir = crate::private_state_dir("certnote").expect("a private dir for the test");
+            let px = sim_netshape::proxy::Proxy::start(dir.path().join("p.conf")).expect("proxy");
             crate::inspect::with_proxies(|m| m.insert(key.into(), px));
             crate::inspect::start(key, crate::inspect::ca().expect("ca"), 1024).expect("inspect");
             assert!(super::inspection_note(key, &ROOT_SHA.to_uppercase()).is_some_and(|n| n.contains("inspection is still on")));
             assert_eq!(super::inspection_note(key, &"0".repeat(64)), None, "another CA");
             crate::inspect::with_proxies(|m| m.remove(key));
-            std::fs::remove_dir_all(dir).ok();
         }
         crate::inspect::remove_record(key);
     }
@@ -616,10 +614,10 @@ wpI3ow==
     }
 
     /// A fresh directory for one `inspect_ca` test, standing in for the state directory's `inspect/`.
-    fn ca_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sa-inspect-ca-report-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("devices")).expect("devices dir");
+    /// Removed when it drops, so a panicking test leaves nothing behind (#2754).
+    fn ca_dir(tag: &str) -> crate::PrivateStateDir {
+        let dir = crate::private_state_dir(&format!("inspect-ca-report-{tag}")).expect("a private dir for the test");
+        std::fs::create_dir_all(dir.path().join("devices")).expect("devices dir");
         dir
     }
 
@@ -640,12 +638,12 @@ wpI3ow==
     #[test]
     fn inspect_ca_before_any_inspection_makes_nothing() {
         let dir = ca_dir("none");
-        let r = super::report_in(&dir, 0, |_| true);
+        let dir = dir.path();
+        let r = super::report_in(dir, 0, |_| true);
         assert_eq!(r["ca"], Value::Null, "{r}");
         assert_eq!(r["devices"], json!([]));
         assert!(r["note"].as_str().is_some_and(|n| n.contains("network_inspect")), "{r}");
         assert!(!dir.join("ca.pem").exists(), "a report never makes the CA");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// The CA on disk (never its key) and each device inspection's records name, in order: on
@@ -654,6 +652,7 @@ wpI3ow==
     #[test]
     fn inspect_ca_lists_the_ca_and_the_devices_given_it() {
         let dir = ca_dir("some");
+        let dir = dir.path();
         std::fs::write(dir.join("ca.pem"), ROOT).expect("ca.pem");
         let devices = dir.join("devices");
         let write = |name: &str, r: &crate::inspect::Record| {
@@ -664,7 +663,7 @@ wpI3ow==
         std::fs::write(devices.join("ABCD.8.pem"), ROOT).expect("staged pem");
         std::fs::write(devices.join("android_x.json.9.tmp"), "{").expect("tmp");
         std::fs::write(devices.join("broken.json"), "{").expect("broken");
-        let r = super::report_in(&dir, 0, |rec| rec.pid == 7);
+        let r = super::report_in(dir, 0, |rec| rec.pid == 7);
         let ca = &r["ca"];
         assert_eq!(ca["sha256"], json!(ROOT_SHA), "{r}");
         assert_eq!(ca["label"], json!("Example Root CA"));
@@ -685,7 +684,6 @@ wpI3ow==
                 (json!("ios"), json!("ABCD"), json!(false), json!(false), Value::Null),
             ]
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// `inspect_ca` names no device: it answers with none booted, on any host.
