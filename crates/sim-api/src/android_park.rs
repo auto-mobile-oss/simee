@@ -582,7 +582,13 @@ mod tests {
         let d = android.device(n).expect(n);
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let mut record = records.read(n).expect("read").expect("record");
-        assert_eq!(record.wall_skew_s, Some(0), "the fake guest's `date` reads the host's time");
+        // The host's clock and the fake's `date` are read at different instants, so a second
+        // boundary between them shows as 1 s: 0 s of real skew reads 0 or 1.
+        assert!(matches!(record.wall_skew_s, Some(0..=1)), "the fake guest's `date` reads the host's time: {record:?}");
+        // A guest that is really 100 s ahead is told apart from that.
+        fake_adb(&android).guest_clock_offset(100);
+        assert!(matches!(guest_skew_s(&android, &d), Some(100..=101)), "a drifted guest clock shows its skew");
+        fake_adb(&android).guest_clock_offset(0);
         // A skew that puts host time plus it before 1970 can't be set: the unpark says so.
         record.wall_skew_s = Some(-3_000_000_000);
         let lock = records.lock(n).expect("lock");

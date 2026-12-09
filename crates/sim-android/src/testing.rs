@@ -752,6 +752,11 @@ impl FakeAdb {
         move || count() > before
     }
 
+    /// Puts the fake guest's `date` `secs` ahead of the host's, as a guest whose clock drifted.
+    pub fn guest_clock_offset(&self, secs: i64) {
+        std::fs::write(self.log.with_file_name("shims").join("clock.offset"), format!("{secs}\n")).expect("clock.offset");
+    }
+
     /// Android Auto on the phone at `version` (`None`: not installed), as `dumpsys package` says.
     pub fn android_auto(&self, version: Option<&str>) {
         let flag = self.log.with_file_name("gearhead");
