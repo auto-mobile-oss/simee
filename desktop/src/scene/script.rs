@@ -518,7 +518,7 @@ mod tests {
     fn a_bad_script_says_what_is_wrong() {
         assert!(load("[").expect_err("not JSON").contains("not JSON"));
         assert!(load(r#"{"steps": [{"view": "top"}]}"#).expect_err("view").contains("unknown view"));
-        assert!(load(r#"{"steps": [{"lens_mm": 50}]}"#).expect_err("field").contains("lens_mm"));
+        assert!(load(r#"{"steps": [{"mark": "a"}]}"#).expect_err("field").contains("mark"));
         let plan = prepare(&script(r#"[{"flip": true, "duration_ms": 1500}, {"wait_ms": 500}]"#), Some("dev")).expect("plans");
         assert_eq!(plan.total_ms, 2000);
     }
