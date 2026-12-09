@@ -148,6 +148,22 @@ mod tests {
         format!("Display #0 (activities from top to bottom):\n  topResumedActivity=ActivityRecord{{a1b2 u0 {package}/.Main t12}}\n")
     }
 
+    /// A child of this test that handles SIGABRT (exits 7), so a signal sent to it leaves no
+    /// crash report on the host. Its stdin is held open by the returned handle, and it returns
+    /// only once the trap is installed (the child says so), so no signal beats the trap.
+    fn abrt_trapping_child() -> std::process::Child {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap 'exit 7' ABRT; echo ready; read _"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().expect("stdout")), &mut line).expect("ready");
+        assert_eq!(line, "ready\n");
+        child
+    }
+
     fn run(rig: &GuestRig, method: &str, p: Value) -> Result<Value, String> {
         let mut p = p;
         p["bundle_id"] = json!("com.example.app");
@@ -182,11 +198,17 @@ mod tests {
         let rig = guest("reused");
         let mut g = Guest { adb: rig.adb("emulator-5554"), package: "com.example.app" };
         assert_eq!(g.read().expect("read").1, Some(4321));
-        // The app exits and restarts as 5555; pid 4321 now belongs to another process (the fake
-        // guest's `kill` would be the host's: the check must stop it before it runs).
+        // The app exits and restarts as 5555; the pid we hold now belongs to another process. That
+        // process is this test's own child, so a guard that regressed would signal only it (the
+        // fake guest's `kill` is the host's), and the child would exit 7 instead of staying alive.
+        let mut other = abrt_trapping_child();
+        let stale = i32::try_from(other.id()).expect("pid");
         rig.guest_file("pid", "5555\n");
-        let e = g.signal(4321, CrashSignal::Abrt).expect_err("reused");
-        assert!(e.contains("pid 4321") && e.contains("reused") && e.contains("nothing was signaled"), "{e}");
+        let e = g.signal(stale, CrashSignal::Abrt).expect_err("reused");
+        assert!(other.try_wait().expect("try_wait").is_none(), "the reused pid's process was signaled");
+        other.kill().expect("kill");
+        other.wait().expect("wait");
+        assert!(e.contains(&format!("pid {stale}")) && e.contains("reused") && e.contains("nothing was signaled"), "{e}");
         let shells: Vec<String> = rig.adb_calls().into_iter().filter(|c| c.contains("kill")).collect();
         assert_eq!(shells.len(), 1, "one guarded shell, no root retry: {shells:?}");
         assert!(shells[0].contains("pidof com.example.app") && !shells[0].contains("su 0"), "{shells:?}");
@@ -196,13 +218,13 @@ mod tests {
     fn a_pid_still_the_apps_is_signaled_in_the_same_shell() {
         let rig = guest("signaled");
         // A process of this test's own stands in for the app's, so the host's `kill` reaches only it.
-        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().expect("sleep");
+        let mut child = abrt_trapping_child();
         let pid = i32::try_from(child.id()).expect("pid");
         rig.guest_file("pid", &format!("{pid}\n"));
         let mut g = Guest { adb: rig.adb("emulator-5554"), package: "com.example.app" };
         g.signal(pid, CrashSignal::Abrt).expect("signaled");
         let status = child.wait().expect("wait");
-        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(6), "{status:?}");
+        assert_eq!(status.code(), Some(7), "{status:?}");
         assert_eq!(rig.adb_calls().len(), 1, "{:?}", rig.adb_calls());
     }
 }
