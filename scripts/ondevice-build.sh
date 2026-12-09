@@ -85,11 +85,21 @@ test_modules() {
   for m in $all; do
     grep -q "^ondevice/android/$m/" <<<"$files" && hit+="$m "
   done
-  # Dependents: protocol is under everything, prototype-compose under saved and control-proxy.
-  [[ $hit == *" protocol "* ]] && hit+="prototype-compose prototype-saved auto-mobile-sdk control-proxy "
-  [[ $hit == *" prototype-compose "* ]] && hit+="prototype-saved control-proxy "
-  [[ $hit == *" prototype-saved "* ]] && hit+="control-proxy "
-  [[ $hit == *" test-plan-validation "* ]] && hit+="junit-runner "
+  # Dependents, to a fixed point. Each "dependency:dependent" is a project(...) edge in a module's
+  # build.gradle.kts (control-proxy's test edges included).
+  local edges="protocol:prototype-compose protocol:prototype-saved protocol:auto-mobile-sdk protocol:control-proxy
+    prototype-compose:prototype-saved prototype-compose:control-proxy prototype-saved:control-proxy
+    auto-mobile-sdk:control-proxy test-plan-validation:junit-runner test-plan-validation:control-proxy
+    junit-runner:control-proxy" e grew=1
+  while ((grew)); do
+    grew=0
+    for e in $edges; do
+      if [[ $hit == *" ${e%%:*} "* && $hit != *" ${e##*:} "* ]]; then
+        hit+="${e##*:} "
+        grew=1
+      fi
+    done
+  done
   echo "$hit"
 }
 
