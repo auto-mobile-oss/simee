@@ -23,6 +23,7 @@ mod android_car;
 mod android_clipboard;
 mod android_compat;
 mod android_connectivity;
+mod android_content;
 mod android_controls;
 mod android_crash;
 mod android_display_profile;
@@ -41,6 +42,7 @@ mod android_settings;
 mod android_settings_provider;
 mod android_state;
 mod android_system;
+mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod app_bundle;
@@ -92,6 +94,7 @@ mod observe_ios;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
+mod android_users;
 mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;

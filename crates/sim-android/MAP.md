@@ -22,6 +22,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `tasks.rs` (the stock reads and runs behind `tasks` and `window_mode`, #2483: `dumpsys activity activities`, and a shell command whose `Error:` output counts as failure; parsing and commands in `sim_core::tasks` and `sim_core::window_mode`)
 - `ui.rs` (`observe` and `watch`, #2104, and node and global actions, #2115 (`act`, `global`, sent once): simee's UiAutomation server `native/SimeeUi.java`, built with `javac` and `d8` and cached by source hash, pushed and run as shell through `app_process`, reached over `adb forward` to `localabstract:simee-ui`; the client speaks `sim_core::a11y::wire`)
 - `ui_tests.rs` (tests for `ui.rs`: framing, the server's start and stop, and the client against a fake server)
+- `users.rs` (the stock reads behind `users` and `getprop` and the root probe of `exec {root: true}`, #2474: `pm list users`, `am get-current-user`, one `getprop`, `id -u` then `su 0 id -u`; parsing in `sim_core::android_users`, `sim_core::getprop`, `sim_core::root_access`)
 - `vm_profile.rs` (the whole-system profiler's device side, #186: emu's console `profile start|status` and the raw stacks it writes, `/proc/kallsyms` as root through `su 0` with `kptr_restrict` lowered for the one read and put back)
 - `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge)
 - `wear_debug.rs` (a Play Store phone set up for account-free Wear pairing in one `emu -debug-boot`, then a normal boot; #424)
