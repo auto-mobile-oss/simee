@@ -58,6 +58,7 @@ pub struct Reader<'a> {
 /// One inode's fields that reading needs.
 struct Inode {
     mode: u16,
+    links: u16,
     size: u64,
     flags: u32,
     i_block: [u8; 60],
@@ -124,6 +125,7 @@ impl<'a> Reader<'a> {
         i_block.copy_from_slice(&raw[0x28..0x64]);
         Ok(Inode {
             mode: u16_at(&raw, 0),
+            links: u16_at(&raw, 0x1A),
             size: u64::from(u32_at(&raw, 0x04)) | (u64::from(u32_at(&raw, 0x6C)) << 32),
             flags: u32_at(&raw, 0x20),
             i_block,
@@ -254,8 +256,12 @@ impl<'a> Reader<'a> {
     /// the filesystem's start, length) runs, one per block they touch, in file order. A caller
     /// that changes a file in place writes there. Bytes in inline data, in an unwritten extent, in
     /// a hole or past the file's end have no place of their own and are an error.
+    ///
+    /// A block that another inode also maps (ext4's `shared_blocks`) is an error too: a write
+    /// there would change a second file.
     pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
-        let inode = self.regular(path)?;
+        let ino = self.lookup(path)?;
+        let inode = self.regular_inode(path, ino)?;
         let end =
             at.checked_add(len).filter(|&e| e <= inode.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
         if inode.flags & EXTENTS_FL == 0 || inode.flags & INLINE_DATA_FL != 0 {
@@ -280,11 +286,39 @@ impl<'a> Reader<'a> {
             out.push((off, take));
             pos += take;
         }
+        let blocks: Vec<(u64, u64)> = out.iter().map(|(off, n)| (off / self.block, (off + n - 1) / self.block)).collect();
+        if self.shared_with_another(ino, &blocks)? {
+            return Err(bad(format!("{path}: a block it would change is also mapped by another file")));
+        }
         Ok(out)
     }
 
+    /// Whether any in-use inode but `ino` maps a block in `blocks` (inclusive ranges).
+    fn shared_with_another(&self, ino: u32, blocks: &[(u64, u64)]) -> io::Result<bool> {
+        for other in (1..=self.inodes.min(u64::from(u32::MAX)) as u32).filter(|&o| o != ino) {
+            let inode = self.inode(other)?;
+            if inode.links == 0 || inode.flags & EXTENTS_FL == 0 || inode.flags & INLINE_DATA_FL != 0 {
+                continue;
+            }
+            let mut runs = Vec::new();
+            self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)
+                .map_err(|e| bad(format!("inode {other}: {e}")))?;
+            for (_, physical, count) in runs.into_iter().filter(|r| r.1 != 0) {
+                let last = physical.saturating_add(count.max(1) - 1);
+                if blocks.iter().any(|&(a, b)| a <= last && physical <= b) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn regular(&self, path: &str) -> io::Result<Inode> {
-        let inode = self.inode(self.lookup(path)?)?;
+        self.regular_inode(path, self.lookup(path)?)
+    }
+
+    fn regular_inode(&self, path: &str, ino: u32) -> io::Result<Inode> {
+        let inode = self.inode(ino)?;
         if inode.mode & S_IFMT != S_IFREG {
             return Err(bad(format!("{path} is not a regular file")));
         }
@@ -386,6 +420,28 @@ pub(crate) mod tests {
         assert_eq!(r.list("/etc").expect("etc"), vec!["plat.cil"]);
         assert_eq!(r.read("/etc/plat.cil").expect("read"), data);
         assert_eq!(r.read("etc//plat.cil").expect("relative, doubled slash"), data);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn byte_runs_refuse_a_block_another_inode_also_maps() {
+        let (path, file) = image("shared");
+        let data = sample(5 * BS as usize + 123);
+        add_file(&file, &data, false);
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok(), "alone, its blocks are its own");
+        // Inode 14 maps the same two runs as inode 13, as a `shared_blocks` filesystem may.
+        let half = (data.len() as u64).div_ceil(BS).div_ceil(2);
+        let last = SIZE / BS - 1;
+        let twin = inode(0o100644, 1, data.len() as u64, &[(last - 8, half), (last - 8 + half + 1, 6 - half)], 0).expect("inode");
+        file.write_all_at(&twin, inode_offset(&file, 14)).expect("twin");
+        let err = r.byte_runs("/etc/plat.cil", 0, 10).expect_err("shared");
+        assert!(err.to_string().contains("another file"), "{err}");
+        // A link count of 0 is a deleted inode, whose stale extents don't count.
+        let mut gone = twin;
+        put16(&mut gone, 0x1A, 0);
+        file.write_all_at(&gone, inode_offset(&file, 14)).expect("gone");
+        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok());
         let _ = std::fs::remove_file(path);
     }
 
