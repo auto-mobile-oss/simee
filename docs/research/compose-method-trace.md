@@ -57,7 +57,7 @@ The record's two times are read as ART's `ReadClocks` writes them (wall since th
 the thread's first event), not as deltas between events: a method's time is the exit's minus the entry's,
 the same either way unless the writer differs. **This reading is from ART's source, not yet checked
 against a captured trace**: the reader's tests run on a synthetic trace built in that format
-(`crates/sim-core/testdata/art-trace/compose-tiny.trace`, rewritten by `SIMEE_REGEN_FIXTURES=1`).
+(`crates/sim-trace/testdata/art-trace/compose-tiny.trace`, rewritten by `SIMEE_REGEN_FIXTURES=1`).
 
 The reader keeps a stack per thread: self time is a frame's total minus its callees', a recursive call's
 time is counted once in its outermost frame, an unwind leaves the frames above the method it names, calls

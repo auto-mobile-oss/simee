@@ -1,12 +1,12 @@
 //! The 3D view's scene (#156): `scene_get` and `scene_set`. The API owns the scene state, one
 //! per process (the desktop window serves the API in its own process, so its scene is the one a
 //! client sets); the window draws what it says and writes its own gestures back through
-//! [`publish`]. The state and its rules are `sim_core::scene`.
+//! [`publish`]. The state and its rules are `sim_body::scene`.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::Value;
-use sim_core::scene::{Ease, Edit, Scene, View};
+use sim_body::scene::{Ease, Edit, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -152,8 +152,8 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,
         studio: match p.get("studio").filter(|v| !v.is_null()) {
-            Some(v) => sim_core::scene::StudioEdit::parse(v)?,
-            None => sim_core::scene::StudioEdit::default(),
+            Some(v) => sim_body::scene::StudioEdit::parse(v)?,
+            None => sim_body::scene::StudioEdit::default(),
         },
         duration_ms,
         ease: str_param(p, "ease").map(Ease::parse_or_explain).transpose()?,
@@ -198,7 +198,7 @@ mod tests {
         assert!(e.contains("studio.rim"), "{e}");
         assert_eq!(snapshot().studio.rim, 1.0, "a refusal changes nothing");
         run("scene_set", &json!({"reset": true})).expect("reset");
-        assert_eq!(snapshot().studio, sim_core::scene::Studio::default());
+        assert_eq!(snapshot().studio, sim_body::scene::Studio::default());
     }
 
     #[test]

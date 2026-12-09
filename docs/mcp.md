@@ -353,6 +353,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `settings`
   - `system`
   - `clock`
+  - `ime`
   - `connectivity`
   - `display_profile`
   - `screen_lock`

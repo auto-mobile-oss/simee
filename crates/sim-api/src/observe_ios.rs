@@ -37,7 +37,7 @@ use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
-use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch};
+use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch, axserver};
 
 use crate::observe::{Automation, Change, Conns, Reader, Stream, code, coded};
 
@@ -97,28 +97,27 @@ impl Helper {
     /// Takes the automation mode the default gave way on to another simee process once that
     /// process let it go (#2706): after a read `read` that says so ([`retakes`]), or, with no read
     /// (the feed's idle probe), whenever it gave way to one. Answers whether it now asserts; a
-    /// refusal (still held) keeps it reporting. `server` is this helper's, locked.
+    /// refusal (still held) keeps it reporting. While the holder holds it, the probe is a look at
+    /// the device's marker, not a helper round trip (`AxServer::assert_automation` looks first); a
+    /// marker no holder will let go of (its owner gone, and it can't be undone) is `unsettable`,
+    /// and isn't asked about again. `server` is this helper's, locked.
     fn retake(&self, server: &mut AxServer, read: Option<&Observation>, method: &str) -> bool {
         let yielded = self.yielded();
         let let_go = read.is_none_or(|o| retakes(yielded, o.windows.is_empty(), o.automation));
         if server.automation_mode() == AutomationMode::Assert || yielded != Yield::Held || !let_go {
             return false;
         }
-        match server.assert_automation() {
-            Ok(()) => {
-                self.set_yielded(Yield::No);
-                if let Some(udid) = server.udid() {
-                    pokes::poke(udid, Cause::simee(method));
-                }
-                true
-            }
-            Err(e) => {
-                if gives_way(&e) {
-                    self.set_yielded(yielded_to(&e));
-                }
-                false
-            }
+        let asserted = server.assert_automation();
+        let asserts = server.automation_mode() == AutomationMode::Assert;
+        match asserted {
+            Err(e) if gives_way(&e) => self.set_yielded(refused(asserts, &e)),
+            _ if asserts => self.set_yielded(Yield::No),
+            _ => {}
         }
+        if asserts && let Some(udid) = server.udid() {
+            pokes::poke(udid, Cause::simee(method));
+        }
+        asserts
     }
 
     /// The helper's reader instance now.
@@ -232,7 +231,10 @@ impl IosReader {
         }
         match server.assert_automation() {
             Ok(()) => Ok((server, Yield::No)),
-            Err(e) if gives_way(&e) => Ok((server, yielded_to(&e))),
+            Err(e) if gives_way(&e) => {
+                let yielded = refused(server.automation_mode() == AutomationMode::Assert, &e);
+                Ok((server, yielded))
+            }
             // The server drops here: the helper stops.
             Err(e) => Err(ios_error(e)),
         }
@@ -278,13 +280,17 @@ fn restart_asserts(wanted_assert: bool, asked: Automation) -> Automation {
 
 /// Whether the default's assert gives way to reporting on `e`: another simee process holds the
 /// device's assert (`busy`), the runtime can't set automation mode, or there is no state directory
-/// for its marker (no `HOME` and no `SIMEE_STATE_DIR`).
+/// for its marker (no `HOME` and no `SIMEE_STATE_DIR`, [`axserver::needs_state_dir`]).
 fn gives_way(e: &Error) -> bool {
-    match e {
-        Error::Service { op: "automation", .. } => true,
-        Error::Invalid(message) => message.contains("SIMEE_STATE_DIR"),
-        _ => false,
-    }
+    matches!(e, Error::Service { op: "automation", .. }) || axserver::needs_state_dir(e)
+}
+
+/// What a default's assert that failed on `e` ([`gives_way`]) left: `asserts`, whether the helper
+/// asserts after it. One that claimed the device before it failed (the helper asserted, but the
+/// device still said off) asserts and holds the marker until it stops, which puts the switches
+/// back: it didn't give way. Otherwise what it gave way to ([`yielded_to`]).
+fn refused(asserts: bool, e: &Error) -> Yield {
+    if asserts { Yield::No } else { yielded_to(e) }
 }
 
 /// What a default's assert that gave way on `e` ([`gives_way`]) gave way to.
@@ -324,7 +330,7 @@ fn assert_on(h: &Helper, server: &mut AxServer, automation: Automation, method: 
     server.ping().map_err(ios_error)?;
     let asserted = match server.assert_automation() {
         Err(e) if automation == Automation::Default && gives_way(&e) => {
-            h.set_yielded(yielded_to(&e));
+            h.set_yielded(refused(server.automation_mode() == AutomationMode::Assert, &e));
             return Ok(Ok(()));
         }
         asserted => asserted.map_err(ios_error),
@@ -492,7 +498,7 @@ impl Stream for IosStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{Automation, Error, Yield, gives_way, restart_asserts, retakes, yielded_to};
+    use super::{Automation, Error, Yield, gives_way, refused, restart_asserts, retakes, yielded_to};
 
     #[test]
     fn a_restart_keeps_a_feeds_assert_and_takes_up_a_calls() {
@@ -517,10 +523,24 @@ mod tests {
 
     #[test]
     fn the_default_gives_way_without_a_state_directory() {
-        let no_dir = Error::Invalid("asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)".into());
+        let no_dir = Error::Invalid(sim_coresim::axserver::NO_STATE_DIR.into());
         assert!(gives_way(&no_dir), "no HOME and no SIMEE_STATE_DIR: read as it is");
         assert_eq!(yielded_to(&no_dir), Yield::Unsettable);
         assert!(!gives_way(&Error::Invalid("thread: no".into())));
+        // Told by its kind, not by words in some other invalid argument.
+        assert!(!gives_way(&Error::Invalid("set SIMEE_STATE_DIR to a directory".into())));
+    }
+
+    #[test]
+    fn an_assert_that_claimed_the_device_before_failing_did_not_give_way() {
+        let still_off =
+            Error::Service { op: "automation", message: "the helper asserted automation mode, but the device still says off".into() };
+        assert!(gives_way(&still_off));
+        // The helper asserts and holds the marker (put back at its stop): not `unsettable`.
+        assert_eq!(refused(true, &still_off), Yield::No);
+        assert_eq!(refused(false, &still_off), Yield::Unsettable);
+        let busy = Error::Service { op: "automation", message: "busy: automation mode on X is asserted by simee process 7".into() };
+        assert_eq!(refused(false, &busy), Yield::Held);
     }
 
     #[test]

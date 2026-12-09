@@ -39,7 +39,7 @@ after you agree, into simee's state directory ([cli.md](cli.md#desktop)).
 
 ## 3D device view
 
-⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_core::body`: phones, tablets,
+⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_body::body`: phones, tablets,
 foldables, watches, TVs, car head units and XR headsets and glasses) in perspective, with its live
 screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. It draws on both
 backends: Rune's native Metal backend, the default, has had depth attachments and MSAA resolves
@@ -54,11 +54,11 @@ and folded for the foldables; `scripts/media/demos.sh` renders those figures fro
 
 The scene the view draws belongs to the API (#156): `scene_get` and `scene_set` read and move the
 camera and each device's turn, and the window follows them. The camera, the body's placement and
-the stage layout are `sim_core::scene` (`camera`, `frame`), so `scene_describe` reports the same
+the stage layout are `sim_body::scene` (`camera`, `frame`), so `scene_describe` reports the same
 projection with no window open, and `scene_render` (`simee scene render <device> out.png`) draws a
 software preview of the scene with no window and no GPU. That preview has no environment effects
 and is not the window's GPU pixels. A press on the drawn screen is cast through
-`sim_core::scene::pick`, as `scene_locate` and `scene_tap` cast a point of the render. See
+`sim_body::scene::pick`, as `scene_locate` and `scene_tap` cast a point of the render. See
 [api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render-scene_tap-scene_play).
 
 ### What a body looks like
@@ -201,7 +201,7 @@ cushions are padded leather rolls between ribbed bolsters that rise toward the k
 pans and steel rails; the footwells have dark mats, stiffening beads and steel pedals. Gunmetal
 A-pillars, a header, a suede headliner and an angular mirror frame the windshield onto a city at
 night. It is a genre, not a copy: original shapes, with no marks, lettering or replicas of any
-maker's or game's design, and no wood. The data is `sim_core::body` (`car.rs` the housing,
+maker's or game's design, and no wood. The data is `sim_body::body` (`car.rs` the housing,
 `interior.rs` the cabin, `sculpt.rs` the shapes beyond rounded boxes: rounded boxes in any
 orientation, surfaces of revolution with knurling, and lofts through sections, crisp-edged where a
 point repeats, each closed and facing out); the scene only shades it (`scene/layout.rs`,
@@ -282,10 +282,10 @@ The headless `carplay-pair` scene (`SIMEE_VIEW=3d cargo run --features tooling -
 showing its own live screen. CarPlay is a projection on the phone, not a second device
 (`docs/design/device-links.md`: it is outside the link store), so the head unit is the phone's
 `scene::Companion`, not a linked member. Rows: the head unit is the car module's CarPlay row
-(`sim_core::body`, source note there: Apple's 800×480 minimum display at a nominal 7.5 inch panel,
+(`sim_body::body`, source note there: Apple's 800×480 minimum display at a nominal 7.5 inch panel,
 housing, keys, knob and dash estimated).
 
-- **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
+- **Layout.** `sim_body::body::beside` stands the head unit to the right of the phone, level with
   it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's housing: the pair uses
   the row without its cabin (`CarPlay-800x480-unit`, `body::PAIR_UNIT`), since a dash 135 mm wider
   each side would make the phone a speck. "Front faces in one plane" is the plane of the unit's
@@ -317,7 +317,7 @@ iPhone Duo's inner screen, which the simulator stores a quarter turn from uprigh
 upright (landscape) in the flat view and in 3D, its touches and edge swipes mapped back (#880).
 
 A foldable (#154) gets a hinge bar over the stage's bottom-left corner in 3D: an Open/Close
-toggle and a slider across the body's whole hinge range (the logic is `sim_core::hinge`). Both set
+toggle and a slider across the body's whole hinge range (the logic is `sim_body::hinge`). Both set
 one target angle, and the drawn hinge sweeps to it about the hinge's axis: the half without the
 cover screen holds still and the cover half swings, so the camera never flips; a sweep follows
 the body's motion profile (the iPhone Duo's is its runtime's recorded hand fold, about 0.6 s,
@@ -328,7 +328,7 @@ for half a second), or the live frame until it has been shown; each fades over t
 travel to where it faces away. Through a posture change (a sweep, a `fold` call out, and 3 s after)
 a black live frame doesn't reach the faces: the iPhone Duo blanks both screens for about 1.5 s as
 it swaps them, and each face keeps its last lit frame until the device sends a lit one (#896,
-`sim_core::screen_hold`). The kept frame lags the screen by 0.2 to 0.4 s: a copy is kept only after the live frame has
+`sim_body::screen_hold`). The kept frame lags the screen by 0.2 to 0.4 s: a copy is kept only after the live frame has
 read lit for 0.2 s, so the face shows a picture a little older than the last lit frame the device
 sent. A `fold` call that never
 returns holds for 15 s at most, counted from the latest call (each new call restarts the count,
@@ -570,7 +570,7 @@ head instead (#1135): a drag turns it, the world following the pointer at 90° p
 and sink, and the arrows turn 5° (a held key repeats); Esc or the button again stops, and other
 keys still type. Look left and right turn 15°, Recenter puts the head back where it booted. Each
 step is the API's `vision look` or `vision move`, on the same line as the pinches; steps made while
-the device is busy fold into one (`sim_core::headnav`). A pop-out window does all of this for the
+the device is busy fold into one (`sim_body::headnav`). A pop-out window does all of this for the
 device it shows (#1536): its toolbar has Look around, the turns and Recenter, a click pinches and
 the pointer gazes, and its calls go out on a line of its own, so nothing one window sends reaches
 another window's device.
@@ -581,7 +581,7 @@ keys move the head instead and a badge over the screen says so: a drag turns it 
 width, never past 89° up or down), **hold** W A S D to walk, E or Space and Q to rise and sink, the
 arrows to turn, and scroll to move forward and back along the view. Held keys walk at 1.4 m/s and
 turn 60°/s at the normal speed, speeding up over 0.15 s from rest and stopping the moment the key is
-released (`sim_core::headnav::Held`); the toolbar's speed cycles slow (0.4x), normal and fast
+released (`sim_body::headnav::Held`); the toolbar's speed cycles slow (0.4x), normal and fast
 (2.5x). The window ticks them at its frame rate and sends `xr move` and `xr rotate` on the
 console, one call in flight at a time: steps made while it is busy fold into the next, never queue: at most one `xr move` and one
 `xr rotate` wait, and a move made after a waiting turn is carried back through its yaw (moves are level). Losing focus
@@ -645,7 +645,7 @@ light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: foll
 
 While the 3D view shows a body, a **Look** button over the stage's bottom-right corner opens a panel
 (`desktop/src/look.rs`). **Case** has a swatch for each finish the body is sold in
-(`sim_core::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
+(`sim_body::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
 the body's own (the default, so nothing changes until you choose) and a `#rrggbb` field. The choice
 is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
 CLI (`simee finish <device> deep-blue`; `simee finish --body <device type>` lists that type's colors
@@ -656,7 +656,7 @@ frames. **Environment** picks off or one of the environments (a chip each) and s
 device, so every window showing a device agrees: every split pane (#1460) is lit by its own device's
 environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and a split view's
 panes and pop-out windows' 3D panes each draw their own device's case color (#1457, #1515). The body a
-color is checked against is the one drawn: `sim_core::body::for_listed` decides it for the window and
+color is checked against is the one drawn: `sim_body::body::for_listed` decides it for the window and
 the API alike, from the device as listed (an Android device's own AVD screen only while it runs).
 Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and `look-environment`.
 
@@ -700,13 +700,13 @@ Quality low draws the field's discs flat; medium adds the streetlights, the cars
 signs; high adds each disc's brighter rim (the eye's spherical aberration) and its colored fringe
 (the eye's chromatic aberration: red's disc smaller, blue's larger). Each disc is one cell's lookup
 (a light's center keeps inside its cell), so the cost doesn't grow with the number of lights. The
-lights are fixed data in `sim_core::environment::city` and the shader is `scene/environment_city.wgsl`.
+lights are fixed data in `sim_body::environment::city` and the shader is `scene/environment_city.wgsl`.
 The street behind the device isn't drawn: the stage stays one color, as for the other environments,
 and the bokeh is in the glass. Scenes: `night-city` (the reading angle at 3/4), `night-city-street`
 (held upright, face on: the street and its cars), `night-city-low` and `night-city-dim` (the screen at
 its floor).
 **Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
-(`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
+(`sim_body::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
 closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
 mostly them, lit green from above, with the trunks and understory at the horizon and a dim forest
 floor; the stage takes their green. The sun's full light reaches the device only through the gaps:
@@ -765,7 +765,7 @@ cabin's soft sky as before). A phone in a mount gets the drive on its glass but 
 color, as with every environment.
 
 **Jogging** (#1383) is the `jogging` environment: a run on a wooded trail on a clear morning, reading
-a phone held at the chest or glancing at a watch. The motion is `sim_core::environment::jog`'s `Gait`:
+a phone held at the chest or glancing at a watch. The motion is `sim_body::environment::jog`'s `Gait`:
 - **Cadence** is steps a minute, 170 unset (`cadence`, 120 to 220; recreational runners land near
   160-170 and trained ones near 180). The device bobs once a step (cadence / 60 Hz, 2.8 Hz at 170)
   and sways, rolls and yaws once a stride (two steps, half that). The trunk's own vertical
@@ -808,7 +808,7 @@ the trees), `jogging-low` (quality low), `jogging-watch` (an Apple Watch raised 
 `jogging-watch-swing` (between glances); `jogging-moving` runs, for `--frames`. The frame time at 60
 fps on an M1 is not measured yet (docs/benchmarks.md "Not yet measured").
 
-**The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
+**The model** (`sim_body::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
 the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
 "the screen at 40% in full sun" is a contrast ratio, `(white + reflected) / (black + reflected)`,
@@ -834,7 +834,7 @@ streak), and a lit night city draws its street's lights at low, adds the cars at
 farther blocks' lights at high, so every environment costs more at each level than the one below;
 a test counts each level's backdrop work for every preset and checks the shader's counts (#1480). The Fresnel term is
 Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
-e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
+e⁻²⁰ of it), at every level. The governor (`sim_body::environment::Governor`) steps down at once
 when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
 display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
 down. It is fed what the frame cost to make (#1479): the slower of the CPU time to encode the scene and
@@ -848,7 +848,7 @@ frames forgets the penalty. The governor starts again at `high`
 when the environment, its on/off state or the device changes. A pinned `render_quality` is never
 moved, and a frame whose lit scenes all pin theirs doesn't feed the governor. A frame counts when
 the main window asked for it at once after the last one (a sway, a lit split pane's sway, a camera
-move or a hinge's motion: `sim_core::environment::Cadence`), however long the gap, so a software
+move or a hinge's motion: `sim_body::environment::Cadence`), however long the gap, so a software
 renderer a second a frame steps down; a gap of 250 ms or more that nothing asked for is a still
 scene waking and doesn't count, and a frame with nothing lit starts the next run over (#1520). A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
 are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
@@ -883,7 +883,7 @@ split panes in a square-ish grid) in the 3D view, the hand's sway running.
 `scripts/bench/environment.sh` runs it over every environment and quality
 ([benchmarks.md](benchmarks.md#desktop-environment-effects)).
 
-**Adding an environment** is a module of its own (#1766): `sim_core::environment::<preset>` with
+**Adding an environment** is a module of its own (#1766): `sim_body::environment::<preset>` with
 its `PRESET` (its time, weather, coating, lamps and motion) and a test, one sorted line in
 `PRESETS`; `desktop/src/scene/environment/<preset>.rs` with its scenes, readout and, if it needs
 uniforms of its own, a `KIND` and a `pack` that tags and fills the shared block (`fr.env_extra`,

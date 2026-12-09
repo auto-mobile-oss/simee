@@ -3348,6 +3348,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -3359,6 +3360,14 @@ dependencies = [
  "base64",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]

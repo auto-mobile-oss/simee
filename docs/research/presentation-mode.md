@@ -221,7 +221,7 @@ The fit can't be exact today in two cases, both Rune gaps:
 ## Device body and the 3D view
 
 The flat view draws no device body: the "bezel" in `bezel.rs` is the 24-point edge-gesture band
-in the stage color, not hardware. The body (`sim_core::body`, docs/desktop.md "What a body looks
+in the stage color, not hardware. The body (`sim_body::body`, docs/desktop.md "What a body looks
 like") is drawn only by the 3D view, so Simulator.app's "Show Device Bezels" maps to the 3D view
 held face on: ⌘3 then ⌘0, the body in perspective with the live screen on its face.
 

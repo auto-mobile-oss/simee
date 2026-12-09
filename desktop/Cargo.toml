@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 emu-proto = { package = "simee-emu-proto", path = "../crates/emu-proto" }
+sim-body = { package = "simee-body", path = "../crates/sim-body" }
 sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
@@ -155,6 +156,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-audio]
 opt-level = 0
+[profile.ci.package.simee-body]
+opt-level = 0
 [profile.ci.package.simee-bundle]
 opt-level = 0
 [profile.ci.package.simee-camera]
@@ -188,6 +191,8 @@ opt-level = 0
 [profile.ci.package.simee-recording]
 opt-level = 0
 [profile.ci.package.simee-rtc]
+opt-level = 0
+[profile.ci.package.simee-trace]
 opt-level = 0
 [profile.ci.package.simee-winpipe]
 opt-level = 0
