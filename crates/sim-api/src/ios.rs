@@ -2564,6 +2564,82 @@ fn clipboard_set(board: &dyn paste::Pasteboard, text: &str) -> Result<Value, Str
     Ok(Value::Null)
 }
 
+/// Devices whose accessibility helper couldn't be had for `defaults` (#2744), by device set and
+/// UDID, with when and whether it lasts ([`retries_helper`]): their `defaults` runs as the stock
+/// tool meanwhile, without paying for another start.
+static NO_DEFAULTS_HELPER: std::sync::Mutex<Vec<NoHelper>> = std::sync::Mutex::new(Vec::new());
+
+/// A device set, a UDID, when its helper failed to start, and whether that lasts.
+type NoHelper = (Option<String>, String, std::time::Instant, bool);
+
+/// How long the helper gets to answer a `defaults` before the call goes on without it: well under
+/// the 10 s a stock spawn is allowed, so a stuck call stays near that.
+const DEFAULTS_HELPER_WITHIN: Duration = Duration::from_secs(4);
+/// The least a stock `defaults` after the helper is given when the caller set a limit.
+const DEFAULTS_STOCK_AT_LEAST: Duration = Duration::from_secs(2);
+/// How long a helper that failed to start (not for a lasting reason) is left alone.
+const DEFAULTS_HELPER_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+/// Whether a start failure `e` (coded) lasts: a runtime the helper isn't built for, or one it
+/// can't be built for, stays so. Anything else (not booted, a helper slow to listen on a loaded
+/// host) is tried again after [`DEFAULTS_HELPER_RETRY_AFTER`].
+fn start_failure_lasts(e: &str) -> bool {
+    [crate::observe::code::UNSUPPORTED, crate::observe::code::NOT_BUILT].iter().any(|code| e.starts_with(&format!("{code}: ")))
+}
+
+/// Whether to ask the helper again after a start failure `since` ago that `lasts` or not.
+fn retries_helper(lasts: bool, since: Duration) -> bool {
+    !lasts && since >= DEFAULTS_HELPER_RETRY_AFTER
+}
+
+/// The device's `defaults` with `args`: stdout and stderr (#2744). In a process that keeps the
+/// device's accessibility helper across calls (a server: `crate::holds_across_calls`) the helper
+/// answers what `defaults` prints through CFPreferences, one socket round trip instead of a spawn
+/// (100 to 240 ms), within [`DEFAULTS_HELPER_WITHIN`]; the first call starts the helper. A one-shot
+/// call, a form the helper leaves to the stock tool (`ios_ax::defaults_left_to_stock`, or its own
+/// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
+/// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
+/// and didn't answer fails instead: it could still land after the stock tool's.
+fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
+    use crate::observe_ios::DefaultsFailure;
+    use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
+    let started = std::time::Instant::now();
+    let udid = d.udid();
+    let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    skipped.retain(|(_, _, at, lasts)| !retries_helper(*lasts, at.elapsed()));
+    let skip = skipped.iter().any(|(s, u, ..)| s.as_deref() == set && *u == udid);
+    drop(skipped);
+    if crate::holds_across_calls() && !skip && ios_ax::defaults_left_to_stock(args).is_none() {
+        let budget = within.map_or(DEFAULTS_HELPER_WITHIN, |w| w.min(DEFAULTS_HELPER_WITHIN));
+        match crate::observe_ios::defaults(set.map(str::to_owned), &udid, args, budget) {
+            Ok(Defaults::Printed { out, err }) => return Ok((out, err)),
+            Ok(Defaults::Stock(_)) | Err(DefaultsFailure::Untouched(_)) => {}
+            Err(DefaultsFailure::Start(e)) => {
+                eprintln!("simee: {udid}'s defaults run as the stock tool: {e}");
+                let lasts = start_failure_lasts(&e);
+                let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                skipped.push((set.map(str::to_owned), udid.clone(), std::time::Instant::now(), lasts));
+            }
+            Err(DefaultsFailure::Unanswered(e)) => match ios_ax::after_unanswered(args) {
+                Fallback::Stock => {}
+                Fallback::Fail => {
+                    return Err(format!(
+                        "the device's accessibility helper took the `defaults {}` and didn't answer: {e}; the stock tool wasn't run, \
+                         since the helper's change could still land after it",
+                        args.first().map_or("", String::as_str)
+                    ));
+                }
+            },
+        }
+    }
+    let out = match within {
+        Some(t) => d.exec_within("defaults", args, &[], t.saturating_sub(started.elapsed()).max(DEFAULTS_STOCK_AT_LEAST)),
+        None => d.exec("defaults", args, &[]),
+    }
+    .map_err(err)?;
+    Ok((out.stdout, out.stderr))
+}
+
 /// Where `locale` keeps what the device's global domain held before its first set (#164), so a
 /// reset can write it back: in the device's own data directory, gone with the device.
 fn locale_saved_path(d: &Device) -> std::path::PathBuf {
@@ -2573,7 +2649,7 @@ fn locale_saved_path(d: &Device) -> std::path::PathBuf {
 /// `locale` (#164): the device's languages, region format, an app's languages, the time zone and
 /// right-to-left, through the device's own `defaults` and `launchctl`, each read back
 /// (`sim_core::locale::ios_apply`). Apps pick each up when they launch.
-fn locale(d: &Device, p: &Value) -> Result<Value, String> {
+fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::locale::{Change, Request, Wanted};
     let reset = opt_bool(p, "reset")?.unwrap_or(false);
     let req = Request::new(sim_core::platform::Platform::Ios, need_str(p, "setting")?, p.get("value"), reset, str_param(p, "bundle_id"))?;
@@ -2590,6 +2666,9 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
     }
     let path = locale_saved_path(d);
     let mut run = |program: &str, args: &[String]| {
+        if program == "defaults" {
+            return run_defaults(set, d, args, Some(Duration::from_secs(10)));
+        }
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     // Held across the read, the device's defaults and the write, so a concurrent call can't drop
@@ -2603,9 +2682,9 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
 /// `InvertColorsEnabled` in the device's `com.apple.Accessibility` domain, through its own
 /// `defaults`; every other field answers unavailable with its reason.
-fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
+fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
-    struct Defaults<'a>(&'a Device);
+    struct Defaults<'a>(Option<&'a str>, &'a Device);
     impl a::Exec for Defaults<'_> {
         fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
             let out = self.read(argv)?;
@@ -2614,8 +2693,13 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
 
         fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
             let (program, args) = argv.split_first().ok_or("an empty command")?;
-            let out = self.0.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
-            Ok(format!("{}{}", out.stdout, out.stderr))
+            let (out, stderr) = if program == "defaults" {
+                run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
+            } else {
+                let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+                (o.stdout, o.stderr)
+            };
+            Ok(format!("{out}{stderr}"))
         }
     }
     if let Some(req) = &req {
@@ -2625,7 +2709,7 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `accessibility` runs the device's own defaults".into());
     }
-    let mut sh = Defaults(d);
+    let mut sh = Defaults(set, d);
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
@@ -2639,7 +2723,7 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
 /// what makes keys type it. `host` follows the Mac's current keyboard input source. A set with
 /// `save: false` keeps nothing for a plain `restore`, and a `restore` given `restore_to` (a read's)
 /// writes exactly that back, leaving the saved state alone: the desktop's follow (#1244).
-fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
+fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::keyboard_layout as kl;
     let wanted = kl::wanted(str_param(p, "layout"), || {
         let out = std::process::Command::new("defaults")
@@ -2661,6 +2745,9 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     }
     let path = Path::new(&d.data_path()).join("simee").join("keyboard-layout-saved.json");
     let mut run = |program: &str, args: &[String]| {
+        if program == "defaults" {
+            return run_defaults(set, d, args, Some(Duration::from_secs(10)));
+        }
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     let note = kl::note(wanted);
@@ -5108,19 +5195,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             clipboard_set(&paste::Simctl { set: set.as_deref(), udid: &udid }, need_str(p, "text")?)
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
-        "locale" => locale(&s.device(p)?, p),
+        "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         // The display accommodations by one set of names on both platforms (#674).
-        "accessibility" => accessibility(&s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
-        "accessibility_reset" => accessibility(&s.device(p)?, None),
+        "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
+        "accessibility_reset" => accessibility(s.set()?.as_deref(), &s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
         "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),
         "hardware_keyboard" => ok(s.device(p)?.set_hardware_keyboard(need_bool(p, "on")?)),
         // The hardware keyboard's layout, the host's by default (#1244).
-        "keyboard_layout" => keyboard_layout(&s.device(p)?, p),
+        "keyboard_layout" => keyboard_layout(s.set()?.as_deref(), &s.device(p)?, p),
         "ca_debug" => {
             let option =
                 p.get("option").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `option`")?;
@@ -5223,8 +5310,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"bytes": sim_debug::storage::size(&path)}))
         }
         "defaults_read" => {
-            let out = s.device(p)?.exec("defaults", &["read".to_owned(), need_str(p, "domain")?.to_owned()], &[]).map_err(err)?;
-            if out.stdout.is_empty() { Err(out.stderr.trim().to_owned()) } else { Ok(Value::String(out.stdout)) }
+            let args = ["read".to_owned(), need_str(p, "domain")?.to_owned()];
+            let (out, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+            if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
             let ty = match str_param(p, "type").unwrap_or("string") {
@@ -5237,8 +5325,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let value =
                 p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
-            let out = s.device(p)?.exec("defaults", &args, &[]).map_err(err)?;
-            if out.stderr.trim().is_empty() || !out.stderr.contains("rror") { Ok(Value::Null) } else { Err(out.stderr.trim().to_owned()) }
+            let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+            if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
         "crash_reports" => serde_json::to_value(sim_debug::storage::crash_reports(&s.device(p)?.info().udid)).map_err(err),
         "info" => {
@@ -5562,6 +5650,22 @@ mod tests {
             assert!(e.contains(name) && e.contains("Android only"), "{e}");
         }
         assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
+    #[test]
+    fn a_helper_start_failure_for_the_runtime_lasts_and_any_other_is_retried_later() {
+        // #2744: a runtime the helper isn't built for stays stock; a helper slow to listen on a
+        // loaded host, or a device not booted yet, is left alone for a while, then asked again.
+        assert!(super::start_failure_lasts("unsupported: iOS 15.0 has no simulator SDK"));
+        assert!(super::start_failure_lasts("not_built: the accessibility helper can't be built: clang"));
+        assert!(!super::start_failure_lasts("extract: accessibility helper: the helper wasn't listening in 10s"));
+        assert!(!super::start_failure_lasts("not_booted: iPhone 17 isn't booted; boot it first"));
+        assert!(!super::retries_helper(true, std::time::Duration::from_secs(86_400)));
+        assert!(!super::retries_helper(false, std::time::Duration::from_secs(10)));
+        assert!(!super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER - std::time::Duration::from_secs(1)));
+        assert!(super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER));
+        // The helper's budget leaves the stock tool most of a locale call's 10 s.
+        assert!(super::DEFAULTS_HELPER_WITHIN + super::DEFAULTS_STOCK_AT_LEAST <= std::time::Duration::from_secs(10));
     }
 
     /// `foreground`'s native path (#2627): one failed read nulls its own fields and the call
