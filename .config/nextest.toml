@@ -16,11 +16,18 @@ success-output = "immediate"
 [test-groups]
 whep-browser = { max-threads = 1 }
 compute = { max-threads = "num-cpus" }
+device-parity = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(simee-whep-tests)'
 test-group = 'whep-browser'
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# The parity_backend device tests share one device's front app, keyboard, screen lock and radios
+# (#2946): one at a time. The test file's own lock covers plain `cargo test -- --ignored`.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(parity_backend)'
+test-group = 'device-parity'
 
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`

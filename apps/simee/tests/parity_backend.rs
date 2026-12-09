@@ -9,6 +9,17 @@
 //! ```
 
 use serde_json::{Value, json};
+use std::sync::{Mutex, MutexGuard};
+
+/// The device tests change state one device shares (the front app, the keyboard, screen sleep and
+/// lock, the radios), so they run one at a time (#2946): this lock serializes them under plain
+/// `cargo test -- --ignored`, and `.config/nextest.toml`'s `device-parity` group does under nextest.
+static DEVICE: Mutex<()> = Mutex::new(());
+
+/// Holds the device for one test; a test that panicked while holding it does not poison the rest.
+fn device_lock() -> MutexGuard<'static, ()> {
+    DEVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// What one parity run found: each path's result and where they disagree.
 struct Parity {
@@ -70,6 +81,7 @@ fn help_lists_screenshots_two_backends_on_each_platform() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn screenshot_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -79,6 +91,7 @@ fn screenshot_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn screenshot_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -92,6 +105,7 @@ fn screenshot_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn settle_ready_ui_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -114,6 +128,7 @@ fn settle_ready_ui_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID with an app installed"]
 fn app_info_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -134,6 +149,7 @@ fn app_info_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn app_info_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -150,6 +166,7 @@ fn app_info_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn wait_idle_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -170,6 +187,7 @@ fn wait_idle_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn display_profile_stock_and_auto_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -187,6 +205,7 @@ fn display_profile_stock_and_auto_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn connectivity_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -202,6 +221,7 @@ fn connectivity_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn intent_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -237,6 +257,7 @@ fn intent_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn content_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -366,6 +387,7 @@ fn users_and_getprop_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn ime_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -419,6 +441,7 @@ fn ime_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -498,6 +521,7 @@ fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
 fn app_links_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -516,6 +540,7 @@ fn app_links_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn foreground_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -531,10 +556,15 @@ fn foreground_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted AVD with no secure lock in SIMEE_E2E_AVD"]
 fn wake_and_unlock_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
     let mut session = sim_api::Session::default();
+    // A fresh AVD has its lock screen disabled, so SLEEP would not lock it: enable it for the test
+    // and put the setting back after (#2946).
+    let was_disabled = lock_screen_disabled(&mut session, &avd);
+    set_lock_screen_disabled(&mut session, &avd, false);
     let mut locked_run = |backend: &str| {
         sim_api::call_method(&mut session, "key", &json!({"device": avd, "android_keycode": "SLEEP", "backend": "stock"})).expect("sleep");
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -549,7 +579,23 @@ fn wake_and_unlock_native_and_stock_agree_on_android() {
     let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored("wake_and_unlock"));
     assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}\nnative {native}\nstock {stock}");
     let again = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": avd})).expect("again");
+    set_lock_screen_disabled(&mut session, &avd, was_disabled);
     assert_eq!(again["steps"], json!([]), "an unlocked device is left alone: {again}");
+}
+
+/// `locksettings <args>` in the guest; its output.
+fn locksettings(session: &mut sim_api::Session, avd: &str, args: &[&str]) -> String {
+    let r = sim_api::call_method(session, "exec", &json!({"device": avd, "program": "locksettings", "args": args})).expect("locksettings");
+    r["stdout"].as_str().unwrap_or_default().trim().to_string()
+}
+
+/// Whether the AVD's lock screen is disabled (`locksettings get-disabled`).
+fn lock_screen_disabled(session: &mut sim_api::Session, avd: &str) -> bool {
+    locksettings(session, avd, &["get-disabled"]) == "true"
+}
+
+fn set_lock_screen_disabled(session: &mut sim_api::Session, avd: &str, disabled: bool) {
+    locksettings(session, avd, &["set-disabled", if disabled { "true" } else { "false" }]);
 }
 
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
@@ -557,6 +603,7 @@ fn wake_and_unlock_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn wake_and_unlock_unlocks_a_simulator() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -583,6 +630,7 @@ fn wake_and_unlock_unlocks_a_simulator() {
 #[test]
 #[ignore = "needs a booted Google APIs AVD (API 30+) in SIMEE_E2E_AVD"]
 fn keyboard_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -637,6 +685,7 @@ fn app_lifecycle_parity(device: &str, app: &str) {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn app_lifecycle_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -647,6 +696,7 @@ fn app_lifecycle_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn app_lifecycle_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
