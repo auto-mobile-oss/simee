@@ -357,7 +357,7 @@ device is gone: the plan is a dry run first, and the run takes its `plan_token`,
 A directory is removed only when all of these hold, checked again right before it is deleted:
 
 - its UDID is in no known device set: the default set, the process's, Xcode's test and preview sets,
-  simee's registered sets, and the same under every other home in `/Users` (CI runners);
+  simee's registered sets, and the same under every other visible home directory in `/Users` (CI runners; a home simee can't read is skipped and `notes` says so);
 - no `launchd_sim` runs for that UDID;
 - its newest file, at any depth, is older than a day.
 

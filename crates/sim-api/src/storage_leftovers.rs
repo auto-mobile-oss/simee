@@ -25,6 +25,8 @@ pub(crate) struct Host {
     pub running: Result<BTreeSet<String>, String>,
     /// The device set directories to read (see [`set_paths`]), or why they couldn't be listed.
     pub sets: Result<Vec<PathBuf>, String>,
+    /// What was skipped while finding them, for `storage`'s notes.
+    pub notes: Vec<String>,
 }
 
 /// The host's roots, on macOS.
@@ -37,7 +39,9 @@ pub(crate) fn live_host() -> Option<Host> {
         Ok(o) => Err(format!("ps exited with {}", o.status)),
         Err(e) => Err(format!("ps: {e}")),
     };
-    Some(Host { tmp: PathBuf::from("/private/var/tmp"), logs: home.join("Library/Logs/CoreSimulator"), running, sets: set_paths(&home) })
+    let mut notes = Vec::new();
+    let sets = set_paths(&home, Path::new("/Users"), &mut notes);
+    Some(Host { tmp: PathBuf::from("/private/var/tmp"), logs: home.join("Library/Logs/CoreSimulator"), running, sets, notes })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -45,23 +49,37 @@ pub(crate) fn live_host() -> Option<Host> {
     None
 }
 
+/// The sets under a home: the default, Xcode's test and preview sets. (`set_paths` is built on every
+/// host so its tests run everywhere; only macOS calls it outside them.)
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+const HOME_SETS: [&str; 3] = [
+    "Library/Developer/CoreSimulator/Devices",
+    "Library/Developer/XCTestDevices",
+    "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
+];
+
 /// Every device set directory a device could be in: the default set, the process's, Xcode's test
-/// and preview sets, simee's registry, and the same under every other home in `/Users` (CI
-/// runners' sets). A home that can't be listed is skipped; a registry that can't be read is an
-/// error, since the sets it names are then unknown.
-#[cfg(target_os = "macos")]
-fn set_paths(home: &Path) -> Result<Vec<PathBuf>, String> {
+/// and preview sets, simee's registry, and the same under every other home in `users` (CI
+/// runners' sets). Only real, visible directories of `users` count (`.localized` is a file, a
+/// link may lead anywhere); a home that can't be read is skipped with a note, since its devices
+/// can't be listed and a non-root simee couldn't remove its temp directories anyway. A registry
+/// that can't be read is an error: the sets it names are then unknown.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn set_paths(home: &Path, users: &Path, notes: &mut Vec<String>) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut homes = vec![home.to_path_buf()];
-    homes.extend(std::fs::read_dir("/Users").into_iter().flatten().flatten().map(|e| e.path()));
-    for h in homes {
-        for rel in [
-            "Library/Developer/CoreSimulator/Devices",
-            "Library/Developer/XCTestDevices",
-            "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
-        ] {
-            out.push(h.join(rel));
+    for entry in std::fs::read_dir(users).into_iter().flatten().flatten() {
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden || entry.path() == home || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
         }
+        match std::fs::read_dir(entry.path()) {
+            Ok(_) => homes.push(entry.path()),
+            Err(e) => notes.push(format!("{} couldn't be read ({e}): its device sets are skipped", entry.path().display())),
+        }
+    }
+    for h in homes {
+        out.extend(HOME_SETS.iter().map(|rel| h.join(rel)));
     }
     if let Ok(Some(set)) = crate::default_device_set() {
         out.push(PathBuf::from(set));
@@ -85,7 +103,8 @@ pub(crate) fn known_udids(sets: &[PathBuf]) -> Result<BTreeSet<String>, String> 
                 let names: Vec<String> = read.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
                 known.extend(left::set_udids(names.iter().map(String::as_str)));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // No set there (a home without simulators, or a path that is a file).
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
             Err(e) => return Err(format!("{}: {e}", set.display())),
         }
     }
@@ -127,7 +146,7 @@ fn verdict(h: &Host, udid: &str, dir: &Path, now: u64) -> Result<Verdict, String
 
 /// The leftovers under the host's two roots, one cache item each. `bytes` only when `sizes`.
 pub(crate) fn scan(h: &Host, sizes: bool, now: u64) -> (Vec<Item>, Vec<String>) {
-    let mut notes = Vec::new();
+    let mut notes = h.notes.clone();
     let mut items = Vec::new();
     if let Err(e) = &h.running {
         notes.push(format!("running simulators couldn't be listed ({e}): CoreSimulator's temp and log directories are kept"));

@@ -56,7 +56,13 @@ fn world(tag: &str) -> World {
     fs::write(tmp.join(format!("{TMP}{GONE}.lock")), "x").expect("stray");
     aged(&tmp.join("com.apple.CoreSimulator.SimDevice.Global"), 5 * DAY);
     aged(&tmp.join("unrelated"), 5 * DAY);
-    let host = Host { tmp, logs, running: Ok(BTreeSet::from([RUNNING.to_owned()])), sets: Ok(vec![set, root.join("no-such-set")]) };
+    let host = Host {
+        tmp,
+        logs,
+        running: Ok(BTreeSet::from([RUNNING.to_owned()])),
+        sets: Ok(vec![set, root.join("no-such-set")]),
+        notes: Vec::new(),
+    };
     World { root, host }
 }
 
@@ -222,4 +228,46 @@ fn sizes_are_measured_only_when_asked() {
     let (items, _) = scan(&w.host, false, now());
     assert!(items.iter().all(|i| i.bytes.is_none()));
     let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn a_users_root_with_a_file_and_an_unreadable_home_still_finds_every_readable_set() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("users");
+    let (users, home) = (root.join("Users"), root.join("Users/me"));
+    fs::create_dir_all(&home).expect("home");
+    fs::write(users.join(".localized"), "").expect("file");
+    fs::create_dir_all(users.join("Shared")).expect("shared");
+    fs::create_dir_all(users.join(".hidden")).expect("hidden");
+    let runner = users.join("runner");
+    fs::create_dir_all(runner.join("Library/Developer/CoreSimulator/Devices").join(GONE)).expect("runner set");
+    std::os::unix::fs::symlink(&runner, users.join("link")).expect("link");
+    let locked = users.join("locked");
+    fs::create_dir_all(&locked).expect("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let unreadable = fs::read_dir(&locked).is_err(); // root reads anything
+
+    let mut notes = Vec::new();
+    let sets = set_paths(&home, &users, &mut notes).expect("sets");
+    assert!(sets.iter().any(|s| s.starts_with(&runner)), "a runner's home counts: {sets:?}");
+    assert!(
+        !sets
+            .iter()
+            .any(|s| s.starts_with(users.join(".localized")) || s.starts_with(users.join(".hidden")) || s.starts_with(users.join("link")))
+    );
+    assert_eq!(notes.iter().any(|n| n.contains("locked")), unreadable, "{notes:?}");
+    assert_eq!(sets.iter().any(|s| s.starts_with(&locked)), !unreadable);
+    // The file `.localized` can't make the reading fail, and the runner's device is known.
+    let known = known_udids(&sets).expect("known");
+    assert!(known.contains(GONE));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod back");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_set_path_that_is_a_file_is_no_set() {
+    let root = temp("fileset");
+    fs::write(root.join("x"), "").expect("file");
+    assert_eq!(known_udids(&[root.join("x"), root.join("x/Library")]).expect("known"), BTreeSet::new());
+    let _ = fs::remove_dir_all(root);
 }
