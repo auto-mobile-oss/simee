@@ -49,6 +49,9 @@ const SILENT_RETRY: Duration = Duration::from_secs(30);
 /// How long the first call waits for a new stream's first line before answering with none.
 const FIRST_LINE: Duration = Duration::from_millis(1_500);
 
+/// How many lines a regex read scans before the regex and `lines` cut them: all a window holds.
+const SCAN_ALL: usize = 1 << 24;
+
 /// Lines `logs` answers when `lines` isn't given.
 const DEFAULT_LINES: u64 = 1_000;
 
@@ -169,12 +172,15 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     }
     let Options { last, lines, stream, filters } = options(p)?;
     if filters.any() {
-        return filtered(android, d, &filters, last, lines)
-            .map(|l| log_query::matching(l, re.as_ref()).into_iter().map(Value::String).collect());
+        // The regex is part of the filter: the newest `lines` of the matches, not the matches among
+        // the newest `lines`.
+        return filtered(android, d, &filters, re.as_ref(), last, lines).map(|l| l.into_iter().map(Value::String).collect());
     }
     let dir = d.avd.as_ref().map(|a| a.dir.clone());
-    let mut out = dir.as_ref().map_or_else(Vec::new, |dir| sim_android::console_log_tail(dir, lines / 4));
-    let rest = lines - out.len();
+    // With a regex the cap comes after it: read the whole window, keep the newest matches.
+    let scan = if re.is_some() { SCAN_ALL } else { lines };
+    let mut out = dir.as_ref().map_or_else(Vec::new, |dir| sim_android::console_log_tail(dir, scan / 4));
+    let rest = scan - out.len();
     let live = match (stream, &d.running) {
         (true, Some(running)) => d.adb(android).ok().and_then(|adb| {
             let (serial, source) = (running.serial(), AdbSource(adb));
@@ -188,7 +194,8 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
         Some(live) => out.extend(live),
         None => out.extend(dir.map_or_else(Vec::new, |dir| sim_android::logcat_tail(&dir, rest))),
     }
-    Ok(log_query::matching(out, re.as_ref()).into_iter().map(Value::String).collect())
+    let matched = log_query::matching(out, re.as_ref());
+    Ok(matched[matched.len().saturating_sub(lines)..].iter().cloned().map(Value::String).collect())
 }
 
 /// Whether a `logs` call reads the running device's log through one of its two paths (#2477):
@@ -364,23 +371,36 @@ pub(crate) fn run_stock(sh: &impl Shell, q: &Query, re: Option<&LinePattern>) ->
 
 /// `logs` with filters: a running device's `logcat -d`, else (not running, or no adb to reach it,
 /// as the unfiltered answer falls back) emu's logcat file filtered here.
-fn filtered(android: &Android, d: &sim_android::Device, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
+fn filtered(
+    android: &Android,
+    d: &sim_android::Device,
+    filters: &Filters,
+    re: Option<&LinePattern>,
+    last: Duration,
+    lines: usize,
+) -> Result<Vec<String>, String> {
     let why = match d.running.as_ref().map(|_| d.adb(android)) {
         // `logcat -d` runs the adb binary: a host with only simee's own client has none to ask.
         Some(Ok(adb)) => match adb.binary() {
-            Ok(_) => return device_lines(&adb, filters, last, lines),
+            Ok(_) => return device_lines(&adb, filters, re, last, lines),
             Err(e) => format!("adb can't reach {} ({e})", d.info.name),
         },
         Some(Err(e)) => format!("adb can't reach {} ({e})", d.info.name),
         None => format!("{} isn't running", d.info.name),
     };
-    file_lines(d.avd.as_ref().map(|a| a.dir.as_path()), filters, lines, &why)
+    file_lines(d.avd.as_ref().map(|a| a.dir.as_path()), filters, re, lines, &why)
 }
 
 /// The newest `lines` of emu's logcat file in the AVD directory `dir` that `filters` keep, read
 /// because of `why` (the device can't be asked). An app, or a level below the file's own, is an
 /// error that says so: the file can't answer it, and an empty list would say there were no lines.
-fn file_lines(dir: Option<&std::path::Path>, filters: &Filters, lines: usize, why: &str) -> Result<Vec<String>, String> {
+fn file_lines(
+    dir: Option<&std::path::Path>,
+    filters: &Filters,
+    re: Option<&LinePattern>,
+    lines: usize,
+    why: &str,
+) -> Result<Vec<String>, String> {
     if let Some(app) = &filters.app {
         return Err(format!("{why}: an app's lines ({app}) are read from the running device over adb"));
     }
@@ -393,7 +413,7 @@ fn file_lines(dir: Option<&std::path::Path>, filters: &Filters, lines: usize, wh
     let Some(dir) = dir else { return Ok(Vec::new()) };
     // The whole file (emu rolls it over at 4 MiB): what the filter keeps may be anywhere in it.
     let all = sim_android::logcat_tail(dir, usize::MAX);
-    Ok(keep(all.iter().map(String::as_str), filters, None, lines))
+    Ok(keep(all.iter().map(String::as_str).filter(|l| re.is_none_or(|re| re.is_match(l))), filters, None, lines))
 }
 
 /// The guest's `logcat -d` from `$1` seconds ago (by the guest's clock) with the rest of the
@@ -405,7 +425,13 @@ const ONE_SHOT: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits 
 
 /// The device's log lines of the window `last` that `filters` keep, the newest `lines`, oldest
 /// first: one `logcat -d` in the guest, the app found by uid (API 30+) or by its processes.
-fn device_lines(adb: &sim_android::apps::Adb, filters: &Filters, last: Duration, lines: usize) -> Result<Vec<String>, String> {
+fn device_lines(
+    adb: &sim_android::apps::Adb,
+    filters: &Filters,
+    re: Option<&LinePattern>,
+    last: Duration,
+    lines: usize,
+) -> Result<Vec<String>, String> {
     let mut args = vec!["-c".to_owned(), LOGCAT_SINCE.to_owned(), "sh".to_owned(), last.as_secs().to_string()];
     let mut pids = None;
     if let Some(app) = &filters.app {
@@ -436,7 +462,7 @@ fn device_lines(adb: &sim_android::apps::Adb, filters: &Filters, last: Duration,
     if ran.exit_code.is_some_and(|c| c != 0) {
         return Err(format!("logcat -d failed: {}", ran.stderr.trim()));
     }
-    Ok(keep(ran.stdout.lines(), filters, pids.as_deref(), lines))
+    Ok(keep(ran.stdout.lines().filter(|l| re.is_none_or(|re| re.is_match(l))), filters, pids.as_deref(), lines))
 }
 
 /// The installed `package`'s uid, as `pm list packages -U` prints it (`package:<name> uid:<n>`).

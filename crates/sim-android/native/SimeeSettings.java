@@ -1630,6 +1630,8 @@ public final class SimeeSettings {
         static final int ENTRY_ROOM = 5 * 1024 + 256;
         /** How long logd may take to dump. */
         static final int READ_TIMEOUT_MS = 20_000;
+        /** The most bytes of entries one read ships: the host's one-shot limit, as stock's `logcat -d`. */
+        static final int MAX_BYTES = 16 << 20;
 
         static JSONObject run(JSONObject req) throws Exception {
             JSONArray lids = req.getJSONArray("lids");
@@ -1678,7 +1680,13 @@ public final class SimeeSettings {
                 InputStream in = s.getInputStream();
                 byte[] buf = new byte[ENTRY_ROOM];
                 int n;
+                long total = 0;
                 while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > MAX_BYTES) {
+                        return error("failed", "logcat printed more than " + (MAX_BYTES >> 20)
+                                + " MiB for this window, so its newest lines were cut: ask a shorter `last`, a later `since` or a narrower filter");
+                    }
                     JSONArray e = entry(ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN), n, zone);
                     if (e != null) {
                         entries.put(e);

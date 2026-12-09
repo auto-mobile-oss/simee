@@ -567,6 +567,7 @@ fn wake_and_unlock_native_and_stock_agree_on_android() {
     // and put the setting back after (#2946).
     let was_disabled = lock_screen_disabled(&mut session, &avd);
     set_lock_screen_disabled(&mut session, &avd, false);
+    let _restore = RestoreLockScreen { avd: avd.clone(), disabled: was_disabled };
     let mut locked_run = |backend: &str| {
         sim_api::call_method(&mut session, "key", &json!({"device": avd, "android_keycode": "SLEEP", "backend": "stock"})).expect("sleep");
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -581,8 +582,19 @@ fn wake_and_unlock_native_and_stock_agree_on_android() {
     let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored("wake_and_unlock"));
     assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}\nnative {native}\nstock {stock}");
     let again = sim_api::call_method(&mut session, "wake_and_unlock", &json!({"device": avd})).expect("again");
-    set_lock_screen_disabled(&mut session, &avd, was_disabled);
     assert_eq!(again["steps"], json!([]), "an unlocked device is left alone: {again}");
+}
+
+/// Puts the lock-screen setting back when dropped, so a failed test leaves it as it found it.
+struct RestoreLockScreen {
+    avd: String,
+    disabled: bool,
+}
+
+impl Drop for RestoreLockScreen {
+    fn drop(&mut self) {
+        set_lock_screen_disabled(&mut sim_api::Session::default(), &self.avd, self.disabled);
+    }
 }
 
 /// `locksettings <args>` in the guest; its output.

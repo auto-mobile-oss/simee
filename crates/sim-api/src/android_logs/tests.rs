@@ -218,7 +218,7 @@ mod one_shot {
     fn an_app_on_api_30_and_up_is_filtered_by_its_uid_in_the_guest() {
         let rig = rig("uid", 34);
         let f = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "debug"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(120), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(120), 100).expect("lines");
         // The window by the guest's clock (`date` says 1000000), the uid, then the spec.
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999880.000 --uid=10123 MyApp:D *:S");
         assert!(rig.guest_calls().iter().any(|c| c == "pm list packages -U com.example.app"), "{:?}", rig.guest_calls());
@@ -234,14 +234,14 @@ mod one_shot {
             "11-29 10:00:00.000  4321  4321 I App     : main\n11-29 10:00:01.000  4400  4400 I App     : remote\n11-29 10:00:02.000   900   900 I Ui      : other\n",
         );
         let f = filters(json!({"bundle_id": "com.example.app"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100).expect("lines");
         assert_eq!(lines.len(), 2, "both of the app's processes, not SystemUI's: {lines:?}");
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999940.000 *:I");
         // An app with no process has nothing that can be told apart: no logcat at all, and an
         // error that says why, not an empty list that reads as "no lines" (it just crashed).
         let none = filters(json!({"bundle_id": "com.example.gone"})).expect("filters");
         let before = rig.guest_calls().len();
-        let e = device_lines(&rig.adb(SERIAL), &none, Duration::from_secs(60), 100).expect_err("no process");
+        let e = device_lines(&rig.adb(SERIAL), &none, None, Duration::from_secs(60), 100).expect_err("no process");
         assert!(e.starts_with("com.example.gone has no running process: before API 30"), "{e}");
         assert!(e.contains("API 30 and up"), "{e}");
         assert!(!rig.guest_calls()[before..].iter().any(|c| c.starts_with("logcat ")), "{:?}", rig.guest_calls());
@@ -251,13 +251,13 @@ mod one_shot {
     fn a_tag_and_level_alone_ask_nothing_about_apps_and_an_uninstalled_app_is_an_error() {
         let rig = rig("tag", 36);
         let f = filters(json!({"tag": "Other", "min_level": "error"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(86_400 * 30), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(86_400 * 30), 100).expect("lines");
         assert_eq!(lines, [LOG[5]]);
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 0.000 Other:E *:S", "a window before the guest's epoch starts at 0");
         assert!(!rig.guest_calls().iter().any(|c| c.starts_with("pm ") || c.starts_with("getprop ")), "{:?}", rig.guest_calls());
         let f = filters(json!({"bundle_id": "com.example.missing"})).expect("filters");
         assert_eq!(
-            device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100),
+            device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100),
             Err("com.example.missing isn't installed on the device".into())
         );
     }
@@ -269,11 +269,11 @@ mod one_shot {
         let line = "11-29 10:00:00.000   100   100 I MyApp   : xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n";
         rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() + 2));
         let f = filters(json!({"tag": "MyApp"})).expect("filters");
-        let e = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect_err("cut");
+        let e = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100).expect_err("cut");
         assert!(e.starts_with("logcat printed more than 16 MiB for this window"), "{e}");
         // Neighbor: just under the cap is answered.
         rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() - 1));
-        assert_eq!(device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 3).map(|l| l.len()), Ok(3));
+        assert_eq!(device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 3).map(|l| l.len()), Ok(3));
     }
 }
 
@@ -288,24 +288,36 @@ fn saved_logcat(tag: &str) -> sim_core::scratch::Scratch {
     dir
 }
 
+/// The regex is applied before the `lines` cap: the newest matches, not the matches among the newest.
+#[cfg(unix)]
+#[test]
+fn a_regex_keeps_the_newest_matches_not_the_matches_among_the_newest() {
+    let dir = saved_logcat("regex-cap");
+    let f = filters(json!({"tag": "Other"})).expect("filters");
+    let re = log_query::parse_regex(&json!({"regex": "warn"})).expect("regex");
+    // One line matches and it is older than the newest line: a cap before the regex would lose it.
+    assert_eq!(file_lines(Some(&dir), &f, re.as_ref(), 1, "off"), Ok(vec![LOG[3].to_owned()]));
+    assert_eq!(file_lines(Some(&dir), &f, None, 1, "off"), Ok(vec![LOG[5].to_owned()]));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_saved_logcat_answers_a_tag_and_level_and_refuses_what_it_cant_hold() {
     let dir = saved_logcat("refuse");
     let f = |p: Value| filters(p).expect("filters");
     let why = "phone isn't running";
-    let got = file_lines(Some(&dir), &f(json!({"tag": "Other"})), 100, why).expect("tag");
+    let got = file_lines(Some(&dir), &f(json!({"tag": "Other"})), None, 100, why).expect("tag");
     assert_eq!(got, [LOG[3], LOG[5]]);
-    assert_eq!(file_lines(Some(&dir), &f(json!({"min_level": "error"})), 100, why), Ok(vec![LOG[4].to_owned(), LOG[5].to_owned()]));
+    assert_eq!(file_lines(Some(&dir), &f(json!({"min_level": "error"})), None, 100, why), Ok(vec![LOG[4].to_owned(), LOG[5].to_owned()]));
     // Below info: the file never had those lines, so an empty answer would be a false "none".
     for level in ["debug", "verbose"] {
-        let e = file_lines(Some(&dir), &f(json!({"min_level": level})), 100, why).expect_err(level);
+        let e = file_lines(Some(&dir), &f(json!({"min_level": level})), None, 100, why).expect_err(level);
         assert!(e.starts_with("phone isn't running: emu's saved logcat holds info and up only (`*:I`)"), "{level}: {e}");
     }
-    let e =
-        file_lines(Some(&dir), &f(json!({"bundle_id": "com.example.app"})), 100, "adb can't reach phone (adb not found)").expect_err("app");
+    let e = file_lines(Some(&dir), &f(json!({"bundle_id": "com.example.app"})), None, 100, "adb can't reach phone (adb not found)")
+        .expect_err("app");
     assert_eq!(e, "adb can't reach phone (adb not found): an app's lines (com.example.app) are read from the running device over adb");
-    assert_eq!(file_lines(None, &f(json!({"tag": "Other"})), 100, why), Ok(Vec::new()), "no AVD directory, no file");
+    assert_eq!(file_lines(None, &f(json!({"tag": "Other"})), None, 100, why), Ok(Vec::new()), "no AVD directory, no file");
     std::fs::remove_dir_all(dir).ok();
 }
 

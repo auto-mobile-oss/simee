@@ -1732,6 +1732,36 @@
                   "lines"
                 ],
                 "type": "object"
+              },
+              {
+                "properties": {
+                  "backend_used": {
+                    "type": "string"
+                  },
+                  "buffers": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "cleared": {
+                    "type": "boolean"
+                  },
+                  "fallback_reason": {
+                    "type": "string"
+                  },
+                  "lines": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "lines",
+                  "backend_used"
+                ],
+                "type": "object"
               }
             ]
           },
