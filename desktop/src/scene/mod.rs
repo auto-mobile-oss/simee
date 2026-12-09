@@ -1301,13 +1301,15 @@ fn poll_hold(s: &mut State, t: f64, live: Display, tx: &mut Tx) -> bool {
 }
 
 /// Whether the live frame shows nothing (not [`sim_core::duo::lit`]): an iOS device's as its capture
-/// thread read it, an Android device's or a headless scene's from its pixels.
+/// thread read it, an Android device's or a headless scene's from its pixels. An Android frame
+/// that came as the emulator's surface has no pixels (those are stale), so it is copied out once
+/// ([`crate::android::Screen::capture`]); this runs only while the fold hold watches.
 fn live_blank(s: &State) -> bool {
-    let pixels = |p: &rune::Pixels| {
-        p.with_rgba(|w, h, px| !sim_core::duo::lit(px, w as usize, h as usize, w as usize * 4, screen_hold::BLANK_STEP)).unwrap_or(false)
-    };
+    let blank = |w: u32, h: u32, px: &[u8]| !sim_core::duo::lit(px, w as usize, h as usize, w as usize * 4, screen_hold::BLANK_STEP);
+    let pixels = |p: &rune::Pixels| p.with_rgba(blank).unwrap_or(false);
     match (&s.live, &s.screen) {
         (Some(l), _) => l.shared.blank.load(Ordering::Relaxed),
+        (None, Some(sc)) if sc.on_surface() => sc.capture().is_some_and(|f| blank(f.width, f.height, &f.rgba)),
         (None, Some(sc)) => pixels(&sc.pixels),
         (None, None) if s.offline_screen => pixels(&s.pixels),
         (None, None) => false,

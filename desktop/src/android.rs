@@ -14,6 +14,14 @@
 //! `rotates`): the view turns them as it draws, on the GPU, so no frame is turned on the CPU,
 //! here or in the emulator. Touches go back in the upright screen's pixels, which emu maps onto
 //! the panel.
+//! On macOS an emulator that renders into IOSurfaces (`emu -gpu metal`) hands each full-size frame
+//! over as its surface instead (`surfaces <name>`, `sim_encode::SurfaceLink`): the frame thread
+//! wraps it and presents it into [`Screen::native`] zero-copy, holds it until a newer frame
+//! replaces it, then releases it to the emulator; a frame that comes as pixels (a downscaled
+//! stream) clears the surface and shows in `pixels` again. The view draws the surface over the
+//! pixels ([`crate::view::android_screen`]): the pixels' source is what wakes the window showing
+//! the screen, wherever it moved. What needs pixels (the color picker's snapshot) takes a one-shot
+//! copy of the held surface ([`Screen::capture`]). `SIMEE_ANDROID_SURFACES=0` asks for pixels only.
 //! What the socket doesn't carry (typing with shift, rotation, the hinge, screenshots) goes over
 //! the console through `sim-android`, on the screen's console worker: a console session can take
 //! seconds on a busy emulator, and the window never waits for one.
@@ -24,6 +32,7 @@ use std::sync::{Arc, Mutex};
 
 use emu_proto::frame_trace::{self, Stage};
 use rune::Pixels;
+use sim_android::display::Next;
 use sim_core::gesture::Phase;
 use sim_core::hid::{KeyStroke, linux_keycode};
 use sim_core::rotation::Rotation;
@@ -52,6 +61,14 @@ pub struct Screen {
     pub udid: String,
     pub avd_dir: PathBuf,
     pub pixels: Pixels,
+    /// The newest frame when the emulator sent it as an IOSurface (macOS, `emu -gpu metal`),
+    /// presented zero-copy; empty while frames come as pixels. Its waker wakes `pixels`' source.
+    pub native: rune::NativeSurface,
+    /// Whether the newest frame is the surface in `native` (else it is in `pixels`).
+    on_surface: Arc<AtomicBool>,
+    /// The surface `native` shows, the emulator's until it drops (`release <seq>`).
+    #[cfg(target_os = "macos")]
+    held: Arc<Mutex<Option<sim_encode::HeldSurface>>>,
     link: Arc<Mutex<sim_android::display::Display>>,
     device: Arc<(AtomicU32, AtomicU32)>,
     /// Quarter turns clockwise that show the latest frame upright.
@@ -109,13 +126,34 @@ pub fn stream_max_width((w, h): (u32, u32)) -> u32 {
     w.max(h).max(1).div_ceil(factor)
 }
 
+/// Whether a window asks emulators for their frames as IOSurfaces: yes unless
+/// `SIMEE_ANDROID_SURFACES` is `0` (pixels only, for comparing the two paths). Only macOS has them.
+pub fn surfaces_wanted() -> bool {
+    surfaces_from(std::env::var("SIMEE_ANDROID_SURFACES").ok().as_deref())
+}
+
+fn surfaces_from(value: Option<&str>) -> bool {
+    cfg!(target_os = "macos") && value.is_none_or(|v| v.trim() != "0")
+}
+
 impl Screen {
-    /// Connects and asks for frames at most `max_width` pixels wide. Console work for the
-    /// device goes to `console`.
+    /// [`Screen::open`] asking for pixels only: what the tests' fake emulators send.
+    #[cfg(test)]
     pub fn connect(udid: &str, avd_dir: PathBuf, max_width: u32, console: Worker<Lookup>) -> Result<Screen, String> {
+        Screen::open(udid, avd_dir, max_width, console, false)
+    }
+
+    /// Connects and asks for frames at most `max_width` pixels wide, and with `surfaces` (macOS)
+    /// for full-size frames as the emulator's IOSurfaces too, shown zero-copy in
+    /// [`Screen::native`]. Console work for the device goes to `console`.
+    pub fn open(udid: &str, avd_dir: PathBuf, max_width: u32, console: Worker<Lookup>, surfaces: bool) -> Result<Screen, String> {
         let mut display = sim_android::display::Display::connect(&avd_dir)?;
         display.request_shared()?;
         display.request_rotation()?;
+        #[cfg(target_os = "macos")]
+        let mut link = if surfaces { sim_encode::SurfaceLink::ask(&mut display)? } else { None };
+        #[cfg(not(target_os = "macos"))]
+        let _ = surfaces;
         display.send(&Input::Hello { max_width })?;
         let mut frames = sim_android::display::Frames::new(display.try_clone()?).with_fallback(display.try_clone()?);
         let trace_lane = frames.trace_lane();
@@ -128,6 +166,17 @@ impl Screen {
         let (p, d, a, r, t) = (pixels.clone(), device.clone(), alive.clone(), read.clone(), turn.clone());
         let handed = Arc::new(AtomicU64::new(0));
         let h = handed.clone();
+        let native = rune::NativeSurface::new();
+        // A surface frame wakes whichever window draws this screen, through the pixels drawn
+        // under it (`view::android_screen`): no waker to move when the screen moves windows.
+        let source = pixels.source.clone();
+        native.set_waker(Arc::new(move || source.notify()));
+        let on_surface = Arc::new(AtomicBool::new(false));
+        let (n, os) = (native.clone(), on_surface.clone());
+        #[cfg(target_os = "macos")]
+        let held: Arc<Mutex<Option<sim_encode::HeldSurface>>> = Arc::default();
+        #[cfg(target_os = "macos")]
+        let hs = held.clone();
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
@@ -145,16 +194,59 @@ impl Screen {
                 // stream allocates nothing per frame (`spare` is empty only for the first frame,
                 // or while Rune is still copying the previous one out).
                 let mut spare = Vec::new();
-                while a.load(Ordering::Relaxed)
-                    && let Ok(header) = frames.newest_frame_into(&mut spare, || true)
-                {
+                // What the view reads with a frame (its size, its turn, whether it's a surface)
+                // is stored before the frame is presented: presenting wakes the window, and a
+                // window woken first would draw the new frame with the old size or turn (#957)
+                // and not wake again until the next frame.
+                let publish = |header: &sim_core::stream::FrameHeader, frames: &sim_android::display::Frames<_>| {
                     r.fetch_add(1, Ordering::Relaxed);
                     l.0.store(frames.superseded, Ordering::Relaxed);
                     l.1.store(frames.torn, Ordering::Relaxed);
                     d.0.store(header.device_width, Ordering::Relaxed);
                     d.1.store(header.device_height, Ordering::Relaxed);
                     t.store(frames.rotation.quarters(), Ordering::Relaxed);
-                    spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                };
+                while a.load(Ordering::Relaxed)
+                    && let Ok(next) = frames.newest_into(&mut spare, || true)
+                {
+                    let header = match next {
+                        Next::Pixels(header) => {
+                            publish(&header, &frames);
+                            // Pixels again (a downscaled stream): the surface goes, back to the
+                            // emulator once Rune let go of it.
+                            if os.swap(false, Ordering::Relaxed) {
+                                n.clear();
+                                #[cfg(target_os = "macos")]
+                                drop(lock(&hs).take());
+                            }
+                            spare = p.replace(header.width, header.height, std::mem::take(&mut spare));
+                            header
+                        }
+                        #[cfg(target_os = "macos")]
+                        Next::Surface { header, seq } => {
+                            let Some(surface) = link.as_mut().and_then(|l| l.take(&header, seq)) else { continue };
+                            let shown = crate::surface::wrap(&surface.surface).and_then(|buffer| {
+                                publish(&header, &frames);
+                                let was = os.swap(true, Ordering::Relaxed);
+                                // Not shown: the surface that was showing (if one was) still is.
+                                n.push(buffer, header.frame).inspect_err(|_| os.store(was, Ordering::Relaxed))
+                            });
+                            if let Err(e) = shown {
+                                eprintln!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
+                                drop(surface);
+                                if let Some(l) = link.as_mut() {
+                                    l.stop();
+                                }
+                                continue;
+                            }
+                            // The one it replaced goes back to the emulator.
+                            drop(lock(&hs).replace(surface));
+                            header
+                        }
+                        // Never asked for off macOS.
+                        #[cfg(not(target_os = "macos"))]
+                        Next::Surface { .. } => continue,
+                    };
                     // Stamped before `handed` moves: `mark_shown` takes the frame from `handed`,
                     // so its `Shown` stamp can never come before this frame's `Handed`.
                     frame_trace::mark_lane(trace_lane, header.frame, Stage::Handed);
@@ -169,6 +261,10 @@ impl Screen {
             udid: udid.to_owned(),
             avd_dir,
             pixels,
+            native,
+            on_surface,
+            #[cfg(target_os = "macos")]
+            held,
             link,
             device,
             turn,
@@ -241,6 +337,25 @@ impl Screen {
     /// overwritten in the ring first. Neither reached the view (the HUD says them next to `view`).
     pub fn frames_lost(&self) -> (u64, u64) {
         (self.lost.0.load(Ordering::Relaxed), self.lost.1.load(Ordering::Relaxed))
+    }
+
+    /// Whether the newest frame is the emulator's surface in [`Screen::native`] (macOS, `emu -gpu
+    /// metal`) rather than the pixels in [`Screen::pixels`].
+    pub fn on_surface(&self) -> bool {
+        self.on_surface.load(Ordering::Relaxed)
+    }
+
+    /// The newest frame as RGBA, as the panel lies: a one-shot copy of the held surface when the
+    /// frame came as one, else the pixels. For what needs pixels (the color picker's snapshot);
+    /// the view never copies.
+    pub fn capture(&self) -> Option<sim_core::frame::Frame> {
+        #[cfg(target_os = "macos")]
+        if self.on_surface()
+            && let Some(held) = lock(&self.held).as_ref()
+        {
+            return held.surface.capture().ok();
+        }
+        self.pixels.with_rgba(|width, height, rgba| sim_core::frame::Frame { width, height, rgba: rgba.to_vec() })
     }
 
     /// Runs a console job for the device (looked up when the job starts), after the ones already
@@ -1140,6 +1255,190 @@ mod tests {
             assert!(f["mono_ns"].as_u64().is_some_and(|t| t > 0));
         }
         assert_eq!(fed[0]["line"]["args"], serde_json::json!({"x": 10.0, "y": 20.0, "phase": "down"}));
+        drop(screen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn surfaces_are_asked_for_on_macos_unless_turned_off() {
+        assert_eq!(surfaces_from(None), cfg!(target_os = "macos"));
+        assert_eq!(surfaces_from(Some("1")), cfg!(target_os = "macos"));
+        assert!(!surfaces_from(Some("0")));
+        assert!(!surfaces_from(Some(" 0\n")));
+    }
+
+    /// What the fake Metal emulator sends next.
+    #[cfg(target_os = "macos")]
+    enum Send {
+        /// A new 4x2 IOSurface whose every pixel is this BGRA value, to the client's port, then its record.
+        Surface([u8; 4]),
+        /// A 4x2 frame on the socket whose every byte is this one.
+        Pixels(u8),
+    }
+
+    /// An emulator under `-gpu metal`, faked: it takes the client's `surfaces <name>` port, waits
+    /// for `hello`, then sends what the test asks for, frame numbers counting up from 1. The
+    /// lines the client sends after `hello` come out of the receiver.
+    #[cfg(target_os = "macos")]
+    fn fake_metal_emu(name: &str) -> (PathBuf, std::sync::mpsc::Sender<Send>, std::sync::mpsc::Receiver<String>) {
+        use sim_coresim::{Surface, SurfaceOutbox};
+        crate::state_dir::tests::isolate();
+        let dir = tmp_root().join(format!("rs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let (send, todo) = std::sync::mpsc::channel::<Send>();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut out = conn.try_clone().expect("clone");
+            let mut input = BufReader::new(conn).lines();
+            let mut port = None;
+            for line in input.by_ref() {
+                let Ok(line) = line else { return };
+                if let Some(n) = line.strip_prefix("surfaces ") {
+                    port = SurfaceOutbox::look_up(n).ok();
+                }
+                if line.starts_with("hello") {
+                    break;
+                }
+            }
+            std::thread::spawn(move || input.map_while(Result::ok).for_each(|l| drop(tx.send(l))));
+            let port = port.expect("the client asked for surfaces");
+            // Held like emu's leases, until the test ends.
+            let mut held = Vec::new();
+            for (frame, next) in (1u64..).zip(todo) {
+                let header = FrameHeader::new(4, 2, 4, 2, frame).expect("header");
+                let msg = match next {
+                    Send::Surface(bgra) => {
+                        let surface = Surface::new_bgra(4, 2).expect("surface");
+                        surface.write_bgra(&bgra.repeat(8), 4, 2).expect("write");
+                        let seq = frame as u32;
+                        port.send(&surface, seq).expect("send");
+                        held.push(surface);
+                        Record::Surface { header, seq }.encode().to_vec()
+                    }
+                    Send::Pixels(byte) => {
+                        let mut msg = Record::Frame(header).encode().to_vec();
+                        msg.extend([byte; 32]);
+                        msg
+                    }
+                };
+                if out.write_all(&msg).is_err() {
+                    return;
+                }
+            }
+        });
+        (dir, send, lines)
+    }
+
+    /// #1642: under `emu -gpu metal` a frame comes as the emulator's IOSurface. The window shows
+    /// it zero-copy (presented into the screen's native surface, no pixels read), holds it while
+    /// it's the newest frame, and gives it back (`release <seq>`) once a newer one replaces it; a
+    /// frame that comes as pixels clears the surface. The color picker's snapshot copies the
+    /// surface once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn surface_frames_show_zero_copy_and_go_back_when_replaced() {
+        let (dir, send, lines) = fake_metal_emu("surfaces");
+        let screen = Screen::open("pixel", dir.clone(), 1080, console(Outbox::default()), true).expect("connect");
+        send.send(Send::Surface([10, 20, 30, 255])).expect("frame 1");
+        wait_until("the first surface", || screen.on_surface());
+        assert_eq!(screen.frames_read(), 1);
+        assert!(screen.native.latest().is_some(), "presented into the native surface");
+        assert_eq!(screen.pixels.size(), (0, 0), "no pixels read for it");
+        assert_eq!(screen.device_size(), Some((4, 2)));
+        let shot = screen.capture().expect("a one-shot copy");
+        assert_eq!((shot.width, shot.height), (4, 2));
+        assert_eq!(&shot.rgba[..4], [30, 20, 10, 255], "the surface's own pixels, as RGBA");
+        assert!(lines.recv_timeout(Duration::from_millis(50)).is_err(), "held while it's the newest frame");
+
+        send.send(Send::Surface([1, 2, 3, 255])).expect("frame 2");
+        assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("release 1"), "replaced: the first goes back");
+        wait_until("the second surface", || screen.frames_read() == 2);
+        assert!(screen.on_surface());
+        assert_eq!(&screen.capture().expect("copy").rgba[..4], [3, 2, 1, 255]);
+
+        send.send(Send::Pixels(7)).expect("frame 3");
+        wait_until("the pixels frame", || screen.pixels.size() == (4, 2));
+        wait_until("the surface to clear", || !screen.on_surface());
+        assert!(screen.native.latest().is_none(), "the surface no longer draws");
+        assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("release 2"), "pixels again: the second goes back");
+        assert_eq!(screen.capture().expect("pixels").rgba, [7; 32]);
+        drop(screen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A surface frame wakes whichever window draws the screen: the native surface's waker
+    /// notifies the pixels' source, which the window subscribed to by drawing the pixels under it.
+    /// By the time it wakes, the screen already says the frame is a surface and its size, so the
+    /// view it builds then draws that frame right.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_surface_frame_wakes_the_pixels_source() {
+        let (dir, send, _lines) = fake_metal_emu("surface-wake");
+        let screen = Screen::open("pixel", dir.clone(), 1080, console(Outbox::default()), true).expect("connect");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (s, os, device) = (seen.clone(), screen.on_surface.clone(), screen.device.clone());
+        let wake = rune::live::Wake::new(Arc::new(move || {
+            lock(&s).push((os.load(Ordering::Relaxed), device.0.load(Ordering::Relaxed), device.1.load(Ordering::Relaxed)));
+        }));
+        let _sub = screen.pixels.source.subscribe(&wake);
+        send.send(Send::Surface([0, 0, 0, 255])).expect("frame 1");
+        wait_until("a wake", || !lock(&seen).is_empty());
+        assert_eq!(lock(&seen)[0], (true, 4, 2), "on the surface, at its size, when the window wakes");
+        drop(screen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #957: a pixels frame wakes the window only after its device size and turn are stored, so
+    /// the view built on that wake draws the new frame at its own size and turn, not the last one's.
+    #[test]
+    fn a_pixels_frame_wakes_the_window_after_its_size_and_turn() {
+        let dir = tmp_root().join(format!("rs-wake-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let _ = gate.recv();
+            let mut msg = Record::Rotation(Rotation::Deg90).encode().to_vec();
+            msg.extend(Record::Frame(FrameHeader::new(2, 1, 4, 2, 1).expect("size")).encode());
+            msg.extend([9; 8]);
+            conn.write_all(&msg).expect("send");
+            let _ = gate.recv();
+        });
+        let screen = Screen::connect("pixel", dir.clone(), 1080, console(Outbox::default())).expect("connect");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (s, device, turn) = (seen.clone(), screen.device.clone(), screen.turn.clone());
+        let wake = rune::live::Wake::new(Arc::new(move || {
+            lock(&s).push((device.0.load(Ordering::Relaxed), device.1.load(Ordering::Relaxed), turn.load(Ordering::Relaxed)));
+        }));
+        let _sub = screen.pixels.source.subscribe(&wake);
+        go.send(()).expect("go");
+        wait_until("a wake", || !lock(&seen).is_empty());
+        assert_eq!(lock(&seen)[0], (4, 2, 1), "the frame's size and quarter turn, stored before the wake");
+        drop((go, screen));
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Asked for pixels only (`Screen::connect`, or `SIMEE_ANDROID_SURFACES=0`), the window never
+    /// names a surface port: the emulator sends every frame as pixels.
+    #[test]
+    fn a_pixels_only_screen_asks_for_no_surfaces() {
+        let dir = tmp_root().join(format!("rs-nosurf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = Listener::bind(sim_android::display::socket(&dir)).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept");
+            let mut lines = BufReader::new(conn).lines();
+            (0..3).map(|_| lines.next().expect("line").expect("utf8")).collect::<Vec<_>>()
+        });
+        let screen = Screen::open("pixel", dir.clone(), 1080, console(Outbox::default()), false).expect("connect");
+        assert_eq!(server.join().expect("server"), ["shm", "rotates", "hello 1080"]);
         drop(screen);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -734,6 +734,19 @@ mod tests {
     }
 
     #[test]
+    fn a_surface_captures_as_rgba_rows_past_its_padding() {
+        // 6 pixels wide: rows of 24 bytes, padded to 64 in the surface.
+        let (w, h) = (6u32, 3u32);
+        let bgra: Vec<u8> = (0..w * h * 4).map(|i| i as u8).collect();
+        let s = Surface::new_bgra(w, h).expect("surface");
+        s.write_bgra(&bgra, w, h).expect("write");
+        let frame = s.capture().expect("capture");
+        assert_eq!((frame.width, frame.height), (w, h));
+        let rgba: Vec<u8> = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], 0xff]).collect();
+        assert_eq!(frame.rgba, rgba, "each pixel's blue and red swapped, opaque, the padding left out");
+    }
+
+    #[test]
     fn a_full_frame_queue_drops_the_frame_and_a_dead_port_is_an_error() {
         let inbox = SurfaceInbox::check_in(me()).expect("check in");
         let outbox = SurfaceOutbox::look_up(inbox.name()).expect("look up");

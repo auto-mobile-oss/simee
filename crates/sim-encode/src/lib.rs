@@ -49,6 +49,8 @@ pub mod stream;
 #[cfg(target_os = "macos")]
 mod vt;
 
+#[cfg(target_os = "macos")]
+pub use android_frames::{HeldSurface, SurfaceLink};
 pub use config::{EncoderConfig, Hardware, Profile, output_size};
 pub use i420::{Converter, I420, Picture, PixelOrder, Raster};
 #[cfg(target_os = "linux")]

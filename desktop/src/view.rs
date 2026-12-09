@@ -998,8 +998,7 @@ pub fn screen(s: &State) -> El {
         // A live iOS device's frames lie as its panel is stored: turned upright as it draws, by its
         // orientation (#800) after an iPhone Duo's inner screen's stored quarter turn (#880).
         (Some(_), _) => live_surface(device, &s.native, turn, ratio, corners, "device-pixels"),
-        (None, Some(sc)) if turn != Rotation::Deg0 => turned(device, &sc.pixels, turn, ratio, corners),
-        (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
+        (None, Some(sc)) => android_screen(device, sc, turn, ratio, corners),
         (None, None) if turn != Rotation::Deg0 => turned(device, &s.pixels, turn, ratio, corners),
         (None, None) => device.pixels(&s.pixels),
     };
@@ -1196,6 +1195,26 @@ pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ra
         _ => turned_with(device, turn, ratio, corners, key, rune::ImageFilter::Linear, |e| e.native_surface(native, SurfaceFit::Fill)),
     }
 }
+
+/// A live Android screen in `device`'s box, turned `turn` as the panel lies: its pixels, and when
+/// the newest frame came as the emulator's IOSurface ([`crate::android::Screen::on_surface`]) that
+/// surface over them, zero-copy. The pixels stay under the surface even then: their source is what
+/// wakes the window showing this screen when a surface lands (the surface's waker notifies it), in
+/// whichever window the screen moved to.
+pub fn android_screen(device: El, sc: &crate::android::Screen, turn: Rotation, ratio: f32, corners: f32) -> El {
+    let under = match turn {
+        Rotation::Deg0 => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
+        _ => turned(device, &sc.pixels, turn, ratio, corners),
+    };
+    if !sc.on_surface() {
+        return under;
+    }
+    let over = el().key(ANDROID_SURFACE).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corners);
+    under.child(live_surface(over, &sc.native, turn, ratio, corners, "android-surface-turned"))
+}
+
+/// The key of the element an Android screen's surface frame draws in ([`android_screen`]).
+pub const ANDROID_SURFACE: &str = "android-surface";
 
 /// [`turned_as`] with the picture's source set by `source` (pixels, or a live native surface).
 pub fn turned_with(

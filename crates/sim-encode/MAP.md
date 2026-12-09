@@ -4,7 +4,7 @@
 
 the H.264 encoder (safe; its FFI is `sim-coresim`'s `videotoolbox.rs` behind the `videotoolbox` feature, and `openh264.rs`'s one call): `annexb.rs` (length-prefixed to Annex B, SPS/PPS before every IDR)
 
-- `android_frames.rs` (the display-socket reader both platforms' `AndroidSource` use)
+- `android_frames.rs` (the display-socket reader both platforms' `AndroidSource` use; on macOS `SurfaceLink`, the emulator's IOSurfaces for any display client, the desktop's included)
 - `build.rs` (a cargo warning when the feature builds OpenH264 on x86 without `nasm`, 2.4x slower)
 - `examples/encode_bench.rs` (scripts/bench/encode.sh)
 - `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.

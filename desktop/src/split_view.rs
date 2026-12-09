@@ -713,7 +713,7 @@ pub fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, 
                     }
                     let size = device.screen_size().unwrap_or(p_size);
                     let dir = device.avd.as_ref().map(|a| a.dir.clone()).ok_or_else(|| format!("{name} has no AVD folder"))?;
-                    let screen = android::Screen::connect(&udid, dir, android::stream_max_width(size), console)?;
+                    let screen = android::Screen::open(&udid, dir, android::stream_max_width(size), console, android::surfaces_wanted())?;
                     Ok(Linked { screen, shape, size, device })
                 })();
                 if let Ok(mut o) = out.lock() {
@@ -1707,8 +1707,7 @@ pub fn screen(
     let inner = format!("{key}-pixels");
     match (live, sc) {
         (Some(_), _) => crate::view::live_surface(device, native, turn, ratio, corners, &inner),
-        (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
-        (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
+        (None, Some(sc)) => crate::view::android_screen(device, sc, turn, ratio, corners),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, pixels, turn, ratio, corners),
         (None, None) => device.pixels(pixels),
     }
