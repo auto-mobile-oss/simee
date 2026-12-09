@@ -794,24 +794,24 @@ mod tests {
             ),
             (
                 "Android phone",
-                crate::android_scene,
+                crate::bodies::android_scene,
                 &["car_start", "status_bar", "camera_link"],
                 &["fold", "rotary", "xr", "touchpad", "vehicle", "carplay", "dynamic_island"],
             ),
             (
                 "Apple Watch",
-                crate::apple_watch_scene,
+                crate::bodies::apple_watch_scene,
                 &["rotary", "watch_gesture"],
                 &["carplay", "dynamic_island", "biometric", "remote_swipe", "camera_link"],
             ),
-            ("Wear OS watch", crate::watch_scene, &["rotary"], &["fold", "car_start", "vehicle", "xr", "camera_link"]),
+            ("Wear OS watch", crate::bodies::watch_scene, &["rotary"], &["fold", "car_start", "vehicle", "xr", "camera_link"]),
             (
                 "Apple TV",
-                crate::apple_tv_scene,
+                crate::bodies::apple_tv_scene,
                 &["remote_swipe"],
                 &["carplay", "dynamic_island", "biometric", "status_bar", "rotary", "camera_link"],
             ),
-            ("Google TV", crate::tv_scene, &[], &["car_start", "fold", "rotary", "status_bar", "camera_link"]),
+            ("Google TV", crate::bodies::tv_scene, &[], &["car_start", "fold", "rotary", "status_bar", "camera_link"]),
         ];
         for (name, scene, offered, not) in cases {
             let (panes, sections, tools) = inspector(scene);
@@ -837,7 +837,7 @@ mod tests {
     #[test]
     fn a_pane_this_device_lacks_says_why() {
         let mut s = crate::init();
-        crate::apple_watch_scene(&mut s);
+        crate::bodies::apple_watch_scene(&mut s);
         let before = crate::sidebar::selected(&s);
         crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
         assert_eq!(crate::sidebar::selected(&s), before, "not selected");

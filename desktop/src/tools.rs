@@ -1091,7 +1091,7 @@ pub fn customize_scene(s: &mut State) {
 /// `tools-pinned`: the Android phone's Tools pane with three tools pinned, two sections collapsed
 /// and Audio moved up.
 pub fn pinned_scene(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     let p = &mut s.prefs.current.tool_layout;
     for id in ["screenshot", "rotate", "audio_mute"] {
         p.toggle_favorite(id);
@@ -1378,7 +1378,7 @@ mod tests {
     /// settings, on each.
     #[test]
     fn both_platforms_have_the_same_pane_and_a_header_collapses_its_section() {
-        for (scene, tool_in_audio) in [(crate::demo as fn(&mut State), "toggle-mute"), (crate::android_scene, "tool-audio_mute")] {
+        for (scene, tool_in_audio) in [(crate::demo as fn(&mut State), "toggle-mute"), (crate::bodies::android_scene, "tool-audio_mute")] {
             let mut rt = window(scene);
             for key in ["tools-pane", "tools-bar", "palette-open", "tools-customize", "tools-header-audio", "tools-audio"] {
                 assert!(info(&rt, key).is_some(), "{key}");
@@ -1476,7 +1476,7 @@ mod tests {
     /// unpins; and the pins are in the settings.
     #[test]
     fn a_right_click_pins_a_tool_and_the_pin_runs_it() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         assert!(info(&rt, "tools-favorites").is_none(), "nothing pinned: no strip");
         right_click(&mut rt, "tool-rotate");
         assert_eq!(rt.state.prefs.current.tool_layout.favorites, ["rotate"]);
@@ -1514,7 +1514,7 @@ mod tests {
         assert_eq!(rt.state.prefs.current.tool_layout.favorites, ["increase_contrast"]);
         assert!(info(&rt, "pin-toggle-contrast").is_some(), "iOS: its control, pinned as a chip");
         let favorites = rt.state.prefs.current.tool_layout.clone();
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         rt.update(move |s, _| s.prefs.current.tool_layout = favorites.clone());
         settle(&mut rt);
         assert!(info(&rt, "pin-tool-increase_contrast").is_some(), "Android: its tool of that name");

@@ -998,18 +998,20 @@ impl Source for LateSource {
 /// their own, as a real recording's do. A `--frames` or `--video` capture shows frame N's color in
 /// frame N only because `--settle` waits on [`Player::settled`].
 fn late_scene(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     let kind = s.selected_info().and_then(|d| d.kind());
     let mut session = PlaybackSession::open("late-decode", Box::new(LateSource { size: s.offline_size, kind }), Box::new(|| {}));
     session.cursor.playing = true;
     s.player.show(session);
 }
 
+use crate::bodies::{android_scene, foldable_scene, watch_scene};
+
 macro_rules! scenes {
     ($($name:literal => $platform:ident, $light:literal;)*) => {
         /// The playback scenes: an Android phone, a foldable and a watch, dark and light.
         pub static SCENES: &[(&str, fn(&mut State))] = &[$(($name, |s| {
-            crate::$platform(s);
+            $platform(s);
             s.dark = !$light;
             scene_state(s);
         }),)*];
@@ -1252,7 +1254,7 @@ mod tests {
 
     #[test]
     fn opening_a_recording_puts_the_stage_in_playback_with_the_live_controls_off() {
-        let mut rt = runtime(crate::android_scene);
+        let mut rt = runtime(crate::bodies::android_scene);
         assert!(info(&rt, "device-screen").is_some(), "the live screen first");
         let live = toolbar(&rt);
         rt.update(|s, _| {
@@ -1282,7 +1284,7 @@ mod tests {
 
     #[test]
     fn transport_keys_and_buttons_drive_the_cursor() {
-        let mut rt = runtime(crate::android_scene);
+        let mut rt = runtime(crate::bodies::android_scene);
         rt.update(|s, _| {
             s.player.connect_with(fake_opener, None);
             s.actions.push(Action::OpenRecording("r".into()));
@@ -1322,7 +1324,7 @@ mod tests {
 
     #[test]
     fn without_an_opener_nothing_plays() {
-        let mut rt = runtime(crate::android_scene);
+        let mut rt = runtime(crate::bodies::android_scene);
         rt.update(|s, _| s.actions.push(Action::OpenRecording("r".into())));
         frames(&mut rt);
         assert!(!rt.state.player.showing());

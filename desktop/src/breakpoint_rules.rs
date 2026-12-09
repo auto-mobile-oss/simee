@@ -614,7 +614,7 @@ fn sample_listing() -> Value {
 /// `network-breakpoints`: the section open with two breakpoints listed and the form filled from
 /// the selected request.
 pub(crate) fn network_breakpoints_scene(s: &mut crate::State) {
-    crate::network_inspected_scene(s);
+    crate::requests::network_inspected_scene(s);
     let st = &mut s.debug.requests;
     st.breakpoint_rules.listed(&sample_listing());
     let row = st.selection().cloned();
@@ -625,7 +625,7 @@ pub(crate) fn network_breakpoints_scene(s: &mut crate::State) {
 /// `network-breakpoints-edit`: the form on the response breakpoint, its match headers in a
 /// multi-line field.
 pub(crate) fn network_breakpoints_edit_scene(s: &mut crate::State) {
-    crate::network_inspected_scene(s);
+    crate::requests::network_inspected_scene(s);
     let st = &mut s.debug.requests;
     st.breakpoint_rules.listed(&sample_listing());
     st.breakpoint_rules.open = true;

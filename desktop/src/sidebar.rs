@@ -861,7 +861,7 @@ fn camera_body(s: &State, t: Theme) -> El {
 /// on the demo's iPhone or Pixel, with the demo data the pane shows.
 pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if on_android {
-        crate::android_scene(s);
+        crate::bodies::android_scene(s);
         s.debug.android = true;
     } else {
         crate::demo(s);
