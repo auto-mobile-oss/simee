@@ -163,6 +163,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
         "dns" if method == "connections" => Bool,
+        // boot and settle on iOS (#2485): booted|ui.
+        "ready" if method == "boot" || method == "settle" => Str,
         // park, unpark and boot_many's spares (#653)
         "ready" => Bool,
         "ready_timeout_s" | "park_spare" => Int,

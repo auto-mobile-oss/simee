@@ -331,6 +331,10 @@ enum Cmd {
         /// Seconds `--admission wait` waits for headroom (default 600).
         #[arg(long, value_name = "SECONDS", requires = "admission")]
         admission_timeout: Option<u64>,
+        /// iOS: how far to wait: `booted` (the default) or `ui` (also until SpringBoard's screen
+        /// reads, after any settle wait; prints ui_s and the path that read it).
+        #[arg(long, value_name = "booted|ui")]
+        ready: Option<String>,
     },
     /// Boot several devices of one platform, a few at a time, and print each one's timings.
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
@@ -424,6 +428,13 @@ enum Cmd {
         /// Which CPU to judge: `all`, or `foreground` (background-QoS work doesn't count). Default: foreground.
         #[arg(long, value_enum)]
         settle_cpu: Option<SettleCpu>,
+        /// iOS: `ui` first waits until SpringBoard's screen reads, then for quiet (default `booted`).
+        #[arg(long, value_name = "booted|ui")]
+        ready: Option<String>,
+        /// iOS, with `--ready ui`: which path reads the screen: `native` (the accessibility helper),
+        /// `stock` (simctl bootstatus and io screenshot) or `auto` (native, else stock).
+        #[arg(long, requires = "ready")]
+        backend: Option<String>,
     },
     /// The device's frame rate, intervals and long frames from the always-on frame monitor (#665).
     Frames {
@@ -2415,6 +2426,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             companions,
             admission,
             admission_timeout,
+            ready,
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
@@ -2439,6 +2451,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if companions {
                 params["companions"] = json!(true);
             }
+            if let Some(ready) = ready {
+                params["ready"] = json!(ready);
+            }
             set_admission(&mut params, admission, admission_timeout);
             for (key, source) in [("camera_back", camera_back), ("camera_front", camera_front)] {
                 if let Some(source) = source {
@@ -2461,6 +2476,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", boot_line(&timed))?;
                 if timed["settled"] == json!(false) {
                     writeln!(err, "{}", not_settled_line(&timed))?;
+                }
+                // `--ready ui` was asked for: a UI that never read is a failure for a script's `&&`.
+                if let Some(why) = ui_not_ready(&timed) {
+                    writeln!(err, "simee: {}: booted, UI not readable ({why})", text(&timed["device"]))?;
+                    anyhow::bail!("the device booted but its UI wasn't readable");
                 }
             }
         }
@@ -2553,14 +2573,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: continued, not ready: {e}")?;
             }
         }
-        Cmd::Settle { device, timeout, settle_cpu } => {
+        Cmd::Settle { device, timeout, settle_cpu, ready, backend } => {
             let mut params = json!({"device": device, "timeout_s": timeout});
             if let Some(c) = settle_cpu {
                 params["foreground"] = json!(c == SettleCpu::Foreground);
             }
+            for (key, v) in [("ready", ready), ("backend", backend)] {
+                if let Some(v) = v {
+                    params[key] = json!(v);
+                }
+            }
             let r = call("settle", params)?;
             let mut line = format!("settle_s={} procs={} cpu_pct={}", r["settle_s"], r["procs"], r["cpu_pct"]);
-            for key in ["foreground_cpu_pct", "background_cpu_pct"] {
+            for key in ["foreground_cpu_pct", "background_cpu_pct", "ui_s", "backend_used"] {
                 if let Some(v) = r.get(key) {
                     line.push_str(&format!(" {key}={v}"));
                 }
@@ -3757,6 +3782,8 @@ fn boot_line(d: &Value) -> String {
         "done_s",
         "console_port",
         "serial",
+        "ui_s",
+        "backend_used",
     ] {
         if let Some(v) = d.get(key) {
             line.push_str(&format!(" {key}={}", text(v)));
@@ -3836,6 +3863,13 @@ fn park_line(r: &Value) -> String {
         }
     }
     line
+}
+
+/// Why `boot --ready ui` (or `settle`) found the UI unreadable: `Some(ui_error)` when the result
+/// says `ui_ready: false` (the API still answers a success so the boot's timings aren't lost), so
+/// the CLI exits nonzero.
+fn ui_not_ready(r: &Value) -> Option<String> {
+    (r["ui_ready"] == json!(false)).then(|| r["ui_error"].as_str().unwrap_or("the UI wasn't readable").to_owned())
 }
 
 /// What `boot --settle` and `boot-many` say about a device that booted but didn't settle in time.
@@ -5786,6 +5820,14 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_whose_ui_never_read_maps_to_a_failure() {
+        assert_eq!(ui_not_ready(&json!({"device": "U", "ui_ready": false, "ui_error": "no button"})), Some("no button".into()));
+        assert_eq!(ui_not_ready(&json!({"ui_ready": false})), Some("the UI wasn't readable".into()));
+        assert_eq!(ui_not_ready(&json!({"ui_ready": true, "ui_s": 2.0})), None);
+        assert_eq!(ui_not_ready(&json!({"device": "U"})), None);
+    }
+
+    #[test]
     fn a_device_that_booted_but_didnt_settle_is_not_a_boot_failure() {
         let late = json!({"device": "U", "boot_s": 3.0, "settled": false, "waited_s": 603.2, "procs": 250, "cpu_pct": 40.0,
             "settle_error": "device did not settle within 600s (40 % of a core over the last 10s)"});
@@ -5967,6 +6009,12 @@ mod tests {
         ));
         assert!(parse(&["boot", "a", "--settle-cpu", "background"]).is_err());
         assert!(matches!(parse(&["settle", "a"]), Ok(Cmd::Settle { settle_cpu: None, .. })), "the API's default");
+        // `ready: "ui"` and its path (#2485); a path without `--ready` is refused.
+        assert!(matches!(parse(&["settle", "a"]), Ok(Cmd::Settle { ready: None, backend: None, .. })));
+        let ui = parse(&["settle", "a", "--ready", "ui", "--backend", "stock"]);
+        assert!(matches!(ui, Ok(Cmd::Settle { ready: Some(r), backend: Some(b), .. }) if r == "ui" && b == "stock"));
+        assert!(parse(&["settle", "a", "--backend", "stock"]).is_err());
+        assert!(matches!(parse(&["boot", "a", "--ready", "ui"]), Ok(Cmd::Boot { ready: Some(r), .. }) if r == "ui"));
         assert!(matches!(parse(&["settle", "a", "--settle-cpu", "all"]), Ok(Cmd::Settle { settle_cpu: Some(SettleCpu::All), .. })));
         assert!(parse(&["settle", "a", "--settle-cpu", "background"]).is_err());
         assert!(parse(&["boot-many", "a", "--settle", "--no-settle"]).is_err());

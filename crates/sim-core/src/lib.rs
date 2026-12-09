@@ -28,6 +28,7 @@ pub mod audio_tee;
 pub mod autostart;
 pub mod backend;
 pub mod backoff;
+pub mod boot_ready;
 pub mod boot_watch;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]

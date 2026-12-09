@@ -203,7 +203,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot and wait for it. iOS: env (launchd's), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons left off). Android: audio plays on the host; camera_back, camera_front link a camera. companions also boots linked devices, phone first. admission: refuse fails fast unless admitted, wait waits. Acts on the device. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: linked too, phone first. admission refuse fails unless admitted; wait waits. Acts on the device. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -259,6 +259,9 @@
               "slim",
               "automobile"
             ],
+            "type": "string"
+          },
+          "ready": {
             "type": "string"
           },
           "set": {

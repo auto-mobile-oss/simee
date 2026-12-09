@@ -9,7 +9,7 @@ use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Sel
 use sim_core::form_factor::{FormFactor, Kind, matrix};
 use sim_core::platform::Platform;
 use sim_host::Verdict;
-use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step, SystemClock, Wait, admit, pace, verdict_name};
+use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Profile, Step, SystemClock, Wait, admit, pace, verdict_name};
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
@@ -287,12 +287,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot",
-        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait for it. iOS: env (launchd's), shaped (network shaper), settle (wait for the CPU to \
-         settle), profile (daemons left off). Android: audio plays on the host; camera_back, camera_front link a camera. \
-         companions also boots linked devices, phone first. admission: refuse fails fast unless \
-         admitted, wait waits",
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
+         Android: audio?(false), camera_back?, camera_front?",
+        "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: \
+         linked too, phone first. admission refuse fails unless admitted; wait waits",
     ),
     (
         "boot_many",
@@ -470,12 +470,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "settle",
-        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set?",
+        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: ready?(booted|ui), backend?(auto|native|stock), set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
          only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). \
          Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own \
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
-         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone",
+         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone. \
+         iOS: ready ui first waits until SpringBoard's screen reads (native: as observe reads it, until SpringBoard shows a labeled button or an app is in front; \
+         stock: simctl bootstatus -b, then simctl io screenshot until it gives a PNG, which confirms a frame only, not that taps land; \
+         auto prefers native and takes stock only when native can't read at all, never after a timeout; iPhone and iPad only), \
+         then the quiet wait in what is left of timeout_s (one deadline for both; a single read may run past it); adds ui_ready and ui_s \
+         (from the call's start; in boot, after its settle wait), backend_used and fallback_reason after a fallback. A UI not readable in time \
+         fails settle with the last read and leaves boot's result with ui_ready false and ui_error",
     ),
     (
         "profile",
@@ -3098,7 +3104,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
-            let items = vec![Item { platform, form_factor: Some(form_factor) }; count];
+            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default }; count];
             // Nothing says how many boot at once: all of them, the worst case.
             serde_json::to_value(judge_now(s, &items, count)).map_err(|e| e.to_string())
         }
@@ -3192,6 +3198,14 @@ fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     a
 }
 
+/// `item` as the boot's `profile` makes it: only an iOS device has one that changes its cost.
+fn with_profile(item: Item, p: &Value) -> Item {
+    match item.platform {
+        Platform::Ios => Item { profile: Profile::named(str_param(p, "profile")), ..item },
+        Platform::Android => item,
+    }
+}
+
 /// Lets the estimate learn from the idle devices running (not on a test's fake host).
 pub(crate) fn observe(s: &mut Session) {
     #[cfg(test)]
@@ -3212,7 +3226,7 @@ pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) ->
     // What this process's rings may still grow to (#1049): what they hold is in the host's figures already.
     host.reserve(crate::record::ring_usage().reserved());
     let est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
+    admit(&host, items, concurrency, |p, f, k| est.cost(p, f, k), &Limits::default())
 }
 
 /// Feeds the running devices' CPU and footprint (labeled with their platform and form factor
@@ -3246,7 +3260,10 @@ fn observe_running(s: &mut Session) {
         let platform = row["platform"].as_str().and_then(Platform::parse);
         let form_factor = row["form_factor"].as_str().and_then(FormFactor::parse);
         if let (Some(platform), Some(form_factor)) = (platform, form_factor) {
-            est.observe(platform, form_factor, row["cpu_pct"]["1m"].as_f64(), row["footprint_bytes"].as_u64().unwrap_or(0));
+            let footprint = row["footprint_bytes"].as_u64().unwrap_or(0);
+            // The rows don't say which launchd profile a device runs: the nearer seed by footprint does.
+            let profile = Profile::guess(platform, footprint);
+            est.observe(platform, form_factor, profile, row["cpu_pct"]["1m"].as_f64(), footprint);
         }
     }
 }
@@ -3263,7 +3280,7 @@ fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Targ
     let info = dispatch(s, "info", &json!({"device": query, "platform": platform}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
-    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor }, running })
+    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
 }
 
 /// `result` with `admission` (and `pacing`) in it; a `null` result becomes an object of them.
@@ -3322,7 +3339,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
             }
-            vec![Item { platform, form_factor }]
+            vec![Item { platform, form_factor, profile: Profile::Default }]
         }
         _ => match target(s, str_param(p, "device").unwrap_or("booted"), p.get("platform")) {
             Ok(t) if method == "boot" && t.running => Vec::new(),
@@ -3335,6 +3352,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Err(_) => return dispatch(s, method, p),
         },
     };
+    let items: Vec<Item> = items.into_iter().map(|i| with_profile(i, p)).collect();
     let (doing, did) = phase_words(method);
     let subject = subject(method, p);
     call_step(doing, 0, 1, format!("{doing} {subject}"));
@@ -3392,7 +3410,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "create" {
         let made = result["form_factor"].as_str().and_then(FormFactor::parse);
         if made.is_some() && items.first().is_some_and(|i| i.form_factor != made) {
-            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made }], 1);
+            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made, profile: Profile::Default }], 1);
         }
     }
     Ok(with_admission(result, &a, pacing))
@@ -3424,7 +3442,7 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
         o.insert("devices".into(), names.iter().map(|n| json!(n)).collect());
     }
     // The clones don't exist yet: each is the golden's kind, off.
-    let item = Item { platform: Platform::Ios, form_factor: plan.form_factor() };
+    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default }, &q);
     let targets: Vec<Target> = names.into_iter().map(|udid| Target { udid, item, running: false }).collect();
     let fleet = std::sync::Arc::new(Fleet { clones: Some(plan.clone()), ..(*Fleet::of(s)).clone() });
     match boot_many_targets(s, &q, mode, targets, fleet) {
@@ -3740,7 +3758,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         let udids: Vec<String> = targets.iter().map(|t| t.udid.clone()).collect();
         crate::camera::before_boot_many(s, &udids);
     }
-    let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| t.item).collect() };
+    let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| with_profile(t.item, p)).collect() };
     let concurrency = crate::params::concurrency(p)?;
     let tally = std::cell::RefCell::new(Tally { done: 0, failed: 0, total: targets.len() as u64 });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
@@ -5730,7 +5748,13 @@ pub(crate) mod tests {
     fn the_admission_modes() {
         use sim_host::admission::seed;
         let judged = |total_gib, thermal| {
-            admit(&fake_host(total_gib, thermal), &[Item { platform: Platform::Android, form_factor: None }], 1, seed, &Limits::default())
+            admit(
+                &fake_host(total_gib, thermal),
+                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default }],
+                1,
+                seed,
+                &Limits::default(),
+            )
         };
         let (admits, holds) = (judged(64, None), judged(64, SERIOUS));
         assert_eq!((admits.verdict, holds.verdict), (Verdict::Admit, Verdict::Hold));
@@ -6516,12 +6540,22 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_boots_slim_profile_is_what_admission_charges_an_iphone_for() {
+        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+        let android = Item { platform: Platform::Android, ..ios };
+        assert_eq!(with_profile(ios, &json!({"profile": "slim"})).profile, Profile::Slim);
+        assert_eq!(with_profile(ios, &json!({"profile": "automobile"})).profile, Profile::Default);
+        assert_eq!(with_profile(ios, &json!({})).profile, Profile::Default);
+        assert_eq!(with_profile(android, &json!({"profile": "slim"})).profile, Profile::Default, "Android has no slim profile");
+    }
+
     /// Android devices `d0`.. of which those in `running` run already.
     fn targets(n: usize, running: &[usize]) -> Vec<Target> {
         (0..n)
             .map(|i| Target {
                 udid: format!("d{i}"),
-                item: Item { platform: Platform::Android, form_factor: None },
+                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default },
                 running: running.contains(&i),
             })
             .collect()

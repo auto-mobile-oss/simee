@@ -44,6 +44,7 @@ mod app_state;
 mod golden;
 mod park;
 mod paste;
+mod ready;
 mod text;
 pub(crate) use act::{act_node, global as global_action};
 #[cfg(test)]
@@ -2102,6 +2103,14 @@ fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
 /// device's own set) to a scratch file, within [`SIMCTL_SHOT_LIMIT`], then shaped and written as
 /// the framebuffer's PNG is.
 fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
+    let png = simctl_png(d)?;
+    let (w, h) = sim_core::frame::png_size(&png).ok_or("simctl io screenshot wrote no PNG")?;
+    crate::params::shaped_png_result(w, h, png, p)
+}
+
+/// `xcrun simctl io <udid> screenshot --type=png` (in the device's own set) to a scratch file,
+/// within [`SIMCTL_SHOT_LIMIT`]: the file's bytes (`screenshot`'s stock path, and `ready: "ui"`'s).
+fn simctl_png(d: &Device) -> Result<Vec<u8>, String> {
     /// Removes the scratch file on every path out.
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -2118,9 +2127,7 @@ fn screenshot_stock(d: &Device, p: &Value) -> Result<Value, String> {
     if out.code != Some(0) {
         return Err(format!("simctl io screenshot: {}", out.stderr.trim()));
     }
-    let png = std::fs::read(&scratch.0).map_err(|e| format!("simctl io screenshot wrote no image: {e}"))?;
-    let (w, h) = sim_core::frame::png_size(&png).ok_or("simctl io screenshot wrote no PNG")?;
-    crate::params::shaped_png_result(w, h, png, p)
+    std::fs::read(&scratch.0).map_err(|e| format!("simctl io screenshot wrote no image: {e}"))
 }
 
 /// A display as the screenshot cache reads it.
@@ -5034,13 +5041,33 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "boot" => {
             // One deadline for the connect, the boot call and the wait (#2380).
             let called = Instant::now();
+            let ready = ready::ready_param(p)?;
             boot_connect(&Budget::new(called, boot_timeout(p)))?;
             let d = s.device(p)?;
+            if ready == sim_core::boot_ready::Ready::Ui {
+                ready::supported(&d)?;
+            }
             let mut plan = boot_plan(p, 1, false, || build_shapers(&[d.info().runtime_id]))?;
             plan.charged = called.elapsed();
-            let timed = boot_device(&d, &plan, &crate::progress::launching)?;
+            let mut timed = boot_device(&d, &plan, &crate::progress::launching)?;
             // The device's saved camera links (#323): its feed and the device-wide injection.
             crate::camera::ios_booted(s, &d.info().udid);
+            // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
+            // (after the settle wait, when there is one): `settle {ready: "ui"}`'s wait, on `auto`
+            // (`boot` takes no `backend`). A UI that isn't readable in time leaves the boot's
+            // result and adds `ui_ready: false`, `ui_error` (as `settle` answers `settled: false`).
+            if ready == sim_core::boot_ready::Ready::Ui {
+                let deadline = called + boot_timeout(p);
+                let (set, udid) = (s.set()?, d.info().udid);
+                let ui = ready::run_ui(
+                    p,
+                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, called)),
+                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, called)),
+                )
+                .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
+                ready::merge(&mut timed, ui);
+                return Ok(timed);
+            }
             // Without settle or a profile, `boot` answers as it always has.
             Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
         }
@@ -5055,15 +5082,39 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 return Err(format!("{} isn't booted", d.info().name));
             }
             let (rule, timeout) = settle_options(p)?;
+            let ready = ready::ready_param(p)?;
             let traced = opt_bool(p, "settle_trace")?.unwrap_or(false);
+            let start = std::time::Instant::now();
+            // `ready: "ui"` (#2485): SpringBoard's screen readable first, then the quiet wait in
+            // what is left of `timeout_s`; both times count from the call's start.
+            let ui = if ready == sim_core::boot_ready::Ready::Ui {
+                let (set, udid) = (s.set()?, d.info().udid);
+                let deadline = start + timeout;
+                let ui = ready::run_ui(
+                    p,
+                    (|| ready::native_check(&d), || ready::native(set, &udid, deadline, start)),
+                    (|| ready::stock_check(&d), || ready::stock(&d, deadline, start)),
+                )?;
+                // The time is spent: the answer is the timeout, with what was last read.
+                if let Some(why) = ready::not_ready(&ui) {
+                    return Err(format!("{}: {why}", d.info().name));
+                }
+                Some(ui)
+            } else {
+                None
+            };
             let settler = crate::settle::settler(rule, false, traced);
-            let Settled { at, settler } =
-                wait_settled_from(&d.info().udid, settler, timeout, std::time::Instant::now(), || crate::settle::Gate::Open);
+            let open_s = start.elapsed().as_secs_f64();
+            let left = timeout.saturating_sub(start.elapsed());
+            let Settled { at, settler } = wait_settled_from(&d.info().udid, settler, left, start, || crate::settle::Gate::Open);
             let settle_s = at.ok_or_else(|| not_settled(&settler, rule, timeout))?;
             let mut result = json!({"settle_s": round(settle_s)});
+            if let Some(ui) = ui {
+                ready::merge(&mut result, ui);
+            }
             put_load(&mut result, &settler);
             if traced {
-                crate::settle::put_trace(&mut result, &settler, rule, 0.0);
+                crate::settle::put_trace(&mut result, &settler, rule, open_s);
             }
             Ok(result)
         }
