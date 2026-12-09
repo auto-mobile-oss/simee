@@ -1173,6 +1173,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
+        "push_file",
+        "device, host_path, device_path, backend?(auto|native|stock)",
+        "Copy a host file to a path on an Android device (#2475): anywhere the shell can write (/sdcard, /data/local/tmp), \
+         binary-safe, an existing file overwritten. device_path is absolute, with no `..`. Returns {host_path, device_path, \
+         bytes, backend_used}. backend: stock is `adb push`; native (emu's shared file channel) isn't built, so auto runs \
+         stock. `push` is the FCM method; for an app's own container files use `write`. Not on iOS",
+    ),
+    (
+        "pull_file",
+        "device, device_path?, host_path, bundle_id?, apks?, backend?(auto|native|stock)",
+        "Copy a file from an Android device to the host (#2475): anywhere the shell can read, binary-safe, an existing host \
+         file overwritten, missing host directories made. With `bundle_id` and `apks: true`, host_path is a directory and \
+         every APK of the installed app (`pm path`: the base and its splits) is copied there. Returns {device_path, \
+         host_path, bytes, backend_used}, or {bundle_id, apks: [{device_path, host_path, bytes}], backend_used}. backend: \
+         stock is `adb pull`; native isn't built, so auto runs stock. Not on iOS",
+    ),
+    (
         "display_profile",
         "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
         "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
@@ -2520,6 +2537,8 @@ const ANDROID_ONLY: &[&str] = &[
     "window_mode",
     "connectivity",
     "display_profile",
+    "push_file",
+    "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
@@ -6957,6 +6976,8 @@ pub(crate) mod tests {
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
         ),
+        ("push_file", "copies through the adb binary, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        ("pull_file", "copies through the adb binary, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
         (
             "display_profile",
             "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",
