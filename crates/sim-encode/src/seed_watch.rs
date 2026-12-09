@@ -7,7 +7,7 @@
 //!   at [`RECHECK`] (1, 1, 2, 4, 8, 16 ms) so a late seed isn't a frame lost or an old one encoded.
 //! - No callback registered, or callbacks that stop matching seed changes
 //!   ([`Pacing::misses`] in a row), mean polling the seed at [`sim_core::pacing`]'s pace.
-//! - `SIMEE_ENCODE_NO_CALLBACK=1` (a test switch, read once at startup; see [`no_callback`]) makes
+//! - `SIMEE_ENCODE_NO_CALLBACK=1` (a test switch, read once, when the first iOS capture source starts; see [`no_callback`]) makes
 //!   `IosSource` register no frame callback at all, so a device whose runtime does fire them can
 //!   run the polling path live. Unset, empty, `0`, `false`, `no` and `off` leave callbacks on.
 
