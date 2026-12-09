@@ -4,7 +4,7 @@ description = "simee desktop app: one live, interactive window for iOS simulator
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
+license = "Apache-2.0"
 publish = false
 
 # A workspace of its own: Rune is a large git dependency with a GPU stack. Keeping it out of the

@@ -169,7 +169,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
-         blocks, so totals are an upper bound of what deleting frees. On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits (a bundle's own mount counts as `bytes`; a volume or cryptex mount is `mounted_bytes`, the expanded filesystem and more than the image on disk) and dyld caches of a macOS build no longer running. `universal` advice carries `overlaps: \"no_devices\"` when the same runtime is also there: those bytes are not additive. A device set that couldn't be listed drops `no_devices` and adds a note. `kinds` filters: device, image, runtime, snapshot, \
+         blocks, so totals are an upper bound of what deleting frees. On macOS it also lists CoreSimulator's per-device temp directories (`/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>`, source `coresim_tmp`) and log directories (`~/Library/Logs/CoreSimulator/<UDID>`, `coresim_log`) as `cache` items: `in_use` when the UDID is in any device set or a `launchd_sim` runs for it, unknown when a set or the process list couldn't be read (#2748). On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits (a bundle's own mount counts as `bytes`; a volume or cryptex mount is `mounted_bytes`, the expanded filesystem and more than the image on disk) and dyld caches of a macOS build no longer running. `universal` advice carries `overlaps: \"no_devices\"` when the same runtime is also there: those bytes are not additive. A device set that couldn't be listed drops `no_devices` and adds a note. `kinds` filters: device, image, runtime, snapshot, \
          recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
          reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
          `sizes: false` in the reply)",
@@ -180,7 +180,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
-         or golden whose image or runtime is known to be gone; unknown is never orphaned), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
+         or golden whose image or runtime is known to be gone; unknown is never orphaned; and a CoreSimulator temp or log directory whose UDID is in no device set, with no `launchd_sim` running for it and a newest file older than a day, removed directly after the same checks again, action `remove_leftover`), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
          whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
@@ -1489,7 +1489,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
-         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         root is Android only (an iOS simulator refuses root: true before anything runs). On Android, root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
          fails before anything runs and never falls back to the shell user",
     ),
     (
@@ -1745,7 +1745,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?, expect?",
+        "device, window, key, action, args?, expect?; iOS: set?, backend?(auto|native|stock)",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -1758,7 +1758,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
          the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
          (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
-         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
+         (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
+         the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
+         verified (false with a warning when the field holds something else after 3 s); it waits at most 10 s in all \
+         (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
+         don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
+         typing answers value: null, verified: false and a warning, and a failure partway is ambiguous. A secure field's \
+         pasted text is taken off the pasteboard after. No stock path. Its other actions answer unsupported (#2429). \
+         Android: no backend, and append_text is iOS's",
     ),
     (
         "global_action",
@@ -1773,7 +1781,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The node at a screen pixel (x, y in screen pixels, as tap takes them; display a display's id from observe, 0 by \
          default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
-         nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
+         nulls when no node is there. Pass window and key to act (iOS: its text edits). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -2602,6 +2610,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // Node actions (#2115): Android's UiAutomation server; on iOS the text edits (#2434).
+    "act",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
@@ -2647,8 +2657,7 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // Node and global actions through the UI reader (#2115); iOS can add `act` later.
-    "act",
+    // Global actions through the UI reader (#2115).
     "global_action",
     // ART method tracing of one app (#723).
     "method_trace",
@@ -4468,6 +4477,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
+                // Text edits focus and type through HID as well as read (#2434).
+                if m == "act" && crate::node_text::is_text_edit(p) {
+                    return crate::ios::act_text(&mut s.ios, &mut *s.observe.ios, &udid, p);
+                }
             }
             crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
         }

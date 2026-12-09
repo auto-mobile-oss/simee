@@ -7,6 +7,8 @@
 //! - a broken AVD stub (an `.avd` directory with no config and no disk, a `<name>.ini` whose
 //!   `path=` is gone) directly, after checking again that it is one, inside its AVD home;
 //! - a recording through `recording_delete`;
+//! - a CoreSimulator per-device temp or log directory of a device that is gone directly, after
+//!   checking again that it is one (`storage_leftovers`, #2748);
 //! - an image, runtime, golden or cache through `tooling_cleanup`'s plan limited to it, so pins,
 //!   the lock file, Xcode's runtime pairings and the tooling policy still hold.
 //!
@@ -37,7 +39,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         "reclaim" => {
             let o = reclaim_options(p)?;
             let (items, notes) = gather(s, o.rule.platform)?;
-            let mut host = Live { s };
+            let mut host = Live { s, leftovers: None };
             Ok(reclaim(&items, &notes, &o, now(), &mut host))
         }
         "storage_mark" => mark(s, p),
@@ -321,6 +323,14 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
             }
         }
     }
+    if platform != Some(Platform::Android)
+        && let Some(host) = crate::storage_leftovers::live_host()
+    {
+        crate::progress::call_progress("reading CoreSimulator's per-device temp and log directories");
+        let (found, more) = crate::storage_leftovers::scan(&host, sizes, now());
+        items.extend(found);
+        notes.extend(more);
+    }
     // Marks keep every kind of item: recordings and dangling `.ini` files too.
     model::apply_marks(&mut items, &facts.marks);
     model::sort(&mut items);
@@ -506,6 +516,8 @@ pub(crate) fn remove_stub(item: &Item) -> Result<u64, String> {
 pub(crate) trait Host {
     fn delete_device(&mut self, item: &Item) -> Result<(), String>;
     fn remove_stub(&mut self, item: &Item) -> Result<u64, String>;
+    /// Removes a CoreSimulator per-device temp or log directory, after checking its device again.
+    fn remove_leftover(&mut self, item: &Item) -> Result<u64, String>;
     fn delete_recording(&mut self, item: &Item) -> Result<(), String>;
     /// Runs `tooling_cleanup` for `platform` limited to `ids`: one result per id, `{id, status, reason?, freed_bytes?}`.
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String>;
@@ -513,6 +525,8 @@ pub(crate) trait Host {
 
 struct Live<'a> {
     s: &'a mut crate::methods::Session,
+    /// The host's leftover roots and what runs, read once at the first removal of a run.
+    leftovers: Option<Option<crate::storage_leftovers::Host>>,
 }
 
 /// The `set` a `delete` of a simulator in `home` names: empty for the default set.
@@ -535,6 +549,12 @@ impl Host for Live<'_> {
 
     fn remove_stub(&mut self, item: &Item) -> Result<u64, String> {
         remove_stub(item)
+    }
+
+    fn remove_leftover(&mut self, item: &Item) -> Result<u64, String> {
+        let host = self.leftovers.get_or_insert_with(crate::storage_leftovers::live_host);
+        let host = host.as_ref().ok_or("CoreSimulator's directories are only read on macOS")?;
+        crate::storage_leftovers::remove(host, item, now())
     }
 
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
@@ -671,6 +691,12 @@ fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
     let by = |a: Action| chosen.iter().copied().filter(move |i| model::action(i) == a);
     for item in by(Action::RemoveStub) {
         match host.remove_stub(item) {
+            Ok(b) => record(item, "deleted", None, Some(b), &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
+    for item in by(Action::RemoveLeftover) {
+        match host.remove_leftover(item) {
             Ok(b) => record(item, "deleted", None, Some(b), &mut results),
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }

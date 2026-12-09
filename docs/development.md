@@ -487,7 +487,7 @@ writes `simee-core = "0.1"` and `use simee_core::...`. Workspace code keeps the 
 `[workspace.dependencies]` maps the key `sim-core` to the `simee-core` package, so a dependent
 says `use sim_core::...`, while a crate's own tests and examples use its package name
 (`simee_core::`) and cargo's `-p` takes the package name (`cargo test -p simee-core`). Every
-crate ships the MIT text through a `LICENSE` symlink to the root one. The desktop app
+crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The desktop app
 (`desktop/`) is not published.
 
 1. Add what changed as a fragment, `changelog.d/<issue-or-pr>-<slug>.md` with a `kind:` front
