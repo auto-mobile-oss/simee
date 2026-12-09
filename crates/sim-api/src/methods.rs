@@ -287,12 +287,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot",
-        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait for it. iOS: env (launchd's), shaped (network shaper), settle (wait for the CPU to \
-         settle), profile (daemons left off). Android: audio plays on the host; camera_back, camera_front link a camera. \
-         companions also boots linked devices, phone first. admission: refuse fails fast unless \
-         admitted, wait waits",
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
+         Android: audio?(false), camera_back?, camera_front?",
+        "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: \
+         linked too, phone first. admission refuse fails unless admitted; wait waits",
     ),
     (
         "boot_many",
@@ -470,12 +470,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "settle",
-        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: set?",
+        "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: ready?(booted|ui), backend?(auto|native|stock), set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
          only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). \
          Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own \
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
-         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone",
+         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone. \
+         iOS: ready ui first waits until SpringBoard's screen reads (native: as observe reads it, until SpringBoard shows a labeled button or an app is in front; \
+         stock: simctl bootstatus -b, then simctl io screenshot until it gives a PNG; auto prefers native), then the quiet wait in \
+         what is left of timeout_s; adds ui_s (from the call's start; in boot, after its settle wait), backend_used and \
+         fallback_reason after a fallback",
     ),
     (
         "profile",

@@ -189,6 +189,12 @@ const DEFS: &[(&str, &str)] = &[
         "cpu_s?: number, background_cpu_s?: number, procs?: number, cpu_pct?: number|null, background_cpu_pct?: number|null,
             foreground_cpu_pct?: number|null",
     ),
+    // `settle {ready: "ui"}` (#2485); `boot {ready: "ui"}` adds the same fields, left out of its
+    // schema for the core tools/list's size budget (its description says so).
+    (
+        "ui_ready",
+        r#"ui_s?: number, backend_used?: "native"|"stock", fallback_reason?: string"#,
+    ),
     ("reading", "{property: string, id: string, area_id: number, status: string, value: any}"),
     ("parked", "{...@parked_fields}"),
     // An iOS golden as `golden_ensure` and `golden_list` return it (#1100).
@@ -406,7 +412,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
-    ("settle", "{settle_s: number, ...@load}"),
+    ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),
     (

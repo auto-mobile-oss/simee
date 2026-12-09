@@ -97,6 +97,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
+    // (the quiet wait has one path). Native: reads through observe's accessibility helper until
+    // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
+    // screenshot` until one gives a PNG. `boot {ready: "ui"}` runs the same wait on `auto` (its
+    // core tool takes no `backend`, for the core tools/list's size budget).
+    ("settle", Platform::Ios, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -195,6 +201,10 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "app_links" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
+        // Timings and how many reads each took (#2485).
+        "settle" => {
+            &["settle_s", "ui_s", "cpu_pct", "foreground_cpu_pct", "background_cpu_pct", "cpu_s", "background_cpu_s", "procs", "trace"]
+        }
         _ => &[],
     }
 }
@@ -242,12 +252,13 @@ mod tests {
                     )
                 }
             };
-            // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
+            // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
+            // wait after the pick; `boot`'s `ready: "ui"` runs after the boot).
             let arm = format!("\"{m}\" => crate::backend::run(\n");
-            let call = format!("crate::backend::run(\n                \"{m}\",\n");
-            let module = format!("crate::backend::run(\n        \"{m}\",");
+            let named = format!("\"{m}\",");
+            let call = source.split("crate::backend::run(\n").skip(1).any(|rest| rest.trim_start().starts_with(&named));
             assert!(
-                source.contains(&arm) || source.contains(&call) || source.contains(&module),
+                source.contains(&arm) || call,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );
