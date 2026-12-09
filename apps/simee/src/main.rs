@@ -967,6 +967,45 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: a content provider's `query`, `insert`, `update`, `delete` or `call` through the
+    /// guest's `content` command: `content <device> query content://settings/system --projection
+    /// name --projection value --where "name='font_scale'"`. `--values` and `--extras` take a JSON
+    /// object.
+    Content {
+        device: String,
+        /// query, insert, update, delete or call.
+        action: String,
+        /// content://authority[/path].
+        uri: String,
+        /// A column to return (repeat for several).
+        #[arg(long)]
+        projection: Vec<String>,
+        /// The SQL selection for query, update and delete.
+        #[arg(long = "where")]
+        selection: Option<String>,
+        #[arg(long)]
+        sort: Option<String>,
+        /// insert and update: a JSON object of column to value.
+        #[arg(long)]
+        values: Option<String>,
+        /// call: the provider method.
+        #[arg(long)]
+        method: Option<String>,
+        /// call: the argument.
+        #[arg(long)]
+        arg: Option<String>,
+        /// call: a JSON object of extras.
+        #[arg(long)]
+        extras: Option<String>,
+        /// A user id or `current`.
+        #[arg(long)]
+        user: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Android's wall clock: `clock <device>` reads it and the time zone; `--time-s <unix seconds>`
     /// sets it, `--offset-s <seconds>` (negative allowed) moves it from what it reads now.
     #[command(allow_negative_numbers = true)]
@@ -2641,6 +2680,30 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 ] {
                     writeln!(out, "{label}: {}", show(&r[key]))?;
                 }
+            }
+        }
+        Cmd::Content { device, action, uri, projection, selection, sort, values, method, arg, extras, user, backend, json } => {
+            let object = |name: &str, text: Option<String>| -> Result<serde_json::Value> {
+                text.map_or(Ok(serde_json::Value::Null), |t| {
+                    serde_json::from_str(&t).map_err(|e| anyhow::anyhow!("--{name} is not JSON: {e}"))
+                })
+            };
+            let params = json!({
+                "device": device, "action": action, "uri": uri, "where": selection, "sort": sort, "method": method, "arg": arg,
+                "projection": (!projection.is_empty()).then_some(projection), "values": object("values", values)?,
+                "extras": object("extras", extras)?, "user": user, "backend": backend,
+            });
+            let r = call("content", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else if let Some(rows) = r["rows"].as_array() {
+                for row in rows {
+                    let cells: Vec<String> =
+                        row.as_object().into_iter().flatten().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("NULL"))).collect();
+                    writeln!(out, "{}", cells.join(", "))?;
+                }
+            } else {
+                writeln!(out, "{}", r["result"].as_str().or(r["output"].as_str()).unwrap_or("ok"))?;
             }
         }
         Cmd::Clock { device, time_s, offset_s, backend, json } => {
@@ -4498,6 +4561,7 @@ mod tests {
             "settings",
             "system",
             "clock",
+            "content",
             "app_compat",
             "memory_warning",
             "repair_input",

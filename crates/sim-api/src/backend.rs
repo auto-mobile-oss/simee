@@ -29,6 +29,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-time` and `date`.
     ("system", Platform::Android, Support::Missing, Support::All),
     ("clock", Platform::Android, Support::Missing, Support::All),
+    // `content` (#2476). Native: the app_process server's `ContentResolver` (not built yet).
+    // Stock: `adb shell content query|insert|update|delete|call`.
+    ("content", Platform::Android, Support::Missing, Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
     // keyevent|keycombination`.

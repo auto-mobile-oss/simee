@@ -1805,6 +1805,16 @@ shell)
       /bin/sh -c "$2" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # sim_api's `content` (#2476): a settings query lists two rows, any other provider is empty; a
+    # write prints nothing; a call answers a Bundle; a provider the shell can't open throws (exit 0,
+    # as the real command does).
+    "'content' 'query' '--uri' 'content://secret'"*)
+      printf 'java.lang.SecurityException: Permission Denial: opening provider\n\tat android.os.Binder.execTransact(Binder.java:1)\n';;
+    "'content' 'query' '--uri' 'content://settings/system'"*)
+      printf 'Row: 0 name=accelerometer_rotation, value=1\nRow: 1 name=font_scale, value=NULL\n';;
+    "'content' 'query'"*) echo "No result found.";;
+    "'content' 'call'"*) echo 'Result: Bundle[{success=true, result=[]}]';;
+    "'content' "*) ;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
     # `key {android_keycode}`'s stock path (#2437).

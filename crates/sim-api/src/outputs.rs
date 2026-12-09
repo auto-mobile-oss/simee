@@ -653,6 +653,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_timeout_ms: number|null, commands: [string]}"#,
     ),
     (
+        "content",
+        r#"{action: "query"|"insert"|"update"|"delete"|"call", uri: string, command: string, backend_used: "native"|"stock", fallback_reason?: string,
+            columns?: [string], count?: number, rows?: [{*: string|null}], output?: string,
+            result?: string|null, bundle?: {*: string|null}|null}"#,
+    ),
+    (
         "clock",
         r#"{auto_time: boolean|null, epoch_s: number, time_zone: string|null, utc_offset: string|null, utc_offset_s: number|null, host_epoch_s: number,
             skew_s: number, commands: [string]}"#,

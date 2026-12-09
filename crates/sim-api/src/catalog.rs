@@ -226,6 +226,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
+        "content" => Act,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
         "app_links" => Set,
         // The clipboard (#162): reading changes nothing; setting the same text again changes nothing more.
@@ -328,6 +330,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
+    }
+    // `content` query only reads (#2476).
+    if method == "content" && params.get("action").and_then(serde_json::Value::as_str) == Some("query") {
         return Some(Effect::Read);
     }
     // `system` and `clock` only read when no field or time is given (#2446).
@@ -506,6 +512,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" => Settings,
+        "content" => Settings,
         "connectivity" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,

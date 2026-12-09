@@ -33,6 +33,7 @@
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
+- `content_provider.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call checked into `content` command words, `Row:` lines read as rows, `Result: Bundle[...]` as entries, and the failures `content` prints under exit 0)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_system.rs` (Android device-wide state behind `system` and `clock`, #2446: do not disturb, animation scales, brightness and screen timeout checked and turned into settings puts, `zen_mode` read, and the guest clock's request, `date`/`cmd alarm set-time` commands and output)

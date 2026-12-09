@@ -210,6 +210,35 @@ fn system_and_clock_set_and_read_back() {
     assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `content` (#2476) on a real guest through adb's `content` command (auto runs stock; native is
+/// refused): a query reads the settings provider's rows, a failure `content` prints under exit 0
+/// is an error, and a settings row inserted, updated and deleted through the provider round-trips.
+#[test]
+fn content_queries_and_writes_a_provider() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let key = format!("simee_e2e_content_{}", std::process::id());
+    let uri = "content://settings/system";
+    let q = |extra: &[&str]| {
+        let mut args = vec!["content", avd.as_str(), "query", uri, "--projection", "name", "--projection", "value"];
+        args.extend_from_slice(extra);
+        args.push("--json");
+        json(&args)
+    };
+    let selection = format!("name='{key}'");
+    assert_eq!(q(&["--where", &selection])["count"], 0);
+    let put = json(&["content", &avd, "insert", uri, "--values", &format!(r#"{{"name": "{key}", "value": "one"}}"#), "--json"]);
+    assert_eq!(put["backend_used"], "stock", "{put}");
+    assert_eq!(q(&["--where", &selection])["rows"][0], serde_json::json!({"name": key, "value": "one"}));
+    ok(&["content", &avd, "update", uri, "--values", r#"{"value": "two"}"#, "--where", &selection]);
+    assert_eq!(q(&["--where", &selection])["rows"][0]["value"], "two");
+    ok(&["content", &avd, "delete", uri, "--where", &selection]);
+    assert_eq!(q(&["--where", &selection])["count"], 0);
+    let denied = sim(&["content", &avd, "query", "content://com.android.providers.settings.nope/x"]);
+    assert!(!denied.status.success(), "a provider that isn't there is an error, not an empty result");
+    assert!(!sim(&["content", &avd, "query", uri, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
