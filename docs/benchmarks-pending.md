@@ -10,7 +10,7 @@ conflict. Don't put tables, headings or text that depends on order here.
 
 - A new worktree's first build, seeded by `scripts/worktree-init.sh` (#1771): `cargo build --workspace` and `cd desktop && cargo build` with no seeding, clone seeding and sccache, median of 3 with `hyperfine`, on a quiet Mac. Only single smoke runs exist (root 24.7 s cold, 19.8 s seeded; `desktop/` 109 s cold, 40 s seeded, host loaded), and sccache has only an internal run on a loaded host ([benchmarks.md](benchmarks.md#shared-sccache-across-worktrees-internal), #2595).
 
-- iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row.
+- iOS memory per device (#1101): `footprint`'s total over a simulator's tree idle (10 minutes after boot), after a fixed app set and after a memory warning, default and slim profiles, on a quiet host. Admission's iOS seed (2900 MB idle, 3500 MB booting) is a smoke reading from a loaded host, not a row. Admission also charges the slim profile 1158 MB idle (docs/benchmarks.md's iOS farm row) and 1.3% idle CPU (#475), and the default 4.6% idle CPU (a 2026-12-08 smoke on #2734, host not quiet); a slim device's booting memory is the default's boot-to-idle ratio, unmeasured (#2734).
 
 - App-start timing (#166, [method](benchmarks.md#methods-app-start-timing)): `startup_time`'s cold, warm and
   hot medians for a test app with a known main-thread startup cost, on an AVD and a simulator,

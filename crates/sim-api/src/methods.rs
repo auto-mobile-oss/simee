@@ -9,7 +9,7 @@ use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Sel
 use sim_core::form_factor::{FormFactor, Kind, matrix};
 use sim_core::platform::Platform;
 use sim_host::Verdict;
-use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step, SystemClock, Wait, admit, pace, verdict_name};
+use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Profile, Step, SystemClock, Wait, admit, pace, verdict_name};
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
@@ -3069,7 +3069,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
-            let items = vec![Item { platform, form_factor: Some(form_factor) }; count];
+            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default }; count];
             // Nothing says how many boot at once: all of them, the worst case.
             serde_json::to_value(judge_now(s, &items, count)).map_err(|e| e.to_string())
         }
@@ -3163,6 +3163,14 @@ fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     a
 }
 
+/// `item` as the boot's `profile` makes it: only an iOS device has one that changes its cost.
+fn with_profile(item: Item, p: &Value) -> Item {
+    match item.platform {
+        Platform::Ios => Item { profile: Profile::named(str_param(p, "profile")), ..item },
+        Platform::Android => item,
+    }
+}
+
 /// Lets the estimate learn from the idle devices running (not on a test's fake host).
 pub(crate) fn observe(s: &mut Session) {
     #[cfg(test)]
@@ -3183,7 +3191,7 @@ pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) ->
     // What this process's rings may still grow to (#1049): what they hold is in the host's figures already.
     host.reserve(crate::record::ring_usage().reserved());
     let est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
+    admit(&host, items, concurrency, |p, f, k| est.cost(p, f, k), &Limits::default())
 }
 
 /// Feeds the running devices' CPU and footprint (labeled with their platform and form factor
@@ -3217,7 +3225,10 @@ fn observe_running(s: &mut Session) {
         let platform = row["platform"].as_str().and_then(Platform::parse);
         let form_factor = row["form_factor"].as_str().and_then(FormFactor::parse);
         if let (Some(platform), Some(form_factor)) = (platform, form_factor) {
-            est.observe(platform, form_factor, row["cpu_pct"]["1m"].as_f64(), row["footprint_bytes"].as_u64().unwrap_or(0));
+            let footprint = row["footprint_bytes"].as_u64().unwrap_or(0);
+            // The rows don't say which launchd profile a device runs: the nearer seed by footprint does.
+            let profile = Profile::guess(platform, footprint);
+            est.observe(platform, form_factor, profile, row["cpu_pct"]["1m"].as_f64(), footprint);
         }
     }
 }
@@ -3234,7 +3245,7 @@ fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Targ
     let info = dispatch(s, "info", &json!({"device": query, "platform": platform}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
-    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor }, running })
+    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
 }
 
 /// `result` with `admission` (and `pacing`) in it; a `null` result becomes an object of them.
@@ -3293,7 +3304,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
             }
-            vec![Item { platform, form_factor }]
+            vec![Item { platform, form_factor, profile: Profile::Default }]
         }
         _ => match target(s, str_param(p, "device").unwrap_or("booted"), p.get("platform")) {
             Ok(t) if method == "boot" && t.running => Vec::new(),
@@ -3306,6 +3317,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Err(_) => return dispatch(s, method, p),
         },
     };
+    let items: Vec<Item> = items.into_iter().map(|i| with_profile(i, p)).collect();
     let (doing, did) = phase_words(method);
     let subject = subject(method, p);
     call_step(doing, 0, 1, format!("{doing} {subject}"));
@@ -3363,7 +3375,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "create" {
         let made = result["form_factor"].as_str().and_then(FormFactor::parse);
         if made.is_some() && items.first().is_some_and(|i| i.form_factor != made) {
-            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made }], 1);
+            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made, profile: Profile::Default }], 1);
         }
     }
     Ok(with_admission(result, &a, pacing))
@@ -3395,7 +3407,7 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
         o.insert("devices".into(), names.iter().map(|n| json!(n)).collect());
     }
     // The clones don't exist yet: each is the golden's kind, off.
-    let item = Item { platform: Platform::Ios, form_factor: plan.form_factor() };
+    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default }, &q);
     let targets: Vec<Target> = names.into_iter().map(|udid| Target { udid, item, running: false }).collect();
     let fleet = std::sync::Arc::new(Fleet { clones: Some(plan.clone()), ..(*Fleet::of(s)).clone() });
     match boot_many_targets(s, &q, mode, targets, fleet) {
@@ -3711,7 +3723,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         let udids: Vec<String> = targets.iter().map(|t| t.udid.clone()).collect();
         crate::camera::before_boot_many(s, &udids);
     }
-    let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| t.item).collect() };
+    let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| with_profile(t.item, p)).collect() };
     let concurrency = crate::params::concurrency(p)?;
     let tally = std::cell::RefCell::new(Tally { done: 0, failed: 0, total: targets.len() as u64 });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
@@ -5694,7 +5706,13 @@ pub(crate) mod tests {
     fn the_admission_modes() {
         use sim_host::admission::seed;
         let judged = |total_gib, thermal| {
-            admit(&fake_host(total_gib, thermal), &[Item { platform: Platform::Android, form_factor: None }], 1, seed, &Limits::default())
+            admit(
+                &fake_host(total_gib, thermal),
+                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default }],
+                1,
+                seed,
+                &Limits::default(),
+            )
         };
         let (admits, holds) = (judged(64, None), judged(64, SERIOUS));
         assert_eq!((admits.verdict, holds.verdict), (Verdict::Admit, Verdict::Hold));
@@ -6480,12 +6498,22 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_boots_slim_profile_is_what_admission_charges_an_iphone_for() {
+        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+        let android = Item { platform: Platform::Android, ..ios };
+        assert_eq!(with_profile(ios, &json!({"profile": "slim"})).profile, Profile::Slim);
+        assert_eq!(with_profile(ios, &json!({"profile": "automobile"})).profile, Profile::Default);
+        assert_eq!(with_profile(ios, &json!({})).profile, Profile::Default);
+        assert_eq!(with_profile(android, &json!({"profile": "slim"})).profile, Profile::Default, "Android has no slim profile");
+    }
+
     /// Android devices `d0`.. of which those in `running` run already.
     fn targets(n: usize, running: &[usize]) -> Vec<Target> {
         (0..n)
             .map(|i| Target {
                 udid: format!("d{i}"),
-                item: Item { platform: Platform::Android, form_factor: None },
+                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default },
                 running: running.contains(&i),
             })
             .collect()
