@@ -1402,7 +1402,7 @@ mod tests {
             })
         );
         assert!(out["fallback_reason"].as_str().is_some_and(|r| r.contains("no native path")), "{out}");
-        assert_eq!(adb.calls().iter().filter(|c| c.starts_with("shell dumpsys activity activities;")).count(), 1, "one shell");
+        assert_eq!(adb.calls().iter().filter(|c| c.starts_with("shell dumpsys -t 3 activity activities;")).count(), 1, "one shell");
         let e = run(&mut s, "foreground", json!({"backend": "native"})).expect_err("native");
         assert!(e.contains("backend native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
