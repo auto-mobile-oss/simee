@@ -24,6 +24,11 @@ pub struct Record {
     /// `clock status`'s `lead_ns` right after the freeze. Frozen, the lead falls by the host time
     /// that passes, so the lead at resume says how long the guest stood still.
     pub lead_ns: i64,
+    /// The guest's wall clock minus the host's, in seconds, read just before the freeze (`None`
+    /// when adb didn't answer). An unpark sets the guest to host time plus this, so a clock Android
+    /// corrected meanwhile isn't stepped twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_skew_s: Option<i64>,
 }
 
 impl Record {
@@ -37,6 +42,14 @@ impl Record {
     /// guest's time moved on by itself.
     pub fn frozen_ms(&self, lead_at_resume_ns: i64) -> u64 {
         u64::try_from(self.lead_ns.saturating_sub(lead_at_resume_ns)).unwrap_or(0) / 1_000_000
+    }
+}
+
+impl Record {
+    /// The Unix time, in milliseconds, an unpark sets the guest's wall clock to at host time
+    /// `host_ms`: host time plus the recorded skew. `None` for a record that has no skew.
+    pub fn wall_target_ms(&self, host_ms: i64) -> Option<i64> {
+        self.wall_skew_s.map(|skew| host_ms.saturating_add(skew.saturating_mul(1000)))
     }
 }
 
@@ -80,7 +93,7 @@ mod tests {
     use super::*;
 
     fn record(lead_ns: i64) -> Record {
-        Record { avd: "spare-1".into(), pid: 4242, since_s: 1_795_000_000, lead_ns }
+        Record { avd: "spare-1".into(), pid: 4242, since_s: 1_795_000_000, lead_ns, wall_skew_s: None }
     }
 
     #[test]
@@ -91,6 +104,18 @@ mod tests {
         assert_eq!(record(0).frozen_ms(-1_999_999), 1);
         assert_eq!(record(0).frozen_ms(3_600_000_000_000), 0);
         assert_eq!(record(i64::MAX).frozen_ms(i64::MIN), u64::try_from(i64::MAX).expect("max") / 1_000_000);
+    }
+
+    #[test]
+    fn the_wall_clock_target_is_host_time_plus_the_recorded_skew() {
+        let mut r = record(0);
+        assert_eq!(r.wall_target_ms(1_800_000_000_500), None, "no skew recorded: no target");
+        r.wall_skew_s = Some(-3);
+        assert_eq!(r.wall_target_ms(1_800_000_000_500), Some(1_799_999_997_500));
+        // A record from before the skew was kept still parses.
+        let old: Record = serde_json::from_str(r#"{"avd":"a","pid":1,"since_s":2,"lead_ns":3}"#).expect("old record");
+        assert_eq!(old.wall_skew_s, None);
+        assert!(!serde_json::to_string(&record(0)).expect("json").contains("wall_skew_s"));
     }
 
     #[test]

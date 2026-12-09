@@ -331,7 +331,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) \
          and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms \
          (null without ready) or ready false with ready_error. Android: `clock resume`, ready once adb's shell answers, then \
-         the guest's wall clock stepped forward by frozen_ms (clock_stepped_ms, or clock_error)",
+         the guest's wall clock set to host time plus the skew recorded at the park (clock_stepped_ms, or clock_error); a \
+         record that can't be read is dropped and reported as record_error. A method that unparks first adds `warning` to its result when \
+         the readiness wait ran out or the clock wasn't stepped",
     ),
     (
         "admission_check",
@@ -1016,11 +1018,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "repair_input",
         "device, set?",
-        "Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets \
-         com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an \
-         error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts \
-         backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about \
-         10 s. Returns before and after ({dtuhidd_active, path: legacy|dtuhidd|unknown, note?}) and elapsed_ms",
+        "Bring back the legacy HID path after the device switched its input to dtuhidd (Xcode 27: Device Hub sets \
+         com.apple.coredevice.dtuhidd.active). You rarely need it: while the flag is set, touches, keys and buttons go through \
+         dtuhidd itself, and only input it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay \
+         and Vision touches and keys) is refused with an error naming dtuhidd. repair?: true on an input call repairs first and \
+         sends the legacy way. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front \
+         goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
+         legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
@@ -3006,6 +3010,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Prior::Untouched => result,
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
+        Prior::UnparkedWith { warning, .. } => result.map(|r| match with_flag(r, "unparked", true) {
+            Value::Object(mut o) => {
+                o.insert("warning".into(), Value::String(warning));
+                Value::Object(o)
+            }
+            other => other,
+        }),
     }
 }
 

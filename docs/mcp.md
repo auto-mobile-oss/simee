@@ -654,8 +654,8 @@ reverse):
 | `tooling_xcode` | iOS (which Xcode simee uses and simee's own pin for it, saved in the state directory and exported as `DEVELOPER_DIR` to simee's children: no `sudo`, no `xcode-select` change; a call with no parameters only reads; a pin or unpin is a setting, so a read-only client can't make it; [#866](https://github.com/auto-mobile-oss/simee/issues/866), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `hang_watch` | iOS (Android's ANRs are in `crash_reports`, with the blocking stack) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
-| `repair_input` | iOS (brings back the HID path simee's input uses after Xcode 27 switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task; while the flag is set iOS input tools but `button` fail with an error naming `dtuhidd`, and `repair: true` on one repairs first (that call then takes 10 to 45 s inline: only `type` runs as a task), refusing anyway if the flag is set again at once; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
-| `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
+| `repair_input` | iOS (brings back the legacy HID path after Xcode 27's Device Hub switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task, which sends the app in front to the background. You rarely need it: while the flag is set, touches, keys and buttons go through `dtuhidd` itself, and only what it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay and Vision touches and keys) fails with an error naming `dtuhidd`; `repair: true` on an input call repairs first (10 to 45 s inline: only `type` runs as a task) and sends it the legacy way; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
+| `park`, `unpark` | Android, iOS (iOS: a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; Android on simee's emu: the guest's clock frozen with the console's `clock freeze` and resumed, its wall clock then set to host time plus the skew recorded at the park. A device tool that needs the device running unparks it first and says `unparked: true` (with a `warning` when the readiness wait ran out or the clock wasn't stepped); `info` and `screen` and `screenshot` answer with `parked: true` on iOS (`processes` answers as usual), `info` and `thumbnail` on Android, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
 
@@ -682,9 +682,11 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
-A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
-reads every second or two. Info, screen, screenshot and processes are read from the host as it
-is; logs, apps and preferences fail saying the device is parked (call the tool, or `unpark`).
+A resource read never unparks a parked device (#653, #2717): nobody asked for it, and a subscription
+reads every second or two. On iOS, info, screen, screenshot and processes are read from the host as
+it is; logs, apps and preferences fail saying the device is parked (call the tool, or `unpark`). On
+Android only the device's info (and its thumbnail) is read as it is, and every other resource that
+reaches the device fails the same way.
 
 `{device}` is a UDID or an AVD name; `{bundle_id}` and `{store}` are as the `prefs_*` tools take
 them. Each is percent-encoded as one path segment. A database's `{path}` is too
