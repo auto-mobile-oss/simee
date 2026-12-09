@@ -211,6 +211,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // display_profile and rotate's lock (#2484).
+        "cutout" | "nav_mode" | "oem" => Str,
+        "force_dark" => Bool,
+        "lock" if method == "rotate" => Bool,
+        "user_rotation" => Int,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,

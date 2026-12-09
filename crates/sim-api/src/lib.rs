@@ -25,6 +25,7 @@ mod android_compat;
 mod android_connectivity;
 mod android_controls;
 mod android_crash;
+mod android_display_profile;
 mod android_fault;
 mod android_files;
 mod android_intent;

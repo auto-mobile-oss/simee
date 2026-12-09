@@ -647,6 +647,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "display_profile",
+        r#"{cutout: string|null, nav_mode: string|null, force_dark: boolean|null, oem?: string,
+            previous: {cutout: string|null, nav_mode: string|null},
+            available: {cutout: [string]|null, nav_mode: [string]|null}, commands: [string], backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
+    (
         "system",
         r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
             transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
@@ -972,7 +979,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
-    ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
+    ("rotate", "{orientation?: string, rotation?: number|null, note?: string, locked?: boolean|null, user_rotation?: number|null}"),
     (
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \

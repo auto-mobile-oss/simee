@@ -224,6 +224,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "settings" => Set,
         // Android's connectivity toggles (#2445): reads back what it set; setting the same value again changes nothing more.
         "connectivity" => Set,
+        // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
+        "display_profile" => Set,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
@@ -507,6 +509,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_density" => Settings,
         "settings" | "system" | "clock" => Settings,
         "connectivity" => Settings,
+        "display_profile" => Settings,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

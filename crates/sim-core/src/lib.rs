@@ -52,6 +52,7 @@ pub mod device_icons;
 pub mod device_stuck;
 pub mod device_system;
 pub mod diff;
+pub mod display_profile;
 pub mod dns;
 pub mod dropbox;
 pub mod dtuhidd;

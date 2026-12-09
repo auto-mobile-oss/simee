@@ -1146,6 +1146,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
     ),
     (
+        "display_profile",
+        "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
+        "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
+         puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM \
+         persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, \
+         huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's \
+         three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and \
+         nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: \
+         {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the \
+         image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is \
+         `adb shell`; native isn't built, so auto runs stock. Not on iOS",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -2081,9 +2094,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "rotate",
-        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
+        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
         "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds)",
+         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
     ),
     (
         "fold",
@@ -2476,6 +2489,7 @@ const ANDROID_ONLY: &[&str] = &[
     // The settings provider's tables (#2444).
     "settings",
     "connectivity",
+    "display_profile",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
@@ -6912,6 +6926,10 @@ pub(crate) mod tests {
         (
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
+        (
+            "display_profile",
+            "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",
         ),
         (
             "crash_reports",
