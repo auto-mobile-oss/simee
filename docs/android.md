@@ -487,7 +487,7 @@ emu -provision 34 -tag android-automotive               # no plain 34 image: pic
 emu -provision-renderer                                 # install or update just the renderer
 emu -provision-package platform-tools                   # install one package: platform-tools, build-tools;36.0.0, platforms;android-36
 emu -provision 37 -channel canary                      # a preview image: -channel stable (default), beta, dev or canary
-# which renderer emu loads: SIMEE_RENDERER=<lib64 dir> wins; else the SDK emulator package unless it is
+# which renderer emu loads: -renderer <lib64 dir> or SIMEE_RENDERER=<dir> wins (invalid: an error); else the SDK emulator package unless it is
 # built for another architecture or simee's own copy is newer. The plan line says which and why.
 emu -provision-dhu -dry-run                             # Android Auto's Desktop Head Unit: URL, size, sha1, license
 emu -provision-dhu -accept-licenses [-dhu-beta]         # install it into <sdk>/extras/google/auto
