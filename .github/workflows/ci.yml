@@ -180,7 +180,20 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: shellcheck@0.11.0,shfmt@3.14.1,typos@1.52.2
+          tool: shfmt@3.14.1,typos@1.52.2
+      # shellcheck 0.12.0 is the version Homebrew ships; its release tarball, checked against the
+      # release's SHA-256, so CI and contributors lint with the same one (#2929).
+      - name: Install shellcheck
+        env:
+          VERSION: 0.12.0
+          SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+        run: |
+          txz="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$VERSION/shellcheck-v$VERSION.linux.x86_64.tar.xz"
+          echo "$SHA256  $txz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$VERSION/shellcheck"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # actionlint ships no install action: its release tarball, checked against the release's
       # SHA-256.
       - name: Install actionlint
@@ -734,7 +747,8 @@ jobs:
             if expr=$(python3 scripts/ci-scope.py mac-filter "${names[@]}"); then
               echo "filter: $expr"
               # A filter that selects no test never stands in for the crates' tests.
-              if cargo nextest list --locked --cargo-profile ci "${packages[@]}" -E "$expr" --message-format oneline 2>/dev/null | grep -q .; then
+              listed=$(cargo nextest list --locked --cargo-profile ci "${packages[@]}" -E "$expr" --message-format oneline 2>/dev/null || true)
+              if [[ -n $listed ]]; then
                 filter=(-E "$expr")
               else
                 echo "::warning::the mac-filter selects no test: running every test"

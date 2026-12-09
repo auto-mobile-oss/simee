@@ -77,7 +77,8 @@ find "$src/vendor" "$src/vendor/libusb" -maxdepth 3 -type f \( -iname 'LICENSE*'
 
 # A binary that isn't static, or isn't this version, is not published.
 for bin in adb fastboot; do
-  if ldd "$pkg/$bin" 2>&1 | grep -qv 'not a dynamic executable'; then
+  linked=$(ldd "$pkg/$bin" 2>&1 || true)
+  if grep -qv 'not a dynamic executable' <<<"$linked"; then
     echo "adb-build: $bin is dynamically linked" >&2
     exit 1
   fi
