@@ -557,7 +557,7 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     let mut result = json!({"settle_s": settle_s});
     crate::settle::put_load(&mut result, &settler);
     if traced {
-        crate::settle::put_trace(&mut result, &settler, rule);
+        crate::settle::put_trace(&mut result, &settler, rule, 0.0);
     }
     Ok(result)
 }
