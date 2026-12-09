@@ -20,9 +20,15 @@ pub(crate) trait Guest: SettingsCmd {
 
 impl Guest for sim_android::apps::Adb {
     fn ime(&self, args: &[String]) -> Result<(String, bool), String> {
-        let (ok, out) = self.shell_output(&format!("ime {}", args.join(" ")), self.deadlines.query)?;
+        let (ok, out) = self.shell_output(&ime_line(args), self.deadlines.query)?;
         Ok((out, ok))
     }
+}
+
+/// `ime <args>` as one shell line, each word single-quoted: an id may hold `$` (a nested class).
+fn ime_line(args: &[String]) -> String {
+    let words: Vec<String> = args.iter().map(|a| sim_core::intent::quote(a)).collect();
+    format!("ime {}", words.join(" "))
 }
 
 /// Runs one `ime` command: its output, or why it failed (it exits 0 on a refusal, so the output
@@ -157,6 +163,23 @@ mod tests {
 
     fn call(g: &Fake, p: Value) -> Result<Value, String> {
         run_ime(g, &ImeRequest::parse(&p)?)
+    }
+
+    #[test]
+    fn every_word_reaches_the_shell_single_quoted() {
+        let args = ["set".to_owned(), "com.x/.Ime$Inner".to_owned()];
+        assert_eq!(ime_line(&args), "ime 'set' 'com.x/.Ime$Inner'");
+    }
+
+    #[test]
+    fn a_nested_class_id_is_set_and_read_back() {
+        let g = fake();
+        let nested = "com.x/.Ime$Inner";
+        g.enabled.borrow_mut().push(nested.into());
+        *g.default.borrow_mut() = Some(nested.into());
+        assert_eq!(call(&g, json!({"action": "current"})).expect("current")["current"], nested);
+        let s = call(&g, json!({"action": "set", "id": nested})).expect_err("fake doesn't install it");
+        assert!(s.contains("Unknown input method com.x/.Ime$Inner"), "{s}");
     }
 
     #[test]

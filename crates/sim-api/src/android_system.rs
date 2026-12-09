@@ -19,7 +19,7 @@ pub(crate) trait Guest: Shell + SettingsCmd {}
 impl<T: Shell + SettingsCmd> Guest for T {}
 
 /// Runs one command that changes something: its output, or why it failed.
-pub(crate) fn run(sh: &impl Shell, argv: &[String], ran: &mut Vec<String>) -> Result<String, String> {
+fn run(sh: &impl Shell, argv: &[String], ran: &mut Vec<String>) -> Result<String, String> {
     let line = argv.join(" ");
     let (out, code) = sh.run(argv)?;
     ran.push(line.clone());

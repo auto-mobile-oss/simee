@@ -1806,8 +1806,8 @@ shell)
     "settings put "*) ;;
     # sim_api's `ime` (#2438): one installed, enabled and default method; `settings get secure
     # default_input_method` below says the same.
-    "ime list -s"|"ime list -a -s") echo com.example.ime/.Service;;
-    "ime set com.example.ime/.Service"|"ime enable com.example.ime/.Service") echo "Input method com.example.ime/.Service: done";;
+    "ime 'list' '-s'"|"ime 'list' '-a' '-s'") echo com.example.ime/.Service;;
+    "ime 'set' 'com.example.ime/.Service'"|"ime 'enable' 'com.example.ime/.Service'") echo "Input method com.example.ime/.Service: done";;
     "settings get secure default_input_method") echo com.example.ime/.Service;;
     # sim_api's `system` reads keys no test set: no row.
     "settings get "*) echo null;;

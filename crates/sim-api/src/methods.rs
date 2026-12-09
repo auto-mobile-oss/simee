@@ -1168,7 +1168,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
          defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
          Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore \
-         it), commands}. backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
+         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. \
+         Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
          isn't built yet, so auto runs stock. Not on iOS",
     ),
     (
