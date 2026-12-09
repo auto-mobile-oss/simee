@@ -3048,7 +3048,6 @@ mod linux_media {
         /// An emu whose frames are shrunk by the whole factor the first `hello` asks for when it
         /// `honors` that, and full size otherwise.
         fn honoring(frames: u8, honors: bool) -> FakeDisplay {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
             // Not under TMPDIR: a socket path has to fit in SUN_LEN.
             let dir = sim_core::scratch::Scratch::short("simee-api");
             let state = emu_avd::state_dir(&dir);
