@@ -66,7 +66,7 @@ use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
 
-use crate::params::{need_str, opt_bool};
+use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module serves.
 pub(crate) const METHODS: &[&str] = &["observe", "watch", "observe_stop", "act", "global_action", "hit_test"];
@@ -689,6 +689,18 @@ fn call_with(
         }
         "act" => {
             reader.available()?;
+            // Only iOS's text edits have a choice of path (`ios::act_text`, #2434).
+            crate::backend::refuse_on_bypass(
+                "act",
+                p,
+                &format!("on {} ({})", platform.label(), need_str(p, "action").unwrap_or("this action")),
+            )?;
+            if platform == Platform::Android && str_param(p, "action") == Some("append_text") {
+                return Err(coded(
+                    code::UNSUPPORTED,
+                    "append_text is iOS's: on Android, set_text the field's value (observe gives it) with the text after it",
+                ));
+            }
             let window = p.get("window").and_then(Value::as_i64).ok_or("`window` must be a window's `id` from observe or watch")?;
             let key = need_str(p, "key")?;
             let action = need_str(p, "action")?;
