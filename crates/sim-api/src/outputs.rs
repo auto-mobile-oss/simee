@@ -229,7 +229,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
     (
         "tooling_inventory",
-        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
