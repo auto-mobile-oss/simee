@@ -465,7 +465,7 @@ fn ipv6_port(authority: &str) -> (bool, Option<&str>) {
     let hex = |g: &&str| (1..=4).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_hexdigit());
     let address = halves.len() <= 2 && groups.iter().all(hex) && if halves.len() == 1 { groups.len() == 8 } else { groups.len() < 8 };
     let tail = &authority[end + 1..];
-    (address && (tail.is_empty() || tail.starts_with(':')), (!tail.is_empty()).then(|| &tail[1..]))
+    (address && (tail.is_empty() || tail.starts_with(':')), tail.strip_prefix(':'))
 }
 
 fn text_error(value: &Value, path: &str) -> Failure {
@@ -630,7 +630,18 @@ mod tests {
         for good in ["https://example.com", "HTTP://a.b:80/x?y#z", "http://[::1]:8080/", "http://[1:2:3:4:5:6:7:8]"] {
             assert!(valid_url(good, false), "{good}");
         }
-        for bad in ["data:x", "https://", "https://a b", "https://u@h", "https://h:99999", "https://[::1", "http://a:b:c", "https://\\h"] {
+        for bad in [
+            "data:x",
+            "https://",
+            "https://a b",
+            "https://u@h",
+            "https://h:99999",
+            "https://[::1",
+            "http://a:b:c",
+            "https://\\h",
+            "https://[::1]é/",
+            "https://[::1]x",
+        ] {
             assert!(!valid_url(bad, false), "{bad}");
         }
         assert!(valid_url("https://{host}/x", true));
