@@ -447,7 +447,8 @@ impl Context {
 
     /// Installed runtimes.
     pub fn runtimes(&self) -> Result<Vec<RuntimeInfo>> {
-        Ok(self.runtime_objects()?.iter().map(|r| runtime_info(r)).collect())
+        let types = self.device_type_objects().unwrap_or_default();
+        Ok(self.runtime_objects()?.iter().map(|r| runtime_info(r, &types)).collect())
     }
 
     /// Known device types.
@@ -482,10 +483,13 @@ impl Context {
         let rt_obj = self.runtime_objects()?.into_iter().find(|r| pick(r)).ok_or_else(|| Error::NotFound(wanted.into()))?;
         // The runtime's own device types when it lists them, else every known one; the service
         // lists every family, so keep those the runtime's OS runs.
-        let listed = match rt::optional_prop(&rt_obj, sel!(supportedDeviceTypes)) {
+        // A device-specific runtime (`iOS-27-2-iPhone19-4`) says which it runs with
+        // `supportsDeviceType:`; the service refuses the rest with "Incompatible device" (#2854).
+        let listed: Vec<Obj> = match rt::optional_prop(&rt_obj, sel!(supportedDeviceTypes)) {
             Some(list) => rt::array_items(&list),
             None => self.device_type_objects()?,
         };
+        let listed: Vec<Obj> = listed.into_iter().filter(|t| supports(&rt_obj, t) != Some(false)).collect();
         let infos: Vec<_> = listed.iter().map(|t| device_type_info(t)).collect();
         let runtime_id = rt::string_prop(&rt_obj, sel!(identifier));
         let fits: Vec<bool> =
@@ -541,7 +545,18 @@ fn matches(obj: &AnyObject, q: &str) -> bool {
     rt::string_prop(obj, sel!(identifier)).eq_ignore_ascii_case(q) || rt::string_prop(obj, sel!(name)).eq_ignore_ascii_case(q)
 }
 
-fn runtime_info(r: &AnyObject) -> RuntimeInfo {
+/// Whether runtime `r` runs device type `t` (`-[SimRuntime supportsDeviceType:]`); `None` when
+/// the selector is missing.
+fn supports(r: &AnyObject, t: &AnyObject) -> Option<bool> {
+    if !rt::responds(r, sel!(supportsDeviceType:)) {
+        return None;
+    }
+    // SAFETY: the method exists (checked) and takes a SimDeviceType, returning BOOL.
+    Some(unsafe { msg_send![r, supportsDeviceType: t] })
+}
+
+/// Runtime `r`, with the identifiers of the device `types` it runs (none when it can't say).
+fn runtime_info(r: &AnyObject, types: &[Obj]) -> RuntimeInfo {
     // SAFETY: `available` is a BOOL getter on SimRuntime (guarded by the responds check).
     let available = rt::responds(r, sel!(available)) && unsafe { msg_send![r, available] };
     RuntimeInfo {
@@ -553,6 +568,11 @@ fn runtime_info(r: &AnyObject) -> RuntimeInfo {
         platform: Platform::Ios,
         availability_error: if available { None } else { availability_error(r) },
         availability_fix: None,
+        supported_device_types: types
+            .iter()
+            .filter(|t| supports(r, t) == Some(true))
+            .map(|t| rt::string_prop(t, sel!(identifier)))
+            .collect(),
     }
 }
 

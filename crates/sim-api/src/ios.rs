@@ -5020,17 +5020,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // Checked before the device is made: an unknown name creates nothing.
             let profile = profile_param(p)?;
             let runtimes = s.ctx()?.runtimes().map_err(err)?;
-            let ff = s
-                .ctx()?
-                .device_types()
-                .map_err(err)?
-                .iter()
-                .find(|t| t.name == device_type || t.identifier == device_type)
-                .and_then(|t| t.form_factor);
+            let ty = s.ctx()?.device_types().map_err(err)?.into_iter().find(|t| t.name == device_type || t.identifier == device_type);
+            let ff = ty.as_ref().and_then(|t| t.form_factor);
+            // The runtime must run this device type: a bare `27.2` is the general iOS 27.2, not a
+            // device-specific one of the same name (#2854).
+            let type_id = ty.as_ref().map(|t| t.identifier.as_str());
             let (runtime, picked) = match str_param(p, "runtime") {
                 Some(query) => {
                     let os = ios_family(ff);
-                    let found = sim_core::device::resolve_runtime(&runtimes, query, os)
+                    let found = sim_core::device::resolve_runtime(&runtimes, query, os, type_id)
                         .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone(), true), query))?;
                     (
                         found.identifier.clone(),
@@ -5039,7 +5037,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     )
                 }
                 None => {
-                    let found = sim_core::device::default_runtime(&runtimes, ff).ok_or_else(|| {
+                    let found = sim_core::device::default_runtime(&runtimes, ff, type_id).ok_or_else(|| {
                         let list: Vec<String> =
                             runtimes.iter().filter(|r| r.available).map(|r| format!("{} ({})", r.name, r.identifier)).collect();
                         let fits = |r: &&sim_core::device::RuntimeInfo| {
@@ -5067,7 +5065,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 }
             };
             let runtime = runtime.as_str();
-            let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(err)?;
+            // The service's own refusal ("Incompatible device") names neither: say which runtime.
+            let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(|e| match e {
+                sim_coresim::Error::Service { .. } => {
+                    let name = runtimes.iter().find(|r| r.identifier == runtime).map_or("", |r| r.name.as_str());
+                    format!("{} (`{device_type}` on {name} {runtime})", err(e))
+                }
+                e => err(e),
+            })?;
             let mut v = serde_json::to_value(d.info()).map_err(err)?;
             if let Some(name) = picked {
                 v["runtime_picked"] = json!(format!(
