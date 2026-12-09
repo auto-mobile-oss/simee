@@ -1809,6 +1809,24 @@ fn upright_turn_under(device: &Device, raw: (u32, u32), screen: Option<Orientati
     sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
 }
 
+/// The interface orientation of `device`'s main screen now, for `observe`'s display (#2430): the
+/// screen's own `uiOrientation` (SpringBoard's, which an iPhone held upside down keeps where it
+/// was), else backboardd's device orientation through
+/// [`sim_core::rotation::ios_fallback_interface`]. Records it as [`upright_turn`] does. The device
+/// must be booted; a screen that can't be opened reads as the fallback.
+pub(crate) fn interface_orientation(device: &Device) -> Orientation {
+    let info = device.info();
+    if let Some(ui) = device.display().ok().and_then(|d| d.ui_orientation()) {
+        remember_interface(&info.udid, ui);
+        return ui;
+    }
+    let read = device.orientation().ok().flatten();
+    let interface =
+        sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
+    remember_interface(&info.udid, interface);
+    interface
+}
+
 /// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
 /// orientation through CoreSimulator, then the apps on screen through observe's helper. A read
 /// that fails nulls its own fields; the call fails only when neither the lock state nor the apps

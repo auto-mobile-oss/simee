@@ -1559,11 +1559,20 @@ mod tests {
             // for: `connectivity_answers_by_either_backend` and
             // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
             // `android_display_profile.rs`; `wake_and_unlock` reads the keyguard with dumpsys, which the
-            // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`.
+            // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
+            // starts the UI reader the shared fake adb can't run: `observe/tests.rs` covers its
+            // backends on a fake reader.
             if *platform != sim_core::platform::Platform::Android
                 || matches!(
                     *method,
-                    "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file" | "wake_and_unlock" | "screen_lock"
+                    "connectivity"
+                        | "app_info"
+                        | "display_profile"
+                        | "screen_lock"
+                        | "push_file"
+                        | "pull_file"
+                        | "wake_and_unlock"
+                        | "observe"
                 )
             {
                 continue;

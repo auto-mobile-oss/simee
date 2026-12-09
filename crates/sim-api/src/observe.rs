@@ -66,6 +66,8 @@ use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
 
+use sim_core::backend::Requested;
+
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module serves.
@@ -598,6 +600,18 @@ pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, Strin
     }
 }
 
+/// Why `observe` has no `backend: stock` (#2430): what the platform's stock tool lacks.
+fn no_stock_path(platform: Platform) -> String {
+    match platform {
+        Platform::Ios => "observe has no stock path on iOS: `simctl` has no accessibility tree, no interface orientation and no \
+                          per-process read errors; only simee's in-device helper reads them"
+            .to_owned(),
+        Platform::Android => "observe has no stock path on Android: `adb` has no resident UiAutomation reader (`uiautomator dump` \
+                              is one window without displays, keys or diffs)"
+            .to_owned(),
+    }
+}
+
 /// How long `observe_stop` waits for the device's feed to let go of its reader.
 const FEED_GONE_WITHIN: Duration = Duration::from_secs(10);
 
@@ -618,7 +632,21 @@ fn call_with(
     match method {
         "observe" => {
             let automation = automation_arg(p, platform)?;
-            reader.observe(device, automation)
+            // One path, the resident reader (#2430): `backend: stock` is answered `unsupported`
+            // before anything runs, `auto` and `native` run it and say so (`backend_used`).
+            if Requested::parse(str_param(p, "backend"))? == Requested::Stock {
+                return Err(coded(code::UNSUPPORTED, no_stock_path(platform)));
+            }
+            let mut reader: &mut dyn Reader = reader;
+            crate::backend::run(
+                "observe",
+                platform,
+                p,
+                &mut reader,
+                |_| None,
+                (|_| Ok(()), |reader, ()| reader.observe(device, automation)),
+                (|_| Err(no_stock_path(platform)), |_, ()| Err(no_stock_path(platform))),
+            )
         }
         "watch" => {
             reader.available()?;

@@ -461,6 +461,20 @@ impl Orientation {
         crate::rotation::Rotation::from_quarters(quarters as u32)
     }
 
+    /// An observe frame's display `rotation` (`docs/observe.md`, "Bounds and scale") for an
+    /// interface this orientation names: the clockwise quarter turns the content is turned from
+    /// portrait. Turning the device counterclockwise (its top on the left, `LandscapeLeft`) turns
+    /// the content clockwise, which is 1; `LandscapeRight` is 3. Not [`Orientation::rotation`],
+    /// which is how far the panel turns to show the picture upright and counts the other way.
+    pub fn wire_rotation(self) -> u8 {
+        match self {
+            Self::Portrait => 0,
+            Self::LandscapeLeft => 1,
+            Self::PortraitUpsideDown => 2,
+            Self::LandscapeRight => 3,
+        }
+    }
+
     /// The whole orientation event Simulator.app sends to `port` (SpringBoard's
     /// PurpleWorkspacePort): a 108-byte mach message (msgh_bits COPY_SEND, msgh_id 0x7B) in a
     /// 112-byte buffer, whose GSEvent type is DeviceOrientationChanged (50) with the host flag,
@@ -493,6 +507,14 @@ mod tests {
         for o in [LandscapeLeft, LandscapeRight] {
             assert_ne!(Orientation::from_ui(o.purple_value()), Some(o), "{o:?}");
         }
+    }
+
+    #[test]
+    fn the_wire_rotation_turns_the_content_the_way_the_device_turns_against_it() {
+        use Orientation::*;
+        assert_eq!([Portrait, LandscapeLeft, PortraitUpsideDown, LandscapeRight].map(Orientation::wire_rotation), [0, 1, 2, 3]);
+        // Not the panel's turn, which counts from the other landscape.
+        assert_eq!((LandscapeLeft.wire_rotation(), LandscapeLeft.rotation().quarters()), (1, 3));
     }
 
     #[test]
