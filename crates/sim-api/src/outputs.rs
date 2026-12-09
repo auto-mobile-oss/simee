@@ -205,7 +205,8 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "parked_fields",
-        "device: string, stopped: number, procs: number, passes: number, gone: number, stop_ms: number, errors?: [string], note?: string",
+        "device: string, stopped?: number, procs?: number, passes?: number, gone?: number, frozen?: boolean, stop_ms: number, errors?: [string],
+            note?: string",
     ),
 ];
 
@@ -356,9 +357,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("park", "{...@parked_fields, settle_check_s?: number}"),
     (
         "unpark",
-        "{device: string, parked: boolean, continued: number, recovered: number, gone: number, skipped: number, cont_ms: number,
+        "{device: string, parked: boolean, continued?: number, recovered?: number, gone?: number, skipped?: number, cont_ms: number,
             parked_s: number|null, ready_ms: number|null, ready?: boolean, answer_ms?: number, ready_error?: string, stale_record?: boolean,
-            errors?: [string]}",
+            frozen_ms?: number|null, clock_stepped_ms?: number, clock_error?: string, errors?: [string]}",
     ),
     ("admission_check", "@admission"),
     (

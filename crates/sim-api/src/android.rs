@@ -67,7 +67,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
-    ("park_spare", "parking stops a simulator's process tree; an emulator's guest clock would jump"),
+    ("park_spare", "an Android boot doesn't settle; `park` each spare once `settle` says it has"),
 ];
 
 /// `launch` parameters only iOS devices take, and why.
@@ -924,6 +924,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }))
         }
         "shutdown" => null(android.shutdown(&d)),
+        // Parking freezes the guest's clock over emu's console (#2717).
+        "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
+        "unpark" => crate::android_park::unpark(&android, &d, p),
         m if crate::android_state::is_method(m) => crate::android_state::call(&android, &d, m, p),
         // The guest's layout, which tap, swipe and touch take (a folded foldable's outer screen).
         "screen" => d.layout_size().map(|(w, h)| json!({"width": w, "height": h})),

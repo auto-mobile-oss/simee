@@ -114,9 +114,9 @@ impl Store {
     }
 }
 
-/// Whether any device is parked, by its ledger.
+/// Whether any device is parked, by its ledger (iOS) or its record (Android, `android_park`).
 pub(crate) fn any_parked() -> bool {
-    Store::default_store().is_ok_and(|s| s.any())
+    Store::default_store().is_ok_and(|s| s.any()) || crate::android_park::any_parked()
 }
 
 /// The host's processes as parking needs them: the table and signals ([`park::Host`]), and where
