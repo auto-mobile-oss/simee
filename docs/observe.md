@@ -293,7 +293,11 @@ each when not empty. A client that needs both reads them there.
 `native.base_class` its class and its UIKit base class. The others, when the helper read them:
 `placeholder`, `view_controller`, `view_controller_title`, `url`, `window_context`,
 `window_display`, `native_focus`, `user_interaction_enabled`, `pid` (content another process
-draws, under a remote element), `remote` and `remote_error`.
+draws, under a remote element), `remote` and `remote_error`. A remote view's content (a share
+sheet's items, drawn by a view service) is read in that process's own space and moved into the
+window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
+`remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
+space).
 
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
