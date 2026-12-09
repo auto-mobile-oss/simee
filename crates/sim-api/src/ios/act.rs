@@ -2,16 +2,21 @@
 //! in the device's accessibility helper, through the observe reader that keeps it
 //! (`observe_ios.rs`): the node is found in a fresh read as observe keys it and the action is
 //! performed on its AX identity. What UIKit has no accessibility action for runs through simee's
-//! HID input: `long_click` and `press_and_hold` are a press held at the node's center, and a `click`
-//! or `focus` the app refuses (an element whose `accessibilityActivate` answers no) is a tap at its
-//! center;
-//! the answer's `via` says which (`ax` or `hid`). `global_action` runs `home` (the Home button);
-//! iOS has no back, and the App Switcher, Notification Center and Control Center have no
-//! accessibility call a simulator process may make. `simctl` has no element actions, so
-//! `backend: stock` answers `unsupported`.
+//! HID input: `long_click` and `press_and_hold` are a press held on the node, and a `click` or
+//! `focus` the app refuses (an element whose `accessibilityActivate` answers no) is a tap on it, so
+//! `via: hid` means a second attempt. A press lands only where the node is on top in a fresh read
+//! (`sim_a11y::ios_act::press_point`: no keyboard, alert, tab bar or other element over it); the
+//! tap after a refusal also needs the node unchanged in a read after the refusal, since an action
+//! that answered a failure may still have run. Otherwise nothing is pressed: a long press is
+//! refused naming what covers the node, and a refused `click` answers `no_tap` with why. The
+//! action numbers are sent only on the runtimes they were checked on
+//! (`ios_act::runtime_refusal`). `global_action` runs `home` (the Home button); iOS has no back,
+//! and the App Switcher, Notification Center and Control Center have no accessibility call a
+//! simulator process may make. `simctl` has no element actions, so `backend: stock` answers
+//! `unsupported`.
 
 use serde_json::{Value, json};
-use sim_a11y::ios_act::{IosAct, Plan, ax};
+use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_core::platform::Platform;
 
 use super::{Session, input};
@@ -46,30 +51,56 @@ pub(crate) fn act_node(s: &mut Session, reader: &mut dyn Reader, udid: &str, p: 
 }
 
 fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -> Result<Value, String> {
+    if !matches!(act.plan, Plan::Hold(_)) {
+        let runtime = s.device(&json!({"device": udid}))?.info().runtime_id;
+        if let Some(why) = ios_act::runtime_refusal(&runtime) {
+            return Err(coded(code::UNSUPPORTED, why));
+        }
+    }
     let acted = reader.act_ios(udid, act)?;
+    // simee's input: a failure once the press may have reached the device is `ambiguous`.
     let tap = |s: &mut Session, (x, y): (i32, i32), hold_ms: Option<u64>| {
         let mut p = json!({"device": udid, "x": x, "y": y});
         if let Some(ms) = hold_ms {
             p["hold_ms"] = json!(ms);
         }
-        input(s, "tap", &p).map(drop)
+        input(s, "tap", &p)
+            .map(drop)
+            .map_err(|e| coded(code::AMBIGUOUS, format!("the press at ({x}, {y}) may or may not have landed: {e}")))
     };
-    let (accepted, via) = match act.plan {
-        Plan::Hold(ms) => {
-            let at =
-                acted.center.ok_or("the node has no box on the screen to press: show_on_screen or scroll to it, then observe again")?;
-            tap(s, at, Some(ms))?;
+    let mut no_tap = None;
+    let mut pressed = None;
+    let (accepted, via) = match (&act.plan, &acted.press) {
+        (Plan::Hold(ms), Some(Ok(at))) => {
+            tap(s, *at, Some(*ms))?;
+            pressed = Some(*at);
             (true, "hid")
         }
-        Plan::Ax(ax::ACTIVATE | ax::NATIVE_FOCUS) if !acted.accepted && acted.center.is_some() => {
-            // The app refused the activation (or the focus: a web field answers a failure even
-            // when it took it): tap where a finger would, as XCUITest's tap does.
-            tap(s, acted.center.unwrap_or_default(), None)?;
+        (Plan::Hold(_), Some(Err(why))) => return Err(why.clone()),
+        (Plan::Hold(_), None) => return Err("the node has no point on the screen to press".into()),
+        // The app refused the activation (or the focus): tap where a finger would, as XCUITest's
+        // tap does, once a read after the refusal showed the node unchanged and on top there.
+        (_, Some(Ok(at))) if act.taps_when_refused() && !acted.accepted => {
+            tap(s, *at, None)?;
+            pressed = Some(*at);
             (true, "hid")
+        }
+        (_, Some(Err(why))) => {
+            no_tap = Some(why.clone());
+            (acted.accepted, "ax")
         }
         _ => (acted.accepted, "ax"),
     };
-    Ok(answer(act, &acted, accepted, via))
+    let mut out = answer(act, &acted, accepted, via);
+    if let Some(why) = no_tap {
+        out["no_tap"] = json!(why);
+    }
+    // Where simee's input pressed, in screen pixels: the node's center, or the point of its
+    // visible part nearest it.
+    if let Some((x, y)) = pressed {
+        out["at"] = json!({"x": x, "y": y});
+    }
+    Ok(out)
 }
 
 /// `act`'s answer: Android's `{accepted, offered, window, key, action}` plus `via`, the AX error

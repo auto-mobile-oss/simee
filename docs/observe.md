@@ -140,13 +140,13 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 
 | `action` | What runs |
 | --- | --- |
-| `click` | `accessibilityActivate` (2010). When the app refuses it (some table rows answer -25200), a tap at the node's center, as XCUITest's `tap()` does |
-| `long_click`, `press_and_hold {duration_ms?}` | A press held at the node's center through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
+| `click` | `accessibilityActivate` (2010). When the app refuses it (some table rows answer -25200), a tap on the node, as XCUITest's `tap()` does (see below) |
+| `long_click`, `press_and_hold {duration_ms?}` | A press held on the node through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
 | `increment`, `decrement` | 2004, 2005 (a slider, a stepper, anything adjustable) |
 | `show_on_screen` | Scroll to visible (2003); an element already on screen may answer `accepted: false` |
 | `scroll_forward`, `scroll_down`, `page_down` / `scroll_backward`, `scroll_up`, `page_up` / `scroll_right`, `page_right` / `scroll_left`, `page_left` | A page of a scroll view or list (2006 / 2007 / 2008 / 2009): forward moves the content toward its end |
 | `dismiss` | Escape (2013): closes a menu, sheet or popover |
-| `focus` | Native focus (2044); a tap at the node's center when refused (a web field answers -25200 even when it took focus) |
+| `focus` | Native focus (2044); a tap on the node when refused, as for `click` |
 | `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
 | `activate_link {text?, occurrence?}` | The node itself when it is a link; else the `occurrence`-th link (from 0, in reading order) under it whose label is `text`, case ignored (a WebKit `<a>` and the link inside it count once), activated with 2010. The answer's `link` names it; no match answers `accepted: false, offered: false` |
 | `set_text`, `append_text`, `clear_text` | Text edits through HID (#2434) |
@@ -154,11 +154,28 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 The answer is Android's `{accepted, offered, window, key, action}` plus `via` (`ax` or `hid`),
 `ax_error` (the action's AX error; 0 when accepted) and `backend_used` (`native`; simctl has no element
 actions, so `backend: stock` answers `unsupported`). `accepted` is the app's answer to the action, not
-proof the screen changed: observe after it. A long press or tap needs the node's center on the
-screen; one scrolled away (or an icon on another home screen page) is refused: `show_on_screen` or
-scroll first. An action is sent once: a failure after it was sent is `ambiguous`. Only the numbers
-above are ever sent: others can crash the app that receives them (2014, scroll to a point, aborts
-SpringBoard when its value isn't a point).
+proof the screen changed: observe after it.
+
+simee's presses land only where the node is what a finger touches (`sim_a11y::ios_act::press_point`):
+the node's center, else the point of its visible part nearest the center, where in the same read no
+window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
+no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Elements whose
+box spans their whole window are UIKit's containers and cover nothing. A node with no such point
+gets no press: a long press is refused with an error naming what covers it (its window, role, label
+and key) or saying it is off screen (`show_on_screen` or scroll first), and nothing is sent.
+
+The tap after a refused `click` or `focus` is a second attempt, so `via: hid` means two: the AX
+action that answered a failure, then the tap. An action can run and still answer a failure (a web
+field takes focus and answers -25200), so the tap needs a read after the refusal in which the node is
+still there and unchanged (label, value, checked, selected, focused, enabled, and its window's
+element count); a node that changed or went away, or one covered as above, is not tapped, and the
+answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An action is sent once:
+a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
+numbers above are ever sent, and the helper itself refuses any other number from any client: others
+can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value
+isn't a point). The numbers were read from iOS 26.5 and checked on 26.5 and 27.2, so the actions
+they carry answer `unsupported` on a runtime outside iOS 26.5 through 27.2 (`long_click` and
+`press_and_hold`, simee's input, still run there).
 
 `global_action` on iOS runs `home` (the Home button, `via: hid`). iOS has no back, and the App
 Switcher, Notification Center and Control Center have no accessibility call a simulator process may

@@ -464,7 +464,24 @@ impl Reader for IosReader {
             }
             let mut o = server.observe().map_err(ios_error)?;
             h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
-            Ok(act_on(server, &o, act))
+            let mut acted = match act_on(server, &o, act) {
+                Ok(acted) => acted,
+                Err(e) => return Ok(Err(e)),
+            };
+            // A refused `click` or `focus` is tapped only where the node is still as it was and on
+            // top, in a read after the refusal. A failed read is the answer's, never retried here:
+            // the action was sent.
+            if act.taps_when_refused() && !acted.accepted && acted.ax_error.is_some() {
+                let screen = server.screen();
+                acted.press = Some(match server.observe() {
+                    Ok(mut again) => {
+                        h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
+                        ios_act::fallback_point(&o, &again, act.window, &act.key, screen)
+                    }
+                    Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
+                });
+            }
+            Ok(Ok(acted))
         })
     }
 
@@ -493,16 +510,11 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct) -> Result<IosAct
         },
         _ => node,
     };
-    // Where a press lands: only a center on the screen (a row scrolled away, an icon on another
-    // home screen page, has its box off it).
-    let screen = server.screen();
-    let on_screen = |(x, y): (i32, i32)| {
-        x >= 0 && y >= 0 && u32::try_from(x).is_ok_and(|x| x < screen.width_px) && u32::try_from(y).is_ok_and(|y| y < screen.height_px)
-    };
-    let center = target.bounds.filter(|b| b.width > 0 && b.height > 0).map(|b| b.center()).filter(|&c| on_screen(c));
     let link = matches!(act.plan, Plan::Link { .. }).then(|| target.label.clone()).flatten();
     if let Plan::Hold(_) = act.plan {
-        return Ok(IosActed { offered, center, ..IosActed::default() });
+        // Where the press lands: a point of the node on the screen with nothing drawn over it.
+        let press = ios_act::press_point(o, act.window, target, server.screen()).map_err(|b| b.reason());
+        return Ok(IosActed { offered, press: Some(press), ..IosActed::default() });
     }
     let ax_id = target
         .native
@@ -523,7 +535,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct) -> Result<IosAct
         offered: acted.offered.unwrap_or(offered),
         ax_error: Some(acted.ax_error),
         custom_actions: acted.custom_actions,
-        center,
+        press: None,
         link,
     })
 }

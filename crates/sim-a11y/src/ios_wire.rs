@@ -71,7 +71,7 @@ pub fn window_id(key: &str) -> i64 {
 }
 
 /// `o`'s windows topmost first, each as its index in `o.windows` and the `id` the frame gives it.
-fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
+pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
     order.sort_by_key(|&i| stacking(o.windows[i].kind));
     let mut ids: HashSet<i64> = HashSet::new();

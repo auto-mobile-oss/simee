@@ -530,6 +530,14 @@ static NSDictionary *observe(NSDictionary *req) {
 
 static const int ACTION_CUSTOM = 2021, ATTRIBUTE_CUSTOM_ACTIONS = 2036;
 
+// The action numbers this helper performs (sim_a11y::ios_act::ax, checked on iOS 26.5 and 27.2):
+// scroll to visible through page left (2003-2010), escape (2013) and native focus (2044); custom
+// actions go by name through 2021. Any other number is refused for every client: some abort the
+// app that receives them (2014, scroll to a point, aborts SpringBoard without a point).
+static BOOL allowedAction(int n) {
+    return (n >= 2003 && n <= 2010) || n == 2013 || n == 2044;
+}
+
 static NSDictionary *act(NSDictionary *req) {
     if (!PerformAction || !PerformActionWithValue || !CopyAttributeValue)
         return @{@"t": @"error", @"code": @"unavailable", @"message": @"AXUIElementPerformActionWithValue"};
@@ -537,6 +545,8 @@ static NSDictionary *act(NSDictionary *req) {
     NSNumber *action = number(req[@"action"]);
     NSString *custom = [req[@"custom"] isKindOfClass:NSString.class] ? req[@"custom"] : nil;
     if (!ax || (!action && !custom)) return @{@"t": @"error", @"code": @"bad_request", @"message": @"act needs ax and action or custom"};
+    if (!custom && !allowedAction(action.intValue))
+        return @{@"t": @"error", @"code": @"bad_request", @"message": [NSString stringWithFormat:@"action %d isn't one this helper performs", action.intValue]};
     id el = gElements[ax];
     if (!el) return @{@"t": @"error", @"code": @"stale", @"message": @"the last read holds no such element: observe again"};
     AXUIElementRef ref = (__bridge AXUIElementRef)el;

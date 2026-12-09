@@ -13,6 +13,14 @@
 //! - [`link_target`] is the link `activate_link` activates: the node itself when it is a link, else
 //!   the `occurrence`-th link under it whose label is `text` (case ignored), as AutoMobile's
 //!   `request_activate_accessibility_link` picks one.
+//! - [`press_point`] is where simee's input may press the node: a point inside its box, on the
+//!   screen, where the node is what a finger touches (no alert, keyboard, tab bar or other element
+//!   drawn over it), or why there is none ([`Blocked`]). [`fallback_point`] is that point for the
+//!   tap after a refused `click` or `focus`, taken from a read after the refusal and only when the
+//!   node is still there as it was: an action that ran despite answering a failure is not run
+//!   again.
+//! - [`runtime_refusal`]: the action numbers are checked on iOS 26.5 through 27.2 only; another
+//!   runtime is refused before anything is sent.
 //!
 //! The action numbers are UIKit's (UIAccessibility's `_iosAccessibilityPerformAction:withValue:`,
 //! read from iOS 26.5's and checked on 26.5 and 27.2): only the ones listed here are ever sent;
@@ -21,8 +29,9 @@
 
 use serde_json::{Map, Value, json};
 
-use super::A11yNode;
-use super::Role;
+use super::ios_ax::{Observation, Screen, WindowKind};
+use super::ios_wire::{self, window_ids};
+use super::{A11yNode, Bounds, Role};
 
 /// UIKit's accessibility action numbers this module sends.
 pub mod ax {
@@ -195,6 +204,12 @@ impl IosAct {
         })
     }
 
+    /// Whether a refusal of this action is followed by a tap where a finger would press (`click`
+    /// and `focus`: an element whose `accessibilityActivate` answers no, as XCUITest's tap does).
+    pub fn taps_when_refused(&self) -> bool {
+        matches!(self.plan, Plan::Ax(ax::ACTIVATE | ax::NATIVE_FOCUS))
+    }
+
     /// Whether the node lists the action (`offered`): its `actions` name it, a node with a link
     /// offers `activate_link`, a list or scroll view the scroll actions, every node
     /// `show_on_screen`, and a text field `focus`. A custom action's answer comes from the element
@@ -288,6 +303,307 @@ fn collect_links<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
     for c in &n.children {
         collect_links(c, out);
     }
+}
+
+/// The runtimes the action numbers were checked on: iOS 26.5 through 27.2.
+pub const VERIFIED_RUNTIMES: ((u32, u32), (u32, u32)) = ((26, 5), (27, 2));
+
+/// Why the accessibility actions aren't sent on a device of `runtime_id`
+/// (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`), or `None` when its runtime is in
+/// [`VERIFIED_RUNTIMES`]: UIKit's action numbers are private, and a wrong one can abort the app
+/// that receives it.
+pub fn runtime_refusal(runtime_id: &str) -> Option<String> {
+    let tail = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+    let version = tail.strip_prefix("iOS-").and_then(|rest| {
+        let mut parts = rest.split('-').map_while(|p| p.parse::<u32>().ok());
+        Some((parts.next()?, parts.next().unwrap_or(0)))
+    });
+    let (low, high) = VERIFIED_RUNTIMES;
+    if version.is_some_and(|v| (low..=high).contains(&v)) {
+        return None;
+    }
+    let runtime = match version {
+        Some((a, b)) => format!("iOS {a}.{b}"),
+        None if runtime_id.is_empty() => "unknown".to_owned(),
+        None => tail.to_owned(),
+    };
+    Some(format!(
+        "iOS node actions are verified on iOS {}.{} through {}.{} (UIKit's action numbers are private and a wrong one can abort the \
+         app); this device's runtime is {runtime}. long_click and press_and_hold, simee's input, still run",
+        low.0, low.1, high.0, high.1
+    ))
+}
+
+/// Why simee's input can't press a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// No part of the node's box is on the screen (or it has no box).
+    OffScreen,
+    /// Every point tried inside the node's box on the screen has something else on top.
+    Covered(Cover),
+}
+
+/// What is drawn over a node at a point: an element of the node's window or of a window above it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cover {
+    /// The window's `id` in the frame, and its kind.
+    pub window: i64,
+    pub kind: WindowKind,
+    pub role: Role,
+    pub label: Option<String>,
+    /// The element's structural key (`native.key`, before a frame's `#n` suffix).
+    pub key: Option<String>,
+    /// Where it was found on top.
+    pub at: (i32, i32),
+}
+
+impl Blocked {
+    /// Why, in a sentence that names what covers the node.
+    pub fn reason(&self) -> String {
+        match self {
+            Blocked::OffScreen => {
+                "the node has no box on the screen to press: show_on_screen or scroll to it, then observe again".to_owned()
+            }
+            Blocked::Covered(c) => {
+                let role = serde_json::to_value(c.role).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                let what = match &c.label {
+                    Some(l) => format!("{role} `{l}`"),
+                    None => role,
+                };
+                let key = c.key.as_deref().map(|k| format!(", key `{k}`")).unwrap_or_default();
+                format!(
+                    "the node is covered where a press would land: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
+                     sent (dismiss it, or scroll the node clear, then observe again)",
+                    ios_wire::kind(c.kind),
+                    c.window,
+                    c.at.0,
+                    c.at.1
+                )
+            }
+        }
+    }
+}
+
+/// Where simee's input may press `target` (a node of the window `window` of the read `o`, taken
+/// from `screen`): the first point inside its box, on the screen and in its window, where the node
+/// (or an element inside it) is on top there and a margin (16 points, at most a quarter of the
+/// node's box) away on each side, so a sliver showing past a bar isn't pressed. The center is tried first, then points spread over the
+/// visible part of the box, nearest the center first.
+///
+/// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
+/// keyboard, then apps' windows) draws there, and in the node's window no later overlapping
+/// element holds the point. An alert window draws everywhere it spans, and the keyboard's window
+/// wherever an element smaller than the window is. In an app's window, an element whose box spans
+/// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
+/// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
+/// the content), draw nothing of their own and cover nothing.
+pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen) -> Result<(i32, i32), Blocked> {
+    let order = window_ids(o);
+    let Some(place) = order.iter().position(|&(_, id)| id == window) else {
+        return Err(Blocked::OffScreen);
+    };
+    let screen_box = Bounds { x: 0, y: 0, width: to_i32(screen.width_px), height: to_i32(screen.height_px) };
+    let own = &o.windows[order[place].0];
+    let Some(visible) = target.bounds.and_then(|b| intersect(b, screen_box)).and_then(|b| intersect(b, own.bounds.unwrap_or(screen_box)))
+    else {
+        return Err(Blocked::OffScreen);
+    };
+    let mut lineage = Vec::new();
+    if !ancestors(&own.root, target, &mut lineage) {
+        return Err(Blocked::OffScreen);
+    }
+    let mut first_cover = None;
+    let whole = target.bounds.unwrap_or(visible);
+    let on_top = |(x, y): (i32, i32)| {
+        order[..place]
+            .iter()
+            .find_map(|&(i, id)| above(&o.windows[i], id, screen_box, whole, x, y))
+            .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
+    };
+    // A touch isn't a pixel, and an accessibility box isn't exactly where a view takes touches: the
+    // points a margin away on each side must be the node's too (16 points, at most a quarter of the
+    // node's box), so a sliver of a node showing past a bar isn't pressed.
+    let margin = ((16.0 * screen.scale).round() as i32).min(whole.width / 4).min(whole.height / 4).max(0);
+    for (x, y) in candidates(whole, visible) {
+        let cover = on_top((x, y)).or_else(|| {
+            [(x - margin, y), (x + margin, y), (x, y - margin), (x, y + margin)].into_iter().find_map(|p| {
+                // Beside the node is fine (a margin past a small node's edge); another element there isn't.
+                if !visible.contains(p.0, p.1) && !whole.contains(p.0, p.1) {
+                    return None;
+                }
+                on_top(p)
+            })
+        });
+        match cover {
+            None => return Ok((x, y)),
+            Some(c) => {
+                first_cover.get_or_insert(c);
+            }
+        }
+    }
+    Err(first_cover.map_or(Blocked::OffScreen, Blocked::Covered))
+}
+
+/// The point the tap after a refused `click` or `focus` lands on, from `after`, a read taken after
+/// the refusal: [`press_point`] there, only when the node (window `window`, key `key`) is in it and
+/// unchanged from `before` (the read the action was sent on): its text, state and its window's
+/// element count the same. Otherwise why there is no tap: the action may have run despite the
+/// failure it answered (a web field takes focus and answers one), and a second attempt would run it
+/// twice.
+pub fn fallback_point(before: &Observation, after: &Observation, window: i64, key: &str, screen: Screen) -> Result<(i32, i32), String> {
+    let gone = "the node changed after the app refused the action (it may have run anyway): no tap was sent; observe again";
+    let (w0, n0) = ios_wire::locate(before, window, key).ok_or(gone)?;
+    let (w1, n1) = ios_wire::locate(after, window, key).ok_or(gone)?;
+    let same = n0.label == n1.label
+        && n0.value == n1.value
+        && n0.checked == n1.checked
+        && n0.selected == n1.selected
+        && n0.focused == n1.focused
+        && n0.enabled == n1.enabled
+        && w0.root.count() == w1.root.count();
+    if !same {
+        return Err(gone.to_owned());
+    }
+    press_point(after, window, n1, screen).map_err(|b| b.reason())
+}
+
+fn to_i32(n: u32) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+/// The overlap of two boxes; `None` when they don't overlap.
+fn intersect(a: Bounds, b: Bounds) -> Option<Bounds> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    (right > left && bottom > top).then(|| Bounds::from_corners(left, top, right, bottom))
+}
+
+/// Whether `n`'s box holds all of `whole` (or `n` has none): it draws nothing of its own there.
+fn spans(n: &A11yNode, whole: Bounds) -> bool {
+    n.bounds.is_none_or(|b| {
+        b.x <= whole.x && b.y <= whole.y && b.x + b.width >= whole.x + whole.width && b.y + b.height >= whole.y + whole.height
+    })
+}
+
+/// The points to try: the box's center when it is visible, then a 5 by 5 spread over the visible
+/// part, nearest its center first.
+fn candidates(whole: Bounds, visible: Bounds) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let c = whole.center();
+    if visible.contains(c.0, c.1) {
+        out.push(c);
+    }
+    const STEPS: [i32; 5] = [50, 25, 75, 10, 90];
+    let mut spread: Vec<(i32, i32, i32)> = Vec::new();
+    for fy in STEPS {
+        for fx in STEPS {
+            let x = visible.x + (visible.width - 1) * fx / 100;
+            let y = visible.y + (visible.height - 1) * fy / 100;
+            spread.push(((fx - 50).pow(2) + (fy - 50).pow(2), x, y));
+        }
+    }
+    spread.sort_by_key(|&(d, ..)| d);
+    for (_, x, y) in spread {
+        if !out.contains(&(x, y)) {
+            out.push((x, y));
+        }
+    }
+    out
+}
+
+/// The path from `n` down to `target` (both included); false when `target` isn't under `n`.
+fn ancestors<'a>(n: &'a A11yNode, target: &A11yNode, path: &mut Vec<&'a A11yNode>) -> bool {
+    path.push(n);
+    if std::ptr::eq(n, target) || n.children.iter().any(|c| ancestors(c, target, path)) {
+        return true;
+    }
+    path.pop();
+    false
+}
+
+/// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
+/// `node`: it spans the window, or it is an unlabeled group with no actions holding the node's box.
+fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
+    let holds = n
+        .bounds
+        .is_none_or(|b| b.x <= node.x && b.y <= node.y && b.x + b.width >= node.x + node.width && b.y + b.height >= node.y + node.height);
+    spans(n, window) || (n.role == Role::Group && n.label.as_deref().is_none_or(|l| l.trim().is_empty()) && n.actions.is_empty() && holds)
+}
+
+/// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
+/// overlapping siblings on top, and an element `passes` names claiming the point only through a
+/// child that draws there. Children are searched even where their parent's box doesn't hold the
+/// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
+/// under a group of no size).
+fn top<'a>(n: &'a A11yNode, x: i32, y: i32, passes: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<&'a A11yNode>) -> bool {
+    path.push(n);
+    if n.children.iter().rev().any(|c| top(c, x, y, passes, path)) {
+        return true;
+    }
+    if n.bounds.is_none_or(|b| !b.contains(x, y)) || passes(n) {
+        path.pop();
+        return false;
+    }
+    true
+}
+
+fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Cover {
+    let key = n.native.get("key").and_then(Value::as_str).map(str::to_owned);
+    Cover { window: id, kind: w.kind, role: n.role, label: n.label.clone(), key, at }
+}
+
+/// What the window `w` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
+/// alert window draws everywhere it spans once it shows anything (what's under it takes no
+/// touches), named by its first labeled element; the keyboard is opaque wherever an element
+/// smaller than its window is.
+fn above(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, x: i32, y: i32) -> Option<Cover> {
+    let whole = w.bounds.unwrap_or(screen);
+    if !whole.contains(x, y) {
+        return None;
+    }
+    let mut path = Vec::new();
+    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) };
+    if top(&w.root, x, y, &passes, &mut path) {
+        return path.last().map(|n| cover(w, id, n, (x, y)));
+    }
+    if w.kind == WindowKind::Alert && draws(&w.root, whole) {
+        return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
+    }
+    None
+}
+
+/// Whether anything in `n`'s subtree draws (has a box smaller than `whole`).
+fn draws(n: &A11yNode, whole: Bounds) -> bool {
+    (!spans(n, whole) && n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)) || n.children.iter().any(|c| draws(c, whole))
+}
+
+fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
+    if n.label.as_deref().is_some_and(|l| !l.trim().is_empty()) {
+        return Some(n);
+    }
+    n.children.iter().find_map(first_labeled)
+}
+
+/// What covers the node whose path from its window's root is `lineage` at (`x`, `y`) in its own
+/// window `w`: the topmost element there, unless that is the node, inside it, or one of its
+/// ancestors (nothing else drawing there).
+fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
+    let whole = w.bounds.unwrap_or(screen);
+    let mut path = Vec::new();
+    if !top(&w.root, x, y, &|n| host(n, whole, node), &mut path) {
+        return None;
+    }
+    let target = lineage.last()?;
+    if path.iter().any(|n| std::ptr::eq(*n, *target)) {
+        return None;
+    }
+    let deepest = path.last()?;
+    if lineage.iter().any(|n| std::ptr::eq(*n, *deepest)) {
+        return None;
+    }
+    Some(cover(w, id, deepest, (x, y)))
 }
 
 #[cfg(test)]

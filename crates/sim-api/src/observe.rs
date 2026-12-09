@@ -198,9 +198,11 @@ pub struct IosActed {
     pub ax_error: Option<i64>,
     /// A custom action's: the names the element lists.
     pub custom_actions: Option<Vec<String>>,
-    /// The node's (or, for `activate_link`, the link's) center in screen pixels: where a press
-    /// lands.
-    pub center: Option<(i32, i32)>,
+    /// Where simee's input presses the node, in screen pixels, for a long press and for the tap
+    /// after a refused `click` or `focus`: a point where the node is on top in a fresh read
+    /// (`sim_a11y::ios_act::press_point`), or why there is none (covered, off screen, changed
+    /// after the refusal). `None` when no press is considered.
+    pub press: Option<Result<(i32, i32), String>>,
     /// The link `activate_link` activated: its label.
     pub link: Option<String>,
 }

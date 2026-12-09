@@ -1720,13 +1720,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
          don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
          typing answers value: null, verified: false and a warning, and a failure partway is ambiguous. A secure field's \
-         pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429) run in its accessibility helper on the node a fresh read finds by key: click (accessibilityActivate; \
-         a tap at the node's center when the app refuses it), increment, decrement, show_on_screen (scroll to visible), \
-         scroll_forward/backward and scroll_ or page_ up/down/left/right (a page), dismiss (escape), focus (native \
-         focus; a tap when refused), custom:<name> (the element's custom action by name; the answer lists custom_actions), activate_link \
-         {text?, occurrence?} (the node if it is a link, else the occurrence-th link under it labeled text, case \
-         ignored; the answer names link), and long_click or press_and_hold {duration_ms?} (a press held at the node's \
-         center, 1000 ms by default). The answer adds via (ax or hid) and ax_error; no stock path",
+         pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): \
+         click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, \
+         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A long press, and the \
+         tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
+         over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
+         needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \
+         and ax_error",
     ),
     (
         "global_action",
