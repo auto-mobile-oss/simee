@@ -10,7 +10,7 @@ pub mod desktop_app;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Why a task didn't succeed: bad arguments (exit 2), or a failed step (exit 1, already reported).
 #[derive(Debug, PartialEq, Eq)]
@@ -537,55 +537,70 @@ pub fn labels(steps: &[Planned]) -> Vec<&str> {
         .collect()
 }
 
+/// The line printed when a step ends: its label and wall time, e.g. `xtask: tests ... 123.4 s`.
+pub fn timing_line(label: &str, elapsed: Duration) -> String {
+    format!("xtask: {label} ... {:.1} s", elapsed.as_secs_f64())
+}
+
+/// The slowest `limit` steps, slowest first (ties keep run order), as printed lines.
+pub fn slowest_summary(timings: &[(String, Duration)], limit: usize) -> Vec<String> {
+    let mut sorted: Vec<&(String, Duration)> = timings.iter().collect();
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.1));
+    let mut lines = vec!["xtask: slowest steps:".to_string()];
+    lines.extend(sorted.iter().take(limit).map(|(label, d)| format!("  {:>8.1} s  {label}", d.as_secs_f64())));
+    lines
+}
+
 fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
     // A failed step doesn't stop the rest (scripts/check.sh does the same): the list is the end of the run.
     let mut failed: Vec<&str> = Vec::new();
+    let mut timings: Vec<(String, Duration)> = Vec::new();
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
             Planned::Note { label, text } => println!("check: {label:<40}note: {text}"),
             Planned::Run(step) => {
-                print!("check: {:<40}", step.label);
+                // A whole line, so a step that hangs is named in the log (stdout is line-buffered).
+                println!("xtask: {} ... start", step.label);
                 let start = Instant::now();
                 let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
                 let mut command = Command::new(&step.program);
                 command.args(&step.args).current_dir(&dir);
-                if step.stream {
-                    println!("(streaming)");
-                    let status = command.status();
-                    let secs = start.elapsed().as_secs();
-                    match status {
-                        Ok(s) if s.success() => println!("check: {:<40}ok  ({secs}s)", step.label),
-                        Ok(_) => {
-                            println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
-                            print_fix(step);
-                            failed.push(&step.label);
-                        }
-                        Err(e) => {
-                            println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
-                            failed.push(&step.label);
-                        }
+                let (status, captured) = if step.stream {
+                    (command.status().map(|s| s.success()), None)
+                } else {
+                    match command.output() {
+                        Ok(o) => (Ok(o.status.success()), Some(o)),
+                        Err(e) => (Err(e), None),
                     }
-                    continue;
-                }
-                let out = command.output();
-                let secs = start.elapsed().as_secs();
-                match out {
-                    Ok(o) if o.status.success() => println!("ok  ({secs}s)"),
-                    Ok(o) => {
-                        println!("FAILED ({secs}s)\n");
-                        println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                };
+                let elapsed = start.elapsed();
+                let secs = elapsed.as_secs();
+                println!("{}", timing_line(&step.label, elapsed));
+                timings.push((step.label.clone(), elapsed));
+                match status {
+                    Ok(true) => println!("check: {:<40}ok  ({secs}s)", step.label),
+                    Ok(false) => {
+                        println!("check: {:<40}FAILED ({secs}s)\n", step.label);
+                        if let Some(o) = captured {
+                            println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                        }
                         println!("\n  rerun: {}", rerun(step));
                         print_fix(step);
                         failed.push(&step.label);
                     }
                     Err(e) => {
-                        println!("FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.program, rerun(step));
+                        println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
                         failed.push(&step.label);
                     }
                 }
             }
+        }
+    }
+    if !timings.is_empty() {
+        for line in slowest_summary(&timings, 10) {
+            println!("{line}");
         }
     }
     if !failed.is_empty() {
@@ -672,6 +687,20 @@ mod tests {
 
     fn files(list: &[&str]) -> Vec<String> {
         list.iter().map(|f| (*f).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_step_ends_with_its_label_and_wall_time_to_a_tenth() {
+        assert_eq!(timing_line("tests", Duration::from_millis(123_456)), "xtask: tests ... 123.5 s");
+        assert_eq!(timing_line("fmt", Duration::from_millis(40)), "xtask: fmt ... 0.0 s");
+    }
+
+    #[test]
+    fn the_summary_lists_the_slowest_steps_first_and_stops_at_the_limit() {
+        let t = |l: &str, ms: u64| (l.to_string(), Duration::from_millis(ms));
+        let lines = slowest_summary(&[t("fmt", 1_000), t("tests", 90_500), t("clippy", 30_000)], 2);
+        assert_eq!(lines, vec!["xtask: slowest steps:", "      90.5 s  tests", "      30.0 s  clippy"]);
+        assert_eq!(slowest_summary(&[], 5), vec!["xtask: slowest steps:"]);
     }
 
     #[test]
