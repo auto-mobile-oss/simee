@@ -144,7 +144,10 @@ impl<'a> Reader<'a> {
             return Err(bad("corrupt extent tree"));
         }
         for e in node[12..12 + entries * 12].as_chunks::<12>().0 {
-            *budget = budget.checked_sub(1).ok_or_else(|| bad("the extent tree has more runs than the file has blocks"))?;
+            *budget = budget.checked_sub(1).ok_or_else(|| {
+                // Not corruption: a tree this reader just won't follow ([`Reader::shared_with_another`] refuses it).
+                Error::new(ErrorKind::FileTooLarge, "the extent tree has more runs than the file has blocks")
+            })?;
             if depth == 0 {
                 let len = u64::from(u16_at(e, 4));
                 // Over 32768: an unwritten extent, which reads as zeroes.
@@ -302,9 +305,10 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let mut runs = Vec::new();
-            // A tree that doesn't parse (`InvalidData`) maps nothing the kernel would follow either,
-            // so only the runs read before the failure can share a block: those still count. Any
-            // other failure (the device) leaves the inode's blocks unknown, and refuses.
+            // A corrupt tree (`InvalidData`) maps nothing the kernel would follow either, so only
+            // the runs read before the failure can share a block: those still count. Any other
+            // failure (the device, or a valid tree over this reader's run limit) leaves the
+            // inode's blocks unknown, and refuses.
             if let Err(e) = self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)
                 && e.kind() != ErrorKind::InvalidData
             {
@@ -462,7 +466,7 @@ pub(crate) mod tests {
         let mut bad_inode = inode(0o100644, 1, BS, &[(100, 1)], 0).expect("inode");
         put16(&mut bad_inode, 0x2A, 200);
         file.write_all_at(&bad_inode, inode_offset(&file, 14)).expect("bad");
-        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok(), "unparseable and unrelated: skipped");
+        assert!(r.byte_runs("/etc/plat.cil", 0, 10).is_ok(), "unparsable and unrelated: skipped");
         let _ = std::fs::remove_file(path);
     }
 
@@ -497,6 +501,37 @@ pub(crate) mod tests {
         }
         times.sort();
         println!("shared-block scan: {} inodes, {} files, median {:?} of 5 ({times:?})", r.inodes, FILES, times[2]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn byte_runs_refuse_when_another_inode_is_over_the_run_limit() {
+        let (path, file) = image("overlimit");
+        add_file(&file, &sample(3 * BS as usize), true);
+        let last = SIZE / BS - 1;
+        let (index_block, leaf_block) = (last - 12, last - 9);
+        let mut index = vec![0u8; BS as usize];
+        put16(&mut index, 0, 0xF30A);
+        put16(&mut index, 2, 340);
+        put16(&mut index, 4, 340);
+        put16(&mut index, 6, 1);
+        for i in 0..340 {
+            put32(&mut index, 12 + i * 12 + 4, leaf_block as u32);
+        }
+        file.write_all_at(&index, index_block * BS).expect("index");
+        // Inode 14 is a well-formed tree with more runs than a 3-block file may have: its blocks
+        // are unknown to the scan, so the fix must not go ahead.
+        let mut other = vec![0u8; INODE_SIZE as usize];
+        file.read_exact_at(&mut other, inode_offset(&file, 13)).expect("inode 13");
+        put16(&mut other, 0x2A, 4);
+        put16(&mut other, 0x2E, 2);
+        for i in 0..4 {
+            put32(&mut other, 0x28 + 12 + i * 12 + 4, index_block as u32);
+        }
+        file.write_all_at(&other, inode_offset(&file, 14)).expect("inode 14");
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        let err = r.byte_runs("/etc/plat.cil", 0, 10).expect_err("over the limit");
+        assert!(err.to_string().contains("inode 14") && err.to_string().contains("ruled out"), "{err}");
         let _ = std::fs::remove_file(path);
     }
 
