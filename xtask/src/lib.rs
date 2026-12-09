@@ -205,7 +205,7 @@ pub fn docs_only(changed: &[String]) -> bool {
 
 /// Whether the stub tests of the scripts can see the change: a script, a workflow or a hook
 /// changed, or git couldn't say what changed. They take about 45 s together, and CI's
-/// `docs-scripts` and `fmt` jobs run all but two of them on every pull request (docs/development.md
+/// `checks` job runs all but two of them on every pull request (docs/development.md
 /// "What a pull request runs" names the two).
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))

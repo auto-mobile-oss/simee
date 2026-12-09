@@ -41,7 +41,7 @@ shell_files() {
   done | xargs -0 shfmt --apply-ignore -f
 }
 
-# The shfmt version CI pins (.github/workflows/ci.yml's docs-scripts job). A different local one
+# The shfmt version CI pins (.github/workflows/ci.yml's `checks` job). A different local one
 # formats some constructs differently (3.15 wants `;` before a one-line function's `}`), so on a
 # mismatch shfmt only judges the scripts this change touches, and says so (#2322).
 pinned_shfmt() {

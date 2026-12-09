@@ -55,10 +55,9 @@ reaches `mac` too. The cross-clippy for macOS (`mac-cross-lint`) and the `linux`
 of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `streaming_mac` or
 `ondevice` is set; pushes to main run no macOS job, and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
-jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
-`docs-scripts` and the push-only ones) set only their own scopes, not the macOS ones. The preamble
-before `jobs:` (env, triggers), `changes`, `mac-route`, `lint-test`, `ci-ok`, a job it doesn't
-know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
+jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
+preamble before `jobs:` (env, triggers), `plan`, `mac-route`, `lint-test`,
+`ci-ok`, a job it doesn't know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
 and any file the code a job builds include_str!s or include_bytes!s counts for that job. A cfg
@@ -864,13 +863,13 @@ def cmd_check():
     ci = read(".github/workflows/ci.yml")
     for k in JOBS + (TESTS,):
         if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
-            errors.append(".github/workflows/ci.yml: the `changes` job doesn't pass on the `%s` output" % k)
+            errors.append(".github/workflows/ci.yml: the `plan` job doesn't pass on the `%s` output" % k)
     # The merge queue: ci-ok is the required check, so a merge group must run CI, scoped by the
     # group's own range (`range`), not by everything or by nothing.
     if not re.search(r"(?m)^  merge_group:", ci):
         errors.append(".github/workflows/ci.yml: no `merge_group:` trigger, so the merge queue never gets its `ci-ok`")
     if "python3 scripts/ci-scope.py range" not in ci:
-        errors.append(".github/workflows/ci.yml: the `changes` job doesn't scope by `scripts/ci-scope.py range`")
+        errors.append(".github/workflows/ci.yml: the `plan` job doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
     for name, user in ((KVM_CRATE, ".github/workflows/ci.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
@@ -1123,7 +1122,7 @@ REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
                   r"|lychee\.toml$|_typos\.toml$|ondevice/)|\.md$|^scripts/")
-# Scripts only the docs-scripts job runs: it runs on every change, so they reach no scoped job.
+# Scripts only the `checks` job (the linters) runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$)")
@@ -1133,11 +1132,11 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 
 # ci.yml edits scope by top-level job block. These jobs run on Linux and read only the scopes
 # listed: an edit confined to them sets those scopes, not the macOS ones. Anything else (the
-# preamble before `jobs:`: triggers, env, permissions; `changes`, `mac-route`, `lint-test`,
+# preamble before `jobs:`: triggers, env, permissions; `plan`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
 LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"}, "mediamtx": {"streaming"},
-                "kvm-x86": {"kvm"}, "kvm-arm64-smoke": {"arm64"}, "fmt": set(), "docs-scripts": set(),
+                "kvm-x86": {"kvm"}, "kvm-arm64-smoke": {"arm64"}, "checks": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
 CI_JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")

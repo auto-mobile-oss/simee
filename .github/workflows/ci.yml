@@ -52,13 +52,13 @@ jobs:
   # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
   # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
   # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
-  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `changes` wanted it.
+  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `plan` wanted it.
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
   # Pushes to main, the nightly run and manual runs run everything, but a push to main runs no
   # macOS job: macOS runners are the scarce ones, and the nightly run covers main there.
-  changes:
+  plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -104,52 +104,15 @@ jobs:
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
-  # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
-  # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
-  # still wins unless the queue ahead costs more than hosted's 38 minutes. Whether a run
-  # may use the Mac at all is this workflow's expression, evaluated by GitHub, written twice below
-  # (the `route` step's `if` and the `mac_lint_test` output; scripts/ci/test-mac-pool.sh checks they
-  # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is this repository's nightly `schedule` run or a
-  # pull request from a branch of this repository, opened, pushed and started by the owner. Pushes to main, merge queue groups (their
-  # payload names no pull request author to check), forks and anyone else's runs always run hosted. Only then the
-  # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
-  # runner-listing secret. This job runs none of the pull request's code: it checks out only
-  # that script, from the base commit, and so the token never reaches a job that does (the PR's
-  # scope script runs in `changes`, on another runner). The `mac_lint_test` output reads only this
-  # job's route.
-  mac-route:
-    needs: changes
+  # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
+  # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
+  # scripts, typos over code and docs, actionlint and yamllint over the workflows, lychee over the
+  # Markdown's links, offline). Beside `plan`, not in it: every job waits for `plan`, and these
+  # take about 2 minutes, so putting them there delayed every test by that much (docs/build.md
+  # "Folding the small jobs"). `ci-ok` waits for them.
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # the running pull request runs' jobs: how many already wait for the Mac
-    outputs:
-      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')) && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
-    steps:
-      # The base branch's routing script and nothing else, so the pull request can't change the
-      # script, its environment or its outputs. Neither step can fail the run: a failed step
-      # (main without the script, say) leaves the outputs empty, which is hosted.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
-          sparse-checkout: scripts/ci/mac-pool-routing.sh
-          sparse-checkout-cone-mode: false
-      - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')
-        continue-on-error: true
-        env:
-          SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
-          ELIGIBLE: "true" # this step runs only when the expression above holds
-          SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
-          MAC_QUEUE_READ_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/mac-pool-routing.sh
-
-  fmt:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,17 +130,6 @@ jobs:
       - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
-
-  # The script and docs linters (scripts/lint.sh, configs at the root): shellcheck and shfmt over
-  # the shell scripts, typos over code and docs, actionlint and yamllint over the workflows, and
-  # lychee over the Markdown's links to files and anchors, offline. Seconds, on every change.
-  docs-scripts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: shfmt@3.14.1,typos@1.52.2
@@ -238,6 +190,50 @@ jobs:
           args: .
           output: ${{ runner.temp }}/lychee.md
 
+  # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
+  # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
+  # still wins unless the queue ahead costs more than hosted's 38 minutes. Whether a run
+  # may use the Mac at all is this workflow's expression, evaluated by GitHub, written twice below
+  # (the `route` step's `if` and the `mac_lint_test` output; scripts/ci/test-mac-pool.sh checks they
+  # match): SIMEE_MAC_POOL_ENABLED is `true` and the run is this repository's nightly `schedule` run or a
+  # pull request from a branch of this repository, opened, pushed and started by the owner. Pushes to main, merge queue groups (their
+  # payload names no pull request author to check), forks and anyone else's runs always run hosted. Only then the
+  # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
+  # runner-listing secret. This job runs none of the pull request's code: it checks out only
+  # that script, from the base commit, and so the token never reaches a job that does (the PR's
+  # scope script runs in `plan`, on another runner). The `mac_lint_test` output reads only this
+  # job's route. It needs nothing from `plan`, so it runs beside it, and `lint-test` waits for
+  # both: one wait for a runner, not two in series. It stays its own job so the runner-listing
+  # secret never reaches a job that runs the pull request's code (`plan` runs its scripts).
+  mac-route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the running pull request runs' jobs: how many already wait for the Mac
+    outputs:
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')) && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+    steps:
+      # The base branch's routing script and nothing else, so the pull request can't change the
+      # script, its environment or its outputs. Neither step can fail the run: a failed step
+      # (main without the script, say) leaves the outputs empty, which is hosted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          sparse-checkout: scripts/ci/mac-pool-routing.sh
+          sparse-checkout-cone-mode: false
+      - id: route
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')
+        continue-on-error: true
+        env:
+          SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
+          ELIGIBLE: "true" # this step runs only when the expression above holds
+          SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
+          MAC_QUEUE_READ_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-pool-routing.sh
+
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
   # everything that isn't FFI without a macOS runner. `linux-coverage` measures its coverage beside
@@ -246,8 +242,8 @@ jobs:
   # other workflows, the desktop, macOS-only files, scripts it doesn't run: ci-scope.py's `linux`)
   # skips both; main, the nightly and manual runs always run them.
   linux:
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
@@ -342,8 +338,8 @@ jobs:
   # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -389,8 +385,8 @@ jobs:
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
   # directory (target/llvm-cov-target) that shares nothing with the `ci` profile's.
   linux-coverage:
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -460,8 +456,8 @@ jobs:
   # SIMEE_REQUIRE_MEDIAMTX makes a skipped MediaMTX test a failure, so a broken download or a
   # missing DTLS backend can't go green by skipping.
   mediamtx:
-    needs: changes
-    if: needs.changes.outputs.streaming == 'true'
+    needs: plan
+    if: needs.plan.outputs.streaming == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -524,8 +520,8 @@ jobs:
   # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
   # kernel by an ioeventfd. The numbers go to the job summary.
   kvm-x86:
-    needs: changes
-    if: needs.changes.outputs.kvm == 'true'
+    needs: plan
+    if: needs.plan.outputs.kvm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -544,8 +540,8 @@ jobs:
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
-    needs: changes
-    if: needs.changes.outputs.ondevice == 'true'
+    needs: plan
+    if: needs.plan.outputs.ondevice == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -585,8 +581,8 @@ jobs:
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
-    needs: changes
-    if: needs.changes.outputs.arm64 == 'true'
+    needs: plan
+    if: needs.plan.outputs.arm64 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -631,8 +627,8 @@ jobs:
   # the one entry `mac-cross` that only main saves (a pull request restores it, or runs cold):
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
-    needs: changes
-    if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop == 'true'
+    needs: plan
+    if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -648,34 +644,34 @@ jobs:
             desktop -> target
           shared-key: mac-cross
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: needs.changes.outputs.lint == 'true'
+      - if: needs.plan.outputs.lint == 'true'
         run: >-
           cargo clippy --locked --target aarch64-apple-darwin --no-default-features
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --all-targets --profile ci -- -D warnings
       # The macOS-only crates' docs aren't built by `linux` (#637, #1386); the same flags as the clippy above.
-      - if: needs.changes.outputs.lint == 'true'
+      - if: needs.plan.outputs.lint == 'true'
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --locked --target aarch64-apple-darwin --no-default-features
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --workspace --no-deps --profile ci
-      - if: needs.changes.outputs.desktop == 'true'
+      - if: needs.plan.outputs.desktop == 'true'
         run: >-
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --profile ci -- -D warnings
 
   lint-test:
-    needs: [changes, mac-route]
-    if: github.event_name != 'push' && (needs.changes.outputs.mac == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true')
+    needs: [plan, mac-route]
+    if: github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      TESTS: ${{ format(' {0} ', needs.changes.outputs.tests) }}
+      TESTS: ${{ format(' {0} ', needs.plan.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -686,35 +682,35 @@ jobs:
           phase: setup
       # A fresh runner's CoreSimulatorService can take longer than a test's 30 s to answer its
       # first connection (#110): start it now, in the background, so it is up by the tests.
-      - if: needs.changes.outputs.lint == 'true' && runner.environment != 'self-hosted'
+      - if: needs.plan.outputs.lint == 'true' && runner.environment != 'self-hosted'
         run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - if: (needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
+      - if: (needs.plan.outputs.lint == 'true' || needs.plan.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-      - if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true'
+      - if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
       - name: Wait for the simulator service
-        if: needs.changes.outputs.lint == 'true'
+        if: needs.plan.outputs.lint == 'true'
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null
       # simee-rtc's MediaMTX tests (Apple's DTLS backend; the `mediamtx` job runs them on Linux):
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
-        if: needs.changes.outputs.lint == 'true' || needs.changes.outputs.streaming_mac == 'true'
+        if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.streaming_mac == 'true'
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
       - name: Test the crates with macOS-specific code
-        if: needs.changes.outputs.lint == 'true'
+        if: needs.plan.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           EVENT: ${{ github.event_name }}
@@ -762,15 +758,15 @@ jobs:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list
       # above so another crate's flaky test can't stop them, nor they it.
-      - if: needs.changes.outputs.streaming_mac == 'true'
+      - if: needs.plan.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
-      - if: needs.changes.outputs.streaming_mac == 'true'
+      - if: needs.plan.outputs.streaming_mac == 'true'
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
           SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
-      - if: ${{ !cancelled() && needs.changes.outputs.streaming_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.streaming_mac == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whep-macos
@@ -779,28 +775,28 @@ jobs:
       # The native lints (the `macos-lint` action), about a minute: they run even when a test above
       # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
       # pull request's runs in `mac-cross-lint` on Linux.
-      - if: ${{ !cancelled() && needs.changes.outputs.lint == 'true' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The Linux and Windows desktop jobs build the rest of its platforms.
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
-      - if: ${{ !cancelled() && needs.changes.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       # The on-device iOS project (ondevice/ios, #2453): xcodegen, then build-for-testing for the
       # simulator. A step of this job, not a job of its own, so a pull request still runs one
       # macOS job; the Android half is the Linux `ondevice-android` job.
       - name: On-device iOS build
-        if: ${{ !cancelled() && needs.changes.outputs.ondevice == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.ondevice == 'true' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" ios
@@ -839,8 +835,8 @@ jobs:
   # message and `simee`'s version. Nightly and manual runs only: a pull request's one macOS job is
   # `lint-test`, and Intel-only breakage is rare enough to catch the next morning.
   lint-intel:
-    needs: changes
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.lint == 'true'
+    needs: plan
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.lint == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
@@ -864,7 +860,7 @@ jobs:
       # The desktop (its own workspace) builds for Intel too; `lint-test` builds it on Apple silicon.
       # Cold too: its entry was 769 MB, enough to push the repository's cache past 8 GB (#1977),
       # for a build that runs only when a change reaches the desktop (13 min cold, 2 min warm).
-      - if: needs.changes.outputs.desktop == 'true'
+      - if: needs.plan.outputs.desktop == 'true'
         run: cd desktop && cargo build --locked --profile ci
       - name: The binaries run, and emu says it can't boot here
         run: |
@@ -880,8 +876,8 @@ jobs:
   # request that can reach it, and a release build is minutes of a scarce runner for little more.
   # Always hosted, with its own cache (release artifacts share nothing with the `ci` profile).
   emu-release:
-    needs: changes
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.emu == 'true'
+    needs: plan
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.emu == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
@@ -905,7 +901,9 @@ jobs:
   # waits for a runner longer than 15 minutes (scripts/ci/mac-queue-watchdog.sh). It never cancels
   # anything, always passes, and `ci-ok` doesn't wait for it.
   mac-runner-queue:
-    needs: mac-route
+    # Both, as `lint-test` does: its job exists only once they are done, and the watchdog stops when
+    # no self-hosted job of the run is queued.
+    needs: [plan, mac-route]
     if: needs.mac-route.outputs.mac_lint_test == 'self-hosted'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -922,34 +920,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-queue-watchdog.sh
 
-  # Advisory: once `lint-test` is done, says (a warning and the job summary) if it ran on a
-  # simee-mac runner and ended with no failed step, the sign of a runner stopped mid-job
-  # (scripts/ci/mac-runner-lost.sh, #1662). It never cancels anything, always passes, and `ci-ok`
-  # doesn't wait for it.
-  mac-runner-lost:
-    needs: [mac-route, lint-test]
-    if: always() && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # the run's jobs
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci/mac-runner-lost.sh
-          sparse-checkout-cone-mode: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/mac-runner-lost.sh
-
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
   # Also on the arm64 runner (#2243), where the release builds the arm64 desktop.
   desktop-linux:
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -985,8 +961,8 @@ jobs:
   # Not in `ci-ok` until it has been green on main: then a change that breaks the Windows window
   # blocks the merge like any other job.
   desktop-windows:
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -1068,19 +1044,40 @@ jobs:
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
-  # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
+  # canceled (a failed `plan` fails it too, though the jobs after it show as skipped). It also runs
+  # the advisory lost-runner check once `lint-test` is done (a job can't check itself, and a
+  # `lint-test` step can't run when its runner is the one that went away).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the run's jobs, for the lost-runner check
     steps:
-      # A skipped `lint-test` passes only when `changes` said no macOS job was needed: a push to
+      # Advisory: says (a warning and the job summary) if `lint-test` ran on a simee-mac runner and
+      # ended with no failed step, the sign of a runner stopped mid-job (scripts/ci/mac-runner-lost.sh,
+      # #1662). It never cancels anything and always exits 0; both steps are continue-on-error, so
+      # they can't change this job's result.
+      - if: always() && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/mac-runner-lost.sh
+          sparse-checkout-cone-mode: false
+      - if: always() && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-runner-lost.sh
+      # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
       # main runs none, and any other event runs it when one of these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && (needs.changes.outputs.mac == 'true' || needs.changes.outputs.desktop_mac == 'true' || needs.changes.outputs.streaming_mac == 'true' || needs.changes.outputs.ondevice == 'true') }}
+          MAC_WANTED: ${{ github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then

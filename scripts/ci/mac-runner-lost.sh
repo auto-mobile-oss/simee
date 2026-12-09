@@ -3,7 +3,7 @@
 # went away (stopped, restarted or offline) rather than because a step failed: the job failed or
 # was cancelled with no failed step, which also leaves no log (#1662). It warns and writes the job
 # summary, never cancels anything and always exits 0, so it can't block a merge. CI's
-# `mac-runner-lost` job runs it on ubuntu-latest once the macOS jobs are done (gh and jq).
+# `ci-ok` job runs it as a step on ubuntu-latest once the macOS jobs are done (gh and jq).
 # docs/development.md "Self-hosted macOS runners".
 #
 # A run someone cancelled cancels its hosted jobs too, so when any job that didn't run on a

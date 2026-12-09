@@ -124,7 +124,7 @@ got = ci_edit(in_block("mediamtx", "runs-on:", "# edited\n    runs-on:"))
 expect("a mediamtx edit sets only streaming, got %s" % got, got == {"streaming"})
 expect("a lint-test edit: everything", ci_edit(in_block("lint-test", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a mac-route edit: everything", ci_edit(in_block("mac-route", "runs-on:", "# edited\n    runs-on:")) is None)
-expect("a changes edit: everything", ci_edit(in_block("changes", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a plan edit: everything", ci_edit(in_block("plan", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a ci-ok edit: everything", ci_edit(in_block("ci-ok", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a workflow-level env edit: everything", ci_edit(lambda t: t.replace("RUST_BACKTRACE: short", "RUST_BACKTRACE: full", 1)) is None)
 expect("a YAML anchor in a Linux job: everything",
@@ -145,7 +145,7 @@ expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'tr
 # `lint-test` exactly when those same four scopes say a macOS job was needed.
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
-scopes_of = lambda t: sorted(set(re.findall(r"needs\.changes\.outputs\.(\w+)", t)))
+scopes_of = lambda t: sorted(set(re.findall(r"needs\.plan\.outputs\.(\w+)", t)))
 expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice: %s" % run_if,
        scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"])
 wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
