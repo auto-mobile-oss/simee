@@ -963,6 +963,40 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Android: the tasks, topmost first, with each one's windowing mode and bounds and its activity
+    /// stack (root first), as JSON; with `--table`, one line per task.
+    Tasks {
+        device: String,
+        /// One line per task: id, mode, bounds, top activity.
+        #[arg(long)]
+        table: bool,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: move a task to a windowing mode (fullscreen, freeform, pip or split), by task id
+    /// or by app, and read it back: `window-mode <device> freeform --bundle-id com.example.app
+    /// --bounds 100,200,700,900`.
+    WindowMode {
+        device: String,
+        /// fullscreen, freeform, pip or split.
+        mode: String,
+        /// The task's id, from `tasks`.
+        #[arg(long)]
+        task: Option<u32>,
+        /// The app whose resumed or topmost task to move.
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Freeform's window as `left,top,right,bottom` pixels.
+        #[arg(long, value_delimiter = ',', allow_negative_numbers = true)]
+        bounds: Option<Vec<i64>>,
+        /// Split's stage: top, left, bottom (default) or right.
+        #[arg(long)]
+        side: Option<String>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android's do not disturb, animation scales, brightness and screen timeout: `system <device>
     /// --dnd alarms --animation-scale 0 --brightness 40 --screen-timeout-ms 1800000` sets each and
     /// reads it back; with none of them it prints the state.
@@ -2653,6 +2687,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
             }
+        }
+        Cmd::Tasks { device, table, backend } => {
+            let r = call("tasks", json!({"device": device, "backend": backend}))?;
+            if table {
+                for t in r["tasks"].as_array().into_iter().flatten() {
+                    let b = &t["bounds"];
+                    let bounds =
+                        if b.is_null() { "-".to_owned() } else { format!("{},{},{},{}", b["left"], b["top"], b["right"], b["bottom"]) };
+                    let id = t["id"].as_u64().unwrap_or(0);
+                    let star = if t["resumed"] == true { "*" } else { " " };
+                    writeln!(
+                        out,
+                        "{star}{id} {} {bounds} {}",
+                        t["mode"].as_str().unwrap_or("-"),
+                        t["top_activity"].as_str().or_else(|| t["package"].as_str()).unwrap_or("-")
+                    )?;
+                }
+            } else {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
+        }
+        Cmd::WindowMode { device, mode, task, bundle_id, bounds, side, backend } => {
+            let bounds = match bounds.as_deref() {
+                None => None,
+                Some(&[left, top, right, bottom]) => Some(json!({"left": left, "top": top, "right": right, "bottom": bottom})),
+                Some(_) => anyhow::bail!("--bounds takes left,top,right,bottom"),
+            };
+            let params = json!({"device": device, "mode": mode, "task": task, "bundle_id": bundle_id, "bounds": bounds, "side": side, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("window_mode", params)?)?)?
         }
         Cmd::System { device, dnd, animation_scale, brightness, screen_timeout_ms, backend, json } => {
             let params = json!({"device": device, "dnd": dnd, "animation_scale": animation_scale, "brightness": brightness, "screen_timeout_ms": screen_timeout_ms, "backend": backend});
@@ -4585,6 +4648,8 @@ mod tests {
             "location",
             "privacy",
             "settings",
+            "tasks",
+            "window_mode",
             "system",
             "clock",
             "app_compat",

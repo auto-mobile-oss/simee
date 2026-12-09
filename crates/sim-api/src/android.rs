@@ -943,6 +943,28 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
+        // Tasks and their windowing modes (#2483): adb's path only so far.
+        "tasks" => crate::backend::run(
+            "tasks",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
+            (|_: &mut ()| crate::tasks::stock_adb(&d, &android), |_: &mut (), adb| crate::tasks::tasks_stock(&adb)),
+        ),
+        "window_mode" => crate::backend::run(
+            "window_mode",
+            sim_core::platform::Platform::Android,
+            p,
+            &mut (),
+            |_| None,
+            (|_: &mut ()| Err(crate::tasks::NATIVE_MISSING.to_owned()), |_: &mut (), ()| Err(crate::tasks::NATIVE_MISSING.to_owned())),
+            (
+                |_: &mut ()| Ok((crate::tasks::request(p)?, crate::tasks::stock_adb(&d, &android)?)),
+                |_: &mut (), (req, adb)| crate::tasks::window_mode_stock(&adb, &req, d.api_level(&android)),
+            ),
+        ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
         // simee's own adb client (native) or the `adb` binary (stock).
         "app_info" => {
@@ -1289,6 +1311,8 @@ mod tests {
             "key" => json!({"android_keycode": "CTRL+C"}),
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
+            "tasks" => json!({}),
+            "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" => json!({}),
             "app_compat" => json!({"action": "list"}),
@@ -1754,6 +1778,75 @@ mod tests {
         assert!(e.contains("isn't installed"), "{e}");
         let e = run(&mut s, "app_info", json!({"bundle_id": "x; reboot"})).expect_err("refused name");
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The dump of the fake guest's tasks with task 12 in `mode` at `bounds` (a `[l,t][r,b]` rect).
+    fn dump_with(mode: &str, bounds: &str) -> String {
+        format!(
+            "Display #0:\n  * Task{{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 mode={mode} sz=1}}\n    bounds={bounds}\n    * Hist  #0: ActivityRecord{{9e8f7a6 u0 com.example.app/.MainActivity t12}}\n  topResumedActivity=ActivityRecord{{9e8f7a6 u0 com.example.app/.MainActivity t12}}\n"
+        )
+    }
+
+    /// `tasks` and `window_mode` (#2483) over adb: the list parses, a mode change reads back, and
+    /// the paths the guest refuses or ignores say so.
+    #[test]
+    fn tasks_and_window_mode_run_stock_and_read_the_dump_back() {
+        let (mut s, root, adb, _emulator) = session("windowmode");
+        let tools = root.join("sdk/platform-tools");
+        let out = run(&mut s, "tasks", json!({})).expect("tasks");
+        assert_eq!(
+            (out["backend_used"].as_str(), out["count"].as_u64(), out["resumed_task"].as_u64()),
+            (Some("stock"), Some(2), Some(12)),
+            "{out}"
+        );
+        assert_eq!(out["tasks"][0]["activities"][0]["component"], "com.example.app/.MainActivity");
+        let e = run(&mut s, "tasks", json!({"backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+
+        // Freeform: the settings go on, the start takes, the resize shows.
+        std::fs::write(tools.join("activities.mode5"), dump_with("freeform", "[0,0][1080,2400]")).expect("mode5");
+        std::fs::write(tools.join("activities.resized"), dump_with("freeform", "[100,200][700,900]")).expect("resized");
+        let bounds = json!({"left": 100, "top": 200, "right": 700, "bottom": 900});
+        let out =
+            run(&mut s, "window_mode", json!({"bundle_id": "com.example.app", "mode": "freeform", "bounds": bounds})).expect("freeform");
+        assert_eq!(
+            (out["task"].as_u64(), out["windowing_mode"].as_str(), out["changed"].as_bool()),
+            (Some(12), Some("freeform"), Some(true)),
+            "{out}"
+        );
+        assert_eq!(out["bounds"], bounds);
+        assert_eq!(out["settings_before"]["enable_freeform_support"], Value::Null, "{out}");
+        assert_eq!(out["restore"][0], json!({"action": "delete", "namespace": "global", "key": "enable_freeform_support"}), "{out}");
+        let log = std::fs::read_to_string(tools.join("wm.log")).expect("wm.log");
+        assert!(log.contains("--windowingMode 5") && log.contains("am task resize 12 100 200 700 900"), "{log}");
+        assert!(log.contains("settings put global enable_freeform_support 1"), "{log}");
+        // Already there: nothing runs.
+        let before = adb.calls().len();
+        let out = run(&mut s, "window_mode", json!({"task": 12, "mode": "freeform", "bounds": bounds})).expect("again");
+        assert_eq!(out["changed"], false);
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("am start") || c.contains("settings put")), "{:?}", adb.calls());
+
+        // Split: the module-prefixed command doesn't take on this image, the bare one does.
+        std::fs::write(tools.join("activities.mode1"), dump_with("fullscreen", "[0,0][1080,2400]")).expect("mode1");
+        std::fs::write(tools.join("activities.split"), dump_with("multi-window", "[0,1200][1080,2400]")).expect("split");
+        let out = run(&mut s, "window_mode", json!({"task": 12, "mode": "split", "side": "bottom"})).expect("split");
+        assert_eq!(out["windowing_mode"], "multi-window", "{out}");
+        assert_eq!(out["attempts"][0]["outcome"], "not_reached", "{out}");
+        assert!(out["method"].as_str().is_some_and(|m| m.ends_with("WMShell moveToSideStage 12 1")), "{out}");
+
+        // A start `am` refuses on a zero exit is a failed attempt, and the call says so.
+        std::fs::write(tools.join("wm.refuse"), "").expect("refuse");
+        let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "fullscreen"})).expect_err("refused");
+        assert!(e.contains("didn't reach fullscreen") && e.contains("failed") && e.contains("Error type 3"), "{e}");
+        let e = run(&mut s, "window_mode", json!({"task": 99, "mode": "fullscreen"})).expect_err("no task");
+        assert!(e.contains("no task 99"), "{e}");
+        let e = run(&mut s, "window_mode", json!({"bundle_id": "com.missing.app", "mode": "fullscreen"})).expect_err("no app task");
+        assert!(e.contains("has no task"), "{e}");
+        let e = run(&mut s, "window_mode", json!({"bundle_id": "x; reboot", "mode": "fullscreen"})).expect_err("refused name");
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{e}");
+        let e = run(&mut s, "window_mode", json!({"task": 12, "mode": "freeform", "backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 

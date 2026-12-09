@@ -41,6 +41,7 @@ pub mod settings;
 pub mod settings_agent;
 pub mod settle;
 pub mod state;
+pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;

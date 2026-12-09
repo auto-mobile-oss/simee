@@ -1097,6 +1097,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its \
          device type's",
     ),
+    // Android's tasks and their windowing modes (#2483).
+    (
+        "tasks",
+        "device, backend?(auto|native|stock)",
+        "Android's tasks, topmost first, from `dumpsys activity activities`: {count, resumed_task, tasks: [{id, user, package, \
+         affinity, root_activity, top_activity, mode, bounds: {left, top, right, bottom}|null, resumed, activities: [{component, \
+         index}]}]}. A task's activities run from its root (index 0) to its top. mode is the windowing mode as Android prints \
+         it (fullscreen, freeform, pinned for picture in picture, multi-window for split screen from API 32, \
+         split-screen-primary and -secondary below, undefined); API 24-27 print none, so mode is null there. bounds is the \
+         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (ActivityTaskManager's \
+         calls) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
+        "window_mode",
+        "device, task|bundle_id, mode(fullscreen|freeform|pip|split), bounds?, side?(top|left|bottom|right), backend?(auto|native|stock)",
+        "Moves an Android task (`task`, an id from `tasks`, or `bundle_id`'s resumed or topmost task) to a windowing mode and \
+         reads the dump back: fullscreen; freeform (turns on enable_freeform_support and force_resizable_activities when they \
+         aren't 1 and returns their earlier values as settings_before and, as restore, the `settings` calls that put them back (it doesn't make them); bounds {left, top, right, bottom} resize \
+         it, and bounds the system clamps are an error); split (the WM Shell's moveToSideStage, API 32+; side picks the stage, \
+         bottom or right by default; a freeform task is made fullscreen first); pip (brings the task forward and presses Home: \
+         an app enters picture in picture only if it declares support and does so when the user leaves it). Each mode tries \
+         its candidate commands in order and stops at the first the dump shows took effect; a mode the task is already in \
+         changes nothing. Returns {task, package, mode, previous_mode, windowing_mode, bounds, changed, method, attempts: \
+         [{command, outcome(ok|failed|not_reached), detail?}]}; none reaching the mode is an error listing the attempts. \
+         backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
+         modes\". Not on iOS",
+    ),
     // Android's settings provider (#2444).
     (
         "settings",
@@ -2488,6 +2515,9 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // Tasks and their windowing modes (#2483).
+    "tasks",
+    "window_mode",
     "connectivity",
     "display_profile",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
