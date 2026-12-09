@@ -341,6 +341,9 @@ pub enum Blocked {
     OffScreen,
     /// Every point tried inside the node's box on the screen has something else on top.
     Covered(Cover),
+    /// The node is drawn by another process inside its window (a remote view: the share sheet on
+    /// iOS 27.2), whose boxes the helper reads in that view's own space, not the screen's.
+    Remote,
 }
 
 /// What is drawn over a node at a point: an element of the node's window or of a window above it.
@@ -364,6 +367,9 @@ impl Blocked {
             Blocked::OffScreen => {
                 "the node has no box on the screen to press: show_on_screen or scroll to it, then observe again".to_owned()
             }
+            Blocked::Remote => "the node is drawn by another process (a remote view, such as the share sheet), and its box isn't in \
+                                 the screen's space: nothing was sent"
+                .to_owned(),
             Blocked::Covered(c) => {
                 let role = serde_json::to_value(c.role).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
                 let what = match &c.label {
@@ -385,24 +391,29 @@ impl Blocked {
 }
 
 /// Where simee's input may press `target` (a node of the window `window` of the read `o`, taken
-/// from `screen`): the first point inside its box, on the screen and in its window, where the node
+/// from `screen`, whose interface is turned `rotation` clockwise quarter turns from portrait): the
+/// first point inside its box, on the display and in its window, where the node
 /// (or an element inside it) is on top there and a margin (16 points, at most a quarter of the
 /// node's box) away on each side, so a sliver showing past a bar isn't pressed. The center is tried first, then points spread over the
 /// visible part of the box, nearest the center first.
 ///
 /// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
-/// keyboard, then apps' windows) draws there, and in the node's window no later overlapping
-/// element holds the point. An alert window draws everywhere it spans, and the keyboard's window
-/// wherever an element smaller than the window is. In an app's window, an element whose box spans
+/// keyboard, then apps' windows; over an app's node, SpringBoard's windows too) draws there, and in
+/// the node's window no later overlapping element holds the point. An alert window draws everywhere
+/// it spans, and the keyboard's and SpringBoard's windows wherever an element smaller than the
+/// window is (SpringBoard's status bar, Dynamic Island, banners and Control Center). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), draw nothing of their own and cover nothing.
-pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen) -> Result<(i32, i32), Blocked> {
+pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     let order = window_ids(o);
     let Some(place) = order.iter().position(|&(_, id)| id == window) else {
         return Err(Blocked::OffScreen);
     };
-    let screen_box = Bounds { x: 0, y: 0, width: to_i32(screen.width_px), height: to_i32(screen.height_px) };
+    // The helper's boxes are in the turned interface's pixels (`ios_wire`), and so are the upright
+    // screen's pixels `input tap` takes: the point is clipped to, and pressed in, that display.
+    let (width, height) = ios_wire::display_size(screen, rotation);
+    let screen_box = Bounds { x: 0, y: 0, width: to_i32(width), height: to_i32(height) };
     let own = &o.windows[order[place].0];
     let Some(visible) = target.bounds.and_then(|b| intersect(b, screen_box)).and_then(|b| intersect(b, own.bounds.unwrap_or(screen_box)))
     else {
@@ -412,11 +423,23 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
     if !ancestors(&own.root, target, &mut lineage) {
         return Err(Blocked::OffScreen);
     }
+    if remote(&own.root, &lineage) {
+        return Err(Blocked::Remote);
+    }
     let mut first_cover = None;
     let whole = target.bounds.unwrap_or(visible);
+    // SpringBoard's windows are stacked under apps' in a frame, but some draw over an app: the
+    // status bar, the Dynamic Island, banners, Control Center. Over an app's node they count as
+    // above it wherever they draw (an element smaller than the window).
+    let springboard: Vec<(usize, i64)> = if own.kind == WindowKind::Application {
+        order[place + 1..].iter().copied().filter(|&(i, _)| o.windows[i].kind == WindowKind::System).collect()
+    } else {
+        Vec::new()
+    };
     let on_top = |(x, y): (i32, i32)| {
         order[..place]
             .iter()
+            .chain(&springboard)
             .find_map(|&(i, id)| above(&o.windows[i], id, screen_box, whole, x, y))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
@@ -450,7 +473,14 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
 /// element count the same. Otherwise why there is no tap: the action may have run despite the
 /// failure it answered (a web field takes focus and answers one), and a second attempt would run it
 /// twice.
-pub fn fallback_point(before: &Observation, after: &Observation, window: i64, key: &str, screen: Screen) -> Result<(i32, i32), String> {
+pub fn fallback_point(
+    before: &Observation,
+    after: &Observation,
+    window: i64,
+    key: &str,
+    screen: Screen,
+    rotation: u8,
+) -> Result<(i32, i32), String> {
     let gone = "the node changed after the app refused the action (it may have run anyway): no tap was sent; observe again";
     let (w0, n0) = ios_wire::locate(before, window, key).ok_or(gone)?;
     let (w1, n1) = ios_wire::locate(after, window, key).ok_or(gone)?;
@@ -464,7 +494,7 @@ pub fn fallback_point(before: &Observation, after: &Observation, window: i64, ke
     if !same {
         return Err(gone.to_owned());
     }
-    press_point(after, window, n1, screen).map_err(|b| b.reason())
+    press_point(after, window, n1, screen, rotation).map_err(|b| b.reason())
 }
 
 fn to_i32(n: u32) -> i32 {
@@ -523,9 +553,31 @@ fn ancestors<'a>(n: &'a A11yNode, target: &A11yNode, path: &mut Vec<&'a A11yNode
     false
 }
 
+/// Whether the node at the end of `lineage` (its path from `root`) is in a remote view: a node on
+/// the path in another window context than the window's root (the helper reads a remote view's
+/// boxes in its own space: the share sheet's start at the window's top left though it shows at the
+/// bottom). Web content, read without a context, isn't remote.
+fn remote(root: &A11yNode, lineage: &[&A11yNode]) -> bool {
+    let context = |n: &A11yNode| n.native.get("window_context").and_then(Value::as_u64);
+    let Some(own) = context(root) else { return false };
+    lineage.iter().any(|n| context(n).is_some_and(|c| c != own))
+}
+
+/// UIKit's dimming views, behind a sheet or a popover: a touch there dismisses it, so they cover
+/// what is under them wherever they span (`_UIPopoverDimmingView` is "dismiss popup" behind the
+/// share sheet on iOS 27.2).
+fn dims(n: &A11yNode) -> bool {
+    n.native.get("class").and_then(Value::as_str).is_some_and(|c| matches!(c, "UIDimmingView" | "_UIPopoverDimmingView"))
+        || n.identifier.as_deref() == Some("PopoverDismissRegion")
+}
+
 /// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
-/// `node`: it spans the window, or it is an unlabeled group with no actions holding the node's box.
+/// `node`: it spans the window (and isn't a dimming view, [`dims`]), or it is an unlabeled group
+/// with no actions holding the node's box.
 fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
+    if dims(n) {
+        return false;
+    }
     let holds = n
         .bounds
         .is_none_or(|b| b.x <= node.x && b.y <= node.y && b.x + b.width >= node.x + node.width && b.y + b.height >= node.y + node.height);

@@ -479,7 +479,10 @@ impl Reader for IosReader {
             }
             let mut o = server.observe().map_err(ios_error)?;
             h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
-            let mut acted = match act_on(server, &o, act) {
+            // The interface's turn, read as `observe`'s frame reads it: the helper's boxes and
+            // `input tap`'s pixels are both the turned display's.
+            let rotation = h.interface_rotation();
+            let mut acted = match act_on(server, &o, act, rotation) {
                 Ok(acted) => acted,
                 Err(e) => return Ok(Err(e)),
             };
@@ -491,7 +494,7 @@ impl Reader for IosReader {
                 acted.press = Some(match server.observe() {
                     Ok(mut again) => {
                         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
-                        ios_act::fallback_point(&o, &again, act.window, &act.key, screen)
+                        ios_act::fallback_point(&o, &again, act.window, &act.key, screen, rotation)
                     }
                     Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
                 });
@@ -509,8 +512,8 @@ impl Reader for IosReader {
 /// `act` on the node `act` names in the read `o`, through `server` (whose last read `o` is): the
 /// node found as the frame keys it, checked against `expect`, and the action performed on its AX
 /// identity (`activate_link`: on the link under it). A long press performs nothing here: the answer
-/// says where simee's input presses.
-fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct) -> Result<IosActed, String> {
+/// says where simee's input presses, on the display turned `rotation` quarter turns.
+fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, rotation: u8) -> Result<IosActed, String> {
     let (_, node) = ios_wire::locate(o, act.window, &act.key).ok_or_else(|| {
         coded(code::STALE, format!("window {} has no node `{}` now: observe again and act on its key there", act.window, act.key))
     })?;
@@ -528,7 +531,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct) -> Result<IosAct
     let link = matches!(act.plan, Plan::Link { .. }).then(|| target.label.clone()).flatten();
     if let Plan::Hold(_) = act.plan {
         // Where the press lands: a point of the node on the screen with nothing drawn over it.
-        let press = ios_act::press_point(o, act.window, target, server.screen()).map_err(|b| b.reason());
+        let press = ios_act::press_point(o, act.window, target, server.screen(), rotation).map_err(|b| b.reason());
         return Ok(IosActed { offered, press: Some(press), ..IosActed::default() });
     }
     let ax_id = target

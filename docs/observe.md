@@ -163,10 +163,18 @@ proof the screen changed: observe after it.
 simee's presses land only where the node is what a finger touches (`sim_a11y::ios_act::press_point`):
 the node's center, else the point of its visible part nearest the center, where in the same read no
 window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
-no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Elements whose
-box spans their whole window are UIKit's containers and cover nothing. A node with no such point
-gets no press: a long press is refused with an error naming what covers it (its window, role, label
-and key) or saying it is off screen (`show_on_screen` or scroll first), and nothing is sent.
+no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
+node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
+a banner, Control Center). Elements whose box spans their whole window are UIKit's containers and
+cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
+where a touch dismisses the sheet. Points are in the display's pixels as the interface is turned (a
+landscape iPhone's 2622x1206), the space of the helper's boxes and of `tap`. A node drawn by another
+process inside the window (a remote view: the share sheet's items, whose boxes the helper reads in
+the sheet's own space) is never pressed. Overlap within a window is judged by sibling order, later
+on top, which a table's pinned section header can break, and the read is a few milliseconds old when
+the press lands. A node with no such point gets no press: a long press is refused with an error
+naming what covers it (its window, role, label and key), saying it is off screen (`show_on_screen` or
+scroll first) or that a remote view draws it, and nothing is sent.
 
 The tap after a refused `click` or `focus` is a second attempt, so `via: hid` means two: the AX
 action that answered a failure, then the tap. An action can run and still answer a failure (a web
