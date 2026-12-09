@@ -1379,9 +1379,10 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
         _ => return Some(why),
     };
     match api {
-        Some(api @ 29..) => {
-            Some(format!("{why}; fetch one that runs here with `emu -provision {api} -tag {} -abi {abi}`", tag.unwrap_or("google_apis")))
-        }
+        Some(api @ 29..) => Some(format!(
+            "{why}; `emu -provision {api} -tag {} -abi {abi}` tries to fetch one that runs here (if Google publishes it)",
+            tag.unwrap_or("google_apis")
+        )),
         _ => Some(why),
     }
 }

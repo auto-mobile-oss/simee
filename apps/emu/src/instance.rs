@@ -1534,7 +1534,7 @@ pub fn wrong_arch(avd: &Avd) -> Option<String> {
     }
     let fix = crate::provision::provision_command(&avd.sysdir.with_file_name("arm64-v8a").to_string_lossy()).map_or_else(
         || "create the AVD from an arm64-v8a image".to_owned(),
-        |c| format!("fetch an arm64 image with `{c}` and create the AVD from it"),
+        |c| format!("`{c}` tries to fetch an arm64 image (if Google publishes it), then create the AVD from it"),
     );
     Some(format!("{}: x86_64 images run in simee only on an x86_64 Linux host; this host boots arm64 images: {fix}", avd.name))
 }
