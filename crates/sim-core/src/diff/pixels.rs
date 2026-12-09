@@ -345,10 +345,11 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     out
 }
 
-/// Chroma (I, Q) is centered on 0 and Y runs 0-255, but SSIM's constants assume a 0-255 channel:
-/// a near-gray surface (chroma near 0) would score a tiny tint as structure. Chroma is offset by
-/// this much so it sits mid-range like a color channel. A shift is unaffected.
-const CHROMA_OFFSET: f64 = 128.0;
+/// Chroma (I, Q) is centered on 0 and Y runs 0-255, but SSIM's constants assume a positive 0-255
+/// channel: a surface whose chroma is near 0 would score a tiny tint as structure. I spans about
+/// +-152 and Q about +-133, so both are offset by 153, which keeps every color's plane value positive
+/// (blue-cyans, whose I is near -128, included). A shift is unaffected.
+const CHROMA_OFFSET: f64 = 153.0;
 
 /// The Y, I (offset) and Q (offset) planes of the box, row-major with the box's width. Only the
 /// box and its context are held (`f32`, a region at a time), not the whole frame. A masked pixel

@@ -271,7 +271,7 @@ fn a_faint_tint_on_a_gray_surface_is_noise() {
     assert_eq!(r.class, Class::Noise);
 }
 
-/// Neighbouring behaviour: a tint past the shift gate on the same gray is still content.
+/// Neighboring behavior: a tint past the shift gate on the same gray is still content.
 #[test]
 fn a_strong_tint_on_a_gray_surface_is_still_content() {
     let a = solid(40, 40, [128, 128, 128, 255]);
@@ -304,4 +304,20 @@ fn identical_regions_score_one_and_a_rectangle_keeps_its_score_shape() {
     assert_eq!(d.regions.len(), 1);
     assert!(d.regions[0].ssim < DEFAULT_CONTENT_SSIM);
     assert!(d.regions[0].shift > NOISE_SHIFT);
+}
+
+/// The chroma offset must clear each plane's true range: I runs to about -152, so blue-cyan
+/// surfaces (I near -128) are as prone to a near-zero plane value as gray is without any offset.
+#[test]
+fn a_faint_tint_on_a_blue_cyan_surface_is_noise() {
+    for base in [[0u8, 200, 230, 255], [3, 169, 244, 255]] {
+        let a = solid(40, 40, base);
+        let mut b = a.clone();
+        fill(&mut b, 10, 10, 20, 20, [base[0] + 6, base[1], base[2], 255]);
+        let d = diff(&a, &b, &Options { threshold: 0.01, ..Options::default() }).unwrap();
+        assert_eq!(d.regions.len(), 1, "{base:?}");
+        let r = &d.regions[0];
+        assert!(r.shift < NOISE_SHIFT, "{base:?} shift {}", r.shift);
+        assert_eq!(r.class, Class::Noise, "{base:?} ssim {}", r.ssim);
+    }
 }
