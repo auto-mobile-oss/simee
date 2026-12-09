@@ -2094,8 +2094,14 @@ impl Device {
     /// Whether touch can be played over the display socket (`tap`, `swipe`'s native path): a touch
     /// screen under simee's emu. Looks only, so a refusal lets `auto` fall back before any input.
     pub fn check_display_input(&self) -> Result<(), String> {
-        self.touch_screen()?;
+        self.check_touch_screen()?;
         self.running_simee("input over the display socket").map(drop)
+    }
+
+    /// Whether the device takes touch at all (an SDK TV's `hw.screen=no-touch` doesn't): the
+    /// refusal both paths of `tap` and `swipe` share, so `auto` never turns it into an adb touch.
+    pub fn check_touch_screen(&self) -> Result<(), String> {
+        self.touch_screen().map(drop)
     }
 
     /// Whether the console can press hardware buttons (`button`'s native path): the device is

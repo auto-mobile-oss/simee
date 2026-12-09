@@ -258,6 +258,8 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `app_links` | simee's guest agent: `DomainVerificationManager` for get and set to verified (API 31+); the rest falls back to stock | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
 
+On Android, `tap`, `swipe` and `button` answer `{"backend_used": ...}` (an object, with `fallback_reason` after a fallback) where they answered `null` before; iOS still answers `null`. The paths differ in two small ways: native holds a tap (10 ms) and a button (10 ms by default) down for that long, while stock `input tap` and `input keyevent` press at once unless `hold_ms` is given; stock `swipe` refuses `settle`. A TV (`hw.screen=no-touch`) refuses `tap` and `swipe` on both paths.
+
 `key {usage}` is a single-path route (HID usage, as on iOS) and refuses `backend`; only `android_keycode` has two paths.
 
 The stock screenshot shows the main display only; `simctl` and `screencap` each get 30 s. A method's two paths are checked against each
