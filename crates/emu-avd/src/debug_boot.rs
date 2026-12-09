@@ -279,6 +279,11 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
 /// Where partition `name` (or `name_a`) is in a system image: (byte offset, length), a GPT
 /// partition of that name or a logical one in its `super`. `whole` takes a disk that isn't GPT
 /// as the partition itself.
+/// What [`partition`] says of a disk with no GPT, and of a partition in several pieces: layouts it
+/// can't read, as against an image that lacks the partition.
+pub(crate) const NOT_GPT: &str = "isn't a GPT disk";
+pub(crate) const PIECES: &str = "pieces";
+
 pub fn partition(file: &File, name: &str, whole: bool) -> std::result::Result<(u64, u64), String> {
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let read = |off: u64, n: usize| -> std::result::Result<Vec<u8>, String> {
@@ -288,7 +293,7 @@ pub fn partition(file: &File, name: &str, whole: bool) -> std::result::Result<(u
     };
     let head = read(0, 64 << 10)?;
     let Some(parts) = gpt_partitions(&head)? else {
-        return if whole { Ok((0, len)) } else { Err(format!("the image isn't a GPT disk: no {name} partition")) };
+        return if whole { Ok((0, len)) } else { Err(format!("the image {NOT_GPT}: no {name} partition")) };
     };
     let named = |want: &str| parts.iter().find(|(n, _, _)| n == want || n.strip_suffix("_a") == Some(want)).cloned();
     if let Some((_, off, size)) = named(name) {
@@ -308,7 +313,7 @@ pub fn partition(file: &File, name: &str, whole: bool) -> std::result::Result<(u
     })?;
     match runs.as_slice() {
         [(off, size)] => Ok((super_off.checked_add(*off).ok_or_else(|| format!("{name} at byte {off} in super overflows"))?, *size)),
-        _ => Err(format!("the {name} partition is in {} pieces; one is read", runs.len())),
+        _ => Err(format!("the {name} partition is in {} {PIECES}; one is read", runs.len())),
     }
 }
 

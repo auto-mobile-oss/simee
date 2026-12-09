@@ -12,8 +12,10 @@
 //! SurfaceFlinger aborts on the first YV12 frame a software video decoder queues
 //! (`c2.android.avc.decoder` allocates YV12 unconditionally). API 36's allocator records `YV12`
 //! for YV12, and the fix makes API 35's do the same: after the allocator stores `YU12`-or-0, a
-//! jump to six instructions in the zero padding after `.text` (still in the executable segment's
-//! last page) stores `YV12` when the format is YV12, then jumps back where the original jump went.
+//! jump to six instructions in the zero padding after `.text` stores `YV12` when the format is
+//! YV12, then jumps back where the original jump went. The padding lies past the end of the
+//! executable segment (`p_offset + p_filesz`), in the last 4K page the segment maps, so it is
+//! executable because the page is, not because the segment's file size covers it.
 
 use sha2::{Digest, Sha256};
 
@@ -146,6 +148,17 @@ mod tests {
         // The store goes to the slot the original code stored the YU12-or-0 fourcc in.
         assert_eq!((word(&CAVE_AFTER, 4) >> 10) & 0xfff, 0x1c / 4);
         assert_eq!(CAVE_AFTER.len(), CAVE_BEFORE.len());
+    }
+
+    #[test]
+    fn the_cave_sits_inside_one_page_past_the_text_and_stays_in_it() {
+        const PAGE: u64 = 4096;
+        let end = CAVE_AT + CAVE_AFTER.len() as u64;
+        // The segment's end (`p_offset + p_filesz`) is where `.text` ends, short of the cave; what
+        // makes the cave executable is the 4K page the segment maps up to its next boundary.
+        assert_eq!(CAVE_AT / PAGE, (end - 1) / PAGE, "the cave doesn't cross into the next page");
+        assert!(end <= CAVE_AT.div_ceil(PAGE) * PAGE, "it ends by the page's boundary: {end:#x}");
+        assert_eq!(CAVE_AT % 4, 0, "instruction aligned");
     }
 
     #[test]

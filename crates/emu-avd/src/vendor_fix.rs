@@ -6,7 +6,8 @@
 //! The vendor partition is an ext4 filesystem (dynamic partitions, no dm-verity on emu's boots:
 //! `dmctl table vendor` is one `linear` target), so a fix is the file's bytes rewritten in place,
 //! at the blocks its extents name. A fix whose file isn't there, or is another build, changes
-//! nothing.
+//! nothing, and neither does a vendor layout this can't read (EROFS, no GPT, several pieces).
+//! A block another file also maps is an error: the fix is refused.
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -14,7 +15,7 @@ use std::path::Path;
 
 use sim_core::vendor_fix::{self, VendorFix};
 
-use crate::debug_boot::partition;
+use crate::debug_boot::{NOT_GPT, PIECES, partition};
 
 /// What a boot lays over the system disk for the image's vendor fixes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,11 +42,23 @@ pub fn for_avd(avd: &crate::Avd) -> Option<Result<Patch, String>> {
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
-/// holds `vendor`). A fix whose file is missing or is another build is skipped.
+/// holds `vendor`). A fix whose file is missing or is another build is skipped, and so is every fix
+/// when the vendor isn't an ext4 filesystem or the disk's layout isn't one this reads (no GPT, a
+/// vendor in pieces): nothing is written, and no error is reported.
 pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFix>) -> Result<Patch, String> {
     let file = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
-    let (base, len) = partition(&file, "vendor", false)?;
-    let fs = emu_ext4::read::Reader::open(&file, base, len).map_err(|e| format!("the vendor partition: {e}"))?;
+    let (base, len) = match partition(&file, "vendor", false) {
+        Ok(found) => found,
+        // A disk with no GPT or a vendor in pieces is a layout no fix is written for.
+        Err(e) if e.contains(NOT_GPT) || e.contains(PIECES) => return Ok(Patch::default()),
+        Err(e) => return Err(e),
+    };
+    let fs = match emu_ext4::read::Reader::open(&file, base, len) {
+        Ok(fs) => fs,
+        // Not an ext4 filesystem (EROFS, say): no fix is written for it.
+        Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(Patch::default()),
+        Err(e) => return Err(format!("the vendor partition: {e}")),
+    };
     let mut out = Patch::default();
     for fix in fixes {
         let contents = match fs.read(fix.path) {
@@ -166,6 +179,32 @@ mod tests {
         std::fs::create_dir_all(&sys_dir).expect("sys dir");
         let (sys, _) = crate::testing::system_img(&sys_dir, false);
         assert!(patch(&sys, [real]).expect_err("no vendor").contains("no vendor partition"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_vendor_layout_that_cant_be_read_changes_nothing_and_says_nothing() {
+        let real = &sim_core::vendor_fix::ALLOCATOR_YV12_API35;
+        let dir = scratch("layouts");
+        // Not ext4 (an EROFS vendor has another magic): the superblock's is wiped.
+        let img = image(&dir, b"data");
+        let f = File::options().read(true).write(true).open(&img).expect("open");
+        let (base, _) = partition(&f, "vendor", false).expect("vendor");
+        f.write_all_at(&[0, 0], base + 1024 + 0x38).expect("wipe magic");
+        assert_eq!(patch(&img, [real]), Ok(Patch::default()), "not ext4");
+        // Not a GPT disk.
+        let plain = dir.join("plain.img");
+        std::fs::write(&plain, vec![0u8; 1 << 20]).expect("plain");
+        assert_eq!(patch(&plain, [real]), Ok(Patch::default()), "no GPT");
+        // A vendor in two pieces.
+        let (super_lba, sectors) = (2048u64, 20480u64);
+        let mut disk = gpt(sectors, &[("super", super_lba, sectors - super_lba)]);
+        let meta = lp(&[("vendor", &[(4096, 8), (8192, 8)])]);
+        let s = (super_lba * 512) as usize;
+        disk[s..s + meta.len()].copy_from_slice(&meta);
+        let split = dir.join("split.img");
+        std::fs::write(&split, &disk).expect("split");
+        assert_eq!(patch(&split, [real]), Ok(Patch::default()), "two pieces");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
