@@ -801,7 +801,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("reset_keychain", "null"),
     ("memory_warning", "null"),
     ("notify", "null"),
-    ("biometric", "null"),
+    // Android's enroll (#2473) answers what it did; every other action null.
+    (
+        "biometric",
+        "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
+         taps: [string], pin_entries: number}",
+    ),
     // Android intents and app links over adb (#2440).
     (
         "intent",
