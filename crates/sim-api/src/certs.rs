@@ -406,7 +406,7 @@ wpI3ow==
     /// out again by its fingerprint in any spelling.
     #[test]
     fn android_lists_installs_and_removes_cas() {
-        let (mut s, root, adb, _emulator) = session("certs", "certphone");
+        let (mut s, _root, adb, _emulator) = session("certs", "certphone");
         let leaf_der = sim_core::cert::Cert::parse(LEAF.as_bytes()).expect("leaf").der;
         adb.ca_file("ca.img", "de2cfb10.0", &leaf_der);
         let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
@@ -453,7 +453,6 @@ wpI3ow==
         assert!(
             run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope")
         );
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// #1812: on API 34+ with `system.certs.enabled` (what a CA declared through the image sets),
@@ -492,7 +491,6 @@ wpI3ow==
         let other = listed["certs"].as_array().expect("certs").iter().find(|c| c["sha256"] != ROOT_SHA).expect("the leaf");
         assert_eq!(other["declared"], json!(false));
         assert!(listed["notes"].to_string().contains("because simee declared it"), "{listed}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The host's simee CA on the device is marked, and the listing says it is trusted.
@@ -525,7 +523,7 @@ wpI3ow==
 
     #[test]
     fn android_says_whether_the_inspection_ca_is_trusted() {
-        let (mut s, root, _adb, _emulator) = session("certs-simee", "certsimee");
+        let (mut s, _root, _adb, _emulator) = session("certs-simee", "certsimee");
         let key = "android:certsimee";
         let rec = crate::inspect::Record {
             platform: "android".into(),
@@ -541,14 +539,13 @@ wpI3ow==
         assert!(listed["inspection_ca"]["known_sha256"].as_array().is_some_and(|v| v.contains(&json!(ROOT_SHA))));
         assert_eq!(listed["certs"][0]["simee"], json!(true));
         crate::inspect::remove_record(key);
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// Without su the system store still lists, the user store says why it doesn't, and nothing
     /// is installed.
     #[test]
     fn android_without_root_lists_system_cas_and_installs_nothing() {
-        let (mut s, root, adb, _emulator) = session("certs-noroot", "certnoroot");
+        let (mut s, _root, adb, _emulator) = session("certs-noroot", "certnoroot");
         adb.no_root();
         let listed = run(&mut s, "certnoroot", "certs", json!({})).expect("certs");
         assert!(listed["notes"][0].as_str().is_some_and(|n| n.contains("no su")), "{listed}");
@@ -557,7 +554,6 @@ wpI3ow==
         );
         assert!(run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT})).expect_err("no su").contains("google_apis"));
         assert!(!adb.ca_trusted());
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// Android's stores are its trust: `trusted` follows `present`. iOS's trust store keeps trust
