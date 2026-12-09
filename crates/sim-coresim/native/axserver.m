@@ -107,6 +107,7 @@
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
+//          "remote_frame":[x,y,w,h] (a read remote element's own frame in its own process's space),
 //          "remote_error","children":[node]}
 //   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
 //   frame that isn't finite does.
@@ -335,6 +336,11 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
         return;
     }
     // The remote root is the element itself, seen from its own process: its children hang here.
+    // Its frame there is in that process's space (a share sheet's view service has its own origin,
+    // #2838): the host maps the subtree by where the element is here (sim_core's ios_ax).
+    id subAttrs = sub[@"UIAccessibilitySnapshotKeyAttributes"];
+    NSArray *own = [subAttrs isKindOfClass:NSDictionary.class] ? frame(attr(subAttrs, A_FRAME)) : nil;
+    if (own) node[@"remote_frame"] = own;
     NSMutableArray *kids = node[@"children"];
     id children = sub[@"UIAccessibilitySnapshotKeyChildren"];
     if ([children isKindOfClass:NSArray.class])

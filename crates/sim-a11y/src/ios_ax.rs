@@ -20,6 +20,13 @@
 //! window down): AX identities aren't stable (a rebuilt SwiftUI row gets a new one, and one element
 //! can be reachable from two parents), so the identity is only `native.ax_id`, a matching hint
 //! within one session.
+//!
+//! A remote view's content (a share sheet's items, drawn by a view service) comes in that process's
+//! own space, from its own origin, though the view shows elsewhere in the window (#2838). The
+//! helper sends the remote element's own frame there (`remote_frame`), and [`parse`] moves the
+//! subtree by the host's frame minus it ([`place_remote`]), so every box is in the window's space.
+//! Web content's own frame is the host's, so it doesn't move. The nodes drawn by another process
+//! carry `native.remote_view` and the host `native.remote_offset`, the move in pixels.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -231,8 +238,13 @@ struct RawNode {
     vc_title: Option<String>,
     url: Option<String>,
     remote: bool,
+    /// A read remote element's own frame, in its own process's space (points).
+    remote_frame: Option<[f64; 4]>,
     remote_error: Option<String>,
     children: Vec<RawNode>,
+    /// What [`place_remote`] moved this remote element's subtree by, in points.
+    #[serde(skip)]
+    remote_offset: Option<[f64; 2]>,
 }
 
 /// `UIAccessibilityTraits` bits the conversion reads. The private ones were seen on iOS 26.5 and
@@ -418,7 +430,10 @@ pub fn parse(body: &[u8], screen: Screen) -> Result<Reply, String> {
 fn observation(answer: Answer, screen: Screen) -> Observation {
     let mut windows = Vec::new();
     let mut errors = Vec::new();
-    for p in answer.processes {
+    for mut p in answer.processes {
+        if let Some(tree) = p.tree.as_mut() {
+            place_remote(tree, [0.0, 0.0]);
+        }
         let bundle_id = p.bundle.as_deref().and_then(clean);
         let Some(tree) = p.tree else {
             errors.push(ProcessError { pid: p.pid, bundle_id, error: p.error.unwrap_or_else(|| "no tree".into()) });
@@ -446,6 +461,28 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
     }
 }
 
+/// Moves `raw`'s frame by `offset` (points), then each read remote element's subtree from its
+/// process's space into the host's (#2838): by where the element is here (its frame, already
+/// moved) less where its own process puts it (`remote_frame`). A remote view in a remote view
+/// moves by both. One the helper gave no frame for, here or there, stays where it is.
+fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
+    if let Some(f) = raw.frame.as_mut() {
+        f[0] += offset[0];
+        f[1] += offset[1];
+    }
+    let inner = match (raw.frame, raw.remote_frame) {
+        (Some(host), Some(own)) if own.iter().all(|v| v.is_finite()) => {
+            let o = [host[0] - own[0], host[1] - own[1]];
+            raw.remote_offset = Some(o);
+            o
+        }
+        _ => offset,
+    };
+    for c in &mut raw.children {
+        place_remote(c, inner);
+    }
+}
+
 /// Whether a process the helper lists as an app on screen is SpringBoard's (#2218): the home
 /// screen's widget renderer (`com.apple.chrono.WidgetRenderer-Default` on iOS 27.2) draws the
 /// widgets SpringBoard hosts, and RunningBoard reports it as a visible app. Its windows are
@@ -466,7 +503,7 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     };
     let scale = window_scale(&raw, screen);
     let class = raw.class.as_deref().and_then(clean);
-    let mut root = node(&raw, pid, scale, key);
+    let mut root = node(&raw, pid, scale, key, false);
     finish(&mut root, false);
     Window { pid, bundle_id, kind, class, bounds: root.bounds, focused: false, root }
 }
@@ -677,7 +714,7 @@ fn actions(role: Role, traits: u64) -> Vec<String> {
     out
 }
 
-fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String) -> A11yNode {
+fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool) -> A11yNode {
     let traits = raw.traits.unwrap_or(0);
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
@@ -745,8 +782,17 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String) -> A11yNode {
         // A remote element the helper didn't read (seen before, or the read failed).
         native.insert("remote".into(), json!(true));
     }
+    if in_remote {
+        // Drawn by another process, placed in the window's space (#2838).
+        native.insert("remote_view".into(), json!(true));
+    }
+    if let Some([dx, dy]) = raw.remote_offset {
+        native.insert("remote_offset".into(), json!([(dx * scale).round() as i64, (dy * scale).round() as i64]));
+    }
     n.native = native;
-    n.children = child_keys(&raw.children, &key).into_iter().zip(&raw.children).map(|(k, c)| node(c, window_pid, scale, k)).collect();
+    let below = in_remote || raw.remote_frame.is_some();
+    n.children =
+        child_keys(&raw.children, &key).into_iter().zip(&raw.children).map(|(k, c)| node(c, window_pid, scale, k, below)).collect();
     n
 }
 
