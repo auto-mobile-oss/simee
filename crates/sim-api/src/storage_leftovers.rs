@@ -9,9 +9,10 @@
 //! or a `launchd_sim` runs for it, and as unknown (also never selected) when a set or the process
 //! list couldn't be read. Removal checks all of it again, right before it deletes.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use sim_core::coresim_leftovers::{self as left, Place, Verdict};
 use sim_core::platform::Platform;
@@ -24,9 +25,21 @@ pub(crate) struct Host {
     /// Devices with a `launchd_sim`; an error when the process list couldn't be read.
     pub running: Result<BTreeSet<String>, String>,
     /// The device set directories to read (see [`set_paths`]), or why they couldn't be listed.
-    pub sets: Result<Vec<PathBuf>, String>,
-    /// What was skipped while finding them, for `storage`'s notes.
-    pub notes: Vec<String>,
+    pub sets: Result<Vec<SetPath>, String>,
+    /// The UDIDs in `sets` as of the last read, so a run of removals doesn't list every set for
+    /// each directory ([`KNOWN_TTL`]); each removal still looks for its own UDID in every set.
+    pub known_cache: RefCell<Option<(Instant, BTreeSet<String>)>>,
+}
+
+/// How long a read of the device sets serves the removals of one run.
+const KNOWN_TTL: Duration = Duration::from_secs(5);
+
+/// A device set directory. `foreign` is one under another user's home: what simee can't read there
+/// is skipped (macOS keeps `~/Library` private), where in the caller's own sets it is an error.
+#[derive(Clone, Debug)]
+pub(crate) struct SetPath {
+    pub path: PathBuf,
+    pub foreign: bool,
 }
 
 /// The host's roots, on macOS.
@@ -39,9 +52,14 @@ pub(crate) fn live_host() -> Option<Host> {
         Ok(o) => Err(format!("ps exited with {}", o.status)),
         Err(e) => Err(format!("ps: {e}")),
     };
-    let mut notes = Vec::new();
-    let sets = set_paths(&home, Path::new("/Users"), &mut notes);
-    Some(Host { tmp: PathBuf::from("/private/var/tmp"), logs: home.join("Library/Logs/CoreSimulator"), running, sets, notes })
+    let sets = set_paths(&home, Path::new("/Users"));
+    Some(Host {
+        tmp: PathBuf::from("/private/var/tmp"),
+        logs: home.join("Library/Logs/CoreSimulator"),
+        running,
+        sets,
+        known_cache: RefCell::default(),
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -52,63 +70,66 @@ pub(crate) fn live_host() -> Option<Host> {
 /// The sets under a home: the default, Xcode's test and preview sets. (`set_paths` is built on every
 /// host so its tests run everywhere; only macOS calls it outside them.)
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-const HOME_SETS: [&str; 3] = [
+const HOME_SETS: [&str; 4] = [
     "Library/Developer/CoreSimulator/Devices",
     "Library/Developer/XCTestDevices",
+    "Library/Developer/XCPGDevices",
     "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
 ];
 
 /// Every device set directory a device could be in: the default set, the process's, Xcode's test
 /// and preview sets, simee's registry, and the same under every other home in `users` (CI
-/// runners' sets). Only real, visible directories of `users` count (`.localized` is a file, a
-/// link may lead anywhere); a home that can't be read is skipped with a note, since its devices
-/// can't be listed and a non-root simee couldn't remove its temp directories anyway. A registry
-/// that can't be read is an error: the sets it names are then unknown.
+/// runners' sets, marked `foreign`). Only real, visible directories of `users` count
+/// (`.localized` is a file, a link may lead anywhere). A foreign set that can't be read at any
+/// level is skipped by [`known_udids`] with a note: its devices can't be listed, and a non-root
+/// simee couldn't remove their temp directories anyway. A registry that can't be read is an
+/// error: the sets it names are then unknown.
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn set_paths(home: &Path, users: &Path, notes: &mut Vec<String>) -> Result<Vec<PathBuf>, String> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    let mut homes = vec![home.to_path_buf()];
+fn set_paths(home: &Path, users: &Path) -> Result<Vec<SetPath>, String> {
+    let mut out: Vec<SetPath> = Vec::new();
+    let mut homes = vec![(home.to_path_buf(), false)];
     for entry in std::fs::read_dir(users).into_iter().flatten().flatten() {
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        if hidden || entry.path() == home || !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        match std::fs::read_dir(entry.path()) {
-            Ok(_) => homes.push(entry.path()),
-            Err(e) => notes.push(format!("{} couldn't be read ({e}): its device sets are skipped", entry.path().display())),
+        if !(hidden || entry.path() == home || !entry.file_type().is_ok_and(|t| t.is_dir())) {
+            homes.push((entry.path(), true));
         }
     }
-    for h in homes {
-        out.extend(HOME_SETS.iter().map(|rel| h.join(rel)));
+    for (h, foreign) in homes {
+        out.extend(HOME_SETS.iter().map(|rel| SetPath { path: h.join(rel), foreign }));
     }
     if let Ok(Some(set)) = crate::default_device_set() {
-        out.push(PathBuf::from(set));
+        out.push(SetPath { path: PathBuf::from(set), foreign: false });
     }
     if let Some(state) = crate::state_dir() {
         let reg = crate::tooling::registry::read(&state).map_err(|e| format!("simee's registry of device sets: {e}"))?;
-        out.extend(reg.device_sets.into_iter().map(|e| e.path));
+        out.extend(reg.device_sets.into_iter().map(|e| SetPath { path: e.path, foreign: false }));
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
     Ok(out)
 }
 
-/// The UDIDs in `sets`' directories. A set that doesn't exist has none; one that exists and can't
-/// be read is an error (its devices are then unknown, and nothing is called an orphan).
-pub(crate) fn known_udids(sets: &[PathBuf]) -> Result<BTreeSet<String>, String> {
+/// The UDIDs in `sets`' directories, and notes on the foreign sets skipped. A set that doesn't
+/// exist has none; one of the caller's own that exists and can't be read is an error (its devices
+/// are then unknown, and nothing is called an orphan).
+pub(crate) fn known_udids(sets: &[SetPath]) -> Result<(BTreeSet<String>, Vec<String>), String> {
     let mut known = BTreeSet::new();
+    let mut notes = Vec::new();
     for set in sets {
-        match std::fs::read_dir(set) {
+        match std::fs::read_dir(&set.path) {
             Ok(read) => {
                 let names: Vec<String> = read.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
                 known.extend(left::set_udids(names.iter().map(String::as_str)));
             }
             // No set there (a home without simulators, or a path that is a file).
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
-            Err(e) => return Err(format!("{}: {e}", set.display())),
+            Err(e) if set.foreign && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                notes.push(format!("{} couldn't be read ({e}): another user's devices there are not known", set.path.display()));
+            }
+            Err(e) => return Err(format!("{}: {e}", set.path.display())),
         }
     }
-    Ok(known)
+    Ok((known, notes))
 }
 
 /// The newest modification time (unix seconds) of `dir` and everything under it, links not followed.
@@ -136,23 +157,53 @@ fn root(h: &Host, place: Place) -> &Path {
     }
 }
 
+/// The UDIDs of every set, read at most every [`KNOWN_TTL`] for a run of removals.
+fn cached_known(h: &Host) -> Result<BTreeSet<String>, String> {
+    if let Some((at, known)) = &*h.known_cache.borrow()
+        && at.elapsed() < KNOWN_TTL
+    {
+        return Ok(known.clone());
+    }
+    let sets = h.sets.as_ref().map_err(Clone::clone)?;
+    let (known, _) = known_udids(sets).map_err(|e| format!("a device set couldn't be read ({e})"))?;
+    *h.known_cache.borrow_mut() = Some((Instant::now(), known.clone()));
+    Ok(known)
+}
+
+/// Whether a device directory named `udid` is in any set right now: one lookup per set, the check
+/// right before a delete (a device created since the cached read is caught).
+fn in_a_set_now(h: &Host, udid: &str) -> Result<bool, String> {
+    let sets = h.sets.as_ref().map_err(Clone::clone)?;
+    for set in sets {
+        match std::fs::symlink_metadata(set.path.join(udid)) {
+            Ok(_) => return Ok(true),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) if set.foreign && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(format!("{}: {e}", set.path.display())),
+        }
+    }
+    Ok(false)
+}
+
 /// What the host says about the directory of `udid`, or why it can't be said: `Err` is unknown.
 fn verdict(h: &Host, udid: &str, dir: &Path, now: u64) -> Result<Verdict, String> {
     let running = h.running.as_ref().map_err(|e| format!("the process list couldn't be read ({e})"))?;
-    let sets = h.sets.as_ref().map_err(Clone::clone)?;
-    let known = known_udids(sets).map_err(|e| format!("a device set couldn't be read ({e})"))?;
+    let known = cached_known(h)?;
     Ok(left::decide(udid, &known, running, newest_mtime(dir), now))
 }
 
 /// The leftovers under the host's two roots, one cache item each. `bytes` only when `sizes`.
 pub(crate) fn scan(h: &Host, sizes: bool, now: u64) -> (Vec<Item>, Vec<String>) {
-    let mut notes = h.notes.clone();
+    let mut notes = Vec::new();
     let mut items = Vec::new();
     if let Err(e) = &h.running {
         notes.push(format!("running simulators couldn't be listed ({e}): CoreSimulator's temp and log directories are kept"));
     }
     let known = match h.sets.as_ref().map_err(Clone::clone).and_then(|s| known_udids(s)) {
-        Ok(k) => Some(k),
+        Ok((k, more)) => {
+            notes.extend(more);
+            Some(k)
+        }
         Err(e) => {
             notes.push(format!("device sets couldn't be read ({e}): CoreSimulator's temp and log directories are kept"));
             None
@@ -225,6 +276,9 @@ pub(crate) fn remove(h: &Host, item: &Item, now: u64) -> Result<u64, String> {
         Verdict::Live(why) => return Err(format!("device {udid} is live now ({why}): kept")),
         v if !v.removable() => return Err("its newest file isn't a day old (or its age can't be told): kept".into()),
         Verdict::Orphan { .. } => {}
+    }
+    if in_a_set_now(h, &udid)? {
+        return Err(format!("device {udid} is in a device set now: kept"));
     }
     let bytes = item.bytes.unwrap_or_else(|| crate::tooling::allocated(&path));
     std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;

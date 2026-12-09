@@ -60,8 +60,8 @@ fn world(tag: &str) -> World {
         tmp,
         logs,
         running: Ok(BTreeSet::from([RUNNING.to_owned()])),
-        sets: Ok(vec![set, root.join("no-such-set")]),
-        notes: Vec::new(),
+        sets: Ok([set, root.join("no-such-set")].map(|path| SetPath { path, foreign: false }).to_vec()),
+        known_cache: Default::default(),
     };
     World { root, host }
 }
@@ -231,8 +231,7 @@ fn sizes_are_measured_only_when_asked() {
 }
 
 #[test]
-fn a_users_root_with_a_file_and_an_unreadable_home_still_finds_every_readable_set() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_users_root_with_a_file_a_link_and_a_hidden_entry_yields_only_real_homes() {
     let root = temp("users");
     let (users, home) = (root.join("Users"), root.join("Users/me"));
     fs::create_dir_all(&home).expect("home");
@@ -242,25 +241,54 @@ fn a_users_root_with_a_file_and_an_unreadable_home_still_finds_every_readable_se
     let runner = users.join("runner");
     fs::create_dir_all(runner.join("Library/Developer/CoreSimulator/Devices").join(GONE)).expect("runner set");
     std::os::unix::fs::symlink(&runner, users.join("link")).expect("link");
-    let locked = users.join("locked");
-    fs::create_dir_all(&locked).expect("locked");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
-    let unreadable = fs::read_dir(&locked).is_err(); // root reads anything
 
-    let mut notes = Vec::new();
-    let sets = set_paths(&home, &users, &mut notes).expect("sets");
-    assert!(sets.iter().any(|s| s.starts_with(&runner)), "a runner's home counts: {sets:?}");
-    assert!(
-        !sets
-            .iter()
-            .any(|s| s.starts_with(users.join(".localized")) || s.starts_with(users.join(".hidden")) || s.starts_with(users.join("link")))
+    let sets = set_paths(&home, &users).expect("sets");
+    let under = |p: &Path| sets.iter().any(|s| s.path.starts_with(p));
+    assert!(under(&runner) && under(&home) && under(&users.join("Shared")));
+    assert!(!under(&users.join(".localized")) && !under(&users.join(".hidden")) && !under(&users.join("link")));
+    assert!(sets.iter().filter(|s| s.path.starts_with(&home)).all(|s| !s.foreign), "the caller's own");
+    assert!(sets.iter().filter(|s| s.path.starts_with(&runner)).all(|s| s.foreign));
+    assert!(sets.iter().any(|s| s.path.ends_with("Library/Developer/XCPGDevices")));
+    let (known, notes) = known_udids(&sets).expect("known");
+    assert!(known.contains(GONE) && notes.is_empty(), "{notes:?}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn another_users_private_library_is_skipped_with_a_note_and_the_callers_own_is_fatal() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("private");
+    let (users, home) = (root.join("Users"), root.join("Users/me"));
+    let other = users.join("other");
+    fs::create_dir_all(&home).expect("home");
+    // A readable home whose Library is private, as on macOS.
+    fs::create_dir_all(other.join("Library/Developer")).expect("other");
+    fs::create_dir_all(home.join("Library/Developer/CoreSimulator/Devices").join(LIVE)).expect("own set");
+    fs::set_permissions(other.join("Library"), fs::Permissions::from_mode(0o000)).expect("chmod");
+    let unreadable = fs::read_dir(other.join("Library")).is_err(); // root reads anything
+
+    let sets = set_paths(&home, &users).expect("sets");
+    let (known, notes) = known_udids(&sets).expect("a foreign denial isn't fatal");
+    assert!(known.contains(LIVE));
+    assert_eq!(notes.iter().any(|n| n.contains("other")), unreadable, "{notes:?}");
+    assert_eq!(
+        in_a_set_now(
+            &Host {
+                tmp: PathBuf::new(),
+                logs: PathBuf::new(),
+                running: Ok(BTreeSet::new()),
+                sets: Ok(sets.clone()),
+                known_cache: Default::default()
+            },
+            GONE
+        ),
+        Ok(false)
     );
-    assert_eq!(notes.iter().any(|n| n.contains("locked")), unreadable, "{notes:?}");
-    assert_eq!(sets.iter().any(|s| s.starts_with(&locked)), !unreadable);
-    // The file `.localized` can't make the reading fail, and the runner's device is known.
-    let known = known_udids(&sets).expect("known");
-    assert!(known.contains(GONE));
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("chmod back");
+
+    // The same denial in the caller's own set is an error: nothing is called an orphan.
+    let own = [SetPath { path: other.join("Library/Developer/CoreSimulator/Devices"), foreign: false }];
+    assert_eq!(known_udids(&own).is_err(), unreadable);
+    fs::set_permissions(other.join("Library"), fs::Permissions::from_mode(0o755)).expect("chmod back");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -268,6 +296,45 @@ fn a_users_root_with_a_file_and_an_unreadable_home_still_finds_every_readable_se
 fn a_set_path_that_is_a_file_is_no_set() {
     let root = temp("fileset");
     fs::write(root.join("x"), "").expect("file");
-    assert_eq!(known_udids(&[root.join("x"), root.join("x/Library")]).expect("known"), BTreeSet::new());
+    let sets = [root.join("x"), root.join("x/Library")].map(|path| SetPath { path, foreign: false });
+    assert_eq!(known_udids(&sets).expect("known").0, BTreeSet::new());
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_link_inside_a_leftover_is_removed_not_followed_and_counts_for_nothing() {
+    let w = world("symlink");
+    let n = now();
+    let outside = w.root.join("outside");
+    fs::create_dir_all(&outside).expect("outside");
+    fs::write(outside.join("big.bin"), vec![1u8; 1 << 20]).expect("big"); // brand new, 1 MiB
+    let dir = w.host.tmp.join(format!("{TMP}{GONE}"));
+    std::os::unix::fs::symlink(&outside, dir.join("escape")).expect("link");
+    // The target's time is ten days ahead: if the walk followed the link, that would be the newest.
+    let ahead = SystemTime::now() + Duration::from_secs(10 * DAY);
+    fs::File::options().write(true).open(outside.join("big.bin")).expect("open").set_modified(ahead).expect("mtime");
+    fs::File::open(&dir).expect("dir").set_modified(SystemTime::now() - Duration::from_secs(2 * DAY)).expect("mtime");
+    let (items, _) = scan(&w.host, true, n);
+    let item = by_id(&items, &format!("coresim_tmp:{GONE}"));
+    assert!(item.bytes.expect("sized") < 1 << 19, "the target's megabyte isn't the leftover's: {:?}", item.bytes);
+    assert!(item.last_used_unix.expect("age") <= n + 5, "the link's own time, not its target's");
+    // A day later the link (made now) is a day old, and the leftover goes with the link, not its target.
+    let later = n + DAY + 10;
+    assert!(remove(&w.host, item, later).is_ok());
+    assert!(!dir.exists());
+    assert!(outside.join("big.bin").exists(), "what the link led to survives");
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn the_sets_are_listed_once_for_a_run_of_removals() {
+    let w = world("cache");
+    let n = now();
+    let (items, _) = scan(&w.host, false, n);
+    assert!(w.host.known_cache.borrow().is_none());
+    remove(&w.host, by_id(&items, &format!("coresim_tmp:{GONE}")), n).expect("first");
+    let first = w.host.known_cache.borrow().as_ref().map(|(at, _)| *at).expect("read");
+    remove(&w.host, by_id(&items, &format!("coresim_log:{GONE}")), n).expect("second");
+    assert_eq!(w.host.known_cache.borrow().as_ref().map(|(at, _)| *at), Some(first), "the second removal reused the read");
+    let _ = fs::remove_dir_all(w.root);
 }
