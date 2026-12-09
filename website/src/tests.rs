@@ -67,10 +67,10 @@ fn links_resolve_to_site_pages_images_and_github() {
     assert_eq!(site_url("desktop.png", "docs"), "/img/desktop.png");
     assert_eq!(site_url("docs/desktop.png", ""), "/img/desktop.png");
     assert_eq!(site_url("../README.md", "docs"), "/");
-    assert_eq!(site_url("research/bluetooth.md", "docs"), "https://github.com/kaeawc/simee/blob/main/docs/research/bluetooth.md");
+    assert_eq!(site_url("research/bluetooth.md", "docs"), "https://github.com/auto-mobile-oss/simee/blob/main/docs/research/bluetooth.md");
     assert_eq!(
         site_url("../crates/sim-core/src/form_factor.rs", "docs"),
-        "https://github.com/kaeawc/simee/blob/main/crates/sim-core/src/form_factor.rs"
+        "https://github.com/auto-mobile-oss/simee/blob/main/crates/sim-core/src/form_factor.rs"
     );
     assert_eq!(site_url("https://example.com/a.md", "docs"), "https://example.com/a.md");
     assert_eq!(site_url("#toolsets", "docs"), "#toolsets");
@@ -204,13 +204,13 @@ fn code_spans_naming_repo_paths_link_to_them() {
     let md = "rerun with `scripts/bench/android-boot.sh`, see `docs/cli.md`, not `simee list` or [`scripts/x.sh`](https://example.com/y)";
     let out = resolve_links(md, "");
     assert!(
-        out.contains("[`scripts/bench/android-boot.sh`](https://github.com/kaeawc/simee/blob/main/scripts/bench/android-boot.sh)"),
+        out.contains("[`scripts/bench/android-boot.sh`](https://github.com/auto-mobile-oss/simee/blob/main/scripts/bench/android-boot.sh)"),
         "{out}"
     );
     assert!(out.contains("[`docs/cli.md`](/docs/cli/)"), "{out}");
     assert!(out.contains("`simee list`") && out.contains("[`scripts/x.sh`](https://example.com/y)"), "{out}");
     // From a doc, the path is still the repository's.
-    assert!(resolve_links("`scripts/lint.sh`", "docs").contains("(https://github.com/kaeawc/simee/blob/main/scripts/lint.sh)"));
+    assert!(resolve_links("`scripts/lint.sh`", "docs").contains("(https://github.com/auto-mobile-oss/simee/blob/main/scripts/lint.sh)"));
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn every_in_site_anchor_lands_on_a_heading() {
     assert_eq!(site_url("#3d-device-view", "docs"), "#3d-device-view");
     assert_eq!(site_url("roadmap-android.md#1-boot-to-adb--done", "docs"), "/docs/roadmap-android/#1-boot-to-adb--done");
     // GitHub keeps its own anchors.
-    assert_eq!(site_url("research/x.md#1-a", "docs"), "https://github.com/kaeawc/simee/blob/main/docs/research/x.md#1-a");
+    assert_eq!(site_url("research/x.md#1-a", "docs"), "https://github.com/auto-mobile-oss/simee/blob/main/docs/research/x.md#1-a");
 }
 
 #[test]
@@ -470,6 +470,6 @@ fn a_link_right_after_a_fenced_block_is_rewritten() {
     let md = "```\ncode\n```\nSee [cli](cli.md) and `scripts/lint.sh`.\n";
     let out = resolve_links(md, "docs");
     assert!(out.contains("[cli](/docs/cli/)"), "{out}");
-    assert!(out.contains("[`scripts/lint.sh`](https://github.com/kaeawc/simee/blob/main/scripts/lint.sh)"), "{out}");
+    assert!(out.contains("[`scripts/lint.sh`](https://github.com/auto-mobile-oss/simee/blob/main/scripts/lint.sh)"), "{out}");
     assert!(out.starts_with("```\ncode\n```\n"));
 }

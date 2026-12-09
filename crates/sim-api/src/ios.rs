@@ -1201,6 +1201,9 @@ struct Screens {
     /// 1206x2622 in all four orientations on an iPhone 17 Pro, iOS 27.2), and these displays are
     /// found again, `updateIOPorts` and all, in every new boot.
     sizes: [std::cell::Cell<Option<SizeAt>>; 2],
+    /// Each one's own pixels per point (main, inner) once read ([`Display::scale`]): a screen's
+    /// mode stays put for the boot, so it is read once, on the first input to it.
+    scales: [std::cell::OnceCell<Option<f64>>; 2],
     /// The last screenshot of each (#114): answered again while the surface's seed (or, where the
     /// seed ticks on a still screen, its contents' hash) stays the same. Kept for this boot only,
     /// beside the displays, and dropped with them; shared with the caller, which encodes a miss off
@@ -1231,6 +1234,9 @@ struct Touched {
     ui: Option<Orientation>,
     id: Option<u32>,
     turn: Rotation,
+    /// The screen's own pixels per point, where its display says ([`Screens::scale`]): `None`
+    /// takes the main screen's ([`Hid::scale`]).
+    scale: Option<f64>,
 }
 
 impl Touched {
@@ -1263,7 +1269,13 @@ fn inner_for<T>(device_type_id: &str, second: Option<T>) -> Option<T> {
 impl Screens {
     fn open(device: &Device) -> Result<Self, String> {
         let (main, inner) = device.builtin_displays().map_err(err)?;
-        Ok(Self { main, inner: inner_for(&device.info().device_type_id, inner), sizes: Default::default(), shots: Shots::default() })
+        Ok(Self {
+            main,
+            inner: inner_for(&device.info().device_type_id, inner),
+            sizes: Default::default(),
+            scales: Default::default(),
+            shots: Shots::default(),
+        })
     }
 
     /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
@@ -1280,6 +1292,11 @@ impl Screens {
     /// fold ([`TURNS`]) or a change of interface orientation, whoever made it. A display with no surface yet is an error, and nothing is kept.
     fn size(&self, display: &Display) -> Result<(u32, u32), String> {
         self.size_under(display, display.ui_orientation())
+    }
+
+    /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
+    fn scale(&self, display: &Display) -> Option<f64> {
+        *self.scales[usize::from(!std::ptr::eq(display, &self.main))].get_or_init(|| display.scale())
     }
 
     /// [`Screens::size`] with the interface orientation `ui` the caller just read.
@@ -1511,7 +1528,8 @@ impl Input {
                     // Panel input reads no interface orientation (#948): its points are the framebuffer's own.
                     let ui = if panel { None } else { display.ui_orientation() };
                     let raw = s.size_under(display, ui)?;
-                    Ok(Touched { raw, ui, id, turn: sim_core::pointing::input_turn(panel, || upright_turn_under(device, raw, ui)) })
+                    let turn = sim_core::pointing::input_turn(panel, || upright_turn_under(device, raw, ui));
+                    Ok(Touched { raw, ui, id, turn, scale: s.scale(display) })
                 },
             )?),
             None => None,
@@ -3015,8 +3033,9 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         let screen = screen.ok_or("no screen size")?.facing(panel);
         let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
         strokes = plan.len();
-        // A scroll view follows the finger only past UIKit's pan threshold: lead past it.
-        let slop = sim_core::scroll::IOS_TOUCH_SLOP_PT * hid.scale();
+        // A scroll view follows the finger only past UIKit's pan threshold: lead past it, in the
+        // touched screen's pixels (#2293).
+        let slop = sim_core::scroll::ios_slop(screen.scale, hid.scale());
         play(hid, screen, &sim_core::scroll::samples(&plan, slop), None)
     })?;
     Ok(json!({"strokes": strokes, "via": "drag"}))
@@ -4939,6 +4958,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             let bundle = need_str(p, "bundle_id")?;
             refuse_being_updated(&d, bundle)?;
+            if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+                return Err(format!(
+                    "`launch` takes `{key}` for Android devices only (an Android app starts from an intent: see `intent`)"
+                ));
+            }
             let mut env = pairs(p, "env");
             if p.get("shaped").and_then(Value::as_bool).unwrap_or(false) {
                 env.extend(shaper_env(&d)?);
@@ -5685,7 +5709,7 @@ mod tests {
         ];
         for (o, size, corner) in cases {
             let turn = ios_upright(iphone, phone, raw, Some(o), || o);
-            let screen = super::Touched { raw, ui: None, id: None, turn };
+            let screen = super::Touched { raw, ui: None, id: None, turn, scale: None };
             assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
             assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
             // The panel's own pixels, whatever the orientation.
@@ -5698,7 +5722,7 @@ mod tests {
         }
         // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
         // on the panel it is near the left edge, low down.
-        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90 };
+        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90, scale: None };
         let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
         assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
         assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
@@ -5706,7 +5730,7 @@ mod tests {
         let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
         let inner = sim_core::duo::INNER_PX;
         let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
-        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn };
+        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn, scale: None };
         assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
         assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }

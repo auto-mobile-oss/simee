@@ -1,6 +1,6 @@
 # Installing simee
 
-Each [release](https://github.com/kaeawc/simee/releases) carries the command-line tools and the
+Each [release](https://github.com/auto-mobile-oss/simee/releases) carries the command-line tools and the
 desktop window for every host it supports. Every file has a `.sha256` beside it
 (`shasum -a 256 -c <file>.sha256` checks it).
 
@@ -31,7 +31,7 @@ macOS, `simee-desktop` on Linux, `simee-desktop.exe` on Windows; you rarely need
 ```sh
 rustup update stable          # cargo install ignores rust-toolchain.toml; the workspace needs Rust 1.99 or newer
 cargo install --locked simee simee-emu                                    # from crates.io
-cargo install --locked --git https://github.com/kaeawc/simee simee simee-emu   # or from main
+cargo install --locked --git https://github.com/auto-mobile-oss/simee simee simee-emu   # or from main
 ```
 
 This installs the command line (`simee`, `emu`); `simee ui` then offers to download the desktop.

@@ -106,7 +106,7 @@ every later AVD of that image from a clone of it (#226).
   before the cache (12 runs, `-no-golden`) took a median 222 s to `boot completed` (p90 278 s)
   and 359 s for the whole job (p90 437 s); with a cache hit (54 runs) 92 s (p90 135 s) and
   246 s (p90 309 s). Each number is the job log's `emu: boot completed in` line and the check
-  run's start and end; reproduce with `gh api repos/kaeawc/simee/actions/jobs/<job id>/logs`. Caveats: the runs with the cache
+  run's start and end; reproduce with `gh api repos/auto-mobile-oss/simee/actions/jobs/<job id>/logs`. Caveats: the runs with the cache
   start at 06:13, before #1254 (07:22) stopped an incomplete golden from being saved, so a few early
   hits may have restored an incomplete entry, which can only have slowed them; and the runs without
   and with the cache come from different times of day (00:54 to 04:19 against 06:13 to 14:34), so
