@@ -486,3 +486,80 @@ fn a_defaults_answer_is_what_was_printed_or_left_to_the_stock_tool() {
     assert!(parse_defaults(br#"{"t":"pong"}"#).is_err());
     assert!(parse_defaults(b"not json").is_err());
 }
+
+fn argv(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn the_helper_answers_the_plain_forms_simee_runs() {
+    for a in [
+        &["read", "-g", "AppleLanguages"][..],
+        &["read", "NSGlobalDomain"],
+        &["read", "com.apple.Accessibility", "InvertColorsEnabled"],
+        &["delete", "-globalDomain", "AppleLocale"],
+        &["write", "-g", "AppleLocale", "-string", "fr_FR"],
+        &["write", "d", "k", "-int", "42"],
+        &["write", "d", "k", "-float", "0.5"],
+        &["write", "d", "k", "-bool", "TRUE"],
+        &["write", "d", "k", "-boolean", "no"],
+        &["write", "-g", "AppleLanguages", "-array", "fr-FR", "en-US"],
+        &["write", "-g", "AppleKeyboards", "-array", "de_DE@sw=QWERTZ-German;hw=German", "x y", "a=b", "1", ""],
+    ] {
+        assert_eq!(defaults_left_to_stock(&argv(a)), None, "{a:?}");
+    }
+}
+
+#[test]
+fn an_array_element_stock_defaults_would_parse_as_a_plist_goes_to_it() {
+    // Stock `defaults` reads each -array element as a plist value: `(a)` is an array, `{x=1;}` a
+    // dictionary, `<integer>1</integer>` a number, `<abcd>` data, `"en"` the string en, and a
+    // leading space is skipped before it parses. The helper would store each as a string.
+    for e in ["(a)", "{x=1;}", "<integer>1</integer>", "<abcd>", "\"en\"", " (a)", "\ten", "-x"] {
+        let a = argv(&["write", "-g", "AppleKeyboards", "-array", "en_US@hw=US", e]);
+        assert!(defaults_left_to_stock(&a).is_some(), "{e:?}");
+    }
+}
+
+#[test]
+fn a_bool_stock_defaults_refuses_goes_to_it() {
+    // Stock `defaults` takes yes, no, true and false in any case, and refuses 1, 0 and the rest
+    // with its usage text, writing nothing: the helper must not write them.
+    for v in ["1", "0", "y", "n", "on", "off", " yes", "yes ", "2", ""] {
+        assert!(defaults_left_to_stock(&argv(&["write", "d", "k", "-bool", v])).is_some(), "{v:?}");
+    }
+    for v in ["YES", "Yes", "no", "TRUE", "true", "False"] {
+        assert_eq!(defaults_left_to_stock(&argv(&["write", "d", "k", "-bool", v])), None, "{v:?}");
+    }
+}
+
+#[test]
+fn other_forms_and_domains_go_to_stock_defaults() {
+    for a in [
+        &["read"][..],
+        &["read", "d", "k", "extra"],
+        &["read", "-currentHost", "d"],
+        &["read", "/tmp/x.plist"],
+        &["read", "~/x"],
+        &["read", ""],
+        &["delete", "d"],
+        &["write", "d", "k"],
+        &["write", "d", "k", "-dict", "a", "b"],
+        &["write", "d", "k", "-array-add", "a"],
+        &["write", "d", "k", "-string", "a", "b"],
+        &["write", "d", "k", "v"],
+        &["import", "d", "f"],
+        &["domains", "x"],
+    ] {
+        assert!(defaults_left_to_stock(&argv(a)).is_some(), "{a:?}");
+    }
+}
+
+#[test]
+fn only_a_read_the_helper_didnt_answer_goes_on_to_stock_defaults() {
+    // A write or delete that went out may still land after the stock tool's: no fallback then.
+    assert_eq!(after_unanswered(&argv(&["read", "d", "k"])), Fallback::Stock);
+    assert_eq!(after_unanswered(&argv(&["read", "d"])), Fallback::Stock);
+    assert_eq!(after_unanswered(&argv(&["write", "d", "k", "-string", "v"])), Fallback::Fail);
+    assert_eq!(after_unanswered(&argv(&["delete", "d", "k"])), Fallback::Fail);
+}

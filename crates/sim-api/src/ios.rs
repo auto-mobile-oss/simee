@@ -2546,36 +2546,76 @@ fn clipboard_set(board: &dyn paste::Pasteboard, text: &str) -> Result<Value, Str
     Ok(Value::Null)
 }
 
-/// Devices whose accessibility helper can't be built or started on their runtime (#2744): their
-/// `defaults` runs as the stock tool from then on, without trying the helper again.
-static NO_DEFAULTS_HELPER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Devices whose accessibility helper couldn't be had for `defaults` (#2744), by device set and
+/// UDID, with when and whether it lasts ([`retries_helper`]): their `defaults` runs as the stock
+/// tool meanwhile, without paying for another start.
+static NO_DEFAULTS_HELPER: std::sync::Mutex<Vec<NoHelper>> = std::sync::Mutex::new(Vec::new());
+
+/// A device set, a UDID, when its helper failed to start, and whether that lasts.
+type NoHelper = (Option<String>, String, std::time::Instant, bool);
+
+/// How long the helper gets to answer a `defaults` before the call goes on without it: well under
+/// the 10 s a stock spawn is allowed, so a stuck call stays near that.
+const DEFAULTS_HELPER_WITHIN: Duration = Duration::from_secs(4);
+/// The least a stock `defaults` after the helper is given when the caller set a limit.
+const DEFAULTS_STOCK_AT_LEAST: Duration = Duration::from_secs(2);
+/// How long a helper that failed to start (not for a lasting reason) is left alone.
+const DEFAULTS_HELPER_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+/// Whether a start failure `e` (coded) lasts: a runtime the helper isn't built for, or one it
+/// can't be built for, stays so. Anything else (not booted, a helper slow to listen on a loaded
+/// host) is tried again after [`DEFAULTS_HELPER_RETRY_AFTER`].
+fn start_failure_lasts(e: &str) -> bool {
+    [crate::observe::code::UNSUPPORTED, crate::observe::code::NOT_BUILT].iter().any(|code| e.starts_with(&format!("{code}: ")))
+}
+
+/// Whether to ask the helper again after a start failure `since` ago that `lasts` or not.
+fn retries_helper(lasts: bool, since: Duration) -> bool {
+    !lasts && since >= DEFAULTS_HELPER_RETRY_AFTER
+}
 
 /// The device's `defaults` with `args`: stdout and stderr (#2744). In a process that keeps the
 /// device's accessibility helper across calls (a server: `crate::holds_across_calls`) the helper
 /// answers what `defaults` prints through CFPreferences, one socket round trip instead of a spawn
-/// (100 to 240 ms); the first call starts the helper. A one-shot call, a form the helper leaves to
-/// the stock tool, and a device whose helper can't be had run the device's own `defaults`, given
-/// `within` when there is a limit.
+/// (100 to 240 ms), within [`DEFAULTS_HELPER_WITHIN`]; the first call starts the helper. A one-shot
+/// call, a form the helper leaves to the stock tool (`ios_ax::defaults_left_to_stock`, or its own
+/// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
+/// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
+/// and didn't answer fails instead: it could still land after the stock tool's.
 fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
-    use sim_core::a11y::ios_ax::Defaults;
+    use crate::observe_ios::DefaultsFailure;
+    use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
+    let started = std::time::Instant::now();
     let udid = d.udid();
-    let skip = || NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&udid);
-    if crate::holds_across_calls() && !skip() {
-        match crate::observe_ios::defaults(set.map(str::to_owned), &udid, args) {
+    let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    skipped.retain(|(_, _, at, lasts)| !retries_helper(*lasts, at.elapsed()));
+    let skip = skipped.iter().any(|(s, u, ..)| s.as_deref() == set && *u == udid);
+    drop(skipped);
+    if crate::holds_across_calls() && !skip && ios_ax::defaults_left_to_stock(args).is_none() {
+        let budget = within.map_or(DEFAULTS_HELPER_WITHIN, |w| w.min(DEFAULTS_HELPER_WITHIN));
+        match crate::observe_ios::defaults(set.map(str::to_owned), &udid, args, budget) {
             Ok(Defaults::Printed { out, err }) => return Ok((out, err)),
-            Ok(Defaults::Stock(_)) => {}
-            Err(e) => {
-                // A runtime the helper isn't built for, or one missing what it loads, stays so.
-                let code = crate::observe::code::UNSUPPORTED;
-                if e.starts_with(&format!("{code}: ")) || e.starts_with(&format!("{}: ", crate::observe::code::NOT_BUILT)) {
-                    eprintln!("simee: {udid}'s defaults run as the stock tool: {e}");
-                    NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(udid.clone());
-                }
+            Ok(Defaults::Stock(_)) | Err(DefaultsFailure::Untouched(_)) => {}
+            Err(DefaultsFailure::Start(e)) => {
+                eprintln!("simee: {udid}'s defaults run as the stock tool: {e}");
+                let lasts = start_failure_lasts(&e);
+                let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                skipped.push((set.map(str::to_owned), udid.clone(), std::time::Instant::now(), lasts));
             }
+            Err(DefaultsFailure::Unanswered(e)) => match ios_ax::after_unanswered(args) {
+                Fallback::Stock => {}
+                Fallback::Fail => {
+                    return Err(format!(
+                        "the device's accessibility helper took the `defaults {}` and didn't answer: {e}; the stock tool wasn't run, \
+                         since the helper's change could still land after it",
+                        args.first().map_or("", String::as_str)
+                    ));
+                }
+            },
         }
     }
     let out = match within {
-        Some(t) => d.exec_within("defaults", args, &[], t),
+        Some(t) => d.exec_within("defaults", args, &[], t.saturating_sub(started.elapsed()).max(DEFAULTS_STOCK_AT_LEAST)),
         None => d.exec("defaults", args, &[]),
     }
     .map_err(err)?;
@@ -5514,6 +5554,22 @@ mod tests {
             assert!(e.contains(name) && e.contains("Android only"), "{e}");
         }
         assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
+    #[test]
+    fn a_helper_start_failure_for_the_runtime_lasts_and_any_other_is_retried_later() {
+        // #2744: a runtime the helper isn't built for stays stock; a helper slow to listen on a
+        // loaded host, or a device not booted yet, is left alone for a while, then asked again.
+        assert!(super::start_failure_lasts("unsupported: iOS 15.0 has no simulator SDK"));
+        assert!(super::start_failure_lasts("not_built: the accessibility helper can't be built: clang"));
+        assert!(!super::start_failure_lasts("extract: accessibility helper: the helper wasn't listening in 10s"));
+        assert!(!super::start_failure_lasts("not_booted: iPhone 17 isn't booted; boot it first"));
+        assert!(!super::retries_helper(true, std::time::Duration::from_secs(86_400)));
+        assert!(!super::retries_helper(false, std::time::Duration::from_secs(10)));
+        assert!(!super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER - std::time::Duration::from_secs(1)));
+        assert!(super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER));
+        // The helper's budget leaves the stock tool most of a locale call's 10 s.
+        assert!(super::DEFAULTS_HELPER_WITHIN + super::DEFAULTS_STOCK_AT_LEAST <= std::time::Duration::from_secs(10));
     }
 
     /// `foreground`'s native path (#2627): one failed read nulls its own fields and the call

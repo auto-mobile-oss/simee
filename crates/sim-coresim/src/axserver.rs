@@ -387,12 +387,9 @@ impl AxServer {
         }
     }
 
-    /// What the device's `defaults` would print for `args` (#2744), answered by the helper through
-    /// CFPreferences in one round trip instead of a spawn: [`Defaults::Stock`] for a form it leaves
-    /// to the device's own `defaults`. A helper that refuses the request is [`Error::Service`].
-    pub fn defaults(&mut self, args: &[String]) -> Result<Defaults> {
-        let body = self.request_raw(&ios_ax::defaults_request(args), Duration::ZERO)?;
-        ios_ax::parse_defaults(&body).map_err(service)
+    /// The socket the helper listens on: [`Prefs::connect`] opens a connection of its own there.
+    pub fn socket(&self) -> &Path {
+        &self.socket
     }
 
     /// Settles the screen before a read (owner decision C on #2119): when the device's automation
@@ -479,6 +476,63 @@ impl AxServer {
         self.stream.write_all(frame).map_err(|e| format!("sending to the helper: {e}"))?;
         self.stream.set_read_timeout(Some(within)).ok();
         read_frame(&mut self.stream).map_err(|e| read_error(&e, within))
+    }
+}
+
+/// A connection of its own to a running helper, for preferences alone (#2744): the helper serves
+/// each connection on its own thread and answers `defaults` without its request lock, so a
+/// preference never waits behind an observation or a settle on the server's connection, and the
+/// caller needn't hold the server's lock either.
+pub struct Prefs {
+    stream: UnixStream,
+}
+
+/// Why a [`Prefs`] request has no answer.
+#[derive(Debug)]
+pub enum PrefsError {
+    /// Nothing reached the helper, or it refused the request: nothing changed on the device.
+    Untouched(Error),
+    /// The request went out and no answer came in time: the helper may still carry it out.
+    Unanswered(Error),
+}
+
+impl Prefs {
+    /// Connects to the helper listening on `socket` ([`AxServer::socket`]).
+    pub fn connect(socket: &Path) -> Result<Prefs> {
+        let stream = UnixStream::connect(socket).map_err(|e| service(format!("connecting to the helper: {e}")))?;
+        stream.set_write_timeout(Some(WRITE_WITHIN)).ok();
+        Ok(Prefs { stream })
+    }
+
+    /// What the device's `defaults` would print for `args`, answered by the helper through
+    /// CFPreferences in one round trip within `within`: [`Defaults::Stock`] for a form it leaves to
+    /// the device's own `defaults`. A connection whose helper has gone (it closed its end) is
+    /// [`PrefsError::Untouched`] before anything is sent. After an error the connection is done.
+    pub fn defaults(&mut self, args: &[String], within: Duration) -> std::result::Result<Defaults, PrefsError> {
+        let untouched = |m: String| PrefsError::Untouched(service(m));
+        if self.closed() {
+            return Err(untouched("the helper closed its end of the connection".into()));
+        }
+        let frame = ios_ax::encode_frame(&ios_ax::defaults_request(args)).map_err(|e| PrefsError::Untouched(Error::Invalid(e)))?;
+        // A failed write leaves at most part of a frame, which the helper never acts on.
+        self.stream.write_all(&frame).map_err(|e| untouched(format!("sending to the helper: {e}")))?;
+        self.stream.set_read_timeout(Some(within.max(Duration::from_millis(1)))).ok();
+        let body = read_frame(&mut self.stream).map_err(|e| {
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            PrefsError::Unanswered(service(read_error(&e, within)))
+        })?;
+        ios_ax::parse_defaults(&body).map_err(untouched)
+    }
+
+    /// Whether the connection can't carry a request: the helper closed its end (it exited), or
+    /// bytes nobody asked for wait on it. Only a read that would block says it can (one that
+    /// reads a stray byte has spoiled a connection that was already spoiled).
+    fn closed(&self) -> bool {
+        if self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let idle = matches!((&self.stream).read(&mut [0u8; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        self.stream.set_nonblocking(false).is_err() || !idle
     }
 }
 
@@ -854,21 +908,81 @@ mod tests {
         assert!(!socket.exists(), "the socket is removed");
     }
 
-    #[test]
-    fn defaults_is_one_round_trip_and_says_what_it_leaves_to_the_stock_tool() {
-        let (mut server, helper) = stand_in(|req| match req["argv"][0].as_str() {
-            Some("read") => r#"{"t":"defaults","out":"1\n","err":""}"#.into(),
-            _ => r#"{"t":"defaults","stock":true,"why":"not a form the helper answers"}"#.into(),
+    /// A stand-in helper's socket for [`Prefs`]: one connection, each frame answered by `answer`
+    /// (`None`: no answer, the connection held open until the client hangs up).
+    fn prefs_stand_in(answer: fn(&serde_json::Value) -> Option<String>) -> (PathBuf, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        let socket = socket_path().expect("path");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let helper = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut seen = Vec::new();
+            let mut header = [0u8; 4];
+            while conn.read_exact(&mut header).is_ok() {
+                let mut body = vec![0; ios_ax::frame_len(header).expect("len")];
+                conn.read_exact(&mut body).expect("body");
+                let req: serde_json::Value = serde_json::from_slice(&body).expect("json");
+                let reply = answer(&req);
+                seen.push(req);
+                match reply {
+                    Some(r) if conn.write_all(&ios_ax::encode_frame(r.as_bytes()).expect("frame")).is_ok() => {}
+                    Some(_) => break,
+                    None => {}
+                }
+            }
+            seen
         });
-        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let read = server.defaults(&args(&["read", "com.apple.Accessibility", "InvertColorsEnabled"])).expect("read");
+        (socket, helper)
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn defaults_is_one_round_trip_on_a_connection_of_its_own() {
+        let (socket, helper) = prefs_stand_in(|req| match req["argv"][0].as_str() {
+            Some("read") => Some(r#"{"t":"defaults","out":"1\n","err":""}"#.into()),
+            Some("import") => Some(r#"{"t":"defaults","stock":true,"why":"not a form the helper answers"}"#.into()),
+            _ => Some(r#"{"t":"error","code":"bad_request","message":"unknown op"}"#.into()),
+        });
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        let within = Duration::from_secs(5);
+        let read = prefs.defaults(&args(&["read", "com.apple.Accessibility", "InvertColorsEnabled"]), within).expect("read");
         assert_eq!(read, Defaults::Printed { out: "1\n".into(), err: String::new() });
-        let other = server.defaults(&args(&["import", "a", "b"])).expect("answered");
+        let other = prefs.defaults(&args(&["import", "a", "b"]), within).expect("answered");
         assert_eq!(other, Defaults::Stock("not a form the helper answers".into()));
-        drop(server);
+        // A refusal changed nothing: the caller may run the stock tool.
+        assert!(matches!(prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), within), Err(PrefsError::Untouched(_))));
+        drop(prefs);
         let seen = helper.join().expect("helper");
+        std::fs::remove_file(&socket).ok();
         assert_eq!(seen[0]["op"], "defaults");
         assert_eq!(seen[0]["argv"], serde_json::json!(["read", "com.apple.Accessibility", "InvertColorsEnabled"]));
+    }
+
+    #[test]
+    fn an_unanswered_defaults_is_bounded_and_says_it_went_out() {
+        let (socket, helper) = prefs_stand_in(|_| None);
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        let t = std::time::Instant::now();
+        let e = prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), Duration::from_millis(200));
+        assert!(matches!(e, Err(PrefsError::Unanswered(_))), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(3), "bounded by the budget, not the observe slack: {:?}", t.elapsed());
+        drop(prefs);
+        assert_eq!(helper.join().expect("helper").len(), 1, "it went out");
+        std::fs::remove_file(&socket).ok();
+    }
+
+    #[test]
+    fn a_defaults_on_a_connection_the_helper_closed_sends_nothing() {
+        let socket = socket_path().expect("path");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        drop(listener.accept().expect("accept"));
+        drop(listener);
+        let e = prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), Duration::from_secs(1));
+        assert!(matches!(e, Err(PrefsError::Untouched(_))), "{e:?}");
+        std::fs::remove_file(&socket).ok();
     }
 
     #[test]
@@ -1423,6 +1537,11 @@ mod tests {
             assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
         }
         assert!(!AXSERVER_SOURCE.contains("CFPreferencesCopyAppValue"), "an app value falls back to the global domain; defaults doesn't");
+        // An -array element stock would parse as a plist goes to stock; a -bool of 1 or 0 too (stock
+        // refuses it); a change cfprefsd didn't take puts the prior value back and isn't stock's.
+        assert!(AXSERVER_SOURCE.contains("NSPropertyListSerialization propertyListWithData:data"));
+        assert!(!AXSERVER_SOURCE.contains(r#"[l isEqual:@"1"]"#) && !AXSERVER_SOURCE.contains(r#"[l isEqual:@"0"]"#));
+        assert!(!AXSERVER_SOURCE.contains("stock(@\"cfprefsd refused"), "a refused change never falls back to stock");
         // Retried while a process's accessibility server loads.
         assert!(AXSERVER_SOURCE.contains("c == -25215 || c == -25218"));
         assert!(AXSERVER_ENTITLEMENTS.contains("com.apple.runningboard.process-state"));

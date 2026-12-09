@@ -389,10 +389,12 @@ def main():
     label = (lambda b: 'simee') if not a.baseline else (lambda b: 'after' if b == simee else 'before')
     if a.device:
         udid = a.device
-        for rt, devs in json.loads(simctl('list', 'devices', '-j'))['devices'].items():
-            for d in devs:
-                if d['udid'] == udid:
-                    dtype, runtime = d.get('deviceTypeIdentifier', d['name']).rsplit('.', 1)[-1], rt
+        found = [(d.get('deviceTypeIdentifier', d['name']).rsplit('.', 1)[-1], rt)
+                 for rt, devs in json.loads(simctl('list', 'devices', '-j'))['devices'].items()
+                 for d in devs if d['udid'] == udid]
+        if not found:
+            sys.exit(f'ios-api: no simulator {udid} (simctl list devices)')
+        dtype, runtime = found[0]
         log(f'using {dtype} {runtime} {udid}')
     else:
         udid = simctl('create', f'simee-bench-api-{a.suite}-{os.getpid()}', dtype, runtime)

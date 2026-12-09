@@ -29,7 +29,7 @@ pub mod surface_port;
 pub mod videotoolbox;
 mod watch;
 
-pub use axserver::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Triggers};
+pub use axserver::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Prefs, PrefsError, Triggers};
 pub use axwatch::{Change, Watch};
 pub use bundle::Bundles;
 pub use display::{Display, FrameWatch, ScreenWatch, Surface};
