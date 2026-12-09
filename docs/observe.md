@@ -321,12 +321,17 @@ reader doesn't send it: simee's client adds it to each observe frame, and to a d
   translated action (`Search`), so `return_key` is read from its English label (`Enter` is
   `return`) and is null in another language, with `return_label` still set. An IME that doesn't
   expose its keys gives null for both.
-- iOS: a field's `keyboardType` isn't exposed, so `type` comes from the keys: a keyboard with a plane
-  key (identifier `more`) or letters is a text keyboard (`email` with an `@` key, `url` with `/`); a
-  pad without one is `phone` with `+`, `*` or `#`, `decimal` with a decimal separator, `number` with
-  digits. The return key is the key whose identifier is one of `UIReturnKeyType`'s titles (`Return`,
-  `Go`, `Search`, `Send`, `Done`, `Next`...), the same in every language; its label is the
-  translation iOS shows (`search` for the `Search` key in English).
+- iOS: a field's `keyboardType` isn't exposed (the helper reads the same attributes and traits for
+  every type), so `type` comes from the keys. Letters are a text keyboard's letters plane: `email`
+  with an `@` key, `url` with `/` or `.com`, else `text` (a web search or ASCII-capable keyboard
+  reads `text`). A text keyboard switched to its numbers or symbols plane (a plane key, identifier
+  `more`, and no letters) is reported as `text`: that plane is the same for every text field, so
+  `email` and `url` can't be told there, and a numbers-and-punctuation field shows it too. A pad
+  without a plane key is `phone` with `+`, `*` or `#` or with two keys besides the digits (its
+  `Shift` key and delete; the number pad leaves that place blank), `decimal` with a decimal
+  separator, `number` with digits. The return key is the key whose identifier is one of
+  `UIReturnKeyType`'s titles (`Return`, `Go`, `Search`, `Send`, `Done`, `Next`...), the same in
+  every language; its label is the translation iOS shows (`search` for the `Search` key in English).
 
 ## Hashing
 
