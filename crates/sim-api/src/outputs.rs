@@ -893,6 +893,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
     ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, backend_used?: string}"),
     ("global_action", "{accepted: boolean, action: string}"),
+    (
+        "keyboard",
+        r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
+            hidden?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "ime_action",
+        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (
         "foreground",

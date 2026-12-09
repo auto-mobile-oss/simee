@@ -74,23 +74,25 @@ The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs u
 | slot count on API 30 (kernel 5.4; 5.10 does the same) | the same `getevent -p` as above on the API 30 `google_apis` image, classes `TOUCH \| TOUCH_MT \| SWITCH`, configuration `finger` (2026-11-26). That kernel's virtio_input takes the slot count from `ABS_MT_TRACKING_ID`'s config max, then sets the slot axis to 0..slots-1 and the tracking id to 0..65535 itself: stock's slots 0..10 put its tracking id max at 11 | the tracking id's config max is 11 too. With 65535 (before #93) the 5.4 kernel sized 65535 slots, its 5 MiB event buffer failed (`virtio_input: probe of virtio1 failed with error -12`), and the guest had no touch screen (`notouch`: every accessibility gesture canceled). Kernels from 5.15 take the slots from `ABS_MT_SLOT`, so API 33+ see no change |
 | how many | 11 (`virtio_input_multi_touch_1`..`_11`), one per display: the guest's `com.android.emulator.multidisplay` associates `_2`..`_11` with its virtual displays (`AssociatedDisplay: displayId='virtual:com.android.emulator.multidisplay:…'`), which a single-display device doesn't have, so they take no input | 1. Deliberate until simee has multiple displays: the extra ten would sit on no display |
 
-## Intel HDA (API 29 and 30)
+## Intel HDA (API 29, 30 and 31)
 
-API 29 and 30 images don't enable `VirtioSndCard` and their kernels have no virtio-snd driver;
-stock gives them `-soundhw hda` instead (QEMU's `intel-hda` with an `hda-duplex` codec). From
-running stock instances (emulator 37.2.13, `google_apis` arm64 API 29 and 30, 2026-12-07):
+API 29, 30 and 31 images don't enable `VirtioSndCard` (29 and 30 have no virtio-snd driver; 31's
+kernel loads one but has no device for it); stock gives them `-soundhw hda` instead (QEMU's
+`intel-hda` with an `hda-duplex` codec). From running stock instances (emulator 37.2.13,
+`google_apis` arm64 API 29 and 30, 2026-12-07; API 31, 2026-12-09: the same function, BAR0, MSI and
+card 0, `/proc/asound/card0/codec#0` `QEMU Generic`):
 `/sys/bus/pci/devices`, the function's config space, `/proc/asound`, `/proc/interrupts` and
 `/proc/device-tree/pcie@10000000`.
 
-| | Stock (API 29 and 30 alike) | simee (#2269) |
+| | Stock (API 29, 30 and 31 alike) | simee (#2269; API 31: #2094) |
 | --- | --- | --- |
 | Function | 00:01.0, `8086:2668` (ICH6), class `0x040300`, revision 1, subsystem `1af4:1100` | the same |
 | BAR0 | `0x1000_0000`, 16 KiB, 32-bit | the same |
 | Interrupt | INTA (pin 1) in config space, but the driver uses MSI through the GICv2m frame at `0x0802_0000` (`MSI 16384 Edge snd_hda_intel:card0`; the MSI capability at `0x60`) | INTA, level, on SPI 4 by stock's interrupt-map (`GICv3 36 Level`): emu's in-kernel GICv3 has no MSI frame on arm64, so the driver falls back to INTx |
-| PCIe interrupt-map | `interrupt-map-mask = <0x1800 0 0 7>`; device d's pin p to SPI `3 + (d + p - 1) % 4`, level high, for d 0 to 3 | the same 16 entries, only when HDA is present (API 31 and later: no interrupt-map, as before) |
+| PCIe interrupt-map | `interrupt-map-mask = <0x1800 0 0 7>`; device d's pin p to SPI `3 + (d + p - 1) % 4`, level high, for d 0 to 3 | the same 16 entries, only when HDA is present (API 32 and later: no interrupt-map, as before) |
 | Codec | address 0: `QEMU Generic`, vendor `0x1af40022`, revision `0x100101`; node 2 stereo output (wcaps `0x1d`, amp out `ofs=0x4a nsteps=0x4a stepsize=3 mute`), 3 line-out pin (`0x00004010`), 4 stereo input (`0x10011b`), 5 line-in pin (`0x00805020`); 16-bit PCM at 8–96 kHz | identical `/proc/asound/card0/codec#0` |
 | ALSA | card 0 `HDA Intel`, `pcmC0D0p` and `pcmC0D0c` (Generic Analog) | the same |
-| Driver | API 30: `snd-hda-*.ko` modules from the ramdisk; API 29: built in | the same |
+| Driver | API 30 and 31: `snd-hda-*.ko` modules; API 29: built in | the same |
 | The rest of PCI | goldfish address space at 00:0b.0 (BAR0 `0x1000_d000`), the virtio inputs, consoles and Wi-Fi | with HDA, the goldfish address space moves to 00:0b.0 and `0x1000_d000` too; without it, it stays at 00:01.0 and `0x1000_0000` |
 
 At rest the guest leaves the codec's amps muted (ALSA's `Master Playback Switch` off, amp-out
