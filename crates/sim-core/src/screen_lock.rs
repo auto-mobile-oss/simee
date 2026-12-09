@@ -130,8 +130,12 @@ impl Request {
 
     /// `text` with every credential of this request replaced by [`MASK`].
     pub fn redact(&self, text: &str) -> String {
+        let mut secrets: Vec<&str> = [self.old.as_deref(), self.secret()].into_iter().flatten().collect();
+        // The longer first: when one is a prefix of the other, replacing the shorter first
+        // would leave the rest of the longer one in the text.
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         let mut out = text.to_owned();
-        for secret in [self.old.as_deref(), self.secret()].into_iter().flatten() {
+        for secret in secrets {
             out = out.replace(secret, MASK);
         }
         out
@@ -148,12 +152,16 @@ impl Request {
     /// credential was set or cleared; otherwise a reason that holds none of the output's text
     /// beyond a redacted first line.
     pub fn read(&self, output: &str) -> Result<(), String> {
-        let lower = output.to_ascii_lowercase();
+        // The success phrase is read from the output as printed (no credential holds a space, so
+        // none can spell it, and masking a password like `assword` would break it); everything
+        // else without the credentials, so a password like `noerror1` isn't a failure.
+        let printed = output.to_ascii_lowercase();
         let done = match self.lock {
-            Lock::Pin(_) => lower.contains("pin set to"),
-            Lock::Password(_) => lower.contains("password set to"),
-            Lock::None => lower.contains("lock credential cleared"),
+            Lock::Pin(_) => printed.contains("pin set to"),
+            Lock::Password(_) => printed.contains("password set to"),
+            Lock::None => printed.contains("lock credential cleared"),
         };
+        let lower = self.redact(output).to_ascii_lowercase();
         let failed = lower.contains("error") || lower.contains("exception") || lower.contains("failed") || lower.contains("not ");
         if done && !failed {
             return Ok(());
@@ -204,9 +212,9 @@ mod tests {
             (Request::parse(Some("1234"), None, false, Some("x")), "old"),
         ] {
             let err = r.expect_err(field);
-            assert!(err.contains(field), "{err}");
+            assert!(err.contains(field), "the error for `{field}` doesn't name it");
             for secret in ["12a4", "-abcd", "ab cd", "1234"] {
-                assert!(!err.contains(secret), "{err}");
+                assert!(!err.contains(secret), "the error for `{field}` holds a credential");
             }
         }
     }
@@ -224,7 +232,7 @@ mod tests {
     fn debug_never_prints_a_credential() {
         let r = Request::parse(Some("4821"), None, false, Some("9999")).expect("req");
         let text = format!("{r:?} {:?}", r.lock);
-        assert!(!text.contains("4821") && !text.contains("9999"), "{text}");
+        assert!(!text.contains("4821") && !text.contains("9999"), "Debug printed a credential");
     }
 
     #[test]
@@ -234,9 +242,9 @@ mod tests {
         assert_eq!(Request::parse(None, Some("hunter22"), false, None).expect("pw").read("Password set to 'hunter22'\n"), Ok(()));
         assert_eq!(Request::parse(None, None, true, None).expect("clear").read("Lock credential cleared\n"), Ok(()));
         let err = r.read("Old password provided but user has no password\n").expect_err("no lock");
-        assert!(err.contains("leave it out"), "{err}");
+        assert!(err.contains("leave it out"), "the no-lock refusal was misread");
         let err = r.read("Error: Lock credential verification failed\n").expect_err("old");
-        assert!(err.contains("current credential"), "{err}");
+        assert!(err.contains("current credential"), "the wrong-`old` refusal was misread");
         assert!(r.read("").is_err());
     }
 
@@ -244,9 +252,26 @@ mod tests {
     fn unrecognized_output_is_redacted_in_the_error() {
         let r = Request::parse(Some("4821"), None, false, Some("9999")).expect("req");
         let err = r.read("Something odd with 4821 and 9999\n").expect_err("odd");
-        assert!(!err.contains("4821") && !err.contains("9999"), "{err}");
-        assert!(err.contains(MASK), "{err}");
+        assert!(!err.contains("4821") && !err.contains("9999"), "the error holds a credential");
+        assert!(err.contains(MASK), "the error isn't masked");
         // A success line that also says an error isn't taken as one.
         assert!(r.read("Pin set to '4821'\nError: nope\n").is_err());
+    }
+
+    #[test]
+    fn a_password_holding_a_failure_word_still_reads_as_set() {
+        for (i, pw) in ["noerror1", "failed99", "exception", "assword"].into_iter().enumerate() {
+            let r = Request::parse(None, Some(pw), false, None).expect("pw");
+            assert!(r.read(&format!("Password set to '{pw}'\n")).is_ok(), "case {i} read as a failure");
+        }
+    }
+
+    #[test]
+    fn the_longer_credential_is_masked_first_when_one_prefixes_the_other() {
+        for (new, old) in [("12345678", "1234"), ("1234", "12345678")] {
+            let r = Request::parse(Some(new), None, false, Some(old)).expect("req");
+            let out = r.redact(&format!("a {new} b {old}"));
+            assert!(out == "a *** b ***", "case new.len()={} left part of a credential", new.len());
+        }
     }
 }

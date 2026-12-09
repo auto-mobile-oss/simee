@@ -86,7 +86,7 @@ mod tests {
         let out = apply(&g, &req).expect("set");
         assert_eq!(g.seen.borrow()[0], ["locksettings", "set-pin", "--old", "1111", "4821"]);
         assert_eq!(out, json!({"lock": "pin", "commands": ["locksettings set-pin --old *** ***"]}));
-        assert!(!out.to_string().contains("4821") && !out.to_string().contains("1111"));
+        assert!(!out.to_string().contains("4821") && !out.to_string().contains("1111"), "the result holds a credential");
     }
 
     #[test]
@@ -101,20 +101,22 @@ mod tests {
     fn a_failure_that_exited_zero_is_an_error_with_no_credential() {
         let g = guest("Error: Lock credential verification failed for 4821\n", Some(0));
         let err = apply(&g, &parse(&json!({"pin": "4821", "old": "1111"})).expect("req")).expect_err("failed");
-        assert!(err.contains("current credential"), "{err}");
+        assert!(err.contains("current credential"), "the exit-0 failure wasn't read as a wrong `old`");
         let g = guest("Something with 4821 and 1111\n", Some(1));
         let err = apply(&g, &parse(&json!({"pin": "4821", "old": "1111"})).expect("req")).expect_err("exit 1");
-        assert!(!err.contains("4821") && !err.contains("1111"), "{err}");
+        assert!(!err.contains("4821") && !err.contains("1111"), "the exit-1 error holds a credential");
     }
 
     #[test]
     fn parameters_are_refused_before_anything_runs_and_never_echoed() {
-        for p in
+        for (i, p) in
             [json!({}), json!({"pin": "12"}), json!({"pin": "1234", "none": true}), json!({"pin": 1234}), json!({"password": "-secretpw"})]
+                .into_iter()
+                .enumerate()
         {
-            let err = parse(&p).expect_err(&p.to_string());
+            let Err(err) = parse(&p) else { panic!("case {i} was accepted") };
             for secret in ["1234", "-secretpw"] {
-                assert!(!err.contains(secret), "{err}");
+                assert!(!err.contains(secret), "case {i}'s error holds a credential");
             }
         }
     }
