@@ -464,6 +464,16 @@ impl Reader for IosReader {
         self.with(device, automation, |h, server| assert_on(h, server, automation, "watch"))
     }
 
+    fn act(&mut self, _: &str, act: &sim_a11y::act::Act) -> Result<sim_a11y::act::Acted, String> {
+        Err(coded(
+            code::UNSUPPORTED,
+            format!(
+                "`{}` isn't on iOS devices yet (#2429): iOS's act runs set_text, append_text and clear_text; tap a node's bounds instead",
+                act.action
+            ),
+        ))
+    }
+
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         // The helper stops as the last handle on it goes, here: the feed let go of it first.
         Ok(IOS_CONNS.close_with(device, || ()).0)

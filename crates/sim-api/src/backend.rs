@@ -102,6 +102,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // answers `unsupported`.
     ("observe", Platform::Android, Support::All, Support::Missing),
     ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `act`'s text edits on iOS (#2434). Native: a tap, key chords and typing through simee's HID,
+    // read back through observe's accessibility helper. Stock: none; simctl can't edit a node.
+    ("act", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -236,7 +239,9 @@ mod tests {
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
-                Platform::Ios => concat!(include_str!("ios.rs"), include_str!("observe.rs")),
+                Platform::Ios => {
+                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("observe.rs"))
+                }
                 Platform::Android => {
                     concat!(
                         include_str!("observe.rs"),

@@ -355,6 +355,29 @@ AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressBut
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
 
+### Leftover temp and log directories
+
+CoreSimulator leaves `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/` (rotated
+`launchd.log` files, up to about 22 MB each) and `~/Library/Logs/CoreSimulator/<UDID>/` behind when a
+device is deleted by `simctl`, Xcode, a crashed run or an older build. A farm that creates and deletes
+devices all day grows them without bound (#2748). `simee storage` lists both as `cache` items
+(`coresim_tmp`, `coresim_log`) with their bytes, and `simee reclaim --orphaned` removes the ones whose
+device is gone: the plan is a dry run first, and the run takes its `plan_token`, as for any rule.
+
+A directory is removed only when all of these hold, checked again right before it is deleted:
+
+- its UDID is in no known device set: the default set, the process's, Xcode's test and preview sets,
+  simee's registered sets, and the same under every other visible home directory in `/Users` (CI runners; a set simee can't read under another user's home, such as a private `~/Library`, is skipped and `notes` says so), and `XCPGDevices` (Xcode Previews) beside the others;
+- no `launchd_sim` runs for that UDID;
+- its newest file, at any depth, is older than a day.
+
+A device that is shut down and sits in a set simee doesn't know about (an unreadable home's, or a
+set no tool registered) is not seen, so its directories are treated as a gone device's once a day old.
+A directory whose device exists, or runs, is listed as in use and never selected, however old. If a
+device set or the process list can't be read, every directory is listed as unknown and kept, and
+`notes` says why. Directories of another user's devices that you can't delete fail with the error and
+are left. Only macOS lists them.
+
 ### Parking spares
 
 A booted spare that waits for a lease still costs the host: a settled iPhone 17 on iOS 27.2 idled

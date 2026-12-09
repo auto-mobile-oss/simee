@@ -71,9 +71,10 @@ pub struct ActArgs {
     pub window: i64,
     /// The node's `key` in that window.
     pub key: String,
-    /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or `clear_text`.
+    /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or
+    /// `clear_text`; iOS: `set_text`, `append_text` or `clear_text` on a text field.
     pub action: String,
-    /// `set_text`'s text (`args.text`).
+    /// `set_text`'s and `append_text`'s text (`args.text`).
     #[arg(long)]
     pub text: Option<String>,
     /// The action's arguments as a JSON object (`{"start":0,"end":4}`).
@@ -83,6 +84,9 @@ pub struct ActArgs {
     /// observe (`{"label":"Battery"}`): a recycled row now showing something else answers `stale`.
     #[arg(long)]
     pub expect: Option<String>,
+    /// iOS: which path edits the text (`auto`, `native`, `stock`); only native exists.
+    #[arg(long)]
+    pub backend: Option<String>,
 }
 
 /// `simee global-action`'s arguments.
@@ -193,6 +197,9 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
             Ok(other) => bail!("`--expect` must be a JSON object, not {other}"),
             Err(e) => bail!("`--expect` isn't JSON: {e}"),
         };
+    }
+    if let Some(backend) = a.backend {
+        params["backend"] = backend.into();
     }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
@@ -401,5 +408,12 @@ mod tests {
         s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
         assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
         assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
+        // iOS's text edits (#2434) take `backend`.
+        let mut s = Script::new(vec![Ok(json!({"accepted": true, "value": "wifi", "verified": true}))]);
+        s.run(&["act", "iphone", "3", "k", "append_text", "--text", "fi", "--backend", "native"]).expect("append");
+        assert_eq!(
+            s.calls[0].1,
+            json!({"device": "iphone", "window": 3, "key": "k", "action": "append_text", "args": {"text": "fi"}, "backend": "native"})
+        );
     }
 }

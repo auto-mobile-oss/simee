@@ -22,7 +22,7 @@ fn main() {
         .set("OriginalFilename", "simee-desktop.exe")
         .set("ProductVersion", &version)
         .set("FileVersion", &version)
-        .set("LegalCopyright", "Copyright (c) simee contributors. MIT license.");
+        .set("LegalCopyright", "Copyright 2026 Jason Pearson. Apache License 2.0.");
     if let Err(e) = res.compile() {
         println!("cargo:warning=simee-desktop: couldn't embed Windows resources: {e}");
         std::process::exit(1);

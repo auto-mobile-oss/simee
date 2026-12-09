@@ -16,6 +16,7 @@
 //! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
 //!   each kind in the helper's order; `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
+//! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
 //! - One display, id 0: the screen's pixels as the interface is turned (a landscape interface swaps
 //!   the portrait screen's width and height, [`display_size`]), its scale, and `rotation`, the
 //!   interface's clockwise quarter turns from portrait ([`Read::rotation`]). The helper's bounds are
@@ -29,6 +30,7 @@ use serde_json::{Map, Value, json};
 
 use super::A11yNode;
 use super::ios_ax::{Observation, Screen, WindowKind};
+use super::keyboard;
 use super::wire::{self, WIRE};
 
 /// The reader's name in `source`.
@@ -147,6 +149,7 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
     if let Some(on) = o.automation {
         frame["automation"] = json!(on);
     }
+    frame["keyboard"] = json!(keyboard::of_frame(&frame));
     frame
 }
 

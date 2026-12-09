@@ -11,7 +11,7 @@ exclude = ["desktop"]
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/auto-mobile-oss/simee"
 homepage = "https://github.com/auto-mobile-oss/simee"
 

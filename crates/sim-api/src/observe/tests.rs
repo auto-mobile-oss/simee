@@ -781,8 +781,8 @@ fn the_api_routes_each_method_to_the_devices_reader() {
 #[test]
 fn every_method_is_listed_for_its_platforms() {
     for method in METHODS {
-        // Node and global actions are Android's until iOS adds them (#2115).
-        let want: &[Platform] = if matches!(*method, "act" | "global_action") { &[Platform::Android] } else { &Platform::ALL };
+        // Global actions are Android's until iOS adds them (#2115); iOS's `act` edits text (#2434).
+        let want: &[Platform] = if *method == "global_action" { &[Platform::Android] } else { &Platform::ALL };
         assert_eq!(crate::platforms(method), want, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");
     }
@@ -817,6 +817,12 @@ fn act_checks_its_action_and_answers_whether_it_was_accepted() {
         let e = act(p.clone()).expect_err("refused");
         assert!(e.contains(why) && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{p}: {e}");
     }
+    assert_eq!(fake.acted.lock().expect("lock").len(), before);
+    // Android's act has one path, and append_text is iOS's (#2434): neither reaches the reader.
+    let e = act(json!({"window": 3, "key": "k", "action": "click", "backend": "native"})).expect_err("one path");
+    assert!(e.contains("takes no `backend`"), "{e}");
+    let e = act(json!({"window": 3, "key": "k", "action": "append_text", "args": {"text": "x"}})).expect_err("iOS's");
+    assert!(e.starts_with("unsupported: ") && e.contains("append_text is iOS's"), "{e}");
     assert_eq!(fake.acted.lock().expect("lock").len(), before);
     // A key the window no longer holds is `stale`.
     let e = act(json!({"window": 3, "key": "gone", "action": "click"})).expect_err("stale");
