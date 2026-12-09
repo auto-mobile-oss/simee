@@ -44,7 +44,7 @@ pub const STATS: [Stat; 4] = [
     Stat { row: "Cold boot, a new device", side: Side::Android, label: "Android cold boot", stock: "SDK emulator" },
     Stat { row: "Warm boot", side: Side::Android, label: "Android warm boot", stock: "SDK emulator" },
     Stat { row: "Peak memory, warm", side: Side::Android, label: "Android peak memory, warm", stock: "SDK emulator" },
-    Stat { row: "Screenshot as a command, median", side: Side::Ios, label: "iOS screenshot as a command", stock: "simctl" },
+    Stat { row: "Janky frames swiping the launcher, phone", side: Side::Android, label: "Android janky frames, launcher swipe", stock: "SDK emulator" },
 ];
 
 /// A [`Stat`]'s figures from the README: simee's value and the stock tool's.
