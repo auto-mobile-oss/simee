@@ -305,6 +305,7 @@ fn content_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn settings_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -360,6 +361,7 @@ fn settings_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn users_and_getprop_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -715,6 +717,7 @@ fn now_ms() -> i64 {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn logs_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -756,6 +759,7 @@ fn logs_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn logs_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -782,6 +786,7 @@ fn logs_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted AVD (API 36) in SIMEE_E2E_AVD; holds UiAutomation while it runs"]
 fn key_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     use sim_a11y::wire::ObserveFrame;
 
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
