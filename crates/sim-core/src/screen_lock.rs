@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn unrecognised_output_is_redacted_in_the_error() {
+    fn unrecognized_output_is_redacted_in_the_error() {
         let r = Request::parse(Some("4821"), None, false, Some("9999")).expect("req");
         let err = r.read("Something odd with 4821 and 9999\n").expect_err("odd");
         assert!(!err.contains("4821") && !err.contains("9999"), "{err}");
