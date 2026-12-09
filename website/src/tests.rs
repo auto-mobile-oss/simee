@@ -441,7 +441,7 @@ fn the_head_carries_a_link_preview_image() {
     assert_eq!(meta("property", "og:image:width"), Some(be(16).as_str()));
     assert_eq!(meta("property", "og:image:height"), Some(be(20).as_str()));
     assert!(png.len() < 1_000_000, "the preview is {} bytes", png.len());
-    assert!(!crate::TITLE.contains('&') && !crate::home::SUBTITLE.contains('&'), "write 'and', not '&', in the titles");
+    assert!(!crate::TITLE.contains('&') && !crate::home::HEADLINE.contains('&'), "write 'and', not '&', in the titles");
 }
 
 /// The canonical origin is simee.dev in the build's default and in the deploy's, and the build
@@ -472,4 +472,26 @@ fn a_link_right_after_a_fenced_block_is_rewritten() {
     assert!(out.contains("[cli](/docs/cli/)"), "{out}");
     assert!(out.contains("[`scripts/lint.sh`](https://github.com/auto-mobile-oss/simee/blob/main/scripts/lint.sh)"), "{out}");
     assert!(out.starts_with("```\ncode\n```\n"));
+}
+
+#[test]
+fn every_headline_number_is_a_cell_of_the_readme_performance_table() {
+    // The hero's tiles read the README at build time: a renamed row or a reworded cell drops a
+    // tile, so each must resolve, and each figure is one the README prints.
+    let perf = content::readme_section(crate::home::README_SECTIONS[0]);
+    for stat in &crate::home::STATS {
+        let (ours, stock) = crate::home::stat_values(stat).unwrap_or_else(|| panic!("no README figures for {:?}", stat.row));
+        assert!(perf.contains(&ours) && perf.contains(&stock), "{}: {ours} / {stock}", stat.row);
+    }
+    let rt = page(Route::Home, 1400.0);
+    for i in 0..crate::home::STATS.len() {
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.path.ends_with(&format!("/stat-{i}"))), "tile {i} not drawn");
+    }
+}
+
+#[test]
+fn the_home_page_feature_links_are_site_pages() {
+    for (key, _, _, href) in crate::home::FEATURES {
+        assert_ne!(Route::parse(href), Route::NotFound, "{key}: {href}");
+    }
 }
