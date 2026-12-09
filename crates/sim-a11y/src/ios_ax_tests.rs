@@ -656,3 +656,67 @@ fn a_remote_view_in_a_remote_view_moves_by_both_and_an_older_helpers_answer_by_n
     assert_eq!(leaf_of(&o), Some(Bounds { x: 300, y: 300, width: 6, height: 6 }));
     assert!(all(&o.windows[0].root).iter().all(|n| !n.native.contains_key("remote_offset") && !n.native.contains_key("remote_view")));
 }
+
+// Settings' Privacy & Security on iOS 27.2 (#2431): the header's "Learn more…" is a SwiftUI
+// `LinkElement` child of the header's text, with no range of its own.
+const LINKS: &str = include_str!("../testdata/a11y-axserver-links-ios27.2.json");
+
+#[test]
+fn a_texts_inline_link_is_found_in_its_text_in_utf16_units() {
+    let o = observe(LINKS);
+    let settings = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.Preferences")).expect("Settings");
+    let header = all(&settings.root)
+        .into_iter()
+        .find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Control which apps")))
+        .expect("the header");
+    assert_eq!(header.role, Role::Heading);
+    assert_eq!(header.native["links"], json!([{"start": 106, "end": 117, "text": "Learn\u{a0}more…"}]));
+    let link = &header.children[0];
+    assert_eq!(link.role, Role::Link);
+    assert!(!link.native.contains_key("links"));
+    // Only the header carries links.
+    let with_links: Vec<_> = o.windows.iter().flat_map(|w| all(&w.root)).filter(|n| n.native.contains_key("links")).collect();
+    assert_eq!(with_links.len(), 1);
+}
+
+#[test]
+fn links_are_found_in_order_with_their_urls_and_a_link_outside_the_text_is_left_out() {
+    let link = |label: &str, url: Option<&str>| {
+        let mut v = json!({"class": "UIAccessibilityLinkSubelement", "traits": 2, "label": label, "frame": [0.0, 0.0, 1.0, 1.0]});
+        if let Some(u) = url {
+            v["url"] = json!(u);
+        }
+        v
+    };
+    let text_view = json!({"class": "UITextView", "type": 52, "traits": 0, "label": "Body", "value": "😀 Terms and Terms, or Help",
+    "frame": [0.0, 0.0, 100.0, 20.0], "children": [
+        link("Terms", Some("https://example.com/a")),
+        {"class": "UILabel", "traits": 64, "label": "Terms", "frame": [0.0, 0.0, 1.0, 1.0]},
+        link("Terms", None),
+        link("Privacy", None),
+        link("Help", Some("https://example.com/h")),
+    ]});
+    let web_link =
+        json!({"class": "WebLink", "traits": 2, "label": "More", "frame": [0.0, 0.0, 1.0, 1.0], "children": [link("More", None)]});
+    let answer = json!({"t": "observe", "v": 1, "processes": [{"pid": 1, "bundle": "a.b", "role": "app", "tree": {
+        "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0.0, 0.0, 402.0, 874.0], "children": [text_view, web_link]}]}}]});
+    let o = match parse(answer.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let field = labeled(&o.windows[0], "Body").expect("the text view");
+    assert_eq!(field.role, Role::TextField);
+    // In the value (a text view's text), in UTF-16 units: the emoji is two. The plain label between
+    // the links isn't one, and "Privacy" isn't in the text.
+    assert_eq!(
+        field.native["links"],
+        json!([
+            {"start": 3, "end": 8, "text": "Terms", "url": "https://example.com/a"},
+            {"start": 13, "end": 18, "text": "Terms"},
+            {"start": 23, "end": 27, "text": "Help", "url": "https://example.com/h"},
+        ])
+    );
+    // A link isn't searched for links: web content's link has a link child with its own label.
+    let more = labeled(&o.windows[0], "More").expect("the web link");
+    assert!(!more.native.contains_key("links"));
+}

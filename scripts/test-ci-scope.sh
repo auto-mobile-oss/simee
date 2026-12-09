@@ -35,14 +35,34 @@ cases = [
     (".github/workflows/windows.yml", set()),
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
-    ("Cargo.lock", {"lint", "emu", "streaming", "kvm", "arm64", "linux"}),
-    ("desktop/src/main.rs", {"desktop"}),
+    ("Cargo.lock", {"lint", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
+    ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
+    (".config/nextest.toml", {"lint", "streaming", "streaming_mac", "linux"}),
+    # The Mac's WHEP run reads the streaming crates, the modules the tests name (`sim_api::video`,
+    # `sim_mcp::http`, `sim_core::stream`) and MediaMTX's config; the Linux `mediamtx` job (`streaming`)
+    # reads the whole closure: a change to a crate's other files skips the Mac's run.
+    ("crates/sim-encode/src/lib.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-rtc/src/lib.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-whep-tests/src/lib.rs", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-api/src/video.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-mcp/src/http.rs", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-core/src/stream.rs", {"lint", "emu", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-api/src/methods.rs", {"lint", "desktop", "streaming", "arm64", "linux"}),
+    ("crates/sim-mcp/src/tools.rs", {"lint", "streaming", "arm64", "linux"}),
+    ("crates/sim-core/src/gesture.rs", {"lint", "emu", "desktop", "streaming", "arm64", "linux"}),
+    # The MediaMTX step of `lint-test` runs for `lint` or `streaming_mac`: a script that reaches
+    # `streaming_mac` without `lint` would run the WHEP tests with no MEDIAMTX_BIN.
+    # Spelled in two parts: naming a script here would make it one CI runs.
+    ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
+    ("tests/mediamtx/mediamtx.yml", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
-    ("crates/sim-coresim/src/axwatch.rs", {"lint", "desktop", "streaming"}),  # macOS-only: no linux
-    ("crates/sim-coresim/src/lib.rs", {"lint", "desktop", "streaming", "linux"}),  # its own #![cfg]
+    ("crates/sim-coresim/src/axwatch.rs", {"lint", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
+    ("crates/sim-coresim/src/lib.rs", {"lint", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
     ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
     ("xtask/src/lib.rs", {"lint", "linux"}),
-    ("scripts/ci/apt-install.sh", {"lint", "desktop", "emu", "kvm", "arm64", "linux"}),
+    ("scripts/ci/apt-install.sh", {"lint", "desktop", "desktop_mac", "emu", "kvm", "arm64", "linux"}),
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
     ("scripts/parity" + ".sh", set()),
@@ -102,6 +122,17 @@ expect("a ci-ok edit: everything", ci_edit(in_block("ci-ok", "runs-on:", "# edit
 expect("a workflow-level env edit: everything", ci_edit(lambda t: t.replace("RUST_BACKTRACE: short", "RUST_BACKTRACE: full", 1)) is None)
 expect("a YAML anchor in a Linux job: everything",
        ci_edit(in_block("linux", "runs-on:", "# &shared\n    runs-on:")) is None)
+
+# The Mac's job reads the narrow scopes for its desktop and WHEP steps, never the wide ones (the
+# Linux jobs' `desktop` and `streaming`): a step switched back would run on every desktop change.
+mac_job = cs.ci_blocks(open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read())["lint-test"]
+for wide in ("desktop", "streaming"):
+    expect("lint-test reads %s_mac, not %s" % (wide, wide), "outputs.%s ==" % wide not in mac_job and "outputs.%s_mac ==" % wide in mac_job)
+
+# Every step the WHEP tests need is gated on a scope the WHEP step implies: the MediaMTX fetch
+# (MEDIAMTX_BIN) must run when `streaming_mac` does, whatever `lint` says.
+fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
+expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

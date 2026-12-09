@@ -93,6 +93,7 @@ pub mod goldfish;
 pub mod gym;
 pub mod hang;
 pub mod hid;
+pub mod highlight;
 pub mod hinge_relay;
 pub mod hitches;
 pub mod hostfs;
@@ -134,6 +135,7 @@ pub mod notification_policy;
 pub mod overlay;
 pub mod pacing;
 pub mod park;
+pub mod park_emu;
 pub mod paste;
 pub mod pasteboard;
 // Not on wasm: the store is files on the host.

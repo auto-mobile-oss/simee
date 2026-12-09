@@ -1017,6 +1017,8 @@ mod tests {
             (Platform::Ios, "golden_ensure") => text(crate::ios::golden_options_text(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "settle") => text(crate::ios::settle_options(p)),
+            (Platform::Android, "park") => text(crate::android_park::park_options(p)),
+            (Platform::Android, "unpark") => text(crate::android_park::unpark_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "park") => text(crate::ios::park_options(p)),
             #[cfg(target_os = "macos")]

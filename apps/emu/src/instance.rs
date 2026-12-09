@@ -484,6 +484,7 @@ impl Instance {
             disk_fsync: opts.disk_fsync,
             rng: true,
             balloon: self.balloon.clone(),
+            ram_advice: emu_hvf::RamAdvice::select(opts.thp, opts.ksm, opts.balloon),
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,

@@ -387,10 +387,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// iOS: park a booted, settled spare (SIGSTOP its processes, never its launchd_sim), so it
-    /// costs the host about nothing until `unpark` or a device command that needs it running
-    /// (`info`, `processes` and screenshots leave it parked). Worth it for a
-    /// spare that idles more than about 5 minutes; tools outside simee hang on it while parked.
+    /// Park a booted, settled spare so it costs the host about nothing until `unpark` or a device
+    /// command that needs it running. iOS: SIGSTOP its processes, never its launchd_sim (`info`,
+    /// `processes` and screenshots leave it parked). Android (simee's emu): freeze the guest's
+    /// clock (`info` and thumbnails leave it parked). Worth it for a spare that idles more than
+    /// about 5 minutes; tools outside simee hang on it while parked.
     Park {
         device: String,
         /// Park a device that isn't settled (its work stops where it is).
@@ -410,7 +411,8 @@ enum Cmd {
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
     },
-    /// iOS: unpark a device (SIGCONT what `park` stopped) and wait until it is ready.
+    /// Unpark a device and wait until it is ready. iOS: SIGCONT what `park` stopped. Android:
+    /// resume the guest's clock, wait for adb's shell, and step its wall clock by the time frozen.
     Unpark {
         device: String,
         /// Return once continued, without waiting for the device to answer.
@@ -1317,9 +1319,9 @@ enum Cmd {
     },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
-    /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
-    /// (Xcode 27's Device Hub does; touches and keys are dropped until then). Restarts backboardd
-    /// and SpringBoard, about 10 s.
+    /// iOS: bring back the legacy input path after the device switched its input to dtuhidd
+    /// (Xcode 27's Device Hub does; simee's input goes through dtuhidd until then). Restarts
+    /// backboardd and SpringBoard, about 10 s.
     RepairInput { device: String },
     /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
     /// the orientation the device reports now, so a turn made elsewhere counts.
@@ -2588,7 +2590,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Unpark { device, no_ready, ready_timeout } => {
             let r = call("unpark", json!({"device": device, "ready": !no_ready, "ready_timeout_s": ready_timeout}))?;
             let mut line = String::new();
-            for key in ["device", "parked", "continued", "recovered", "gone", "cont_ms", "parked_s", "answer_ms", "ready_ms"] {
+            let keys = [
+                "device",
+                "parked",
+                "continued",
+                "recovered",
+                "gone",
+                "cont_ms",
+                "parked_s",
+                "frozen_ms",
+                "clock_stepped_ms",
+                "answer_ms",
+                "ready_ms",
+            ];
+            for key in keys {
                 if let Some(v) = r.get(key).filter(|v| !v.is_null()) {
                     line.push_str(&format!("{}{key}={}", if line.is_empty() { "" } else { " " }, text(v)));
                 }
@@ -2596,6 +2611,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{line}")?;
             if let Some(e) = r["ready_error"].as_str() {
                 writeln!(err, "simee: continued, not ready: {e}")?;
+            }
+            if let Some(e) = r["clock_error"].as_str() {
+                writeln!(err, "simee: {e}")?;
             }
         }
         Cmd::Settle { device, timeout, settle_cpu, ready, backend } => {
@@ -3890,7 +3908,7 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
 /// `park`'s result (and a `boot-many --park-spare` device's) as one line.
 fn park_line(r: &Value) -> String {
     let mut line = format!("device={}", text(&r["device"]));
-    for key in ["stopped", "procs", "passes", "gone", "stop_ms", "settle_check_s"] {
+    for key in ["stopped", "procs", "passes", "gone", "frozen", "stop_ms", "settle_check_s"] {
         if let Some(v) = r.get(key) {
             line.push_str(&format!(" {key}={v}"));
         }

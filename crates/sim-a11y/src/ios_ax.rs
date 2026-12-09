@@ -789,11 +789,48 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     if let Some([dx, dy]) = raw.remote_offset {
         native.insert("remote_offset".into(), json!([(dx * scale).round() as i64, (dy * scale).round() as i64]));
     }
-    n.native = native;
     let below = in_remote || raw.remote_frame.is_some();
     n.children =
         child_keys(&raw.children, &key).into_iter().zip(&raw.children).map(|(k, c)| node(c, window_pid, scale, k, below)).collect();
+    // A link's own text isn't searched: web content gives a link a link-role child with its label.
+    let shown = match role {
+        Role::Link => None,
+        Role::TextField => n.value.as_deref(),
+        _ => n.label.as_deref(),
+    };
+    let found = shown.map(|s| links(s, &n.children)).unwrap_or_default();
+    if !found.is_empty() {
+        native.insert("links".into(), Value::Array(found));
+    }
+    n.native = native;
     n
+}
+
+/// The links in a node's text (#2431), Android's `native.links` shape: one `{start, end, text,
+/// url}` per child with the link role whose label is in `text`, `start` and `end` in UTF-16 units.
+/// iOS gives a text's inline links as child elements (SwiftUI's `LinkElement`; UIKit's link
+/// subelements of a text view), not as ranges, so each is found in the text in order, the next
+/// one searched after the last, and a link whose label isn't there is left out. `url` is the
+/// link's own, when the helper read one.
+fn links(text: &str, children: &[A11yNode]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for c in children.iter().filter(|c| c.role == Role::Link) {
+        let Some(label) = c.label.as_deref() else { continue };
+        let Some(at) = text[from..].find(label).map(|i| from + i) else { continue };
+        let start = text[..at].encode_utf16().count();
+        let end = start + label.encode_utf16().count();
+        let mut link = serde_json::Map::new();
+        link.insert("start".into(), json!(start));
+        link.insert("end".into(), json!(end));
+        link.insert("text".into(), json!(label));
+        if let Some(url) = c.native.get("url").filter(|u| u.is_string()) {
+            link.insert("url".into(), url.clone());
+        }
+        out.push(Value::Object(link));
+        from = at + label.len();
+    }
+    out
 }
 
 /// Each child's key under `parent`: `role#identifier` when the identifier is unique among its

@@ -67,7 +67,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
-    ("park_spare", "parking stops a simulator's process tree; an emulator's guest clock would jump"),
+    ("park_spare", "an Android boot doesn't settle; `park` each spare once `settle` says it has"),
 ];
 
 /// `launch` parameters only iOS devices take, and why.
@@ -924,6 +924,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }))
         }
         "shutdown" => null(android.shutdown(&d)),
+        // Parking freezes the guest's clock over emu's console (#2717).
+        "park" => crate::android_park::park(&android, &d, p, |check| settle(&android, &d, check)),
+        "unpark" => crate::android_park::unpark(&android, &d, p),
         m if crate::android_state::is_method(m) => crate::android_state::call(&android, &d, m, p),
         // The guest's layout, which tap, swipe and touch take (a folded foldable's outer screen).
         "screen" => d.layout_size().map(|(w, h)| json!({"width": w, "height": h})),
@@ -2348,6 +2351,15 @@ mod tests {
         assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64));
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 6, "the end record, the footer and the block, by auto then stock: {:?}", adb.calls());
+
+        // An APK signed with v1 alone (#2675): its PKCS#7 file names the signer.
+        use sim_core::apk_sign::testing::{fake_cert, v1_apk};
+        let (ca, leaf) = (fake_cert(1, "ca"), fake_cert(9, "leaf"));
+        std::fs::write(tools.join("base.apk"), v1_apk(&[ca, leaf], 1)).expect("v1 apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("v1");
+        assert_eq!(out["signing"]["scheme"], "v1", "{out}");
+        assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64), "{out}");
+        assert_eq!(out["signing"]["certificates"].as_array().map(Vec::len), Some(1), "{out}");
 
         // An APK that isn't a readable ZIP degrades to empty signing with the reason.
         std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
