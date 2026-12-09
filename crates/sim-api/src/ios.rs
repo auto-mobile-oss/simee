@@ -1761,10 +1761,22 @@ fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
     let interface =
         sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
     let o = s.set().and_then(|set| crate::observe_ios::on_screen(set, &info.udid));
+    foreground_native_answer(lockstate, blanked, interface.as_str(), o)
+}
+
+/// `foreground`'s native answer from its reads: a failed one nulls its own fields (the lock state:
+/// `locked` and `keyguard_showing`; the apps: `bundle_id`, `pid` and `app_switcher`), and only both
+/// failing fails the call.
+fn foreground_native_answer(
+    lockstate: Result<u64, String>,
+    blanked: Option<u64>,
+    interface: &str,
+    o: Result<sim_a11y::ios_ax::Observation, String>,
+) -> Result<Value, String> {
     if let (Err(lock), Err(apps)) = (&lockstate, &o) {
         return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
     }
-    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface.as_str()), o.ok().as_ref()).to_json())
+    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), o.ok().as_ref()).to_json())
 }
 
 /// `simctl` in `d`'s own device set.
@@ -5452,6 +5464,51 @@ mod tests {
             assert!(e.contains(name) && e.contains("Android only"), "{e}");
         }
         assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
+    /// `foreground`'s native path (#2627): one failed read nulls its own fields and the call
+    /// answers; only both failing fails it (so `auto` can fall back to stock).
+    #[test]
+    fn foreground_one_failed_read_nulls_its_fields() {
+        use sim_a11y::ios_ax::{Observation, Window, WindowKind};
+        use sim_a11y::{A11yNode, Role};
+        let app = Window {
+            pid: 812,
+            bundle_id: Some("com.apple.Preferences".into()),
+            kind: WindowKind::Application,
+            class: None,
+            bounds: None,
+            focused: false,
+            root: A11yNode::new(Role::Other),
+        };
+        let o = || Observation {
+            windows: vec![app.clone()],
+            focus: None,
+            errors: vec![],
+            enabled_app_accessibility: false,
+            automation: None,
+            helper_ms: 0.0,
+        };
+        let failed = || Err::<Observation, String>("the helper didn't start".into());
+        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Ok(o())).expect("both read");
+        assert_eq!(
+            (f["bundle_id"].as_str(), f["pid"].as_i64(), f["locked"].as_bool()),
+            (Some("com.apple.Preferences"), Some(812), Some(false))
+        );
+        // The apps failed: their fields are null, the lock state stands.
+        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", failed()).expect("lock state read");
+        assert!(f["bundle_id"].is_null() && f["pid"].is_null() && f["app_switcher"].is_null(), "{f}");
+        assert_eq!(
+            (f["keyguard_showing"].as_bool(), f["locked"].as_bool(), f["screen_on"].as_bool()),
+            (Some(true), Some(true), Some(true))
+        );
+        // The lock state failed: locked and keyguard_showing are null, the front app stands.
+        let f = super::foreground_native_answer(Err("notify".into()), None, "portrait", Ok(o())).expect("apps read");
+        assert!(f["locked"].is_null() && f["keyguard_showing"].is_null() && f["screen_on"].is_null(), "{f}");
+        assert_eq!((f["bundle_id"].as_str(), f["orientation"].as_str()), (Some("com.apple.Preferences"), Some("portrait")));
+        // Both failed: the call fails, naming both.
+        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", failed()).expect_err("both failed");
+        assert!(e.contains("lock state: notify") && e.contains("didn't start"), "{e}");
     }
 
     use std::time::Duration;
