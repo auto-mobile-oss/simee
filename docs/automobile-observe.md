@@ -75,7 +75,7 @@ a direction for later.
   as broadcasts to CtrlProxy (`dev.jasonpearson.automobile.sdk.EVENT_BATCH`, `...sdk.ANR`;
   `SdkBatchReceivers.kt`). With no CtrlProxy installed, nothing receives them. Direction: move the
   channel to a socket that simee's reader or simee itself listens on, so the SDK sends to it and
-  AutoMobile reads it through simee. That needs a design issue on both sides; it is not filed yet.
+  AutoMobile reads it through simee. The design is [design/sdk-channel.md](design/sdk-channel.md) (#2478).
 
 ## iOS
 
@@ -268,7 +268,7 @@ before.** Each is ready to paste.
    to them on simee devices, keyed by the observe node's `key`.
 7. **Design a socket channel for the AutoMobile SDK.**
    Replace the SDK's broadcasts to CtrlProxy (`EVENT_BATCH`, `ANR`) with a socket that works without
-   CtrlProxy installed; needs a matching simee design issue.
+   CtrlProxy installed; simee's side is [design/sdk-channel.md](design/sdk-channel.md) (#2478).
 
 The fixtures named in item 2 live in `crates/sim-core/testdata/observe/`, and the sim-core test
 `a11y/automobile_fixture_tests.rs` parses each with the v1 types and checks its hashes:
