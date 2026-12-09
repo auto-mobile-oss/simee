@@ -261,6 +261,12 @@ opt-level = 1
 [profile.dev.package.simee-emu]
 opt-level = 1
 
+# simee-body's meshes are built and checked by tests that sweep every device body (the two
+# heaviest took 8 to 18 s instrumented at opt-level 0, #2632), and the desktop draws them: this one
+# crate optimized costs little to build and takes those sweeps to a second or two.
+[profile.dev.package.simee-body]
+opt-level = 2
+
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).
 [profile.test.package.simee-emu-vmm]
