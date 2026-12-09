@@ -16,6 +16,8 @@
 #   4. per API       `emu -provision API -no-renderer` (no arm64 Linux renderer yet: #2239), then
 #                    scripts/bench/android-boot.sh --arms emu: cold and warm boots to
 #                    sys.boot_completed, peak RSS and the guest microbenchmarks, --rounds rounds.
+#                    A KVM boot is refused without `emu -no-renderer` (#2239), so the boot step
+#                    fails fast until a renderer exists for arm64 Linux; the smoke step is unaffected.
 # Everything lands in <out>/arm64-kvm-<kind>-<time>/ (out: bench/results), with summary.md.
 #
 # The SDK is $ANDROID_HOME (default ~/Android/Sdk). Until #2236 lands, `emu -provision` installs

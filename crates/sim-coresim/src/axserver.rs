@@ -40,7 +40,7 @@ use std::time::Duration;
 
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
-use sim_core::a11y::ios_ax::{self, Observation, Reply, Screen};
+use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
 use sim_core::a11y::watch::{self, IosWatchMessage, Settled, pokes::Event};
 
 use crate::{Device, Error, Result};
@@ -66,6 +66,15 @@ const SET_WITHIN: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 /// The directory under simee's state directory that holds the assert markers.
 const MARKER_DIR: &str = "ios-automation";
+/// An assert's refusal ([`Error::Invalid`]) where there is no state directory for its marker (no
+/// `HOME` and no `SIMEE_STATE_DIR`); [`needs_state_dir`] tells it.
+pub const NO_STATE_DIR: &str = "asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)";
+
+/// Whether `e` is an assert's refusal for want of a state directory for its marker
+/// ([`NO_STATE_DIR`]): a caller that reads without asserting then can tell it from other errors.
+pub fn needs_state_dir(e: &Error) -> bool {
+    matches!(e, Error::Invalid(message) if message == NO_STATE_DIR)
+}
 
 /// Runs the helper as a one-shot setter on the device (after the helper exited): the switches it
 /// left. Given `None` it only reads them. A test's stand-in records instead.
@@ -141,7 +150,7 @@ impl AxServer {
     fn start_helper(device: &Device, program: &Path) -> Result<Self> {
         let ty = device.device_type()?;
         if !(ty.screen_scale > 0.0 && ty.screen_width >= 1.0 && ty.screen_height >= 1.0) {
-            return Err(Error::Unavailable(format!("{}: the device type gives no screen size and scale", ty.name)));
+            return Err(Error::Unusable(format!("{}: the device type gives no screen size and scale", ty.name)));
         }
         let screen =
             Screen { scale: ty.screen_scale, width_px: ty.screen_width.round() as u32, height_px: ty.screen_height.round() as u32 };
@@ -250,6 +259,13 @@ impl AxServer {
     /// assert puts back is what they are now), claims the device and turns automation mode on.
     /// Nothing happens when it already asserts. Refused as `start_with` refuses an assert; a
     /// refusal leaves it reporting.
+    ///
+    /// The device's marker is looked at first, as `start_with` does: a live holder's refuses it
+    /// (`busy: ...`) without asking the helper anything, and one whose owner is gone or released
+    /// is undone (a marker that can't be is refused, not `busy`: no holder will let it go). A
+    /// holder removes its marker only once its switches are back, so with none there the prior
+    /// read next is the device's own, never a holder's on that this assert would then put back
+    /// at its stop.
     pub fn assert_automation(&mut self) -> Result<()> {
         let marker = self.udid.as_deref().and_then(marker_path);
         self.assert_automation_at(marker)
@@ -260,14 +276,16 @@ impl AxServer {
         if self.automation.mode == AutomationMode::Assert {
             return Ok(());
         }
-        if self.automation.restorer.is_none() {
+        let Some(restorer) = self.automation.restorer.as_mut() else {
             return Err(automation_error("this runtime's helper can't say whether automation mode is on, so it can't assert it"));
-        }
+        };
+        let path = marker.ok_or_else(|| Error::Invalid(NO_STATE_DIR.into()))?;
+        recover(&path, self.udid.as_deref().unwrap_or_default(), AutomationMode::Assert, restorer).map_err(undo_refused)?;
         let body = self.request_raw(&ios_automation::request(AutomationMode::Report), Duration::ZERO)?;
         let answer = ios_automation::parse_answer(&body).map_err(|e| automation_error(&e))?;
         self.automation.prior = Some(answer.prior);
         self.automation.last = Some(answer.now.automation);
-        self.assert_with(marker)
+        self.assert_with(Some(path))
     }
 
     /// The assert half of [`AxServer::begin_automation`], once the prior is known.
@@ -276,9 +294,7 @@ impl AxServer {
         let Some(prior) = self.automation.prior else {
             return Err(automation_error("the device's switches weren't read, so an assert couldn't put them back"));
         };
-        let path = marker.ok_or_else(|| {
-            Error::Invalid("asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)".into())
-        })?;
+        let path = marker.ok_or_else(|| Error::Invalid(NO_STATE_DIR.into()))?;
         let me = owner();
         let token = format!("{}-{}-{}", me.0, me.1, NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         let marker = Marker { udid: udid.clone(), owner_pid: me.0, owner_start_ns: me.1, token: token.clone(), prior, turned_off: false };
@@ -371,6 +387,11 @@ impl AxServer {
         }
     }
 
+    /// The socket the helper listens on: [`Prefs::connect`] opens a connection of its own there.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     /// Settles the screen before a read (owner decision C on #2119): when the device's automation
     /// mode is already on, the helper runs the run-loop-idle and animations-done actions on each
     /// app on screen and waits up to `wait` for their answers; otherwise it answers at once with
@@ -455,6 +476,63 @@ impl AxServer {
         self.stream.write_all(frame).map_err(|e| format!("sending to the helper: {e}"))?;
         self.stream.set_read_timeout(Some(within)).ok();
         read_frame(&mut self.stream).map_err(|e| read_error(&e, within))
+    }
+}
+
+/// A connection of its own to a running helper, for preferences alone (#2744): the helper serves
+/// each connection on its own thread and answers `defaults` without its request lock, so a
+/// preference never waits behind an observation or a settle on the server's connection, and the
+/// caller needn't hold the server's lock either.
+pub struct Prefs {
+    stream: UnixStream,
+}
+
+/// Why a [`Prefs`] request has no answer.
+#[derive(Debug)]
+pub enum PrefsError {
+    /// Nothing reached the helper, or it refused the request: nothing changed on the device.
+    Untouched(Error),
+    /// The request went out and no answer came in time: the helper may still carry it out.
+    Unanswered(Error),
+}
+
+impl Prefs {
+    /// Connects to the helper listening on `socket` ([`AxServer::socket`]).
+    pub fn connect(socket: &Path) -> Result<Prefs> {
+        let stream = UnixStream::connect(socket).map_err(|e| service(format!("connecting to the helper: {e}")))?;
+        stream.set_write_timeout(Some(WRITE_WITHIN)).ok();
+        Ok(Prefs { stream })
+    }
+
+    /// What the device's `defaults` would print for `args`, answered by the helper through
+    /// CFPreferences in one round trip within `within`: [`Defaults::Stock`] for a form it leaves to
+    /// the device's own `defaults`. A connection whose helper has gone (it closed its end) is
+    /// [`PrefsError::Untouched`] before anything is sent. After an error the connection is done.
+    pub fn defaults(&mut self, args: &[String], within: Duration) -> std::result::Result<Defaults, PrefsError> {
+        let untouched = |m: String| PrefsError::Untouched(service(m));
+        if self.closed() {
+            return Err(untouched("the helper closed its end of the connection".into()));
+        }
+        let frame = ios_ax::encode_frame(&ios_ax::defaults_request(args)).map_err(|e| PrefsError::Untouched(Error::Invalid(e)))?;
+        // A failed write leaves at most part of a frame, which the helper never acts on.
+        self.stream.write_all(&frame).map_err(|e| untouched(format!("sending to the helper: {e}")))?;
+        self.stream.set_read_timeout(Some(within.max(Duration::from_millis(1)))).ok();
+        let body = read_frame(&mut self.stream).map_err(|e| {
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            PrefsError::Unanswered(service(read_error(&e, within)))
+        })?;
+        ios_ax::parse_defaults(&body).map_err(untouched)
+    }
+
+    /// Whether the connection can't carry a request: the helper closed its end (it exited), or
+    /// bytes nobody asked for wait on it. Only a read that would block says it can (one that
+    /// reads a stray byte has spoiled a connection that was already spoiled).
+    fn closed(&self) -> bool {
+        if self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let idle = matches!((&self.stream).read(&mut [0u8; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        self.stream.set_nonblocking(false).is_err() || !idle
     }
 }
 
@@ -715,6 +793,17 @@ fn finish(path: &Path, token: &str, restored: bool) {
     .ok();
 }
 
+/// A failed undo of a stale marker, as an automation refusal: the setter's own errors (a device
+/// that can't be reopened, an exec that failed or timed out) are kept as they are only when they
+/// are already of the automation kind, so a caller that gives way to automation errors gives way
+/// to these too, and none of them reads as `busy` (no holder will let the marker go).
+fn undo_refused(e: Error) -> Error {
+    match e {
+        Error::Service { op: "automation", .. } => e,
+        e => automation_error(&format!("undoing a stale marker: {e}")),
+    }
+}
+
 fn automation_error(message: &str) -> Error {
     Error::Service { op: "automation", message: message.to_string() }
 }
@@ -817,6 +906,83 @@ mod tests {
         assert_eq!(seen[1]["op"], "observe");
         assert_eq!(seen[1]["wait_ms"], ios_ax::DEFAULT_WAIT_MS);
         assert!(!socket.exists(), "the socket is removed");
+    }
+
+    /// A stand-in helper's socket for [`Prefs`]: one connection, each frame answered by `answer`
+    /// (`None`: no answer, the connection held open until the client hangs up).
+    fn prefs_stand_in(answer: fn(&serde_json::Value) -> Option<String>) -> (PathBuf, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        let socket = socket_path().expect("path");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let helper = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut seen = Vec::new();
+            let mut header = [0u8; 4];
+            while conn.read_exact(&mut header).is_ok() {
+                let mut body = vec![0; ios_ax::frame_len(header).expect("len")];
+                conn.read_exact(&mut body).expect("body");
+                let req: serde_json::Value = serde_json::from_slice(&body).expect("json");
+                let reply = answer(&req);
+                seen.push(req);
+                match reply {
+                    Some(r) if conn.write_all(&ios_ax::encode_frame(r.as_bytes()).expect("frame")).is_ok() => {}
+                    Some(_) => break,
+                    None => {}
+                }
+            }
+            seen
+        });
+        (socket, helper)
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn defaults_is_one_round_trip_on_a_connection_of_its_own() {
+        let (socket, helper) = prefs_stand_in(|req| match req["argv"][0].as_str() {
+            Some("read") => Some(r#"{"t":"defaults","out":"1\n","err":""}"#.into()),
+            Some("import") => Some(r#"{"t":"defaults","stock":true,"why":"not a form the helper answers"}"#.into()),
+            _ => Some(r#"{"t":"error","code":"bad_request","message":"unknown op"}"#.into()),
+        });
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        let within = Duration::from_secs(5);
+        let read = prefs.defaults(&args(&["read", "com.apple.Accessibility", "InvertColorsEnabled"]), within).expect("read");
+        assert_eq!(read, Defaults::Printed { out: "1\n".into(), err: String::new() });
+        let other = prefs.defaults(&args(&["import", "a", "b"]), within).expect("answered");
+        assert_eq!(other, Defaults::Stock("not a form the helper answers".into()));
+        // A refusal changed nothing: the caller may run the stock tool.
+        assert!(matches!(prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), within), Err(PrefsError::Untouched(_))));
+        drop(prefs);
+        let seen = helper.join().expect("helper");
+        std::fs::remove_file(&socket).ok();
+        assert_eq!(seen[0]["op"], "defaults");
+        assert_eq!(seen[0]["argv"], serde_json::json!(["read", "com.apple.Accessibility", "InvertColorsEnabled"]));
+    }
+
+    #[test]
+    fn an_unanswered_defaults_is_bounded_and_says_it_went_out() {
+        let (socket, helper) = prefs_stand_in(|_| None);
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        let t = std::time::Instant::now();
+        let e = prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), Duration::from_millis(200));
+        assert!(matches!(e, Err(PrefsError::Unanswered(_))), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(3), "bounded by the budget, not the observe slack: {:?}", t.elapsed());
+        drop(prefs);
+        assert_eq!(helper.join().expect("helper").len(), 1, "it went out");
+        std::fs::remove_file(&socket).ok();
+    }
+
+    #[test]
+    fn a_defaults_on_a_connection_the_helper_closed_sends_nothing() {
+        let socket = socket_path().expect("path");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let mut prefs = Prefs::connect(&socket).expect("connect");
+        drop(listener.accept().expect("accept"));
+        drop(listener);
+        let e = prefs.defaults(&args(&["write", "d", "k", "-string", "v"]), Duration::from_secs(1));
+        assert!(matches!(e, Err(PrefsError::Untouched(_))), "{e:?}");
+        std::fs::remove_file(&socket).ok();
     }
 
     #[test]
@@ -981,6 +1147,119 @@ mod tests {
         assert_eq!(asserts, 1, "one assert request");
         assert_eq!(*asked.lock().expect("lock"), [OFF], "the switches as they were before the assert");
         assert!(!marker.0.exists(), "released");
+    }
+
+    #[test]
+    fn a_turn_to_assert_refuses_a_live_holder_before_asking_the_helper() {
+        let marker = TempMarker::new("held-first");
+        let me = owner();
+        // Another claim of a live process (this one, another token): a holder's marker.
+        let held = Marker { udid: "AB-CD".into(), owner_pid: me.0, owner_start_ns: me.1, token: "h".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &held, "AB-CD").expect("claims");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        let refused = server.assert_automation_at(Some(marker.0.clone()));
+        assert!(matches!(&refused, Err(Error::Service { message, .. }) if message.starts_with("busy: ")), "{refused:?}");
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        drop(server);
+        let seen = helper.join().expect("helper");
+        // Only `begin_automation`'s read: the held marker answered before the helper was asked,
+        // so a prior read while the holder's switches are on never happens.
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(asked.lock().expect("lock").is_empty());
+        let left = Marker::from_json(&std::fs::read_to_string(&marker.0).expect("marker")).expect("reads");
+        assert_eq!(left, held, "the holder's marker is left as it was");
+    }
+
+    #[test]
+    fn a_turn_to_assert_undoes_a_stale_marker_and_asserts() {
+        let marker = TempMarker::new("stale-first");
+        // Its owner is gone (simee and helper both killed): no one will ever remove it.
+        let gone =
+            Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, owner_start_ns: 1, token: "x".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &gone, "AB-CD").expect("writes");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        server.assert_automation_at(Some(marker.0.clone())).expect("the stale marker gave way");
+        assert_eq!(server.automation_mode(), AutomationMode::Assert);
+        assert_eq!(*asked.lock().expect("lock"), [ON], "the gone owner's prior put back first");
+        drop(server);
+        helper.join().expect("helper");
+        assert_eq!(*asked.lock().expect("lock"), [ON, OFF], "then this assert's own prior at its stop");
+        assert!(!marker.0.exists());
+    }
+
+    #[test]
+    fn a_stale_marker_that_cant_be_undone_is_refused_but_not_busy() {
+        let marker = TempMarker::new("stale-stuck");
+        let gone =
+            Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, owner_start_ns: 1, token: "x".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &gone, "AB-CD").expect("writes");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, _) = recording(false);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        match server.assert_automation_at(Some(marker.0.clone())) {
+            // Not `busy`: no holder will ever let it go, so a caller shouldn't wait for one.
+            Err(Error::Service { op: "automation", message }) => assert!(!message.starts_with("busy: "), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        drop(server);
+        helper.join().expect("helper");
+        assert!(marker.0.exists(), "left for the next start that can undo it");
+    }
+
+    #[test]
+    fn a_stale_marker_whose_undo_fails_otherwise_is_an_automation_refusal_not_busy() {
+        let failures: [fn() -> Error; 4] = [
+            || Error::NotFound("AB-CD".into()),
+            || Error::Invalid("pipe: broken".into()),
+            || Error::TimedOut { op: "exec", after: Duration::from_secs(10) },
+            || Error::Unusable("no runtime root".into()),
+        ];
+        for (n, failure) in failures.into_iter().enumerate() {
+            let marker = TempMarker::new(&format!("stale-undo-{n}"));
+            let gone = Marker {
+                udid: "AB-CD".into(),
+                owner_pid: i32::MAX as u32,
+                owner_start_ns: 1,
+                token: "x".into(),
+                prior: ON,
+                turned_off: false,
+            };
+            claim(&marker.0, &gone, "AB-CD").expect("writes");
+            let (mut server, helper) = stand_in(automation_device);
+            let restorer: Restorer = Box::new(move |to| match to {
+                None => Ok(ON),
+                Some(_) => Err(failure()),
+            });
+            server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+            match server.assert_automation_at(Some(marker.0.clone())) {
+                Err(Error::Service { op: "automation", message }) => {
+                    assert!(!message.starts_with("busy: "), "{message}");
+                    assert!(message.starts_with("undoing a stale marker: "), "{message}");
+                }
+                other => panic!("{n}: {other:?}"),
+            }
+            assert_eq!(server.automation_mode(), AutomationMode::Report);
+            drop(server);
+            helper.join().expect("helper");
+            assert!(marker.0.exists(), "left for the next start that can undo it");
+        }
+    }
+
+    #[test]
+    fn an_assert_without_a_state_directory_says_so_by_its_kind() {
+        let (mut server, helper) = stand_in(automation_device);
+        server.begin_automation(AutomationMode::Report, None, recording(true).0).expect("reads");
+        let refused = server.assert_automation_at(None).expect_err("no marker path");
+        assert!(needs_state_dir(&refused), "{refused:?}");
+        assert!(!needs_state_dir(&Error::Invalid("thread: no".into())));
+        assert!(!needs_state_dir(&automation_error(NO_STATE_DIR)), "another kind with the same words");
+        drop(server);
+        helper.join().expect("helper");
     }
 
     #[test]
@@ -1252,6 +1531,17 @@ mod tests {
         ] {
             assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
         }
+        // Preferences go through public CFPreferences, in the domain `defaults` uses, and don't
+        // wait behind a read (#2744).
+        for needed in ["CFPreferencesCopyValue(", "CFPreferencesCopyMultiple(", "CFPreferencesSetValue(", "kCFPreferencesAnyHost"] {
+            assert!(AXSERVER_SOURCE.contains(needed), "{needed}");
+        }
+        assert!(!AXSERVER_SOURCE.contains("CFPreferencesCopyAppValue"), "an app value falls back to the global domain; defaults doesn't");
+        // An -array element stock would parse as a plist goes to stock; a -bool of 1 or 0 too (stock
+        // refuses it); a change cfprefsd didn't take puts the prior value back and isn't stock's.
+        assert!(AXSERVER_SOURCE.contains("NSPropertyListSerialization propertyListWithData:data"));
+        assert!(!AXSERVER_SOURCE.contains(r#"[l isEqual:@"1"]"#) && !AXSERVER_SOURCE.contains(r#"[l isEqual:@"0"]"#));
+        assert!(!AXSERVER_SOURCE.contains("stock(@\"cfprefsd refused"), "a refused change never falls back to stock");
         // Retried while a process's accessibility server loads.
         assert!(AXSERVER_SOURCE.contains("c == -25215 || c == -25218"));
         assert!(AXSERVER_ENTITLEMENTS.contains("com.apple.runningboard.process-state"));

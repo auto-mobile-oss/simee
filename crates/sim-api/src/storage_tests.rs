@@ -62,6 +62,10 @@ impl Host for Fake {
         self.calls.push(format!("stub {}", item.id));
         Ok(item.bytes.unwrap_or(0))
     }
+    fn remove_leftover(&mut self, item: &Item) -> Result<u64, String> {
+        self.calls.push(format!("leftover {}", item.id));
+        Ok(item.bytes.unwrap_or(0))
+    }
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
         self.calls.push(format!("recording {}", item.id));
         Ok(())
@@ -675,7 +679,7 @@ fn storage_measures_only_what_it_lists() {
 
 #[test]
 fn sized_kinds_are_the_kinds_storage_lists() {
-    let kinds = crate::tooling::KINDS.iter().chain(sim_core::apple_tooling::KINDS);
+    let kinds = crate::tooling::KINDS.iter().chain(sim_apple_tooling::apple_tooling::KINDS);
     let inv = json!({"items": kinds.map(|k| json!({"kind": k, "id": format!("x-{k}"), "path": "/nowhere"})).collect::<Vec<_>>()});
     let mut listed: Vec<String> = model::from_inventory(&inv, &Facts::default()).into_iter().map(|i| i.source).collect();
     listed.sort();

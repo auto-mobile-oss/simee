@@ -13,7 +13,7 @@
 //! overflow stack back to the task's), so a cycle in a corrupt chain ends instead of looping. A
 //! zero FP or return address ends the chain (the kernel's final record has both zero).
 
-use sim_core::profile::Stop;
+use sim_trace::profile::Stop;
 
 use super::mmu::{PhysMem, Translation};
 

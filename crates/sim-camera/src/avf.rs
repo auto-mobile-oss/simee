@@ -1480,10 +1480,28 @@ mod tests {
         });
     }
 
-    fn temp_clip(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sim-camera-video-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).ok();
-        dir.join(name)
+    /// A clip's path in a directory of its own, removed when this drops (#2754).
+    struct Clip {
+        path: std::path::PathBuf,
+        _dir: sim_core::scratch::Scratch,
+    }
+
+    impl std::ops::Deref for Clip {
+        type Target = std::path::PathBuf;
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.path
+        }
+    }
+
+    impl AsRef<std::path::Path> for Clip {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    fn temp_clip(name: &str) -> Clip {
+        let dir = sim_core::scratch::Scratch::new("sim-camera-video");
+        Clip { path: dir.join(name), _dir: dir }
     }
 
     fn near(px: [u8; 4], want: [u8; 4]) -> bool {
@@ -1545,7 +1563,7 @@ mod tests {
     #[test]
     fn a_missing_or_unreadable_video_file_says_why() {
         let missing = temp_clip("missing.mov");
-        let err = crate::synth::open(&crate::SourceSpec::Video(missing)).err();
+        let err = crate::synth::open(&crate::SourceSpec::Video(missing.path.clone())).err();
         assert!(matches!(&err, Some(Error::Io(m)) if m.contains("missing.mov")), "{err:?}");
         let text = temp_clip("notes.mov");
         std::fs::write(&text, b"not a movie").ok();

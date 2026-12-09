@@ -23,6 +23,8 @@ videotoolbox = []
 
 [dependencies]
 sim-core.workspace = true
+# `xcode`/`xcode_host`: which Xcode's SimulatorKit and CoreSimulator load, and the errors' hints.
+sim-apple-tooling.workspace = true
 
 # The simulator service is macOS-only; elsewhere the crate compiles to nothing.
 [target.'cfg(target_os = "macos")'.dependencies]

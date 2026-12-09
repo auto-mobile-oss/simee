@@ -1,12 +1,14 @@
 //! Service context, device sets and devices.
 
 use std::ptr;
+use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSError, NSString};
+use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, boot_call};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
@@ -15,30 +17,31 @@ use sim_core::platform::Platform;
 use crate::display::Display;
 use crate::error::{Error, Result};
 use crate::hid::Hid;
-use crate::rt::{self, CGSize, Library, Obj};
+use crate::rt::{self, CGSize, Library, Obj, SendObj};
 
-const CORE_SIMULATOR: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
+use sim_apple_tooling::xcode_host::CORE_SIMULATOR;
 
 /// The developer directory to use: `DEVELOPER_DIR`, else the first Xcode that has SimulatorKit
-/// (the selection link, `xcode-select -p`, an installed Xcode; `sim_core::xcode`), resolved once per
+/// (the selection link, `xcode-select -p`, an installed Xcode; `sim_apple_tooling::xcode`), resolved once per
 /// process. The error names what was tried.
 pub fn developer_dir() -> Result<String> {
-    sim_core::xcode_host::developer_dir().map_err(Error::Unavailable)
+    sim_apple_tooling::xcode_host::developer_dir().map_err(Error::Setup)
 }
 
 /// Where SimulatorKit may be for a developer directory, in the order to try.
 fn simulator_kit_candidates(developer_dir: &str) -> Vec<String> {
-    sim_core::xcode::simulator_kit_paths(developer_dir)
+    sim_apple_tooling::xcode::simulator_kit_paths(developer_dir)
 }
 
 /// Loads the first SimulatorKit of [`simulator_kit_candidates`] that opens, else
-/// [`Error::Unavailable`] naming every path tried.
+/// [`Error::Setup`] naming every path tried and the cause (a `DEVELOPER_DIR` on the Command Line
+/// Tools is named as such, with an installed Xcode that would work).
 fn open_simulator_kit(developer_dir: &str) -> Result<Library> {
     let candidates = simulator_kit_candidates(developer_dir);
     candidates
         .iter()
         .find_map(|path| Library::open(path).ok())
-        .ok_or_else(|| Error::Unavailable(format!("cannot load SimulatorKit (tried {})", candidates.join(", "))))
+        .ok_or_else(|| Error::Setup(sim_apple_tooling::xcode_host::no_simulator_kit(developer_dir, &candidates)))
 }
 
 /// What a boot hands the service besides the device ([`Device::boot_with`]).
@@ -169,9 +172,9 @@ mod developer_dir_tests {
     }
 
     #[test]
-    fn a_missing_simulator_kit_is_unavailable_and_names_every_path_tried() {
-        let Err(Error::Unavailable(msg)) = open_simulator_kit("/nonexistent/Xcode.app/Contents/Developer") else {
-            panic!("expected Error::Unavailable");
+    fn a_missing_simulator_kit_is_a_setup_error_and_names_every_path_tried() {
+        let Err(Error::Setup(msg)) = open_simulator_kit("/nonexistent/Xcode.app/Contents/Developer") else {
+            panic!("expected Error::Setup");
         };
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/SharedFrameworks/"), "{msg}");
         assert!(msg.contains("/nonexistent/Xcode.app/Contents/Developer/Library/PrivateFrameworks/"), "{msg}");
@@ -232,6 +235,71 @@ pub enum Appearance {
     Dark,
 }
 
+/// How long connecting to the simulator service may take ([`Context::open`]) before it is
+/// abandoned as wedged.
+pub const CONNECT_WITHIN: Duration = Duration::from_secs(120);
+
+/// Runs `call`, a blocking service call named `name`, on a watchdog thread bounded by `within`
+/// ([`sim_core::boot_watch::Watchdog::within`]); `op` names it in [`Error::TimedOut`]. With
+/// [`IfStuck::Refuse`] it answers [`Error::Stuck`] at once while a call abandoned earlier is still
+/// blocked in the service (#2380), instead of leaking another thread.
+///
+/// A call still blocked in the service at the deadline is abandoned: its thread is leaked and
+/// runs on until the service answers (or the process exits). That is safe because the thread owns
+/// everything it touches: its own retains of the objects it messages ([`SendObj`] clones, so the
+/// device and its options outlive every caller's handle and nothing is freed under it), no Rust
+/// lock or borrow of the caller's, and the frameworks it calls into are never unloaded
+/// ([`Library`] never `dlclose`s). When the service does answer, the thread drops the answer (the
+/// caller is gone), drains its own autorelease pool and releases its objects.
+fn watched<T: Send + 'static>(
+    op: &'static str,
+    name: String,
+    if_stuck: IfStuck,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match WATCHDOG.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
+        Ok(answer) => answer,
+        Err(Overran::Deadline) => Err(Error::TimedOut { op, after: within }),
+        Err(Overran::Stuck(pending)) => Err(Error::Stuck { op, pending }),
+        Err(Overran::Lost(why)) => Err(Error::Service { op, message: why }),
+    }
+}
+
+/// Connects to the simulator service for the developer directory within `within`: the shared
+/// service context and the SimulatorKit it loaded.
+fn connect(within: Duration) -> Result<(Obj, Library)> {
+    let dir = developer_dir()?;
+    Library::open(CORE_SIMULATOR).map_err(|_| Error::Setup(sim_apple_tooling::xcode::framework_missing(CORE_SIMULATOR, Some(&dir))))?;
+    let kit = open_simulator_kit(&dir)?;
+    let cls = rt::class(c"SimServiceContext")?;
+    if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
+        return Err(Error::Unavailable("method +[SimServiceContext sharedServiceContextForDeveloperDir:error:]".into()));
+    }
+    let at = dir.clone();
+    let context = watched("connect", "connect".into(), IfStuck::Refuse, within, move || {
+        // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
+        let context: std::result::Result<Obj, Retained<NSError>> =
+            unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
+        context.map(SendObj).map_err(|e| rt::service_error("connect", &e))
+    })
+    // The service's own text says it failed; the fix is first launch and a service restart.
+    .map_err(|e| match e {
+        Error::Service { op: "connect", message } => {
+            Error::Service { op: "connect", message: sim_apple_tooling::xcode::connect_failed(&message, Some(&at)) }
+        }
+        other => other,
+    })?;
+    Ok((context.0, kit))
+}
+
+/// Whether the simulator service answers within `within` (#2380): connects as [`Context::open`]
+/// does, without opening a device set. The service context is shared, so once this returns `Ok`
+/// the next [`Context::open`] connects at once.
+pub fn connect_within(within: Duration) -> Result<()> {
+    connect(within).map(drop)
+}
+
 /// A connection to the simulator service and one device set: the default set, or another
 /// directory of devices ([`Context::open`]).
 pub struct Context {
@@ -251,6 +319,12 @@ impl Context {
     /// Simulator.app opens a window for each device of the default set that boots; a device of
     /// another set (as `simctl --set` makes) boots with no window.
     pub fn open(set: Option<&str>) -> Result<Self> {
+        Self::open_within(set, CONNECT_WITHIN)
+    }
+
+    /// [`Context::open`], with connecting to the service bounded by `within` (#2380): a wedged
+    /// service is [`Error::TimedOut`] instead of a call that never returns.
+    pub fn open_within(set: Option<&str>, within: Duration) -> Result<Self> {
         if let Some(path) = set {
             if !path.starts_with('/') {
                 return Err(Error::Invalid(format!("a device set is an absolute path, not `{path}`")));
@@ -260,17 +334,7 @@ impl Context {
                 return Err(Error::Invalid(format!("the device set {path} doesn't exist: `create` a device in it to make it")));
             }
         }
-        let dir = developer_dir()?;
-        Library::open(CORE_SIMULATOR)?;
-        let kit = open_simulator_kit(&dir)?;
-        let cls = rt::class(c"SimServiceContext")?;
-        if cls.class_method(sel!(sharedServiceContextForDeveloperDir:error:)).is_none() {
-            return Err(Error::Unavailable("sharedServiceContextForDeveloperDir:error:".into()));
-        }
-        // SAFETY: the class method exists (checked) and takes (NSString, NSError**), returning an object.
-        let context: std::result::Result<Obj, Retained<NSError>> =
-            unsafe { msg_send![cls, sharedServiceContextForDeveloperDir: &*rt::nsstring(&dir), error: _] };
-        let context = context.map_err(|e| rt::service_error("connect", &e))?;
+        let (context, kit) = connect(within)?;
         let set: std::result::Result<Obj, Retained<NSError>> = match set {
             None => {
                 rt::require(&context, sel!(defaultDeviceSetWithError:))?;
@@ -478,15 +542,29 @@ fn matches(obj: &AnyObject, q: &str) -> bool {
 }
 
 fn runtime_info(r: &AnyObject) -> RuntimeInfo {
+    // SAFETY: `available` is a BOOL getter on SimRuntime (guarded by the responds check).
+    let available = rt::responds(r, sel!(available)) && unsafe { msg_send![r, available] };
     RuntimeInfo {
         identifier: rt::string_prop(r, sel!(identifier)),
         name: rt::string_prop(r, sel!(name)),
         version: rt::string_prop(r, sel!(versionString)),
         build: rt::string_prop(r, sel!(buildVersionString)),
-        // SAFETY: `available` is a BOOL getter on SimRuntime (guarded by the responds check).
-        available: rt::responds(r, sel!(available)) && unsafe { msg_send![r, available] },
+        available,
         platform: Platform::Ios,
+        availability_error: if available { None } else { availability_error(r) },
+        availability_fix: None,
     }
+}
+
+/// Why CoreSimulator can't use runtime `r` (`isAvailableWithError:`, what simctl prints as
+/// `availabilityError`); `None` when the selector is missing or it gives no error.
+fn availability_error(r: &AnyObject) -> Option<String> {
+    if !rt::responds(r, sel!(isAvailableWithError:)) {
+        return None;
+    }
+    // SAFETY: the method exists (checked) and takes (NSError**), returning BOOL.
+    let checked: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![r, isAvailableWithError: _] };
+    checked.err().map(|e| e.localizedDescription().to_string()).filter(|s| !s.trim().is_empty())
 }
 
 fn device_type_info(t: &AnyObject) -> DeviceTypeInfo {
@@ -521,6 +599,24 @@ fn device_type_info(t: &AnyObject) -> DeviceTypeInfo {
 pub struct Device {
     pub(crate) obj: Obj,
     kit: Library,
+}
+
+/// A device handed to another thread ([`Device::sendable`]), to run a call there that may not
+/// return, such as `shutdown --force`'s steps before its sweep (#2800).
+pub struct SendDevice {
+    obj: SendObj,
+    kit: Library,
+}
+
+// SAFETY: the device object is a `SendObj` (retained and messaged from any thread, see its note);
+// `kit` is a `dlopen` handle that is never closed, and `dlsym` on it is thread-safe.
+unsafe impl Send for SendDevice {}
+
+impl SendDevice {
+    /// The device again, on the thread that received it.
+    pub fn into_device(self) -> Device {
+        Device { obj: self.obj.0, kit: self.kit }
+    }
 }
 
 /// A registered state handler ([`Device::watch_state`]); dropping it unregisters the handler.
@@ -703,6 +799,11 @@ macro_rules! device_call {
 }
 
 impl Device {
+    /// This device, to hand to another thread ([`SendDevice`]): its own retain of the device.
+    pub fn sendable(&self) -> SendDevice {
+        SendDevice { obj: SendObj(self.obj.clone()), kit: self.kit }
+    }
+
     /// The device's UDID.
     pub fn udid(&self) -> String {
         rt::object_prop(&self.obj, sel!(UDID)).map(|u| rt::string_prop(&u, sel!(UUIDString))).unwrap_or_default()
@@ -849,6 +950,40 @@ impl Device {
         device_call!(self, "boot", bootWithOptions: &*options)
     }
 
+    /// [`Device::boot_with`], bounded by `within` (#2380): `bootWithOptions:` runs on a watchdog
+    /// thread with its own retains of the device and the options, and one still blocked at the
+    /// deadline is abandoned there (see `watched`) and answers [`Error::TimedOut`]. While an
+    /// abandoned connect or boot is still blocked in the service it answers [`Error::Stuck`] at
+    /// once.
+    pub fn boot_within(&self, opts: &BootOptions<'_>, within: Duration) -> Result<()> {
+        rt::require(&self.obj, sel!(bootWithOptions:error:))?;
+        let options = SendObj(boot_options(opts, &disabled_jobs_key()));
+        let device = SendObj(self.obj.clone());
+        watched("boot", boot_call(&self.udid()), IfStuck::Refuse, within, move || {
+            // Moved whole, so the thread owns both retains (not a capture of the fields).
+            let (device, options) = (device, options);
+            // SAFETY: the method exists (checked) and takes (NSDictionary, NSError**), returning
+            // BOOL; both objects are retained by this thread for the call.
+            let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.0, bootWithOptions: &*options.0, error: _] };
+            done.map_err(|e| rt::service_error("boot", &e))
+        })
+    }
+
+    /// [`Device::shutdown`], bounded by `within` (#2380): for stopping a device whose boot call was
+    /// abandoned, so it runs even while that call is still blocked in the service; one still
+    /// blocked itself at the deadline answers [`Error::TimedOut`].
+    pub fn shutdown_within(&self, within: Duration) -> Result<()> {
+        rt::require(&self.obj, sel!(shutdownWithError:))?;
+        let device = SendObj(self.obj.clone());
+        watched("shutdown", format!("shutdown {}", self.udid()), IfStuck::Proceed, within, move || {
+            let device = device;
+            // SAFETY: the method exists (checked) and takes NSError**, returning BOOL; the device
+            // is retained by this thread for the call.
+            let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.0, shutdownWithError: _] };
+            done.map_err(|e| rt::service_error("shutdown", &e))
+        })
+    }
+
     /// Shuts the device down.
     pub fn shutdown(&self) -> Result<()> {
         rt::require(&self.obj, sel!(shutdownWithError:))?;
@@ -957,7 +1092,7 @@ impl Device {
     pub fn runtime_root(&self) -> Result<String> {
         let runtime = rt::object_prop(&self.obj, sel!(runtime))?;
         let root = rt::string_prop(&runtime, sel!(root));
-        if root.is_empty() { Err(Error::Unavailable("runtime root".into())) } else { Ok(root) }
+        if root.is_empty() { Err(Error::Unusable("the device's runtime reports an empty root directory".into())) } else { Ok(root) }
     }
 
     /// Overrides status bar items. `None` leaves an item alone.

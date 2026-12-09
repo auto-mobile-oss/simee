@@ -9,11 +9,11 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 use sim_core::frame::Frame;
 use sim_core::ivf::Fourcc;
-use sim_core::playback::{self, FrameIndex, FrameRef, GopCache, Loc, Plan};
-use sim_core::recording::{Video, VideoState};
+use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+use sim_recording::playback::{self, FrameIndex, FrameRef, GopCache, Loc, Plan};
+use sim_recording::recording::{Video, VideoState};
 
 use super::decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, pipe_args};
 use super::read_tests::{FRAME_NS, OFFSET_NS, Rig, tag, video_fixture};

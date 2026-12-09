@@ -3,9 +3,10 @@
 //! the feed starts from and then each diff (or, after a reset, the whole frame again) as it comes,
 //! from the `watch` method's cursor long poll, until the feed ends, `--count` frames are out, or
 //! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back (on iOS,
-//! the helper, which puts back automation mode an `--automation assert` turned on, #2180).
+//! the helper, which puts back automation mode an observe or watch turned on, #2180, #2228).
 //! `act`, `global-action` and `hit-test` (#2115) act on a node by its window and key, run a global
-//! action, and find the node at a pixel, through the same reader.
+//! action, and find the node at a pixel, through the same reader. `keyboard` and `ime-action`
+//! (#2436) read or hide the software keyboard and perform the focused field's editor action.
 
 use std::io::Write;
 
@@ -18,10 +19,18 @@ pub struct ObserveArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     #[arg(default_value = "booted")]
     pub device: String,
-    /// iOS: `assert` turns the device's automation mode on and holds it until `observe-stop`;
-    /// `report` (the default) never sets it.
-    #[arg(long, value_parser = ["report", "assert"])]
+    /// iOS: left out, the call turns the device's automation mode on (device-wide; without it iOS
+    /// answers no windows) and puts it back as it was when the reader stops: as the call ends here,
+    /// or, when the call goes to a running `simee serve`, at `simee observe-stop` or the server's
+    /// end. If simee and its in-device helper are both killed, the next observe or watch puts it
+    /// back. `assert` fails where another simee process holds it instead of reading as it is; `off`
+    /// (`report`) never sets it. Every frame says `automation`.
+    #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
+    /// Which path reads it: `native` (simee's resident reader) or `auto`, which is the same;
+    /// `stock` is answered `unsupported` (no stock tool reads this).
+    #[arg(long, value_parser = ["auto", "native", "stock"])]
+    pub backend: Option<String>,
 }
 
 /// `simee watch`'s arguments.
@@ -36,8 +45,10 @@ pub struct WatchArgs {
     /// How long one poll waits for a change, in ms (the method's most is 60000).
     #[arg(long, default_value_t = 30_000)]
     pub wait_ms: u64,
-    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed.
-    #[arg(long, value_parser = ["report", "assert"])]
+    /// iOS: as `observe --automation`, asked by the call that starts (or joins) the feed; the
+    /// mode is put back when the watch ends here, or, when the call goes to a running `simee
+    /// serve`, at `simee observe-stop` or the server's end.
+    #[arg(long, value_parser = ["assert", "off", "report"])]
     pub automation: Option<String>,
 }
 
@@ -61,9 +72,10 @@ pub struct ActArgs {
     pub window: i64,
     /// The node's `key` in that window.
     pub key: String,
-    /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or `clear_text`.
+    /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or
+    /// `clear_text`; iOS: `set_text`, `append_text` or `clear_text` on a text field.
     pub action: String,
-    /// `set_text`'s text (`args.text`).
+    /// `set_text`'s and `append_text`'s text (`args.text`).
     #[arg(long)]
     pub text: Option<String>,
     /// The action's arguments as a JSON object (`{"start":0,"end":4}`).
@@ -73,6 +85,9 @@ pub struct ActArgs {
     /// observe (`{"label":"Battery"}`): a recycled row now showing something else answers `stale`.
     #[arg(long)]
     pub expect: Option<String>,
+    /// iOS: which path edits the text (`auto`, `native`, `stock`); only native exists.
+    #[arg(long)]
+    pub backend: Option<String>,
 }
 
 /// `simee global-action`'s arguments.
@@ -82,6 +97,32 @@ pub struct GlobalArgs {
     pub device: String,
     /// `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`...
     pub action: String,
+}
+
+/// `simee keyboard`'s arguments.
+#[derive(clap::Args)]
+pub struct KeyboardArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Hide a shown keyboard first (Back on Android, a hardware key on iOS) and wait for it to go.
+    #[arg(long)]
+    pub hide: bool,
+    /// auto (default), native (the UI reader) or stock (Android's dumpsys input_method).
+    #[arg(long)]
+    pub backend: Option<String>,
+}
+
+/// `simee ime-action`'s arguments.
+#[derive(clap::Args)]
+pub struct ImeActionArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// The focused field's action: go, search, send, done or next.
+    pub action: String,
+    /// auto (default), native (act ime_enter, or iOS's Return key) or stock (`input keyevent KEYCODE_ENTER`).
+    #[arg(long)]
+    pub backend: Option<String>,
 }
 
 /// `simee hit-test`'s arguments.
@@ -103,6 +144,9 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     let mut params = json!({"device": a.device});
     if let Some(mode) = a.automation {
         params["automation"] = json!(mode);
+    }
+    if let Some(backend) = a.backend {
+        params["backend"] = json!(backend);
     }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
@@ -181,6 +225,9 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
             Err(e) => bail!("`--expect` isn't JSON: {e}"),
         };
     }
+    if let Some(backend) = a.backend {
+        params["backend"] = backend.into();
+    }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
     Ok(())
@@ -188,6 +235,29 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
 
 pub fn global_action(a: GlobalArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let answer = call("global_action", json!({"device": a.device, "action": a.action}))?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
+pub fn keyboard(a: KeyboardArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    if a.hide {
+        params["hide"] = true.into();
+    }
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("keyboard", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
+pub fn ime_action(a: ImeActionArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device, "action": a.action});
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("ime_action", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
     Ok(())
 }
@@ -232,6 +302,8 @@ mod tests {
         Act(ActArgs),
         GlobalAction(GlobalArgs),
         HitTest(HitArgs),
+        Keyboard(KeyboardArgs),
+        ImeAction(ImeActionArgs),
     }
 
     struct Script {
@@ -262,6 +334,8 @@ mod tests {
                 Sub::Act(a) => act(a, &mut call, &mut out)?,
                 Sub::GlobalAction(a) => global_action(a, &mut call, &mut out)?,
                 Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
+                Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
+                Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -318,6 +392,12 @@ mod tests {
         s.run(&["watch", "UDID", "--automation", "assert"]).expect("watch");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}), "the call that starts the feed asks");
         assert!(s.calls[1].1.get("automation").is_none(), "polls don't ask again");
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--automation", "off"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "off"}));
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID"]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID"}), "left out, the method's default (iOS asserts) applies");
         assert!(Script::new(vec![]).run(&["observe", "--automation", "on"]).is_err());
     }
 
@@ -382,5 +462,25 @@ mod tests {
         s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
         assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
         assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
+        // iOS's text edits (#2434) take `backend`.
+        let mut s = Script::new(vec![Ok(json!({"accepted": true, "value": "wifi", "verified": true}))]);
+        s.run(&["act", "iphone", "3", "k", "append_text", "--text", "fi", "--backend", "native"]).expect("append");
+        assert_eq!(
+            s.calls[0].1,
+            json!({"device": "iphone", "window": 3, "key": "k", "action": "append_text", "args": {"text": "fi"}, "backend": "native"})
+        );
+    }
+
+    #[test]
+    fn keyboard_and_ime_action_call_their_methods() {
+        let state = json!({"shown": true, "type": "text", "return_key": "search", "return_label": "Search", "window": 1});
+        let mut s = Script::new(vec![Ok(state.clone()), Ok(state.clone()), Ok(json!({"action": "search"}))]);
+        let (out, _) = s.run(&["keyboard"]).expect("keyboard");
+        assert_eq!(out, format!("{state}\n"));
+        assert_eq!(s.calls[0], ("keyboard".to_owned(), json!({"device": "booted"})));
+        s.run(&["keyboard", "pixel", "--hide", "--backend", "stock"]).expect("hide");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "hide": true, "backend": "stock"}));
+        s.run(&["ime-action", "pixel", "search"]).expect("ime");
+        assert_eq!(s.calls[2], ("ime_action".to_owned(), json!({"device": "pixel", "action": "search"})));
     }
 }

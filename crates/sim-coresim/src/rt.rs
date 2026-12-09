@@ -15,6 +15,17 @@ use crate::error::{Error, Result};
 /// A retained Objective-C object of unknown class.
 pub(crate) type Obj = Retained<AnyObject>;
 
+/// An Objective-C object handed between threads. Retaining, releasing and messaging an object
+/// from any thread is allowed for the classes used here (a `SimDevice`, a service context, a
+/// boot's options dictionary, an accessibility response object).
+pub(crate) struct SendObj(pub(crate) Obj);
+
+// SAFETY: see the type's note; the objects are only retained, released and passed to the
+// service, which is thread-safe.
+unsafe impl Send for SendObj {}
+// SAFETY: as above; shared references only retain and message it.
+unsafe impl Sync for SendObj {}
+
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -261,7 +272,7 @@ pub(crate) fn optional_prop(obj: &AnyObject, sel: Sel) -> Option<Obj> {
 /// Reads an object-valued property.
 pub(crate) fn object_prop(obj: &AnyObject, sel: Sel) -> Result<Obj> {
     require(obj, sel)?;
-    send_getter(obj, sel).ok_or_else(|| Error::Unavailable(format!("{} returned nil", sel.name().to_string_lossy())))
+    send_getter(obj, sel).ok_or_else(|| Error::Unusable(format!("{} returned nil", sel.name().to_string_lossy())))
 }
 
 /// Copies the elements of an `NSArray` (or anything with `count` / `objectAtIndex:`).
@@ -435,5 +446,9 @@ mod tests {
         assert!(!class_responds(string, sel!(length)));
         let missing = require_class_method(string, sel!(simeeNoSuchClassMethod)).expect_err("no such method");
         assert!(matches!(missing, Error::Unavailable(ref m) if m == "method +[NSString simeeNoSuchClassMethod]"), "{missing:?}");
+        // The message names this host's Xcode and CoreSimulator and the tested range (#2375).
+        let text = missing.to_string();
+        assert!(text.contains("simeeNoSuchClassMethod]. This Xcode (") && text.contains("simee is tested with Xcode 26 to 27.2"), "{text}");
+        assert!(!text.contains("xcode-select"), "{text}");
     }
 }

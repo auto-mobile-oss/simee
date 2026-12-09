@@ -114,7 +114,7 @@ jobs:
       contents: read
       actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
-      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
       # The base branch's routing script and nothing else, so the pull request can't change the
       # script, its environment or its outputs. Neither step can fail the run: a failed step
@@ -127,7 +127,7 @@ jobs:
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'kaeawc/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
         continue-on-error: true
         env:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
@@ -152,6 +152,8 @@ jobs:
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
       - run: python3 scripts/check-map.py
+      # The sim-core module coupling scan (#2634), on a fixture tree.
+      - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
 
@@ -190,6 +192,7 @@ jobs:
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/ci/test-cache-prune.sh
+      - run: bash scripts/ci/test-cache-mtimes.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
       - run: bash scripts/bench/test-checkpoint.sh
@@ -211,14 +214,16 @@ jobs:
 
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
-  # everything that isn't FFI without a macOS runner, and measures its coverage. A change that
-  # can't reach a Linux build (docs, other workflows, the desktop, macOS-only files, scripts it
-  # doesn't run: ci-scope.py's `linux`) skips it; main, the nightly and manual runs always run it.
+  # everything that isn't FFI without a macOS runner. `linux-coverage` measures its coverage beside
+  # it: one job doing both took 690-780 s, the longest job a change waits for (docs/build.md "CI
+  # build time"); split, each is about half that. A change that can't reach a Linux build (docs,
+  # other workflows, the desktop, macOS-only files, scripts it doesn't run: ci-scope.py's `linux`)
+  # skips both; main, the nightly and manual runs always run them.
   linux:
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
-    # About 10 minutes of work, plus room for the apt step's mirror fallback (at most 10).
+    # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
@@ -227,22 +232,43 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          components: llvm-tools-preview
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
-      # OpenH264's, ffmpeg what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG; the
-      # download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm ffmpeg mold
+      # OpenH264's (the download is bounded by the script, #1716).
+      - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
       - uses: ./.github/actions/mold
       # Every rust-cache entry is saved by main, and only by a job that finished: no
       # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
       # stays half built until the key next changes, and every run until then compiles the rest.
+      # The workspace crates too (`cache-workspace-crates`), with the commit they were built from in
+      # `cache-directories`: every job restoring the `linux` entry names that same path, since the
+      # paths are part of an entry's version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
@@ -274,15 +300,107 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-llvm-cov,cargo-nextest
+          tool: cargo-nextest
       # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-      # The crates again with `simee` out of the selection, so `tls` and `inspect` are off: the
-      # tests of a build without them (`--no-default-features`, what the cross-clippy checks).
+      - run: scripts/test-coverage-prune.sh
+      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
+      - run: scripts/test-check-new-crates.sh
+
+  # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
+  # the selection so both are off: the tests of a build without them (`--no-default-features`,
+  # what the cross-clippy checks). Beside `linux` (#2630): that feature set recompiles these crates,
+  # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
+  # dependency builds it shares, so it adds no cache entry.
+  linux-tls-off:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SIMEE_REQUIRE_FFMPEG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # `linux`'s linker, so the key below is its entry's.
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
+          save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
+
+  # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
+  # the features on). Its own rust-cache entry: the instrumented build is a separate target
+  # directory (target/llvm-cov-target) that shares nothing with the `ci` profile's.
+  linux-coverage:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SIMEE_REQUIRE_FFMPEG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: llvm-tools-preview
+      # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
+      - uses: ./.github/actions/mold
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        with:
+          shared-key: linux-coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Workspace crates aren't cached here (#2629): the instrumented build would push the
+      # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
       # to get green.
@@ -294,22 +412,18 @@ jobs:
       # A child killed while its profile runtime writes at exit leaves a truncated .profraw, and
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
-      - run: scripts/test-coverage-prune.sh
-      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
-      - run: scripts/test-check-new-crates.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
+      # One report: each `cargo llvm-cov report` merges every profile again (7423 on 2026-12-08,
+      # about 40 s), so the summary table and the floor come from the same pass. Nothing read the
+      # lcov file this step used to upload as well.
       - run: |
-          {
-            echo '### Coverage (Linux)'
-            echo '```text'
-            cargo llvm-cov report --profile ci --summary-only
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov report --profile ci --lcov --output-path lcov.info --fail-under-lines 85
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-linux
-          path: lcov.info
+          set -o pipefail
+          echo '### Coverage (Linux)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          cargo llvm-cov report --profile ci --summary-only --fail-under-lines 85 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   # The WebRTC publisher against a real MediaMTX (tests/mediamtx/mediamtx.yml), and the rest of
   # `simee-rtc`'s end-to-end tests: the `linux` job builds without the `rust-crypto` DTLS backend,
@@ -342,6 +456,14 @@ jobs:
         with:
           shared-key: linux
           save-if: false
+          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: "false"
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - name: MediaMTX
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
@@ -392,18 +514,19 @@ jobs:
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # The on-device Android build (ondevice/android, #2453): the debug APKs, on the runner image's
+  # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
     needs: changes
     if: needs.changes.outputs.ondevice == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - id: gradle-cache
@@ -412,10 +535,17 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
-      - name: Build the debug APKs
-        run: scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+      # A pull request tests the modules it changes (and their dependents); main tests them all.
+      - name: Build the debug APKs and run the unit tests
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          since=()
+          if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
+          scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
       - name: Save the Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -528,7 +658,12 @@ jobs:
             echo "This change reaches no crate of .config/macos-tests.txt: no tests to run here."
             exit 0
           fi
-          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${packages[@]}"
+          # A hosted runner has 3 CPUs, and most slow tests wait rather than compute: 8 at once, as
+          # the Linux jobs run them (#2628; nextest.toml's `compute` group still holds sim-core's to
+          # one per CPU). The owner's Mac keeps nextest's default, one per CPU.
+          threads=()
+          if [[ $RUNNER_ENVIRONMENT != self-hosted ]]; then threads=(--test-threads 8); fi
+          cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${packages[@]}"
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach streaming (ci-scope.py's `streaming`) and nightly. Not part of the list
@@ -785,7 +920,7 @@ jobs:
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
   # Main's runs print the usage (summed from the live entry list: the usage endpoint lags the
-  # deletes) and the largest entries, warn past 8 GB and fail past 9.5 GB. Not
+  # deletes) and the largest entries, warn past 8 GB, never failing on the size. Not
   # in `ci-ok`: a full cache must not block a merge, only be seen. Each rust-cache key is saved
   # by one job on main; a lockfile or toolchain change adds an entry beside the last one, and
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
@@ -794,7 +929,7 @@ jobs:
   # cache-prune.yml does the same after the other workflows that save. `actions: write` is this
   # job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, kvm-arm64-smoke, desktop-linux, desktop-windows]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, desktop-linux, desktop-windows]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -819,7 +954,7 @@ jobs:
   # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
+    needs: [changes, mac-route, fmt, docs-scripts, linux, linux-tls-off, linux-coverage, mediamtx, kvm-x86, kvm-arm64-smoke, ondevice-android, lint-test, lint-intel, emu-release, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

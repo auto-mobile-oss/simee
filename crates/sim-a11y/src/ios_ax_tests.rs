@@ -1,0 +1,658 @@
+use super::*;
+
+// Captured by the helper (crates/sim-coresim/native/axserver.m) on iPhone 17 simulators, 402 x 874
+// points at 3x: Settings with its search field being edited and the keyboard up (iOS 27.2), Maps
+// behind SpringBoard's location prompt (iOS 26.5), and Safari on example.com (iOS 27.2).
+const KEYBOARD: &str = include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json");
+const ALERT: &str = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
+const WEB: &str = include_str!("../testdata/a11y-axserver-web-ios27.2.json");
+// Safari's share sheet (#2838, iOS 27.2), portrait and turned to landscape right: its items are
+// drawn by a view service (another process) and read in that view's own space, from its origin.
+const SHARE: &str = include_str!("../testdata/a11y-axserver-share-ios27.2.json");
+const SHARE_LANDSCAPE: &str = include_str!("../testdata/a11y-axserver-share-landscape-ios27.2.json");
+
+const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+
+fn observe(json: &str) -> Observation {
+    match parse(json.as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => panic!("not an observation"),
+    }
+}
+
+fn all(n: &A11yNode) -> Vec<&A11yNode> {
+    let mut out = vec![n];
+    for c in &n.children {
+        out.extend(all(c));
+    }
+    out
+}
+
+fn labeled<'a>(w: &'a Window, label: &str) -> Option<&'a A11yNode> {
+    all(&w.root).into_iter().find(|n| n.label.as_deref() == Some(label))
+}
+
+fn key(n: &A11yNode) -> &str {
+    n.native["key"].as_str().expect("every node has a key")
+}
+
+#[test]
+fn frames_round_trip_and_oversized_ones_are_refused() {
+    let frame = encode_frame(b"{\"op\":\"ping\"}").expect("small");
+    assert_eq!(&frame[..4], &[0, 0, 0, 13]);
+    assert_eq!(frame_len([frame[0], frame[1], frame[2], frame[3]]), Ok(13));
+    assert!(frame_len(((MAX_FRAME + 1) as u32).to_be_bytes()).is_err());
+    assert!(encode_frame(&vec![0; MAX_FRAME + 1]).is_err());
+}
+
+#[test]
+fn the_observe_request_names_springboard_and_the_wait() {
+    let req: Value = serde_json::from_slice(&observe_request(Some(54830), 5000)).expect("json");
+    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "wait_ms": 5000}));
+    let req: Value = serde_json::from_slice(&observe_request(None, DEFAULT_WAIT_MS)).expect("json");
+    assert!(req.get("springboard").is_none());
+    let ping: Value = serde_json::from_slice(&ping_request()).expect("json");
+    assert_eq!(ping["op"], "ping");
+}
+
+#[test]
+fn the_keyboard_is_its_own_window_in_the_app_and_the_edited_field_has_the_focus() {
+    let o = observe(KEYBOARD);
+    let settings: Vec<&Window> = o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.Preferences")).collect();
+    let kinds: Vec<WindowKind> = settings.iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [WindowKind::Application, WindowKind::Application, WindowKind::Keyboard]);
+    let keyboard = settings[2];
+    assert_eq!(keyboard.class.as_deref(), Some("UIRemoteKeyboardWindow"));
+    let q = labeled(keyboard, "Q").expect("the Q key");
+    assert_eq!(q.role, Role::Button);
+    assert_eq!(q.actions, ["click"]);
+    // SpringBoard's windows are the system's.
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.springboard")).all(|w| w.kind == WindowKind::System));
+
+    let focus = o.focus.clone().expect("focus");
+    let window = &o.windows[focus.window];
+    assert!(window.focused);
+    assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
+    assert_eq!(window.bundle_id.as_deref(), Some("com.apple.Preferences"));
+    let field = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
+    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("Search")));
+    assert_eq!(field.native["placeholder"], "Search");
+    // [8, 500, 326, 28] points at 3x.
+    assert_eq!(field.bounds, Some(Bounds { x: 24, y: 1500, width: 978, height: 84 }));
+    assert!(o.errors.is_empty());
+}
+
+#[test]
+fn springboards_alert_window_is_tagged_and_takes_the_focus() {
+    let o = observe(ALERT);
+    let alerts: Vec<(usize, &Window)> = o.windows.iter().enumerate().filter(|(_, w)| w.kind == WindowKind::Alert).collect();
+    assert_eq!(alerts.len(), 1);
+    let (i, alert) = alerts[0];
+    assert_eq!((alert.class.as_deref(), alert.bundle_id.as_deref()), (Some("SBAlertItemWindow"), Some("com.apple.springboard")));
+    assert_eq!(alert.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+    assert!(labeled(alert, "Allow “Maps” to use your location?").is_some());
+    let allow = labeled(alert, "Allow Once").expect("the button");
+    assert_eq!((allow.role, allow.enabled), (Role::Button, Some(true)));
+    assert_eq!(o.focus, Some(Focus { window: i, key: None }));
+    // The app behind it is still read.
+    assert!(o.windows.iter().any(|w| w.bundle_id.as_deref() == Some("com.apple.Maps") && w.kind == WindowKind::Application));
+}
+
+#[test]
+fn a_web_views_content_hangs_under_its_host_with_the_web_content_pid() {
+    let o = observe(WEB);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    // Safari's own tab title says it too; the page's is the one from another process.
+    let page = all(&safari.root)
+        .into_iter()
+        .find(|n| n.label.as_deref() == Some("Example Domain") && n.native.contains_key("pid"))
+        .expect("the page");
+    let web_pid = page.native["pid"].as_i64().expect("a pid");
+    assert_ne!(web_pid, i64::from(safari.pid));
+    let link = labeled(safari, "Learn more").expect("the link");
+    assert_eq!((link.role, link.native["pid"].as_i64()), (Role::Link, Some(web_pid)));
+    let host =
+        all(&safari.root).into_iter().find(|n| n.native.get("class").and_then(Value::as_str) == Some("AXRemoteElement")).expect("host");
+    assert!(key(link).starts_with(key(host)), "{} under {}", key(link), key(host));
+    // Nothing is being edited: the page marks its heading, paragraphs and links with native focus,
+    // which isn't input focus. The focus is Safari's window, with no node.
+    assert_eq!(o.focus.as_ref().map(|f| o.windows[f.window].class.as_deref()), Some(Some("MobileSafariWindow")));
+    assert_eq!(o.focus.as_ref().and_then(|f| f.key.as_deref()), None);
+    let web: Vec<_> = all(&safari.root).into_iter().filter(|n| n.native.get("pid").and_then(Value::as_i64) == Some(web_pid)).collect();
+    assert!(web.iter().any(|n| n.native.get("native_focus") == Some(&json!(true))), "native focus is kept as a native field");
+    assert!(web.iter().all(|n| n.focused != Some(true)), "no web node has input focus");
+}
+
+#[test]
+fn a_web_text_field_with_native_focus_is_not_input_focus() {
+    // The web fixture's "Learn more" link, turned into a text field that keeps the page's native focus
+    // and has no editing trait: a form on a page where nothing is being edited.
+    fn retype(v: &mut Value) -> bool {
+        if v.get("label") == Some(&json!("Learn more")) {
+            assert_eq!(v["native_focus"], json!(true));
+            v["type"] = json!(kind::TEXT_FIELD);
+            v["label"] = json!("Email");
+            return true;
+        }
+        match v {
+            Value::Object(m) => m.values_mut().any(retype),
+            Value::Array(a) => a.iter_mut().any(retype),
+            _ => false,
+        }
+    }
+    let mut fixture: Value = serde_json::from_str(WEB).expect("json");
+    assert!(retype(&mut fixture), "the link in the fixture");
+    let json = fixture.to_string();
+    let o = observe(&json);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    let f = labeled(safari, "Email").expect("the field");
+    assert_eq!((f.role, f.focused), (Role::TextField, Some(false)));
+    assert_eq!(o.focus.as_ref().and_then(|f| f.key.as_deref()), None);
+}
+
+#[test]
+fn a_window_that_reports_pixels_is_not_scaled_again() {
+    let o = observe(WEB);
+    let root = o.windows.iter().find(|w| w.class.as_deref() == Some("UIRootSceneWindow")).expect("root scene window");
+    assert_eq!(root.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+    let status = o.windows.iter().find(|w| w.class.as_deref() == Some("SBStatusBarWindow")).expect("status bar window");
+    assert_eq!(status.bounds, Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }));
+}
+
+#[test]
+fn a_window_reports_pixels_by_its_frame_alone_whatever_its_class() {
+    // The status bar window above is 402 x 874 points, ordinary 3x scaling, so only the root scene
+    // window there needs the heuristic. Here the frame decides: windows of one class whose frames
+    // are the whole screen in pixels (either orientation) are not scaled again, a window that is
+    // merely screen-sized in points is, and so is one a pixel off the screen's size.
+    let window = |frame: [f64; 4]| json!({"class": "UIWindow", "type": 2, "frame": frame, "children": [{"class": "UIView", "frame": [10.0, 20.0, 30.0, 40.0]}]});
+    let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+    "class": "App", "type": 1, "children": [
+        window([0.0, 0.0, 1206.0, 2622.0]),
+        window([0.0, 0.0, 2622.0, 1206.0]),
+        window([0.0, 0.0, 402.0, 874.0]),
+        window([0.0, 0.0, 1206.0, 2300.0]),
+    ]}}]});
+    let o = match parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let sizes: Vec<(i32, i32)> = o.windows.iter().map(|w| w.bounds.map(|b| (b.width, b.height)).expect("bounds")).collect();
+    assert_eq!(sizes, [(1206, 2622), (2622, 1206), (1206, 2622), (3618, 6900)]);
+    // The nodes inside follow their window's scale: 1 in a pixel window, 3 in the others.
+    let child: Vec<Bounds> = o.windows.iter().map(|w| w.root.children[0].bounds.expect("bounds")).collect();
+    assert_eq!(child[0], Bounds { x: 10, y: 20, width: 30, height: 40 });
+    assert_eq!(child[1], child[0]);
+    assert_eq!(child[2], Bounds { x: 30, y: 60, width: 90, height: 120 });
+    assert_eq!(child[3], child[2]);
+}
+
+#[test]
+fn edges_round_half_away_from_zero() {
+    let json = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+    "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0, 0, 402, 874], "children": [
+        {"class": "UIView", "frame": [-0.5, 0.5, 1.0, 1.0]},
+        {"class": "UIView", "frame": [1.5, -1.5, 1.0, 1.0]},
+    ]}]}}]});
+    let o = match parse(json.to_string().as_bytes(), Screen { scale: 1.0, width_px: 402, height_px: 874 }).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let kids: Vec<Option<Bounds>> = o.windows[0].root.children.iter().map(|n| n.bounds).collect();
+    // -0.5 -> -1, 0.5 -> 1, 1.5 -> 2, -1.5 -> -2, -0.5 -> -1 (right of the second: 2.5 -> 3).
+    assert_eq!(kids, [Some(Bounds::from_corners(-1, 1, 1, 2)), Some(Bounds::from_corners(2, -2, 3, -1))]);
+}
+
+#[test]
+fn keys_are_structural_and_ignore_ax_identity() {
+    let tree = |ids: [&str; 3]| {
+        json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "a.b", "role": "app", "tree": {
+        "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "ax": ids[0], "children": [
+            {"class": "B", "type": 9, "identifier": "save", "ax": ids[1]},
+            {"class": "B", "type": 9, "identifier": "dup", "ax": ids[2]},
+            {"class": "B", "type": 9, "identifier": "dup"},
+            {"class": "T", "type": 48, "label": "a/b"},
+        ]}]}}]})
+        .to_string()
+    };
+    let keys = |json: String| -> Vec<String> {
+        let Reply::Observation(o) = parse(json.as_bytes(), IPHONE_17).expect("parses") else { unreachable!() };
+        all(&o.windows[0].root).into_iter().map(|n| key(n).to_string()).collect()
+    };
+    let first = keys(tree(["{pid=7} {uid=[ID:1 hash:0x1]}", "{pid=7} {uid=[ID:2 hash:0x2]}", "x"]));
+    assert_eq!(
+        first,
+        [
+            "a.b/UIWindow[0]",
+            "a.b/UIWindow[0]/button#save",
+            "a.b/UIWindow[0]/button[1]",
+            "a.b/UIWindow[0]/button[2]",
+            "a.b/UIWindow[0]/text[0]"
+        ]
+    );
+    // A rebuilt element (a new AX identity) keeps its key.
+    assert_eq!(keys(tree(["{pid=7} {uid=[ID:9 hash:0x9]}", "{pid=7} {uid=[ID:8 hash:0x8]}", "y"])), first);
+}
+
+#[test]
+fn every_node_of_a_capture_has_a_key_unique_in_its_window() {
+    for json in [KEYBOARD, ALERT, WEB] {
+        let o = observe(json);
+        let mut window_keys = std::collections::HashSet::new();
+        for w in &o.windows {
+            assert!(window_keys.insert(key(&w.root).to_string()), "window key {}", key(&w.root));
+            let mut seen = std::collections::HashSet::new();
+            for n in all(&w.root) {
+                assert!(seen.insert(key(n)), "duplicate key {}", key(n));
+                assert!(n.native.contains_key("ax_id"));
+            }
+        }
+    }
+}
+
+#[test]
+fn roles_follow_the_automation_type_then_the_traits() {
+    use trait_bit as t;
+    assert_eq!(role_for(Some(9), 0), Role::Button);
+    assert_eq!(role_for(Some(45), 0), Role::TextField);
+    assert_eq!(role_for(Some(58), 0), Role::Web);
+    assert_eq!(role_for(Some(44), 0), Role::Button);
+    assert_eq!(role_for(Some(0), t::BUTTON | t::STATIC_TEXT), Role::Button);
+    assert_eq!(role_for(Some(0), t::STATIC_TEXT | t::HEADER), Role::Heading);
+    assert_eq!(role_for(Some(48), t::HEADER), Role::Heading);
+    assert_eq!(role_for(None, t::ADJUSTABLE), Role::Slider);
+    assert_eq!(role_for(None, 1 << 33), Role::Group);
+}
+
+#[test]
+fn a_failed_process_is_an_error_beside_the_others() {
+    let json = json!({"t": "observe", "v": 1, "enabled_app_accessibility": true, "ms": 12.5, "processes": [
+        {"pid": 7, "bundle": "a.b", "role": "app", "error": "com.apple.dt.xctest.automation-support.error 5 (AX -25215)"},
+        {"pid": 8, "role": "springboard", "tree": {"class": "SpringBoard", "type": 1, "children": [{"class": "SBWindow", "type": 2}]}},
+    ]});
+    let Reply::Observation(o) = parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") else { unreachable!() };
+    assert_eq!(
+        o.errors,
+        [ProcessError {
+            pid: 7,
+            bundle_id: Some("a.b".into()),
+            error: "com.apple.dt.xctest.automation-support.error 5 (AX -25215)".into()
+        }]
+    );
+    assert_eq!((o.windows.len(), o.windows[0].kind, o.focus.clone()), (1, WindowKind::System, None));
+    assert_eq!(key(&o.windows[0].root), "pid8/SBWindow[0]");
+    assert!(o.enabled_app_accessibility);
+}
+
+#[test]
+fn pong_error_and_unknown_answers() {
+    assert_eq!(parse(br#"{"t":"pong"}"#, IPHONE_17), Ok(Reply::Pong));
+    let err = parse(br#"{"t":"error","code":"bad_request","message":"unknown op"}"#, IPHONE_17).expect_err("error");
+    assert!(err.contains("bad_request") && err.contains("unknown op"), "{err}");
+    assert!(parse(br#"{"t":"observe","v":2,"processes":[]}"#, IPHONE_17).expect_err("v2").contains("version 2"));
+    assert!(parse(br#"{"t":"later"}"#, IPHONE_17).is_err());
+    assert!(parse(b"not json", IPHONE_17).is_err());
+}
+
+#[test]
+fn an_observation_says_whether_automation_mode_was_on() {
+    let with = |automation: Value| {
+        let mut answer = json!({"t": "observe", "v": 1, "ms": 1.0, "processes": []});
+        if !automation.is_null() {
+            answer["automation"] = automation;
+        }
+        observe(&answer.to_string()).automation
+    };
+    assert_eq!(with(json!(true)), Some(true));
+    assert_eq!(with(json!(false)), Some(false));
+    // A helper from before #2120 doesn't say; the captured fixtures are from one.
+    assert_eq!(with(Value::Null), None);
+    assert_eq!(observe(KEYBOARD).automation, None);
+}
+
+/// A read of SpringBoard (pid 1) and the apps `apps` (pid, bundle), in that order, one window each.
+fn apps_on_screen(apps: &[(i32, &str)]) -> Observation {
+    let window = |label: &str| {
+        format!(
+            r#"{{"class":"App","type":1,"children":[{{"class":"UIWindow","type":2,"frame":[0,0,402,874],"children":[{{"class":"B","type":9,"label":"{label}","frame":[10,20,30,40]}}]}}]}}"#
+        )
+    };
+    let mut processes = vec![format!(r#"{{"pid":1,"bundle":"com.apple.springboard","role":"springboard","tree":{}}}"#, window("home"))];
+    for (pid, bundle) in apps {
+        processes.push(format!(r#"{{"pid":{pid},"bundle":"{bundle}","role":"app","tree":{}}}"#, window(bundle)));
+    }
+    observe(&format!(r#"{{"t":"observe","v":1,"ms":1,"processes":[{}]}}"#, processes.join(",")))
+}
+
+fn pids(o: &Observation) -> Vec<i32> {
+    o.windows.iter().map(|w| w.pid).collect()
+}
+
+#[test]
+fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
+    let mut order = AppOrder::default();
+    let mut one = apps_on_screen(&[(10, "a.settings")]);
+    order.apply(&mut one);
+    assert_eq!(pids(&one), [1, 10]);
+    // Safari comes on screen while Settings is still there (an app switch), listed after it.
+    let mut both = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    order.apply(&mut both);
+    assert_eq!(pids(&both), [1, 11, 10], "SpringBoard keeps its place; Safari is in front");
+    let focus = both.focus.as_ref().expect("focus");
+    assert_eq!(both.windows[focus.window].pid, 11, "the frontmost app's window has the focus");
+    assert!(both.windows[focus.window].focused && !both.windows[2].focused);
+    // Listed the other way around next time, the order holds.
+    let mut again = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut again);
+    assert_eq!(pids(&again), [1, 11, 10]);
+    // Settings leaves the screen, then comes back: it is the newest again.
+    let mut alone = apps_on_screen(&[(11, "a.safari")]);
+    order.apply(&mut alone);
+    let mut back = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
+    order.apply(&mut back);
+    assert_eq!(pids(&back), [1, 10, 11]);
+}
+
+#[test]
+fn without_history_the_helpers_order_stands() {
+    let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    let before = o.clone();
+    AppOrder::default().apply(&mut o);
+    assert_eq!(o, before);
+}
+
+/// One process's entry in a read: `windows` are its windows' classes, each with one button.
+fn process(pid: i32, bundle: &str, role: &str, windows: &[&str]) -> String {
+    let windows: Vec<String> = windows
+        .iter()
+        .map(|class| {
+            let child = match *class {
+                "UIRemoteKeyboardWindow" => r#"{"class":"UIKeyboard","type":19,"frame":[0,500,402,374]}"#.to_string(),
+                "_UIAlertControllerShimPresenterWindow" => {
+                    r#"{"class":"_UIAlertControllerView","type":7,"frame":[50,300,302,200]}"#.to_string()
+                }
+                _ => format!(r#"{{"class":"B","type":9,"label":"{bundle}","frame":[10,20,30,40]}}"#),
+            };
+            format!(r#"{{"class":"{class}","type":2,"frame":[0,0,402,874],"children":[{child}]}}"#)
+        })
+        .collect();
+    format!(r#"{{"pid":{pid},"bundle":"{bundle}","role":"{role}","tree":{{"class":"App","type":1,"children":[{}]}}}}"#, windows.join(","))
+}
+
+fn read(processes: &[String]) -> Observation {
+    observe(&format!(r#"{{"t":"observe","v":1,"ms":1,"processes":[{}]}}"#, processes.join(",")))
+}
+
+const WIDGETS: &str = "com.apple.chrono.WidgetRenderer-Default";
+
+#[test]
+fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home_screen() {
+    // The home screen on iOS 27.2: SpringBoard, then the widget renderer RunningBoard lists as an
+    // app on screen (#2218), its windows first in SpringBoard's.
+    assert!(springboard_hosted(WIDGETS));
+    assert!(!springboard_hosted("com.apple.Preferences"));
+    let sb = process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow", "SBStatusBarWindow"]);
+    let widgets = process(5, WIDGETS, "app", &["WidgetRenderer.WidgetWindow", "WidgetRenderer.WidgetWindow"]);
+    let mut o = read(&[sb.clone(), widgets.clone()]);
+    AppOrder::default().apply(&mut o);
+    assert!(o.windows.iter().all(|w| w.kind == WindowKind::System), "{:?}", o.windows.iter().map(|w| w.kind).collect::<Vec<_>>());
+    let focus = o.focus.clone().expect("focus");
+    assert_eq!((o.windows[focus.window].pid, o.windows[focus.window].class.as_deref()), (1, Some("SBHomeScreenWindow")));
+    assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
+    // An app in front of the home screen still takes the focus (`sim-core`'s `foreground` tests
+    // check the front app over the same windows).
+    let mut o = read(&[sb, widgets, process(10, "a.settings", "app", &["UIWindow"])]);
+    AppOrder::default().apply(&mut o);
+    let focus = o.focus.clone().expect("focus");
+    assert_eq!(o.windows[focus.window].pid, 10);
+}
+
+#[test]
+fn an_apps_alert_and_keyboard_windows_move_with_it() {
+    let sb = || process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow"]);
+    let settings = || process(10, "a.settings", "app", &["UIWindow", "UIRemoteKeyboardWindow"]);
+    let maps = || process(11, "a.maps", "app", &["UIWindow", "_UIAlertControllerShimPresenterWindow"]);
+    let mut order = AppOrder::default();
+    let mut one = read(&[sb(), settings()]);
+    order.apply(&mut one);
+    // Maps comes on screen last, listed first: it and its alert go in front of Settings and its
+    // keyboard, each process's windows in their own order.
+    let mut both = read(&[sb(), maps(), settings()]);
+    order.apply(&mut both);
+    let both_kinds: Vec<(i32, WindowKind)> = both.windows.iter().map(|w| (w.pid, w.kind)).collect();
+    assert_eq!(
+        both_kinds,
+        [
+            (1, WindowKind::System),
+            (11, WindowKind::Application),
+            (11, WindowKind::Alert),
+            (10, WindowKind::Application),
+            (10, WindowKind::Keyboard)
+        ]
+    );
+    let mut swapped = read(&[sb(), settings(), maps()]);
+    order.apply(&mut swapped);
+    assert_eq!(pids(&swapped), [1, 11, 11, 10, 10], "listed the other way around, the order holds");
+    let focus = swapped.focus.as_ref().expect("focus");
+    assert_eq!((swapped.windows[focus.window].pid, swapped.windows[focus.window].kind), (11, WindowKind::Alert));
+}
+
+#[test]
+fn an_app_whose_read_failed_keeps_its_rank() {
+    let sb = || process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow"]);
+    let left = || process(10, "a.notes", "app", &["UIWindow"]);
+    let right = || process(11, "a.safari", "app", &["UIWindow"]);
+    let failed = r#"{"pid":10,"bundle":"a.notes","role":"app","error":"AX -25204"}"#.to_string();
+    // Split view: Safari came on screen last, so it is in front.
+    let mut order = AppOrder::default();
+    order.apply(&mut read(&[sb(), left()]));
+    let mut both = read(&[sb(), left(), right()]);
+    order.apply(&mut both);
+    assert_eq!(pids(&both), [1, 11, 10]);
+    // Notes' read fails once (a one-shot observe leaves its windows out); Safari stays in front.
+    let mut once = read(&[sb(), failed, right()]);
+    order.apply(&mut once);
+    assert_eq!(pids(&once), [1, 11]);
+    assert_eq!(once.errors.iter().map(|e| e.pid).collect::<Vec<_>>(), [10]);
+    // Back at the next read, Notes isn't new: it keeps its rank behind Safari and the focus stays.
+    let mut back = read(&[sb(), left(), right()]);
+    order.apply(&mut back);
+    assert_eq!(pids(&back), [1, 11, 10]);
+    assert_eq!(back.windows[back.focus.as_ref().expect("focus").window].pid, 11);
+    // An app that left the screen (neither read nor failed) is forgotten, and new when it returns.
+    order.apply(&mut read(&[sb(), right()]));
+    let mut returned = read(&[sb(), right(), left()]);
+    order.apply(&mut returned);
+    assert_eq!(pids(&returned), [1, 10, 11]);
+}
+
+#[test]
+fn a_defaults_request_carries_the_arguments_as_given() {
+    let args: Vec<String> = ["write", "-g", "AppleLanguages", "-array", "en-US", "fr \"x\""].iter().map(|s| (*s).to_owned()).collect();
+    let body: serde_json::Value = serde_json::from_slice(&defaults_request(&args)).expect("json");
+    assert_eq!(body["op"], "defaults");
+    assert_eq!(body["argv"], serde_json::json!(args));
+}
+
+#[test]
+fn a_defaults_answer_is_what_was_printed_or_left_to_the_stock_tool() {
+    assert_eq!(
+        parse_defaults(br#"{"t":"defaults","out":"(\n    en,\n    fr\n)\n","err":""}"#).expect("printed"),
+        Defaults::Printed { out: "(\n    en,\n    fr\n)\n".into(), err: String::new() }
+    );
+    assert_eq!(
+        parse_defaults(br#"{"t":"defaults","stock":true,"why":"an empty domain"}"#).expect("stock"),
+        Defaults::Stock("an empty domain".into())
+    );
+    // An older helper that doesn't know the op refuses it.
+    let e = parse_defaults(br#"{"t":"error","code":"bad_request","message":"unknown op"}"#).expect_err("refused");
+    assert!(e.contains("bad_request") && e.contains("unknown op"), "{e}");
+    assert!(parse_defaults(br#"{"t":"pong"}"#).is_err());
+    assert!(parse_defaults(b"not json").is_err());
+}
+
+fn argv(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn the_helper_answers_the_plain_forms_simee_runs() {
+    for a in [
+        &["read", "-g", "AppleLanguages"][..],
+        &["read", "NSGlobalDomain"],
+        &["read", "com.apple.Accessibility", "InvertColorsEnabled"],
+        &["delete", "-globalDomain", "AppleLocale"],
+        &["write", "-g", "AppleLocale", "-string", "fr_FR"],
+        &["write", "d", "k", "-int", "42"],
+        &["write", "d", "k", "-float", "0.5"],
+        &["write", "d", "k", "-bool", "TRUE"],
+        &["write", "d", "k", "-boolean", "no"],
+        &["write", "-g", "AppleLanguages", "-array", "fr-FR", "en-US"],
+        &["write", "-g", "AppleKeyboards", "-array", "de_DE@sw=QWERTZ-German;hw=German", "x y", "a=b", "1", ""],
+    ] {
+        assert_eq!(defaults_left_to_stock(&argv(a)), None, "{a:?}");
+    }
+}
+
+#[test]
+fn an_array_element_stock_defaults_would_parse_as_a_plist_goes_to_it() {
+    // Stock `defaults` reads each -array element as a plist value: `(a)` is an array, `{x=1;}` a
+    // dictionary, `<integer>1</integer>` a number, `<abcd>` data, `"en"` the string en, and a
+    // leading space is skipped before it parses. The helper would store each as a string.
+    for e in ["(a)", "{x=1;}", "<integer>1</integer>", "<abcd>", "\"en\"", " (a)", "\ten", "-x"] {
+        let a = argv(&["write", "-g", "AppleKeyboards", "-array", "en_US@hw=US", e]);
+        assert!(defaults_left_to_stock(&a).is_some(), "{e:?}");
+    }
+}
+
+#[test]
+fn a_bool_stock_defaults_refuses_goes_to_it() {
+    // Stock `defaults` takes yes, no, true and false in any case, and refuses 1, 0 and the rest
+    // with its usage text, writing nothing: the helper must not write them.
+    for v in ["1", "0", "y", "n", "on", "off", " yes", "yes ", "2", ""] {
+        assert!(defaults_left_to_stock(&argv(&["write", "d", "k", "-bool", v])).is_some(), "{v:?}");
+    }
+    for v in ["YES", "Yes", "no", "TRUE", "true", "False"] {
+        assert_eq!(defaults_left_to_stock(&argv(&["write", "d", "k", "-bool", v])), None, "{v:?}");
+    }
+}
+
+#[test]
+fn other_forms_and_domains_go_to_stock_defaults() {
+    for a in [
+        &["read"][..],
+        &["read", "d", "k", "extra"],
+        &["read", "-currentHost", "d"],
+        &["read", "/tmp/x.plist"],
+        &["read", "~/x"],
+        &["read", ""],
+        &["delete", "d"],
+        &["write", "d", "k"],
+        &["write", "d", "k", "-dict", "a", "b"],
+        &["write", "d", "k", "-array-add", "a"],
+        &["write", "d", "k", "-string", "a", "b"],
+        &["write", "d", "k", "v"],
+        &["import", "d", "f"],
+        &["domains", "x"],
+    ] {
+        assert!(defaults_left_to_stock(&argv(a)).is_some(), "{a:?}");
+    }
+}
+
+#[test]
+fn only_a_read_the_helper_didnt_answer_goes_on_to_stock_defaults() {
+    // A write or delete that went out may still land after the stock tool's: no fallback then.
+    assert_eq!(after_unanswered(&argv(&["read", "d", "k"])), Fallback::Stock);
+    assert_eq!(after_unanswered(&argv(&["read", "d"])), Fallback::Stock);
+    assert_eq!(after_unanswered(&argv(&["write", "d", "k", "-string", "v"])), Fallback::Fail);
+    assert_eq!(after_unanswered(&argv(&["delete", "d", "k"])), Fallback::Fail);
+}
+
+/// The share sheet's host (the `AXRemoteElement` its view service draws in) in Safari's window.
+fn share_host(o: &Observation) -> (&Window, &A11yNode) {
+    o.windows
+        .iter()
+        .find_map(|w| all(&w.root).into_iter().find(|n| n.native.get("remote_offset").is_some_and(|v| v != &json!([0, 0]))).map(|n| (w, n)))
+        .expect("the share sheet's host")
+}
+
+#[test]
+fn a_share_sheets_items_are_placed_where_the_sheet_shows() {
+    // The sheet shows at the bottom of the screen, at (27, 1441) pixels; its service puts its items
+    // from its own origin (News at 59, 387 pixels there).
+    let o = observe(SHARE);
+    let (safari, host) = share_host(&o);
+    assert_eq!(host.bounds, Some(Bounds { x: 27, y: 1441, width: 1152, height: 1154 }));
+    assert_eq!(host.native["remote_offset"], json!([27, 1441]));
+    let news = all(&safari.root).into_iter().find(|n| n.label.as_deref() == Some("News") && n.role == Role::ListItem).expect("News");
+    assert_eq!(news.bounds, Some(Bounds { x: 86, y: 1828, width: 246, height: 361 }));
+    assert_eq!(news.native.get("remote_view"), Some(&json!(true)));
+    // The service's root view spans the sheet, and every item of it is inside the sheet.
+    let toolbar = labeled(safari, "Toolbar").expect("the service's toolbar");
+    assert_eq!(toolbar.bounds, host.bounds);
+    let sheet = host.bounds.expect("bounds");
+    for n in all(host).into_iter().skip(1) {
+        assert_eq!(n.native.get("remote_view"), Some(&json!(true)), "{}", key(n));
+        if let Some(b) = n.bounds.filter(|b| b.width > 0 && b.height > 0) {
+            assert!(b.x >= sheet.x && b.y >= sheet.y && b.x + b.width <= sheet.x + sheet.width, "{} at {b:?} outside {sheet:?}", key(n));
+        }
+    }
+    // The host itself is Safari's, not the service's.
+    assert_eq!(host.native.get("remote_view"), None);
+}
+
+#[test]
+fn a_share_sheet_in_landscape_is_placed_in_the_turned_interfaces_space() {
+    // Landscape right: the window is 874 x 402 points and the sheet shows from x 87 points; the
+    // helper's frames are already in the interface's space, so only the host's offset applies.
+    let o = observe(SHARE_LANDSCAPE);
+    let (safari, host) = share_host(&o);
+    assert_eq!(safari.bounds, Some(Bounds { x: 0, y: 0, width: 2622, height: 1206 }));
+    assert_eq!(host.bounds, Some(Bounds { x: 261, y: 3, width: 2098, height: 1203 }));
+    assert_eq!(host.native["remote_offset"], json!([261, 3]));
+    let news = all(&safari.root).into_iter().find(|n| n.label.as_deref() == Some("News") && n.role == Role::ListItem).expect("News");
+    assert_eq!(news.bounds, Some(Bounds { x: 380, y: 449, width: 246, height: 361 }));
+}
+
+#[test]
+fn web_content_shares_its_hosts_space_and_stays_put() {
+    // The web view's own frame in WebContent is the host's, so its page doesn't move; it is still
+    // content another process draws.
+    let o = observe(SHARE);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    let web_host =
+        all(&safari.root).into_iter().find(|n| n.native.get("remote_offset") == Some(&json!([0, 0]))).expect("the web view's host");
+    let link = all(web_host).into_iter().find(|n| n.label.as_deref() == Some("Learn more")).expect("the link");
+    assert_eq!(link.native.get("remote_view"), Some(&json!(true)));
+    assert_eq!(link.bounds.map(|b| (b.x, b.width, b.height)), Some((480, 246, 63)));
+}
+
+#[test]
+fn a_remote_view_in_a_remote_view_moves_by_both_and_an_older_helpers_answer_by_neither() {
+    // Outer host at (10, 20) points, its service's root at its own origin; in it, an inner host at
+    // (5, 5) whose own process puts its root at (100, 100) and a leaf there.
+    let leaf = json!({"class": "UIView", "label": "leaf", "frame": [100.0, 100.0, 2.0, 2.0]});
+    let inner = json!({"class": "AXRemoteElement", "pid": 3, "frame": [5.0, 5.0, 2.0, 2.0], "remote_frame": [100.0, 100.0, 2.0, 2.0], "children": [leaf]});
+    let outer = json!({"class": "AXRemoteElement", "pid": 2, "frame": [10.0, 20.0, 50.0, 50.0], "remote_frame": [0.0, 0.0, 50.0, 50.0], "children": [inner]});
+    let answer = |host: Value| {
+        json!({"t": "observe", "v": 1, "processes": [{"pid": 1, "bundle": "a.b", "role": "app", "tree": {
+            "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0.0, 0.0, 402.0, 874.0], "children": [host]}]}}]})
+    };
+    let read = |v: Value| match parse(v.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let o = read(answer(outer.clone()));
+    let leaf_of = |o: &Observation| labeled(&o.windows[0], "leaf").and_then(|n| n.bounds);
+    // (100, 100) + (15 - 100, 25 - 100) = (15, 25) points: on the inner host, at 3x.
+    assert_eq!(leaf_of(&o), Some(Bounds { x: 45, y: 75, width: 6, height: 6 }));
+    let inner_host = &o.windows[0].root.children[0].children[0];
+    assert_eq!((inner_host.bounds.map(|b| (b.x, b.y)), &inner_host.native["remote_offset"]), (Some((45, 75)), &json!([-255, -225])));
+    // An answer without `remote_frame` (a helper before #2838) is read as it was.
+    let mut old = outer;
+    old.as_object_mut().expect("object").remove("remote_frame");
+    old["children"][0].as_object_mut().expect("object").remove("remote_frame");
+    let o = read(answer(old));
+    assert_eq!(leaf_of(&o), Some(Bounds { x: 300, y: 300, width: 6, height: 6 }));
+    assert!(all(&o.windows[0].root).iter().all(|n| !n.native.contains_key("remote_offset") && !n.native.contains_key("remote_view")));
+}

@@ -9,9 +9,9 @@
 //!   guest, and the [`sampler::VcpuRegs`] trait a hypervisor backend implements to read a vCPU.
 //! - [`hub`]: where the profiler's thread and the vCPU threads meet (a kick per round, each vCPU
 //!   sampling itself at the exit), and the session the console starts, written as
-//!   `sim_core::profile::raw`.
+//!   `sim_trace::profile::raw`.
 //!
-//! Symbolizing and the output formats need no guest memory and live in `sim_core::profile`. No
+//! Symbolizing and the output formats need no guest memory and live in `sim_trace::profile`. No
 //! hypervisor here: everything builds and tests on any host. Design:
 //! docs/research/vm-profiler.md.
 

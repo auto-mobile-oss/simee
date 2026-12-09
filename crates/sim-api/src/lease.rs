@@ -1,0 +1,578 @@
+//! `device_lease` (#2461) and the gate every mutating call on a device passes: who may change the
+//! device, and in what order. The state machine is `sim_core::device_lease`; this is its one
+//! process-wide table, the method that drives it, and [`admit`], which `methods::call` runs before
+//! a mutating call.
+//!
+//! A lease only refuses other owners: with none held on a device nothing changes for any client.
+//! A caller is the holder when it names the lease's `owner` on the call (every method takes
+//! `owner`, as it takes `set`), or, on a socket connection, when it is the connection that took
+//! the lease. Leases and observers live in the server process and end with it; a lease taken
+//! without `persist` ends when its connection closes, and every lease ends at its ttl.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
+
+use crate::device_queue::{self, Ticket};
+use crate::methods::Session;
+use crate::params::str_param;
+
+pub const METHODS: &[&str] = &["device_lease"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+static LEASES: Mutex<Leases> = Mutex::new(Leases::new());
+
+fn leases() -> MutexGuard<'static, Leases> {
+    LEASES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Milliseconds on this process's monotonic clock.
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A session's place in the lease table: a socket connection's identity, whose close ends the
+/// leases and observations it holds. A session made with no connection (the CLI in-process, MCP,
+/// the desktop) has none, and is the holder only by naming the `owner`.
+#[derive(Default)]
+pub(crate) struct Conn(Option<ConnId>);
+
+impl Conn {
+    /// Gives the session a connection identity: a socket connection's session, made by the server.
+    pub(crate) fn bind(&mut self) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.0 = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+    }
+
+    pub(crate) fn id(&self) -> Option<ConnId> {
+        self.0
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            leases().drop_conn(id);
+        }
+    }
+}
+
+fn holder_json(h: &Holder, now: u64) -> Value {
+    json!({"owner": h.owner, "expires_in_s": h.expires_ms.saturating_sub(now).div_ceil(1000), "persist": h.conn.is_none()})
+}
+
+/// The device a call names, as the lease table and the queue key it: its resolved id. `resolve`
+/// hands an iOS query back as written, so a simulator's name or `booted` is looked up here (a
+/// UDID is not: it keys itself, lowercased).
+fn key_of(s: &mut Session, p: &Value) -> Result<String, String> {
+    let (platform, id) = crate::methods::resolve(s, p)?;
+    if platform != sim_core::platform::Platform::Ios {
+        return Ok(id);
+    }
+    if sim_core::device::is_udid(&id) {
+        return Ok(id.to_ascii_lowercase());
+    }
+    crate::methods::pick_simulator(&simulators(s)?, &id).map(|u| u.to_ascii_lowercase())
+}
+
+#[cfg(not(test))]
+fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    crate::ios::selection_infos(&mut s.ios)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The simulators a test's thread has (there is no simulator service on Linux).
+    static SIMULATORS: std::cell::RefCell<Vec<sim_core::device::DeviceInfo>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn simulators(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    Ok(SIMULATORS.with(|s| s.borrow().clone()))
+}
+
+/// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`.
+pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let action = str_param(p, "action").unwrap_or("status");
+    let owner = str_param(p, "owner").filter(|o| !o.is_empty());
+    let need_owner = || owner.ok_or_else(|| format!("device_lease {action} needs `owner`: the name that holds the lease"));
+    let ttl =
+        || device_lease::ttl_ms(p.get("ttl_s").filter(|v| !v.is_null()).map(|v| v.as_f64().ok_or("ttl_s must be a number")).transpose()?);
+    let conn = s.lease.id();
+    // Without a connection of its own a lease can only end by ttl or release.
+    let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
+    let device = key_of(s, p)?;
+    let now = now_ms();
+    let mut table = leases();
+    let refused = |r: device_lease::Refusal| r.message(&device);
+    match action {
+        "status" => {
+            let st = table.status(&device, now);
+            Ok(
+                json!({"device": device, "action": action, "held": st.holder.is_some(), "holder": st.holder.as_ref().map(|h| holder_json(h, now)),
+                "observers": st.observers, "observing": false}),
+            )
+        }
+        "acquire" => {
+            let h = table.acquire(&device, need_owner()?, bound, ttl()?, now).map_err(refused)?;
+            Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now)}))
+        }
+        "renew" => {
+            let h = table.renew(&device, need_owner()?, ttl()?, now).map_err(refused)?;
+            Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now)}))
+        }
+        "release" => {
+            let released = table.release(&device, need_owner()?, now).map_err(refused)?;
+            Ok(json!({"device": device, "action": action, "held": false, "released": released}))
+        }
+        "force" => {
+            let (h, previous) = table.force(&device, need_owner()?, bound, ttl()?, now);
+            Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now),
+                "previous": previous.map(|p| holder_json(&p, now))}))
+        }
+        "observe" | "unobserve" => {
+            let conn = conn.ok_or("observers attach to a socket connection (`simee serve`): this session has none")?;
+            let observing = action == "observe";
+            if observing {
+                table.observe(&device, conn).map_err(refused)?;
+            } else {
+                table.unobserve(&device, conn);
+            }
+            let st = table.status(&device, now);
+            Ok(
+                json!({"device": device, "action": action, "held": st.holder.is_some(), "holder": st.holder.as_ref().map(|h| holder_json(h, now)),
+                "observers": st.observers, "observing": observing}),
+            )
+        }
+        other => Err(format!("unknown action `{other}`: acquire, renew, release, force, observe, unobserve or status")),
+    }
+}
+
+/// Whether `method` takes the device it works on as its `device` parameter. Computed once.
+fn takes_device(method: &str) -> bool {
+    static TAKING: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let names_device =
+        |params: &str| params.split(',').any(|w| w.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("device"));
+    TAKING
+        .get_or_init(|| {
+            crate::methods::METHODS
+                .iter()
+                .filter(|(m, params, _)| !matches!(*m, "create" | "import") && names_device(params))
+                .map(|(m, _, _)| *m)
+                .collect()
+        })
+        .contains(method)
+}
+
+/// The calls that run one at a time per device, in arrival order: the short input methods, whose
+/// order is the point (a tap then a type). Everything else (long-running methods, `exec`/`spawn`,
+/// streams, windowed reads, installs) is never queued, so one can't park the rest; the lease still
+/// refuses other owners' mutating calls to any of them. Listed in docs/api.md.
+pub(crate) const ORDERED: &[&str] = &[
+    "tap",
+    "swipe",
+    "scroll",
+    "touch",
+    "button",
+    "type",
+    "key",
+    "select",
+    "rotate",
+    "fold",
+    "touchpad",
+    "stylus",
+    "rotary",
+    "remote_swipe",
+    "pointer",
+    "pinch",
+    "multi_touch",
+    "drag_path",
+    "drag_and_drop",
+    "act",
+    "global_action",
+    "clipboard_set",
+];
+
+thread_local! {
+    /// How many admitted calls this thread is inside of (or authorized to act as, [`trusted`]).
+    static INSIDE: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks its thread as inside an admitted call while it lives: calls made from it (a method calling
+/// another through `methods::call`) were authorized by the outer one, and pass.
+struct Inside;
+
+impl Inside {
+    fn enter() -> Inside {
+        INSIDE.with(|n| n.set(n.get() + 1));
+        Inside
+    }
+}
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        INSIDE.with(|n| n.set(n.get() - 1));
+    }
+}
+
+/// Runs `f` as part of the admitted call that started the thread it runs on (a route player's
+/// thread sends fixes for a call the gate already passed): its calls skip the gate.
+pub(crate) fn trusted<T>(f: impl FnOnce() -> T) -> T {
+    let _inside = Inside::enter();
+    f()
+}
+
+/// What a mutating call holds while it runs: its place in its device's queue, if it has one.
+pub(crate) struct Admitted(#[allow(dead_code)] Option<Ticket<'static>>, #[allow(dead_code)] Option<Inside>);
+
+/// The gate before a call: a read passes at once; a mutating call on a device (by its effect in
+/// the catalog, an unclassified method counting as one) is refused when another owner holds the
+/// device's lease; an [`ORDERED`] one then waits its turn behind the earlier ones on that device.
+/// The returned value holds the turn until the call ends.
+pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted, String> {
+    let pass = || Ok(Admitted(None, None));
+    if INSIDE.with(Cell::get) > 0 {
+        return pass();
+    }
+    if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) || is_method(method) || !takes_device(method) {
+        return pass();
+    }
+    let leased = {
+        let mut table = leases();
+        table.sweep(now_ms());
+        !table.is_empty()
+    };
+    let queued = ORDERED.contains(&method);
+    if !leased && !queued {
+        return pass();
+    }
+    // A resolved id keys the lease; with nothing leased the name as given keys the queue, so a call
+    // pays no lookup (`resolve` lists devices, and an iOS name lists simulators).
+    let named = str_param(p, "device").unwrap_or("booted");
+    let key = if leased { key_of(s, p).unwrap_or_else(|_| named.to_owned()) } else { named.to_owned() };
+    let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
+    let check = |key: &str| leases().check(key, caller, true, now_ms()).map_err(|r| r.message(key));
+    if leased {
+        check(&key)?;
+    }
+    if !queued {
+        return Ok(Admitted(None, Some(Inside::enter())));
+    }
+    let ticket = device_queue::QUEUE.enter(&key, device_queue::MAX_WAIT)?;
+    // The lease may have been taken while this call waited its turn.
+    if !leases().is_empty() {
+        check(&key)?;
+    }
+    Ok(Admitted(Some(ticket), Some(Inside::enter())))
+}
+
+/// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
+/// `device_lease` takes one (`storage`'s strict parameter check rejects it).
+pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
+    if is_method(method) || p.get("owner").is_none() {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let mut rest = p.clone();
+    if let Some(o) = rest.as_object_mut() {
+        o.remove("owner");
+    }
+    std::borrow::Cow::Owned(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::methods::call;
+    use std::time::Duration;
+
+    /// A device id that resolves with no lookup (a simulator's UDID), one per test: the lease
+    /// table is the process's, and tests run side by side.
+    fn udid(n: u8) -> String {
+        format!("00000000-0000-4000-8000-0000000000{n:02}")
+    }
+
+    fn lease(s: &mut Session, device: &str, action: &str, owner: &str) -> Result<Value, String> {
+        call(s, "device_lease", &json!({"device": device, "action": action, "owner": owner, "ttl_s": 30}))
+    }
+
+    /// What a tap on `device` answers: the gate's refusal, or (with no simulator here) its own error.
+    fn tap(s: &mut Session, device: &str, owner: Option<&str>) -> String {
+        let mut p = json!({"device": device, "x": 1, "y": 1});
+        if let Some(o) = owner {
+            p["owner"] = json!(o);
+        }
+        call(s, "tap", &p).expect_err("no simulator on this host")
+    }
+
+    #[test]
+    fn a_device_nobody_leased_refuses_no_one() {
+        let d = udid(1);
+        let mut s = Session::default();
+        assert!(!tap(&mut s, &d, None).contains("device_owned_by_other"));
+        let status = call(&mut s, "device_lease", &json!({"device": d})).expect("status");
+        assert_eq!((status["held"].clone(), status["holder"].clone()), (json!(false), Value::Null));
+    }
+
+    #[test]
+    fn a_lease_refuses_mutations_from_other_owners_and_naming_the_holder() {
+        let d = udid(2);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        let got = lease(&mut a, &d, "acquire", "alice").expect("acquire");
+        assert_eq!((got["held"].clone(), got["holder"]["owner"].clone()), (json!(true), json!("alice")));
+        // Another session, no owner, and another owner: refused with the holder's name.
+        for owner in [None, Some("bob")] {
+            let e = tap(&mut b, &d, owner);
+            assert!(e.starts_with("device_owned_by_other:") && e.contains("`alice`") && e.contains("expires in"), "{e}");
+        }
+        // The holder, by owner, and reads, pass the gate.
+        assert!(!tap(&mut b, &d, Some("alice")).contains("device_owned_by_other"));
+        let e = call(&mut b, "info", &json!({"device": d})).expect_err("no simulator on this host");
+        assert!(!e.contains("device_owned_by_other"), "{e}");
+        // Another owner can't take it, can't release or renew it, and can read its status.
+        assert!(lease(&mut b, &d, "acquire", "bob").expect_err("held").contains("`alice`"));
+        assert!(lease(&mut b, &d, "release", "bob").expect_err("not bob's").starts_with("device_owned_by_other"));
+        assert!(lease(&mut b, &d, "renew", "bob").is_err());
+        let status = call(&mut b, "device_lease", &json!({"device": d})).expect("status");
+        assert_eq!(status["holder"]["owner"], "alice");
+        // Released, it refuses nobody.
+        assert_eq!(lease(&mut a, &d, "release", "alice").expect("release")["released"], true);
+        assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
+    }
+
+    #[test]
+    fn force_takes_the_device_over() {
+        let d = udid(3);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        lease(&mut a, &d, "acquire", "alice").expect("acquire");
+        let forced = lease(&mut b, &d, "force", "bob").expect("force");
+        assert_eq!((forced["holder"]["owner"].clone(), forced["previous"]["owner"].clone()), (json!("bob"), json!("alice")));
+        assert!(tap(&mut a, &d, Some("alice")).starts_with("device_owned_by_other:"));
+        assert!(!tap(&mut b, &d, Some("bob")).contains("device_owned_by_other"));
+        lease(&mut b, &d, "release", "bob").expect("release");
+    }
+
+    #[test]
+    fn a_lease_ends_at_its_ttl() {
+        let d = udid(4);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        call(&mut a, "device_lease", &json!({"device": d, "action": "acquire", "owner": "alice", "ttl_s": 0.05})).expect("acquire");
+        assert!(tap(&mut b, &d, None).starts_with("device_owned_by_other:"));
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
+        assert_eq!(call(&mut b, "device_lease", &json!({"device": d})).expect("status")["held"], false);
+    }
+
+    /// A session whose Android side has no AVDs and no running emulators, whatever this host has:
+    /// names and `booted` resolve against the fake simulators alone.
+    fn no_avds(root: &std::path::Path) -> Session {
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        Session::with_android(android)
+    }
+
+    fn simulator(udid: &str, name: &str) -> sim_core::device::DeviceInfo {
+        sim_core::device::DeviceInfo {
+            udid: udid.to_owned(),
+            name: name.to_owned(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-18-0".into(),
+            device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-16".into(),
+            available: true,
+            platform: sim_core::platform::Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+        }
+    }
+
+    /// A lease taken by a simulator's name holds against a call naming it by UDID, `booted` or the
+    /// UDID in another case, and the other way round.
+    #[test]
+    fn an_ios_lease_holds_whatever_name_reaches_the_simulator() {
+        let d = udid(10);
+        SIMULATORS.with(|s| *s.borrow_mut() = vec![simulator(&d.to_uppercase(), "Lease Phone")]);
+        let root = std::env::temp_dir().join(format!("sa-lease-noavd-{}", std::process::id()));
+        let (mut a, mut b) = (no_avds(&root), no_avds(&root));
+        let got = lease(&mut a, "Lease Phone", "acquire", "alice").expect("acquire by name");
+        assert_eq!(got["device"], json!(d));
+        for query in [d.clone(), d.to_uppercase(), "booted".to_owned(), "Lease Phone".to_owned()] {
+            let e = tap(&mut b, &query, None);
+            assert!(e.starts_with("device_owned_by_other:"), "{query}: {e}");
+        }
+        assert!(!tap(&mut b, &d, Some("alice")).contains("device_owned_by_other"));
+        // Taken by UDID, refused by name.
+        lease(&mut a, &d, "release", "alice").expect("release");
+        lease(&mut a, &d, "acquire", "alice").expect("acquire by udid");
+        assert!(tap(&mut b, "Lease Phone", None).starts_with("device_owned_by_other:"));
+        lease(&mut a, &d, "release", "alice").expect("release");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The owner that named the holder is not a parameter of the method it reaches: `reclaim`
+    /// (strict about its keys) still runs, and a nested call inside an admitted call isn't refused.
+    #[test]
+    fn owner_is_stripped_after_the_gate_reads_it() {
+        let p = json!({"device": "x", "owner": "ci"});
+        assert_eq!(*without_owner("tap", &p), json!({"device": "x"}));
+        assert_eq!(*without_owner("device_lease", &p), p);
+        let e = call(&mut Session::default(), "reclaim", &json!({"owner": "ci"})).err().unwrap_or_default();
+        assert!(!e.contains("owner"), "{e}");
+    }
+
+    /// A call made inside an admitted one, and one a player thread sends for it, skip the gate.
+    #[test]
+    fn calls_inside_an_admitted_call_are_not_refused() {
+        let d = udid(11);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        lease(&mut a, &d, "acquire", "alice").expect("acquire");
+        let p = json!({"device": d, "x": 1, "y": 1});
+        assert!(admit(&mut b, "tap", &p).is_err());
+        let _outer = admit(&mut a, "location", &json!({"device": d, "owner": "alice", "latitude": 1, "longitude": 1})).expect("holder");
+        assert!(admit(&mut b, "tap", &p).is_ok(), "a nested call is authorized by the outer one");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(admit(&mut Session::default(), "tap", &p).is_err());
+                trusted(|| assert!(admit(&mut Session::default(), "tap", &p).is_ok()));
+            });
+        });
+    }
+
+    /// Only the short input methods queue: a long-running or streaming one never holds a device's turn.
+    #[test]
+    fn only_input_methods_are_ordered() {
+        for m in ORDERED {
+            assert_eq!(crate::catalog::group(m), Some(crate::catalog::Group::Input), "{m}");
+            assert!(takes_device(m), "{m}");
+        }
+        let d = udid(12);
+        let mut s = Session::default();
+        let held = admit(&mut s, "tap", &json!({"device": d})).expect("tap");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut other = Session::default();
+                for m in ["exec", "spawn", "install", "fault", "startup_time", "scene_play", "db_exec", "app_import", "method_trace"] {
+                    drop(admit(&mut other, m, &json!({"device": d})).unwrap_or_else(|e| panic!("{m} waited: {e}")));
+                }
+            });
+        });
+        drop(held);
+    }
+
+    #[test]
+    fn parameters_are_checked() {
+        let d = udid(5);
+        let mut s = Session::default();
+        assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire"})).expect_err("owner").contains("needs `owner`"));
+        assert!(
+            call(&mut s, "device_lease", &json!({"device": d, "action": "grab", "owner": "a"}))
+                .expect_err("action")
+                .contains("unknown action")
+        );
+        assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire", "owner": "a", "ttl_s": 0})).is_err());
+        assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire", "owner": "a", "ttl_s": 99999})).is_err());
+        // Observers need a connection of their own.
+        assert!(
+            call(&mut s, "device_lease", &json!({"device": d, "action": "observe"}))
+                .expect_err("no connection")
+                .contains("socket connection")
+        );
+    }
+
+    #[test]
+    fn a_method_without_a_device_is_never_gated() {
+        assert!(!takes_device("farm_ceiling") && !takes_device("create") && !takes_device("devices"));
+        assert!(takes_device("tap") && takes_device("boot") && takes_device("device_lease"));
+    }
+
+    /// A mutating call holds its device's turn until it ends; a call it makes itself passes, one
+    /// from elsewhere waits, and a read never does.
+    #[test]
+    fn a_mutating_call_holds_its_devices_turn() {
+        let d = udid(8);
+        let p = json!({"device": d, "x": 1, "y": 1});
+        let mut s = Session::default();
+        let outer = admit(&mut s, "tap", &p).expect("first");
+        // A call made from inside it (the same thread) passes; so does a read, anywhere.
+        let inner = admit(&mut s, "tap", &p).expect("re-entrant");
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut other = Session::default();
+                    drop(admit(&mut other, "info", &json!({"device": d})).expect("a read doesn't wait"));
+                    let waiting = device_queue::QUEUE.enter(&d, Duration::from_millis(50)).map(drop);
+                    assert!(waiting.expect_err("held by the first call").starts_with("device_busy"));
+                })
+                .join()
+                .expect("thread");
+        });
+        drop((inner, outer));
+        drop(admit(&mut s, "tap", &p).expect("free again"));
+    }
+
+    /// Two clients of one server, over its socket: the lease of one connection refuses the other,
+    /// an observer reads but doesn't mutate, naming the owner acts as the holder, and the
+    /// holder's closing the connection frees the device.
+    #[test]
+    fn two_clients_of_one_server_share_one_lease_table() {
+        let d = udid(6);
+        let path = crate::transport::test_endpoint(&format!("simee-lease-test-{}.sock", std::process::id()));
+        crate::serve_in_background(path.clone()).expect("bind");
+        let mut a = crate::Client::connect(&path).expect("a");
+        let mut b = crate::Client::connect(&path).expect("b");
+        a.call("device_lease", &json!({"device": d, "action": "acquire", "owner": "alice"})).expect("acquire");
+        // The holder's own connection needs no owner; the other is refused naming the holder.
+        let mine = a.call("tap", &json!({"device": d, "x": 1, "y": 1})).expect_err("no simulator");
+        assert!(!mine.contains("device_owned_by_other"), "{mine}");
+        let theirs = b.call("tap", &json!({"device": d, "x": 1, "y": 1})).expect_err("refused");
+        assert!(theirs.starts_with("device_owned_by_other:") && theirs.contains("`alice`"), "{theirs}");
+        // A read from the other client passes; an observer's mutation says it's read-only.
+        let read = b.call("info", &json!({"device": d})).expect_err("no simulator");
+        assert!(!read.contains("device_owned_by_other"), "{read}");
+        let seen = b.call("device_lease", &json!({"device": d, "action": "observe"})).expect("observe");
+        assert_eq!((seen["observers"].clone(), seen["observing"].clone()), (json!(1), json!(true)));
+        let observed = b.call("tap", &json!({"device": d, "x": 1, "y": 1})).expect_err("read only");
+        assert!(observed.starts_with("device_observer_read_only:"), "{observed}");
+        let by_name = b.call("tap", &json!({"device": d, "x": 1, "y": 1, "owner": "alice"})).expect_err("no simulator");
+        assert!(!by_name.contains("device_owned_by_other") && !by_name.contains("read_only"), "{by_name}");
+        // The holder's connection closing ends its lease.
+        drop(a);
+        let mut freed = String::new();
+        for _ in 0..200 {
+            freed = b.call("tap", &json!({"device": d, "x": 1, "y": 1})).expect_err("no simulator");
+            if !freed.starts_with("device_") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!freed.starts_with("device_"), "the closed connection's lease still held: {freed}");
+        drop(b);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// A lease taken with `persist` outlives its connection, until its ttl or a release.
+    #[test]
+    fn a_persistent_lease_outlives_its_connection() {
+        let d = udid(7);
+        let path = crate::transport::test_endpoint(&format!("simee-lease-persist-{}.sock", std::process::id()));
+        crate::serve_in_background(path.clone()).expect("bind");
+        {
+            let mut a = crate::Client::connect(&path).expect("a");
+            a.call("device_lease", &json!({"device": d, "action": "acquire", "owner": "ci", "persist": true})).expect("acquire");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let mut b = crate::Client::connect(&path).expect("b");
+        let e = b.call("tap", &json!({"device": d, "x": 1, "y": 1})).expect_err("refused");
+        assert!(e.starts_with("device_owned_by_other:") && e.contains("`ci`"), "{e}");
+        b.call("device_lease", &json!({"device": d, "action": "release", "owner": "ci"})).expect("release");
+        std::fs::remove_file(path).ok();
+    }
+}

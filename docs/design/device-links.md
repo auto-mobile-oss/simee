@@ -359,6 +359,38 @@ each member's address in `params` when it bonds, and emu takes it on boot (a new
 `-bt-addr` flag, one line in `machine.rs` where `address_for` is called) so a moved member
 keeps its bond.
 
+#### A sender that closes right after writing loses the stream (#596)
+
+Symptom: through the chained bridge (the watch's `adb reverse` into the host port, the phone's
+`adb forward` out of it), a sender that writes and closes at once sometimes delivers nothing: the
+receiver sees EOF with 0 bytes. Streams are lost whole; none arrived short or corrupt.
+
+Measured 2026-12-08 on two API 37 AVDs (google_apis phone, android-wear-signed watch), adb 37.0.1,
+pattern-checked payloads, emu and the stock emulator on the same images
+([comment](https://github.com/auto-mobile-oss/simee/issues/596#issuecomment-7526397093)):
+
+| Size, close style | emu | stock |
+|---|---|---|
+| 1 MiB, close/shut, watch to phone | 7/10 got 0 bytes | 9/10 got 0 bytes |
+| 1 MiB, close/shut, phone to watch | 9/10 got 0 bytes | 10/10 exact |
+| 1 MiB, linger 3 s, both | 10/10 exact | 10/10 exact |
+| 10 MiB, every style | 6/6 exact | 12/12 exact |
+| 100 MiB, every style | 18/18 exact | 12/12 exact |
+
+Cause: the stock emulator drops the same streams, so this is the adb host server, not emu's
+transport (emu relays adb's bytes; losing one stream would break adb's framing). The sender's
+close reaches the host server before the second leg (reverse to forward) is open, and the server
+drops the stream. A single hop (one `forward` or one `reverse`) was exact in 88 earlier runs.
+Larger streams probably survive because the second leg opens while they are still being written
+(inferred, not measured).
+
+What a bridge user must do: never close right after the last write. A half-close
+(`shutdown(SHUT_WR)`, the `shut` rows) does not help: it lost streams as often as a plain close.
+Either linger about 3 s before closing, or end the protocol with a marker the receiver
+acknowledges and close only after the acknowledgment. simee itself sends no application data over this chain: `link` only sets
+up the forward and the reverse and runs the companion's handshake, and its other TCP clients
+(console, UI server, adb) cross a single hop. Nothing in simee needed the close change.
+
 ### Android Auto through the DHU (#425)
 
 The phone runs the app and Google's Desktop Head Unit (in the SDK at

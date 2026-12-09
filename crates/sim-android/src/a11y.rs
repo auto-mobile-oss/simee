@@ -3,11 +3,11 @@
 //! No agent is installed: UiAutomation runs as the shell user. The dump costs about 2 s per call
 //! on a 4-vCPU guest (the time is the JVM starting, not the tree), and has no heading flag, state
 //! description or accessibility focus; `docs/research/a11y-tree.md` has the numbers and the
-//! decision. The parsing is `sim_core::a11y::uiautomator`.
+//! decision. The parsing is `sim_a11y::uiautomator`.
 
 use std::time::Duration;
 
-use sim_core::a11y::{A11yNode, uiautomator};
+use sim_a11y::{A11yNode, uiautomator};
 
 use crate::apps::Adb;
 
@@ -54,7 +54,7 @@ mod tests {
     use super::*;
     use crate::testing::write_script;
 
-    const FORM: &str = include_str!("../../sim-core/testdata/a11y-uiautomator-api36-form.xml");
+    const FORM: &str = include_str!("../../sim-a11y/testdata/a11y-uiautomator-api36-form.xml");
 
     /// An adb whose `exec-out` prints the files `answer-1`, `answer-2`... in turn (the last one again
     /// after that) and counts its calls in `calls`.

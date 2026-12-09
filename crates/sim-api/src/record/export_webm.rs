@@ -4,7 +4,7 @@
 //! No range copies the file byte for byte. A range is a stream copy by the host's ffmpeg at low
 //! priority, never a re-encode: it starts at the Cue at or before `range.from_ns`, so the cut is
 //! keyframe-aligned and the answer's `start_ns` says where it really begins on the recording
-//! clock. The recording's `video.offset_ns` is applied once, by [`sim_core::webm::time_of`]. A
+//! clock. The recording's `video.offset_ns` is applied once, by [`sim_recording::webm::time_of`]. A
 //! recording whose video is still H.264 segments (or whose transcode failed) is refused with its
 //! state: nothing is muxed on the fly. Video is never redacted, so every export says
 //! `video_unredacted`.
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use sim_core::ffmpeg;
 use sim_core::hostfs::OpenOptionsExt as _;
-use sim_core::recording::VideoState;
-use sim_core::webm;
+use sim_recording::recording::VideoState;
+use sim_recording::webm;
 
 use super::export::{Job, Report};
 use super::read::inside;
@@ -219,7 +219,7 @@ mod tests {
     use super::super::read_tests::Rig;
     use super::*;
     use serde_json::{Value, json};
-    use sim_core::recording::Video;
+    use sim_recording::recording::Video;
 
     #[test]
     fn the_copy_starts_at_the_cue_and_never_re_encodes() {

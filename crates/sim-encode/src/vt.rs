@@ -14,7 +14,7 @@ use crate::{Error, Result};
 
 fn coresim(e: sim_coresim::Error) -> Error {
     match e {
-        sim_coresim::Error::Unavailable(m) => Error::Unsupported(m),
+        sim_coresim::Error::Unavailable(m) | sim_coresim::Error::Unsupported(m) | sim_coresim::Error::Setup(m) => Error::Unsupported(m),
         sim_coresim::Error::Invalid(m) => Error::InvalidInput(m),
         other => Error::Encoder(other.to_string()),
     }

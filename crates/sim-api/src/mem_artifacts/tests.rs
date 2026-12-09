@@ -203,7 +203,7 @@ fn a_memgraph_slot_is_kept_once_the_tool_wrote_it_and_gone_when_not() {
 #[cfg(unix)]
 #[test]
 fn a_kept_memgraph_is_attached_to_the_devices_live_recording() {
-    use sim_core::recording::{Clock as RecordingClock, Device, Origin, OriginKind, RecordingStore, State};
+    use sim_recording::recording::{Clock as RecordingClock, Device, Origin, OriginKind, RecordingStore, State};
     let s = store("graph-attach");
     let recordings = RecordingStore::new(s.root().join("recordings"));
     let clock = RecordingClock::start("CLOCK_MONOTONIC", sim_hostclock::mono_ns(), wall_ms().unsigned_abs() * 1_000_000);

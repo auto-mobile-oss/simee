@@ -52,14 +52,14 @@ pub struct HingeRelay {
 impl HingeRelay {
     /// Starts `program` (the built [`RELAY_SOURCE`]) on `device`, an iPhone Duo of a verified
     /// runtime, and waits until its HID service exists. A runtime the relay wasn't verified on is
-    /// [`Error::Unavailable`].
+    /// [`Error::Unsupported`].
     pub fn start(device: &Device, program: &Path) -> Result<Self> {
         let info = device.info();
         if !sim_core::duo::folds(&info.device_type_id) {
             return Err(Error::Invalid(format!("{} is not an iPhone Duo: only a Duo has a hinge", info.name)));
         }
         if let Some(why) = hinge_relay::refusal(&info.runtime_id) {
-            return Err(Error::Unavailable(why));
+            return Err(Error::Unsupported(why));
         }
         let path = program.to_str().ok_or_else(|| Error::Invalid(format!("{}: not UTF-8", program.display())))?;
         let (pid, input, output) = device.exec_piped(path, &[], &[])?;

@@ -1,7 +1,7 @@
 use std::net::TcpListener;
 use std::thread;
 
-use sim_core::a11y::wire::encode_frame;
+use sim_a11y::wire::encode_frame;
 
 use super::*;
 
@@ -117,7 +117,7 @@ const PONG: &str = r#"{"t":"pong","up":1}"#;
 
 #[test]
 fn an_action_answers_whether_the_framework_accepted_it() {
-    use sim_core::a11y::act::{Act, Acted, Global};
+    use sim_a11y::act::{Act, Acted, Global};
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         "act" => vec![r#"{"t":"unwatched"}"#.into(), r#"{"t":"acted","accepted":true,"offered":true}"#.into()],
@@ -138,7 +138,7 @@ fn an_action_answers_whether_the_framework_accepted_it() {
 
 #[test]
 fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         _ => vec![r#"{"t":"error","code":"stale","msg":"window 3 has no node `k` now"}"#.into()],
@@ -157,7 +157,7 @@ fn a_stale_key_is_the_servers_refusal_and_a_closed_server_is_not_sent() {
 /// never `not sent`: the caller doesn't send it again.
 #[test]
 fn a_close_after_the_action_is_read_may_have_run_and_is_not_retryable() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let acts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = acts.clone();
     let stream = fake_server(move |op| match op {
@@ -177,7 +177,7 @@ fn a_close_after_the_action_is_read_may_have_run_and_is_not_retryable() {
 
 #[test]
 fn an_expect_guard_goes_to_the_server_with_the_action() {
-    use sim_core::a11y::act::Act;
+    use sim_a11y::act::Act;
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         _ => vec![r#"{"t":"error","code":"stale","msg":"node `k` of window 3 no longer matches `expect`"}"#.into()],
@@ -191,7 +191,7 @@ fn an_expect_guard_goes_to_the_server_with_the_action() {
 #[test]
 fn the_server_knows_every_action_the_client_sends() {
     // The Rust table checks names; the server resolves them through its own `ACTIONS` table.
-    for (name, _) in sim_core::a11y::act::NODE_ACTIONS {
+    for (name, _) in sim_a11y::act::NODE_ACTIONS {
         assert!(SOURCE.contains(&format!("\"{name}\")")), "SimeeUi.java has no action `{name}`");
     }
     for kind in ["\"chars\"", "\"string\"", "\"int\"", "\"float\"", "\"bool\""] {
@@ -363,29 +363,7 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
         eprintln!("SKIP: no javac, java or android.jar on this host");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("simee-ui-jvm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("classes")).expect("dir");
-    std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
-    std::fs::write(dir.join("SimeeUiHarness.java"), HARNESS).expect("harness");
-    run(Command::new(&tools.javac)
-        .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
-        .arg(&tools.android_jar)
-        .arg("-d")
-        .arg(dir.join("classes"))
-        .arg(dir.join("SimeeUi.java"))
-        .arg(dir.join("SimeeUiHarness.java")))
-    .expect("javac");
-    let cp = std::env::join_paths([dir.join("classes"), tools.android_jar.clone()]).expect("classpath");
-    // UTF-8 out whatever the host's console encoding is (Windows' isn't).
-    let out = Command::new(&java)
-        .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
-        .arg(&cp)
-        .arg("SimeeUiHarness")
-        .output()
-        .expect("java");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let text = run_harness(&tools, &java, "SimeeUiHarness", HARNESS);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 4, "{text}");
     let frame = |line: &str| match Message::parse(line.as_bytes()).expect("parse") {
@@ -413,8 +391,106 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     let first = frame(lines[0]).observe().expect("typed");
     assert_eq!((joined.seq, joined.device_uptime_ms, joined.read_ms), (1, 7777, 9), "read 1, as of the later read");
     assert_eq!(joined.windows, first.windows);
-    let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Compiles `SimeeUi.java` with the harness class `class` (`source`) on this host's JVM, runs it
+/// and answers what it printed.
+fn run_harness(tools: &Toolchain, java: &Path, class: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("simee-ui-jvm-{}-{class}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("classes")).expect("dir");
+    std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
+    let harness = dir.join(format!("{class}.java"));
+    std::fs::write(&harness, source).expect("harness");
+    run(Command::new(&tools.javac)
+        .args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
+        .arg(&tools.android_jar)
+        .arg("-d")
+        .arg(dir.join("classes"))
+        .arg(dir.join("SimeeUi.java"))
+        .arg(&harness))
+    .expect("javac");
+    let cp = std::env::join_paths([dir.join("classes"), tools.android_jar.clone()]).expect("classpath");
+    // UTF-8 out whatever the host's console encoding is (Windows' isn't).
+    let out = Command::new(java)
+        .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
+        .arg(&cp)
+        .arg(class)
+        .output()
+        .expect("java");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+    String::from_utf8(out.stdout).expect("utf-8")
+}
+
+/// A window showing a dialog is `alert` (#2431): AlertDialog's title or buttons, or the permission
+/// controller's grant dialog; a keyboard, an overlay or a window without those keeps its kind. Says
+/// SKIP when this host has no JDK or SDK.
+#[test]
+fn the_java_server_marks_dialog_windows_alert() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiAlertHarness", ALERT_HARNESS);
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            "app com.example:id/title android:id/content",
+            "alert com.android.permissioncontroller:id/grant_dialog",
+            "alert com.google.android.permissioncontroller:id/permission_allow_foreground_only_button",
+            "alert android:id/alertTitle",
+            "alert com.example:id/alertTitle",
+            "alert android:id/button1",
+            "app com.example:id/button1",
+            "app com.android.permissioncontroller:id/permission_message_x",
+            "keyboard android:id/button1",
+            "overlay android:id/alertTitle",
+            "alert android:id/button2 (system)",
+        ],
+        "{text}"
+    );
+}
+
+const ALERT_HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.List;
+
+public final class SimeeUiAlertHarness {
+    static void check(String kind, String... ids) {
+        List<SimeeUi.Node> nodes = new ArrayList<>();
+        for (String id : ids) {
+            SimeeUi.Node n = new SimeeUi.Node("k" + nodes.size());
+            n.fields = SimeeUi.obj();
+            n.fields.put("identifier", id);
+            nodes.add(n);
+        }
+        // A node with no fields read yet, and one without an id, change nothing.
+        nodes.add(new SimeeUi.Node("bare"));
+        SimeeUi.Node anon = new SimeeUi.Node("anon");
+        anon.fields = SimeeUi.obj();
+        anon.fields.put("identifier", null);
+        nodes.add(anon);
+        String suffix = kind.equals("system") ? " (system)" : "";
+        System.out.println(SimeeUi.alertKind(kind, nodes) + " " + String.join(" ", ids) + suffix);
+    }
+
+    public static void main(String[] args) {
+        check("app", "com.example:id/title", "android:id/content");
+        check("app", "com.android.permissioncontroller:id/grant_dialog");
+        check("app", "com.google.android.permissioncontroller:id/permission_allow_foreground_only_button");
+        check("app", "android:id/alertTitle");
+        check("app", "com.example:id/alertTitle");
+        check("app", "android:id/button1");
+        check("app", "com.example:id/button1");
+        check("app", "com.android.permissioncontroller:id/permission_message_x");
+        check("keyboard", "android:id/button1");
+        check("overlay", "android:id/alertTitle");
+        check("system", "android:id/button2");
+    }
+}
+"#;
 
 /// javac and java (`java` beside `javac`), and an android.jar, when this host has them.
 fn host_jdk() -> Option<(Toolchain, PathBuf)> {

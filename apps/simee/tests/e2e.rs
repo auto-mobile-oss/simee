@@ -72,6 +72,28 @@ fn input_and_app_commands_succeed() {
     ok(&["button", &udid, "home"]);
 }
 
+/// `foreground` (#2447): Settings launched is in front with its pid, unlocked, the screen on and
+/// the App Switcher down; home puts SpringBoard in front, natively and on the stock path.
+#[test]
+fn foreground_names_the_front_app() {
+    let Some(udid) = udid() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    ok(&["launch", &udid, "com.apple.Preferences"]);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let f = json(&["foreground", &udid, "--json"]);
+    assert_eq!((f["bundle_id"].as_str(), f["backend_used"].as_str()), (Some("com.apple.Preferences"), Some("native")), "{f}");
+    assert!(f["pid"].as_i64().is_some_and(|p| p > 0), "{f}");
+    let t = serde_json::json!(true);
+    let n = serde_json::json!(false);
+    assert_eq!((&f["screen_on"], &f["locked"], &f["app_switcher"]), (&t, &n, &n), "{f}");
+    assert!(f["orientation"].is_string(), "{f}");
+    ok(&["button", &udid, "home"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(json(&["foreground", &udid, "--json"])["bundle_id"], "com.apple.springboard");
+    let stock = json(&["foreground", &udid, "--backend", "stock", "--json"]);
+    assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
+}
+
 #[test]
 fn unknown_device_fails_cleanly() {
     let out = sim(&["tap", "no-such-device", "1", "1"]);

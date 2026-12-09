@@ -83,6 +83,60 @@ pub fn render_dict(entries: &[(String, Scalar)]) -> String {
     s
 }
 
+/// A whole XML property list, nested to any depth, as JSON (#2443: an app's entitlements and an
+/// XML `Info.plist`): dictionaries become objects, arrays arrays, `<data>` its base64 text with
+/// whitespace dropped and `<date>` its text. `None` when `text` isn't an XML property list.
+pub fn xml_to_json(text: &str) -> Option<serde_json::Value> {
+    let options = roxmltree::ParsingOptions { allow_dtd: true, ..roxmltree::ParsingOptions::default() };
+    let doc = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "plist" {
+        return None;
+    }
+    node_json(root.children().find(roxmltree::Node::is_element)?, 0)
+}
+
+fn node_json(node: roxmltree::Node, depth: usize) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    if depth > 64 {
+        return None;
+    }
+    let text = || node.text().unwrap_or_default().to_owned();
+    Some(match node.tag_name().name() {
+        "dict" => {
+            let mut map = serde_json::Map::new();
+            let mut children = node.children().filter(roxmltree::Node::is_element);
+            while let Some(key) = children.next() {
+                if key.tag_name().name() != "key" {
+                    return None;
+                }
+                let value = node_json(children.next()?, depth + 1)?;
+                map.insert(key.text().unwrap_or_default().to_owned(), value);
+            }
+            Value::Object(map)
+        }
+        "array" => {
+            Value::Array(node.children().filter(roxmltree::Node::is_element).map(|c| node_json(c, depth + 1)).collect::<Option<_>>()?)
+        }
+        "string" | "date" => Value::String(text()),
+        "data" => Value::String(text().split_whitespace().collect()),
+        "integer" => {
+            // One value out of range is kept as its digits; it doesn't reject the plist.
+            let digits = text();
+            let digits = digits.trim();
+            digits
+                .parse::<i64>()
+                .map(Value::from)
+                .or_else(|_| digits.parse::<u64>().map(Value::from))
+                .unwrap_or_else(|_| Value::String(digits.to_owned()))
+        }
+        "real" => serde_json::Number::from_f64(text().trim().parse().ok()?).map(Value::Number)?,
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +199,34 @@ mod tests {
         assert_eq!(parse_dict("<plist><dict><key>a</key><integer>x</integer></dict></plist>"), None);
         assert_eq!(parse_dict("<plist><dict><key>a</key></dict></plist>"), None, "a key without a value");
         assert_eq!(parse_dict("<plist><array/></plist>"), None);
+    }
+
+    #[test]
+    fn an_out_of_range_integer_keeps_the_rest_of_the_plist() {
+        let text = "<plist><dict><key>big</key><integer>18446744073709551615</integer><key>huge</key><integer>99999999999999999999999</integer>\
+            <key>neg</key><integer>-5</integer><key>ok</key><string>x</string></dict></plist>";
+        assert_eq!(xml_to_json(text), Some(serde_json::json!({"big": u64::MAX, "huge": "99999999999999999999999", "neg": -5, "ok": "x"})));
+    }
+
+    #[test]
+    fn a_nested_xml_plist_is_json() {
+        let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.developer.associated-domains</key><array><string>applinks:example.com</string></array>
+  <key>get-task-allow</key><true/>
+  <key>n</key><integer>3</integer><key>r</key><real>1.5</real>
+  <key>d</key><data>
+    AAEC
+  </data><key>empty</key><string/>
+</dict></plist>"#;
+        assert_eq!(
+            xml_to_json(text),
+            Some(serde_json::json!({"com.apple.developer.associated-domains": ["applinks:example.com"], "get-task-allow": true,
+                "n": 3, "r": 1.5, "d": "AAEC", "empty": ""}))
+        );
+        assert_eq!(xml_to_json("<plist><dict><key>a</key></dict></plist>"), None, "a key with no value");
+        assert_eq!(xml_to_json("<html/>"), None);
+        assert_eq!(xml_to_json("not xml"), None);
     }
 }

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use base64::Engine as _;
+use emu_proto::vhal;
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
 use sim_core::frame::Frame;
@@ -18,7 +19,7 @@ use sim_core::indigo::PointerButton;
 use sim_core::platform::Platform;
 use sim_core::pointer::PointerAction;
 use sim_core::screenshot::{Format, Shape};
-use sim_core::{stylus, vhal};
+use sim_core::stylus;
 
 pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
@@ -151,6 +152,80 @@ pub fn opt_bool(p: &Value, key: &str) -> Result<Option<bool>, String> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn need_bool(p: &Value, key: &str) -> Result<bool, String> {
     p.get(key).and_then(Value::as_bool).ok_or_else(|| format!("missing boolean parameter `{key}`"))
+}
+
+/// `key {android_keycode}`'s request on Android (#2437), checked before anything runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidKey {
+    /// Android keycodes in press order: modifiers first.
+    pub keys: Vec<u16>,
+    pub long_press: bool,
+    /// How long to hold the keys: `hold_ms`, or a long press's default; `None` for a tap.
+    pub hold: Option<Duration>,
+    /// Whether `hold_ms` was given (the stock path then says `--duration`, not `--longpress`).
+    pub hold_given: bool,
+}
+
+impl AndroidKey {
+    /// The result both paths answer: the keys by name and number, and the hold.
+    pub fn answer(&self) -> Value {
+        let mut out = json!({
+            "keys": sim_core::keys::names(&self.keys),
+            "keycodes": self.keys,
+            "long_press": self.long_press,
+        });
+        if let Some(h) = self.hold {
+            out["hold_ms"] = json!(h.as_millis() as u64);
+        }
+        out
+    }
+
+    /// The stock path's `adb shell` command.
+    pub fn stock_command(&self) -> String {
+        sim_core::keys::stock_command(&self.keys, self.long_press, self.hold.filter(|_| self.hold_given))
+    }
+}
+
+/// Reads `android_keycode` (a `KEYCODE_*` name, a number, or a `+`-joined combination),
+/// `modifiers` (names, or one `+`-joined string), `long_press` and `hold_ms`. `None` when the call
+/// has no `android_keycode` (it presses by HID `usage`); both at once are refused.
+pub fn android_key(p: &Value) -> Result<Option<AndroidKey>, String> {
+    let code = match p.get("android_keycode") {
+        None | Some(Value::Null) => {
+            for only in ["modifiers", "long_press"] {
+                if p.get(only).is_some_and(|v| !v.is_null()) {
+                    return Err(format!("`{only}` goes with `android_keycode` (Android), not `usage`"));
+                }
+            }
+            return Ok(None);
+        }
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => {
+            n.as_u64().filter(|n| *n <= u64::from(u16::MAX)).ok_or_else(|| format!("android_keycode {n} isn't a keycode"))?.to_string()
+        }
+        Some(other) => return Err(format!("`android_keycode` must be a KEYCODE_* name or a number, not {other}")),
+    };
+    if p.get("usage").is_some_and(|v| !v.is_null()) {
+        return Err("give `usage` (a HID usage) or `android_keycode`, not both".into());
+    }
+    let modifiers: Vec<String> = match p.get("modifiers") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(s)) => s.split('+').map(str::to_owned).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("`modifiers` takes names, not {v}")))
+            .collect::<Result<_, _>>()?,
+        Some(other) => return Err(format!("`modifiers` must be a list of names, not {other}")),
+    };
+    let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
+    let keys = sim_core::keys::combination(&code, &modifiers)?;
+    let long_press = opt_bool(p, "long_press")?.unwrap_or(false);
+    let given = match p.get("hold_ms") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(Duration::from_millis(v.as_u64().ok_or_else(|| format!("`hold_ms` must be a whole number of ms, not {v}"))?)),
+    };
+    let hold = sim_core::keys::hold(long_press, given)?;
+    Ok(Some(AndroidKey { keys, long_press, hold, hold_given: given.is_some() }))
 }
 
 pub fn strings(p: &Value, key: &str) -> Vec<String> {
@@ -725,6 +800,28 @@ fn bytes_field(bytes: Cow<'_, [u8]>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_key_reads_a_keycode_a_combination_and_a_hold() {
+        let key = |p: Value| android_key(&p);
+        assert_eq!(key(json!({"usage": 40})), Ok(None), "a HID usage: the other route");
+        let k = key(json!({"android_keycode": "META+A"})).expect("ok").expect("some");
+        assert_eq!((k.keys.as_slice(), k.long_press, k.hold), (&[117u16, 29][..], false, None));
+        assert_eq!(k.stock_command(), "input keycombination 117 29");
+        let k = key(json!({"android_keycode": 26, "long_press": true})).expect("ok").expect("some");
+        assert_eq!((k.keys.as_slice(), k.hold), (&[26u16][..], Some(sim_core::keys::LONG_PRESS_HOLD)));
+        assert_eq!(k.stock_command(), "input keyevent --longpress 26", "stock's own long press when no hold is given");
+        assert_eq!(k.answer(), json!({"keys": ["KEYCODE_POWER"], "keycodes": [26], "long_press": true, "hold_ms": 1000}));
+        let k = key(json!({"android_keycode": "z", "modifiers": "CTRL+SHIFT", "hold_ms": 300})).expect("ok").expect("some");
+        assert_eq!(k.keys, [113, 59, 54]);
+        assert_eq!(k.stock_command(), "input keycombination -t 300 113 59 54");
+        assert!(key(json!({"modifiers": ["CTRL"], "usage": 4})).expect_err("no keycode").contains("goes with `android_keycode`"));
+        assert!(key(json!({"android_keycode": true})).is_err());
+        assert!(key(json!({"android_keycode": 70000})).is_err());
+        assert!(key(json!({"android_keycode": "A", "modifiers": [1]})).is_err());
+        assert!(key(json!({"android_keycode": "A", "hold_ms": -1})).is_err());
+        assert!(key(json!({"android_keycode": "A", "hold_ms": 61_000})).is_err());
+    }
 
     /// #1794: `scroll`'s `dx` and `dy` default to 0, so one axis is enough; moving neither is
     /// refused by name instead of answering no strokes.

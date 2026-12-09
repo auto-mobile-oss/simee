@@ -4,7 +4,7 @@ description = "simee's public website, drawn by Rune: the home page, the docs, d
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
+license = "Apache-2.0"
 publish = false
 
 # A workspace of its own, like desktop/: Rune is a large git dependency with a GPU stack, and the
@@ -45,6 +45,7 @@ parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "b8dc90cfafa7cbf893e844e05937322fbc394b8d" }
 

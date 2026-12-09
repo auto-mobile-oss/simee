@@ -22,11 +22,11 @@ epic #151, #155 (several devices in one scene), #156 (the scene through the API 
 | Piece | Where |
 | --- | --- |
 | The 3D device view: bodies, live screen as a GPU texture, 4x MSAA, depth, environments | `desktop/src/scene/mod.rs:1-31`, `desktop/src/scene/gpu.rs:1-8` |
-| The scene owned by the API, followed by the window | `crates/sim-core/src/scene/mod.rs:213-225`, `desktop/src/scene/follow.rs:35-44`, `desktop/src/main.rs:2421-2423` |
-| Scripted timelines: steps with `at_ms`, `with_previous`, `wait_ms`, per-device steps, built-in demos, `dry_run`, `status`, `stop` | `crates/sim-core/src/scene/timeline.rs:1-70`, `crates/sim-api/src/scene_play.rs`, docs/api.md "Scripted runs" |
+| The scene owned by the API, followed by the window | `crates/sim-body/src/scene/mod.rs:213-225`, `desktop/src/scene/follow.rs:35-44`, `desktop/src/main.rs:2421-2423` |
+| Scripted timelines: steps with `at_ms`, `with_previous`, `wait_ms`, per-device steps, built-in demos, `dry_run`, `status`, `stop` | `crates/sim-body/src/scene/timeline.rs:1-70`, `crates/sim-api/src/scene_play.rs`, docs/api.md "Scripted runs" |
 | `scene_play` as an MCP task | `crates/sim-mcp/src/tools.rs:73` (`LONG_RUNNING`) |
-| A software render of the scene with no window or GPU, optionally on a transparent background | `crates/sim-core/src/scene/raster.rs:32-41,241`, `crates/sim-api/src/scene_view.rs` (`scene_render`) |
-| Taps through the projection (`scene_locate`, `scene_tap`, the window's pointer) | `crates/sim-core/src/scene/pick.rs` |
+| A software render of the scene with no window or GPU, optionally on a transparent background | `crates/sim-body/src/scene/raster.rs:32-41,241`, `crates/sim-api/src/scene_view.rs` (`scene_render`) |
+| Taps through the projection (`scene_locate`, `scene_tap`, the window's pointer) | `crates/sim-body/src/scene/pick.rs` |
 | Background bokeh: the environment's backdrop blurred as a 52 mm f/2.8 lens focused on the device would | `desktop/src/scene/environment.rs:708-730`, `desktop/src/scene/environment.wgsl:161-172` |
 | Lighting and material controls through the API: `environment` (place, time of day, weather, coating, brightness, `motion_time`, `render_quality`) and `device_finish` (case color) | docs/api.md `environment`, `device_finish` |
 | Easing curves and interruptible motion, read at any clock time | `desktop/src/scene/motion.rs:58-79` (`Ease`), `:99` (`Motion::at`), `:128` (`Motion::go_with`) |
@@ -45,7 +45,7 @@ not together: the virtual clock is Rune's headless tooling, and the timeline is 
 confusion from fixed lens constants (`BACKDROP_LENS_MM`, `BACKDROP_F_NUMBER`, `BACKDROP_M`;
 `desktop/src/scene/environment.rs:708-730`), and only when an environment is on
 (`desktop/src/scene/gpu.rs:1305-1311`). The body itself is always sharp. The camera has no lens:
-the vertical field of view is a constant 24 degrees (`crates/sim-core/src/scene/camera.rs:120`,
+the vertical field of view is a constant 24 degrees (`crates/sim-body/src/scene/camera.rs:120`,
 used at `:253`), and the face-on 1:1 framing is solved from it. The studio that lights a body is
 WGSL constants fixed to the camera (`desktop/src/scene/scene.wgsl:111-117`). The MSAA depth
 target is discarded at the end of the pass (`gpu.rs:1298`), so no later pass can read depth.
@@ -63,7 +63,7 @@ target is discarded at the end of the pass (`gpu.rs:1298`), so no later pass can
 3. *Backdrop only (today).* Keep the body sharp and expose the backdrop's lens to scripts.
 
 **Lens as a camera parameter.** Whatever the blur, a focus pull needs a lens: `lens_mm` (or
-`fov_deg`) on `CameraPose`, flowing through `sim_core::scene::camera` so `scene_describe`,
+`fov_deg`) on `CameraPose`, flowing through `sim_body::scene::camera` so `scene_describe`,
 `scene_locate` and the window's picker use the same projection (they share `camera.rs` today, so
 taps stay exact). `focus` is a distance in millimeters or a target (`screen`, `device`, a point
 of the slot cast through `pick`), and `f_number` sets the blur. A lens change at a fixed 1:1
@@ -176,9 +176,9 @@ script of orbit drags (`scripts/media/loops.sh:40-48`). An MCP client can play a
 
 1. *Software path in the API process.* For each output frame: the scene state at `t` (the
    timeline's plan evaluated with the step's ease, which needs `Ease` and `Motion` moved from
-   `desktop/src/scene/motion.rs` into `sim_core::scene`), the screen frame at `t` (a recording via
-   `recording_frame`, or a live screenshot), `sim_core::scene::raster::render`, then
-   `sim-encode` (VideoToolbox on macOS, OpenH264 elsewhere) into `sim_core::fmp4`. No window, no
+   `desktop/src/scene/motion.rs` into `sim_body::scene`), the screen frame at `t` (a recording via
+   `recording_frame`, or a live screenshot), `sim_body::scene::raster::render`, then
+   `sim-encode` (VideoToolbox on macOS, OpenH264 elsewhere) into `sim_recording::fmp4`. No window, no
    GPU, no ffmpeg; works on Linux. The pixels are `scene_render`'s, without environment effects.
 2. *GPU path in the window's process.* The window serves the API, so `scene_record` there renders
    the compositor's scene offscreen at each virtual time (the `Motion` tracks are pure functions
@@ -190,7 +190,7 @@ script of orbit drags (`scripts/media/loops.sh:40-48`). An MCP client can play a
 **Recommendation.** One method, `scene_record`, a `LONG_RUNNING` task, with `renderer:
 auto|gpu|software`: the GPU path when a window serves the API, the software path otherwise, and
 the answer says which ran. Build the software path first (any host, testable without a GPU).
-Output: an MP4 (fMP4 through `sim_core::fmp4`, H.264 through `sim-encode`), optionally the PNG
+Output: an MP4 (fMP4 through `sim_recording::fmp4`, H.264 through `sim-encode`), optionally the PNG
 sequence. Per AGENTS.md: the method goes in sim-api's table, its parameters get types in
 `schema.rs`, it joins `tools::LONG_RUNNING`, and `docs/mcp.md`'s tool table gets its row.
 
@@ -201,10 +201,10 @@ Both are in docs/api.md's "Not yet" (line 2655).
 **Easing.** The desktop has `Ease` (linear, in-out cubic, out cubic) and `Motion::go_with`, but
 nothing outside tests calls `go_with`: the window's follow path calls `go`, which picks the ease
 itself (`desktop/src/scene/follow.rs:31-44`), and `Step` has no ease field
-(`crates/sim-core/src/scene/timeline.rs:50-70`, `deny_unknown_fields`). Proposed: `ease` on a
+(`crates/sim-body/src/scene/timeline.rs:50-70`, `deny_unknown_fields`). Proposed: `ease` on a
 step and on `scene_set` (`linear`, `in_out_cubic`, `out_cubic`, `in_cubic`, and later a cubic
-Bezier as four numbers), carried in `sim_core::scene::Scene` beside `duration_ms` and applied by
-`follow::apply` through `go_with`. Move `Ease` into `sim_core::scene` so the software recorder
+Bezier as four numbers), carried in `sim_body::scene::Scene` beside `duration_ms` and applied by
+`follow::apply` through `go_with`. Move `Ease` into `sim_body::scene` so the software recorder
 eases the same way.
 
 **GPU-matching renders.** Options: (a) route `scene_render` to the window's process when one
@@ -231,7 +231,7 @@ scrubbing with a live preview, and editing animation and shaders.
    actions), play, pause and scrub, "set this step's camera from the current view" (`scene_get`
    gives the pose), and reload on file change, so an agent edits the JSON and the preview
    follows. The recordings timeline under the player already draws lanes, hover, seek, drag to
-   select and wheel zoom (`desktop/src/timeline.rs`, `sim_core::timeline::lanes`, #1066).
+   select and wheel zoom (`desktop/src/timeline.rs`, `sim_recording::timeline::lanes`, #1066).
    Scrubbing is cheap for the drawn tracks (`Motion::at` reads any time); a scrub must never fold
    the guest (hinge steps preview the drawn angle only), and device-action steps preview from the
    perform pass's recording.
@@ -299,10 +299,10 @@ A `scene_play` script with the proposed fields. Fields already accepted today: `
    Rune's `--video` and `--out`. Add `ease`. The smallest useful demo: `phone_tour` and
    `foldable_tour` as 1080p MP4s from one command, replacing the orbit-drag input scripts in
    `scripts/media/loops.sh`. Synthetic screens.
-2. **`scene_record`, software path** (done, #2155: `sim_core::scene::motion` and `::record`, `sim_encode::offline`, `sim-api`'s `scene_record.rs`; docs/api.md "Recording a timeline"). Move `Ease` and `Motion` to `sim_core::scene`; evaluate the
-   plan per frame, raster, encode with `sim-encode`, mux with `sim_core::fmp4`. Sources:
+2. **`scene_record`, software path** (done, #2155: `sim_body::scene::motion` and `::record`, `sim_encode::offline`, `sim-api`'s `scene_record.rs`; docs/api.md "Recording a timeline"). Move `Ease` and `Motion` to `sim_body::scene`; evaluate the
+   plan per frame, raster, encode with `sim-encode`, mux with `sim_recording::fmp4`. Sources:
    synthetic and a recording (frame-exact). An MCP client gets a video on any host.
-3. **Lens and depth of field.** `lens_mm`, `focus`, `f_number` in `sim_core::scene::camera`;
+3. **Lens and depth of field.** `lens_mm`, `focus`, `f_number` in `sim_body::scene::camera`;
    aperture accumulation in both renderers; focus pulls as steps. `studio`, `environment` and
    `finish` as step fields.
 4. **GPU path.** `scene_record` and `scene_render` in the window's process, offscreen on the
@@ -320,10 +320,10 @@ Filed 2026-12-06 as simee #2153 to #2161 (below). Upstream Rune gaps: anomalyco/
    Plays a `scene_play` script on Rune's capture clock with environment motion and quality pinned, so `--video` renders a timeline frame-exact.
    Part of #151; builds on #254; replaces the orbit-drag input scripts in `scripts/media/loops.sh`.
 2. (#2154) **scene: per-step easing in `scene_set` and timelines**
-   Adds `ease` to steps and `scene_set`, carried in the scene and applied through `Motion::go_with`; moves `Ease` into `sim_core::scene`.
+   Adds `ease` to steps and `scene_set`, carried in the scene and applied through `Motion::go_with`; moves `Ease` into `sim_body::scene`.
    Closes the "per-step easing" item in docs/api.md's "Not yet"; part of #254 and #156.
 3. (#2155) **scene_record: render a timeline to MP4 and PNGs from the API and MCP (software path)**
-   A `LONG_RUNNING` method that evaluates the plan per frame, rasterizes with `sim_core::scene::raster`, and encodes with `sim-encode` into fMP4.
+   A `LONG_RUNNING` method that evaluates the plan per frame, rasterizes with `sim_body::scene::raster`, and encodes with `sim-encode` into fMP4.
    Part of #156 and #254; GPU path is a follow-up.
 4. (#2156) **scene: a camera lens, focus and aperture, with focus pulls and depth of field**
    `lens_mm`, `focus`, `f_number` on the camera, shared by describe, locate and the picker; aperture-accumulated DoF for capture.

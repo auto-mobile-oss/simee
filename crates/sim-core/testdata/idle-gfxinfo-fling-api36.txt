@@ -1,0 +1,32 @@
+# wait_idle (#2448): Settings' `dumpsys gfxinfo com.android.settings | grep -F 'Total frames rendered:'`
+# read back to back over adb (about 21 ms a read) through the same fling as
+# idle-emu-frames-fling-api36.txt (2026-12-08). Columns: ms since the first read (each read's
+# midpoint), the count. Only the reads where the count changed are kept, and the last.
+0.0 35
+278.6 36
+301.2 38
+323.6 39
+345.1 40
+367.6 42
+390.0 43
+411.8 44
+434.0 46
+456.0 47
+478.1 48
+500.9 50
+524.2 51
+548.7 53
+572.3 54
+593.9 55
+616.6 57
+639.3 58
+661.4 59
+683.9 61
+707.1 62
+729.6 63
+751.3 65
+772.8 66
+793.7 67
+815.5 68
+837.9 69
+2995.5 69

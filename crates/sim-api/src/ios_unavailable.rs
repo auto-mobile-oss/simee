@@ -36,7 +36,7 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
 }
 
 /// No simulators to watch frames on.
-pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_core::frames::SeriesSink) -> usize {
+pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_trace::frames::SeriesSink) -> usize {
     0
 }
 
@@ -50,22 +50,44 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progre
     call(s, "boot_many", p)
 }
 
+/// No goldens here, so no planned clones: [`clones_for_boot`] never makes one.
+pub(crate) struct ClonePlan;
+
+impl ClonePlan {
+    pub(crate) fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub(crate) fn form_factor(&self) -> Option<sim_core::form_factor::FormFactor> {
+        None
+    }
+
+    pub(crate) fn cloned(&self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
 /// No goldens here: `clone_from` is refused, and without it there is nothing to clone.
-pub(crate) fn clones_for_boot(_: &mut Session, p: &Value) -> Result<Option<Vec<Value>>, String> {
+pub(crate) fn clones_for_boot(_: &mut Session, p: &Value) -> Result<Option<std::sync::Arc<ClonePlan>>, String> {
     match str_param(p, "clone_from") {
         Some(_) => Err(format!("cannot clone an iOS golden: {REASON}")),
         None => Ok(None),
     }
 }
 
+/// Never reached: no clones are planned here.
+pub(crate) fn boot_many_cloning(s: &mut Session, p: &Value, _: &dyn crate::progress::BootHook, _: &ClonePlan) -> Result<Value, String> {
+    call(s, "boot_many", p)
+}
+
 /// Never reached: no clones are made here.
-pub(crate) fn discard_clones(_: &mut Session, _: &[Value]) -> String {
+pub(crate) fn discard_clones(_: &mut Session, _: &ClonePlan) -> String {
     String::new()
 }
 
 /// No goldens on this host.
-pub(crate) fn golden_registry() -> sim_core::ios_golden::Registry {
-    sim_core::ios_golden::Registry::default()
+pub(crate) fn golden_registry() -> sim_apple_tooling::ios_golden::Registry {
+    sim_apple_tooling::ios_golden::Registry::default()
 }
 
 /// No simulator is ever parked here: nothing to continue before a method.
@@ -112,4 +134,9 @@ pub(crate) fn stop_log_streams() {}
 /// No phone has screens here.
 pub(crate) fn displays_of(_: &mut Session, _: &sim_core::device::DeviceInfo) -> Option<Value> {
     None
+}
+
+/// `act`'s text edits need the simulator's HID input and accessibility helper (#2434).
+pub(crate) fn act_text(_: &mut Session, _: &mut dyn crate::observe::Reader, _: &str, _: &Value) -> Result<Value, String> {
+    Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
 }

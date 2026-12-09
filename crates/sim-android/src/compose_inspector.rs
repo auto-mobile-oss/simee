@@ -521,8 +521,7 @@ fn split_answers(out: &str, from: &[(u32, String)]) -> Vec<Option<String>> {
 
 /// The sum of `Total frames rendered: N` lines (one per process of the package).
 fn frames_rendered(out: &str) -> Option<u32> {
-    let counts: Vec<u32> = out.lines().filter_map(|l| l.split_once("Total frames rendered:")?.1.trim().parse().ok()).collect();
-    (!counts.is_empty()).then(|| counts.iter().sum())
+    sim_trace::frames::frames_rendered(out).map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 #[cfg(all(test, unix))]

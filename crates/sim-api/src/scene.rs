@@ -1,12 +1,12 @@
 //! The 3D view's scene (#156): `scene_get` and `scene_set`. The API owns the scene state, one
 //! per process (the desktop window serves the API in its own process, so its scene is the one a
 //! client sets); the window draws what it says and writes its own gestures back through
-//! [`publish`]. The state and its rules are `sim_core::scene`.
+//! [`publish`]. The state and its rules are `sim_body::scene`.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::Value;
-use sim_core::scene::{Ease, Edit, Scene, View};
+use sim_body::scene::{Ease, Edit, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -151,6 +151,10 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,
+        studio: match p.get("studio").filter(|v| !v.is_null()) {
+            Some(v) => sim_body::scene::StudioEdit::parse(v)?,
+            None => sim_body::scene::StudioEdit::default(),
+        },
         duration_ms,
         ease: str_param(p, "ease").map(Ease::parse_or_explain).transpose()?,
     })
@@ -181,6 +185,20 @@ mod tests {
         assert_eq!(set["camera"]["yaw"], 105.0);
         assert_eq!(set["camera"]["zoom"], 1.0);
         assert_eq!(set["devices"]["A"], json!({"flip": true, "spin": 3}));
+    }
+
+    #[test]
+    fn the_studio_light_is_set_kept_and_reset() {
+        let _g = fresh();
+        let set = run("scene_set", &json!({"studio": {"key": 0.5, "key_yaw": 40}, "duration_ms": 300})).expect("set");
+        assert_eq!(set["studio"]["key"], 0.5);
+        assert_eq!(set["studio"]["fill"], 1.0);
+        assert_eq!(snapshot().studio.key_yaw, 40.0);
+        let e = run("scene_set", &json!({"studio": {"rim": 5}})).expect_err("past the limit");
+        assert!(e.contains("studio.rim"), "{e}");
+        assert_eq!(snapshot().studio.rim, 1.0, "a refusal changes nothing");
+        run("scene_set", &json!({"reset": true})).expect("reset");
+        assert_eq!(snapshot().studio, sim_body::scene::Studio::default());
     }
 
     #[test]

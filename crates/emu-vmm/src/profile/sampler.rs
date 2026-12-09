@@ -12,7 +12,7 @@
 //! and the next is a whole period on. When the profiler's cost passes its budget (a share of the
 //! vCPUs' time), the rate halves, down to [`MIN_RATE_HZ`].
 
-use sim_core::profile::{Mode, Sample, Stop};
+use sim_trace::profile::{Mode, Sample, Stop};
 
 use super::mmu::{PhysMem, Translation};
 use super::unwind::{MAX_DEPTH, unwind};
@@ -478,9 +478,9 @@ mod tests {
 
     #[test]
     fn sampled_stacks_symbolize_into_a_flame_graph_with_the_kernels_share() {
-        use sim_core::profile::folded::{Shares, folded};
-        use sim_core::profile::kallsyms::Kallsyms;
-        use sim_core::profile::symbolize::Symbolizer;
+        use sim_trace::profile::folded::{Shares, folded};
+        use sim_trace::profile::kallsyms::Kallsyms;
+        use sim_trace::profile::symbolize::Symbolizer;
 
         let (t, mut fake) = guest(1_000);
         let clock = fake.clock.clone();

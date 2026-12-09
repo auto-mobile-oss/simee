@@ -200,9 +200,9 @@ Which simee method replaces each platform call AutoMobile makes, read statically
 commit `dfb9bedc7a6e2b27f5be94093a8a36102360e394` (nothing was run for this section; the sweep above is the
 run one). Rows are call families, not every call site. Status: `covered` means the simee method and
 parameters exist (checked against `crates/sim-api/src/methods.rs` and [api.md](api.md)); `partial` says what is
-missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot`
-declares two backends today, so for every other method `covered` means the native path; the stock-tool path is
-[#2451](https://github.com/kaeawc/simee/issues/2451) (iOS) and [#2452](https://github.com/kaeawc/simee/issues/2452) (Android).
+missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot` and `key` (`android_keycode`)
+declare two backends today, so for every other method `covered` means the native path; the stock-tool path is
+[#2451](https://github.com/auto-mobile-oss/simee/issues/2451) (iOS) and [#2452](https://github.com/auto-mobile-oss/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
 
 ### adb (Android)
@@ -229,7 +229,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `pm grant`, `pm revoke` (ctrlProxy/grantRecordAudioPermission.ts:44) | setAppPermissions | `privacy` | covered | |
 | `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (returns the read-back per permission) | partial: no read-only or reset action | #2470 |
 | `dumpsys package <pkg>` and `pm dump` for version, SDK, debuggable, signing, activities (features/observe/GetAppMetadata.ts:119; features/action/AndroidLaunchActivity.ts:179) | getAppInfo, inspectPackageSigning | `none` | gap | #2443 |
-| `pm get-app-links`, `set-app-links`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `none` | gap | #2440 |
+| `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | done: stock and native (get and set to verified; a user's selection, verify and reset are `pm`'s alone), e2e case and parity check | #2617 |
 | `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (no package kind) | gap | #2514 |
 | `pm list users`, `am get-current-user`, `am switch-user` (ctrlProxy/setupUser.ts:26) | user targeting, automotive driver user | `none` | gap | #2474 |
 | `pm has-feature` (utils/android-cmdline-tools/touchscreenFeature.ts:27) | touchscreen, form factor detection | `devices` (carries `form_factor`, `sub_platform`) | unverified | |
@@ -237,7 +237,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `am start -a VIEW -d <url>` (features/action/OpenURL.ts:353) | openLink | `open_url` | covered | |
 | `am start -W` and `-S` timing (features/performance/AndroidStartupMeasurement.ts:341) | measureStartup | `startup_time` | covered | |
 | `cmd package compile -m` (server/measureStartupTools.ts:52) | measureStartup with recompile | `startup_time` (no compile param) | gap | unfiled |
-| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `notify` (Android: `bundle_id?`, `extras?`) | partial: broadcast only, no `am start`; app links | #2440 |
+| `am start` / `am broadcast` with typed extras (features/intent/androidIntent.ts:86; daemon/sessionBroker/mutations/postedNotification.ts:93) | sendBroadcast, intents | `intent` (`kind`, `action`, `data`, `type`, `categories`, `component`, `extras`, `flags`, `user`, `wait`), `notify` | done: stock and native (API 30+), e2e case and parity check | #2617 |
 | `monkey` launch fallback (features/action/AndroidLaunchActivity.ts:340) | launchApp fallback | `launch` | covered | |
 | `cmd package resolve-activity`, `query-activities`, `query-services` (features/observe/androidLauncherPackages.ts:48; server/appResourcesQuery.ts:193) | launcher and intent-handler resolution | `none` | gap | #2440 |
 | `am force-stop [--user]` (daemon/sessionBroker/androidDeviceMutationResetPort.ts:716) | terminateApp | `terminate` | covered | |
@@ -255,10 +255,10 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `settings put system font_scale` (features/utility/DisplayConfig.ts:883) | displayConfig font scale | `content_size`, `accessibility` | covered | |
 | `cmd uimode night yes/no/auto` (features/utility/DisplayConfig.ts:885) | displayConfig theme | `appearance` | covered | |
 | `wm size`, `wm density` (features/utility/DisplayProfile.ts:44; daemon/sessionBroker/androidMutationBaseline.ts:195) | displayProfile, displayConfig | `display_density` | covered | |
-| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `none` | gap | #2484 |
+| `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
 | `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `accessibility` (animation scales only, via `reduce_motion`) | partial: no brightness, screen timeout or stay-on | #2446 |
-| `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `console` (network and signal only) | gap | #2445 |
+| `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |
 | `date -u @N`, `settings put global auto_time`, `cmd alarm set-timezone` (daemon/sessionBroker/androidDeviceStateRevert.ts:314; features/utility/AndroidDeviceClockAdapter.ts:14) | clock, time zone | `locale` (setting `time_zone`) | partial: time zone only, no clock set or read | #2446 |
 | `cmd locale set-app-locales`, `get-app-locales`, language, RTL (server/utilityTools.ts:627) | changeLocalization | `locale` | covered | |
 | `locksettings set-pin`, `clear`, `get-disabled`, `wm dismiss-keyguard` (features/utility/screenLock/AndroidLockSettings.ts:17; features/androidAuto/AndroidAutoPhone.ts:114) | screen lock credential | `none` | gap | #2473 |
@@ -266,7 +266,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `dumpsys fingerprint`, enroll through settings UI (features/deviceCondition/fingerprintSettingsEnrollment.ts:178) | biometricAuth enroll | `biometric` (console `finger`) | partial: no screen-lock credential or settings-UI enrollment | #2473 |
 | `input tap X Y` (features/navigation/DefaultUIStateSetup.ts:759) | tapAt fallback | `tap` | covered | |
 | `input swipe X1 Y1 X2 Y2 ms` (features/prototype/pinConfirmation.ts:147) | swipeAt fallback | `swipe` | covered | |
-| `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: no raw Android keycode, key combination or long press | #2437 |
+| `input keyevent KEYCODE_*` and `keycombination` (features/action/InputKey.ts:419; features/action/ClearText.ts:471) | pressButton, sendKeys | `button`, `key` (HID usage), `type` (`clear?`), `select` | partial: raw Android keycodes, combinations and long press are in (`key {android_keycode, modifiers, long_press, hold_ms}`, native and stock); the e2e test and parity check are not done | #2437 |
 | `input text` and asciiKeyEvents (utils/android-cmdline-tools/AndroidInputText.ts:38; utils/android-cmdline-tools/asciiKeyEvents.ts) | sendKeys eventAll, eventLast | `type` (`mode: keys\|paste\|auto`) | covered | |
 | `ime list -s`, `ime enable`, `ime set`, `ime disable` (features/action/sendkeys/ImeRestore.ts:217) | AutoMobile IME install and restore | `none` | gap | #2438 |
 | IME commit through CtrlProxy input connection, keyboard profiles (features/action/InstalledImeKeySession.ts:83) | sendKeys, keyboard | `none` | gap | #2516 |
@@ -284,7 +284,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `am task resize`, `cmd activity`, freeform and split settings (features/windowing/windowModeCommands.ts:45; features/windowing/FreeformSettings.ts) | windowMode | `none` | gap | #2483 |
 | `cmd device_state state`, `print-states` (features/observe/ObservationDisplay.ts:137; features/utility/SetPostureControl.ts:27) | setPosture | `fold` | covered | |
 | `dumpsys gfxinfo <pkg>`, `reset` (features/observe/AwaitIdle.ts:130, :400; features/performance/PerformanceAudit.ts:308) | frame jank, idle wait | `frame_stats` | covered | |
-| idle wait on the Android UI and frames (features/observe/AwaitIdle.ts) | awaitIdle | `wait_idle` (iOS only) | partial: Android missing | #2448 |
+| idle wait on the Android UI and frames (features/observe/AwaitIdle.ts) | awaitIdle | `wait_idle` (Android: emu's frame count, or `dumpsys gfxinfo` with `backend: stock`) | covered | #2448 |
 | `dumpsys meminfo [--unreachable] <pkg>` (features/memory/MemoryMetricsCollector.ts:17) | memory metrics | `mem_meminfo`, `mem_leaks` | covered | |
 | `am dumpheap` to an hprof file (features/profiling/AndroidHeapDump.ts:59) | heapDump | `mem_heap` (class histogram), `mem_artifacts` | partial: hprof capture as a stored record is #669; `mem_heap` is a class histogram | #669 |
 | `perfetto --background`, trace files in /data/misc/perfetto-traces, `adb pull` (features/performanceTrace/perfettoDevice.ts:52) | performanceTrace, captureTrace | `none` (`profile_vm` is a hypervisor CPU profile, not Perfetto on the guest) | gap | #668 |
@@ -295,8 +295,8 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `info`, `exec` (read-only getprop through `exec`) | partial: no typed property get or set | #2474 |
 | `adb shell <argv>` arbitrary command, with timeout (features/deviceCondition/injectorSupport.ts:13) | any in-device program | `exec` | covered | |
 | `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `none` | gap | #2514 |
-| `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back) | partial: no general provider query | #2476 |
-| `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec` | partial: the SDK-provider `content call` relay is not exposed | #2476 |
+| `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back), `content` | covered (stock path; native missing) | #2476 |
+| `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (stock path; native missing) | #2476 |
 | `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `none` | gap | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
 | `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `none` | gap | #2513 |

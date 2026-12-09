@@ -7,9 +7,10 @@
 - `boot.rs`
 - `bus.rs`
 - `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead)
-- `devices/` (PL011, PL031, goldfish; `intel_hda.rs`: Intel HDA (ICH6) for API 29 and 30, CORB/RIRB, stream DMA, INTx, and `hda_codec.rs` QEMU's duplex codec; `pci.rs`: config space with capabilities, arm64's ECAM host and x86's type 1 `PciBus` with stock's i440FX and PIIX3, whose `config_address_*`/`config_data_*` the port bus calls for `0xcf8`/`0xcfc`)
+- `devices/` (PL011, PL031, goldfish; `intel_hda.rs`: Intel HDA (ICH6) for API 29 to 31, CORB/RIRB, stream DMA, INTx, and `hda_codec.rs` QEMU's duplex codec; `pci.rs`: config space with capabilities, arm64's ECAM host and x86's type 1 `PciBus` with stock's i440FX and PIIX3, whose `config_address_*`/`config_data_*` the port bus calls for `0xcf8`/`0xcfc`)
 - `disk.rs`
 - `display.rs` (`FrameStore`)
+- `gdb/` (the GDB stub's backend-free half, #2569: `gdbstub`'s `Target` over the `Debuggee` trait a hypervisor backend implements, the VM-wide software breakpoint table, ESR decoding of debug exits, and a fake backend for tests; `docs/research/gdb-stub.md`)
 - `hv/` (the hypervisor seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and wakers; `whpx.rs` the x86 machine's backend on the Windows Hypervisor Platform: one vCPU in long mode, port I/O and MMIO through `vcpu.rs`, the IOAPIC's messages as `WHvRequestInterrupt`, EOIs back to it)
 - `layout.rs`
 - `machine.rs` (`run`)

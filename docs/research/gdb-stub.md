@@ -6,7 +6,12 @@ step one instruction, with nothing installed in the guest. This page researches 
 serial protocol (RSP) stub inside emu that gdb and lldb attach to, and what it would take to add
 reverse execution on top of deterministic replay (#2287) and snapshots (#173).
 
-Status (2026-12-08): research only. Nothing here is built. No number on this page is measured;
+Status (2026-12-08): research, plus the backend-free half of phase 1 (#2569, `crates/emu-vmm/src/gdb/`):
+the `gdbstub` `Target` over a `Debuggee` trait a hypervisor backend implements, the VM-wide software
+breakpoint table, ESR decoding, and protocol tests on a fake backend. Waiting on #2568 (emu-hvf's
+debug traps and registers): the HVF `Debuggee` and its mailbox at the gate, re-injecting a guest
+exception, V0-V31, the `-gdb`/`-gdb-wait`/`-qemu -s -S` flags and the listener. Nothing has run
+against a real guest. Everything else here is unbuilt. No number on this page is measured;
 the items that need one are under "Not yet measured".
 
 ## Who it serves

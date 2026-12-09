@@ -694,7 +694,7 @@ fn android(s: &State) -> bool {
 /// A pane's empty state for what simee can't supply yet on this platform: what's coming, why,
 /// and the issue for it (`issue`, in the tooltip and on screen).
 pub fn empty_state(pane: PaneId, what: &str, why: &str, issue: u32, t: Theme) -> El {
-    let link = format!("https://github.com/kaeawc/simee/issues/{issue}");
+    let link = format!("https://github.com/auto-mobile-oss/simee/issues/{issue}");
     col().key(format!("pane-empty-{}", pane.id())).w_full().gap(8.0).child(header(pane, Vec::new(), t)).child(
         col()
             .key("pane-empty")

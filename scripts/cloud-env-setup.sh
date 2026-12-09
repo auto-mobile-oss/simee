@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude cloud environment setup for kaeawc/simee (Ubuntu 24.04 container, x86_64 or arm64).
+# Claude cloud environment setup for auto-mobile-oss/simee (Ubuntu 24.04 container, x86_64 or arm64).
 # Paste into the environment's setup script. Idempotent: safe to re-run; every step warns and goes
 # on rather than failing the whole setup, so a session still starts if one optional tool is missing.
 #
@@ -49,6 +49,8 @@ ACTIONLINT_SHA_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805af
 step "system packages"
 PKGS=(
   build-essential pkg-config clang cmake nasm git curl ca-certificates zip unzip xz-utils jq ffmpeg
+  # the linker CI uses (docs/build.md "CI linker"); the cargo config below points the host at it
+  mold
   python3 python3-venv
   libssl-dev
   # Rune / wgpu / winit on Linux (desktop/), and headless rendering on the CPU
@@ -118,6 +120,26 @@ binstall() {
 binstall cargo-nextest || warn "cargo-nextest install failed"
 binstall cargo-llvm-cov || warn "cargo-llvm-cov install failed"
 binstall "typos-cli@$TYPOS_V" || warn "typos install failed"
+
+step "linker: mold"
+# A worker links ~100 test binaries per `cargo t` on 4 vCPUs: link with mold, as CI's Linux jobs
+# do (docs/build.md "CI linker"). The same wrapper as scripts/ci/mold-cc.sh (the last -fuse-ld
+# wins over rustc's rust-lld one), named for the host's target only, in $CARGO_HOME's config so it
+# outlives the checkout and the snapshot keeps it. The repository's .cargo/config.toml names no
+# Linux linker, so nothing overrides it; without mold the wrapper is left out and cargo links as before.
+if command -v mold >/dev/null 2>&1; then
+  mkdir -p "$CARGO_HOME/bin"
+  printf '#!/bin/sh\nexec cc "$@" -fuse-ld=mold\n' >"$CARGO_HOME/bin/simee-mold-cc"
+  chmod +x "$CARGO_HOME/bin/simee-mold-cc"
+  cfg="$CARGO_HOME/config.toml"
+  if ! grep -q 'simee-mold-cc' "$cfg" 2>/dev/null; then
+    printf '\n# simee cloud-env-setup.sh: link with mold\n[target.%s-unknown-linux-gnu]\nlinker = "%s"\n' \
+      "$ARCH" "$CARGO_HOME/bin/simee-mold-cc" >>"$cfg"
+  fi
+  echo "mold: $(mold --version | head -1), the linker for $ARCH-unknown-linux-gnu in $cfg"
+else
+  warn "mold not installed: cargo links with rust-lld"
+fi
 binstall cargo-xwin || warn "cargo-xwin install failed (check.sh skips the Windows clippy)"
 binstall lychee || warn "lychee install failed (lint.sh will skip it)"
 

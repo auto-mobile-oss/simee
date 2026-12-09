@@ -1033,6 +1033,25 @@ mod device_tests {
         (android, root, adb, emulator)
     }
 
+    /// A method's two paths (#2428) are two transports: native is simee's own adb client alone
+    /// (no binary to fall back to), only for a device simee's emu runs; stock is the binary alone.
+    #[test]
+    fn the_native_path_is_simees_adb_client_alone_and_the_stock_path_the_binary() {
+        let (android, root, _adb, _emulator) = device("transports");
+        let d = android.device("phone").expect("device");
+        let native = d.adb_native().expect("simee's emu");
+        let client = native.native.as_ref().expect("simee's client");
+        assert!(!client.fallback && native.adb.as_os_str().is_empty(), "no binary to fall back to");
+        assert_eq!(native.binary(), Err(crate::apps::NO_ADB.to_owned()));
+        let stock = d.adb_stock(&android).expect("stock");
+        assert!(stock.native.is_none() && stock.binary().is_ok());
+        let _ = std::fs::remove_dir_all(root);
+        let (android, root, _adb, _emulator) = device_as("transports-stock", true);
+        let e = android.device("phone").expect("device").adb_native().expect_err("the stock emulator's adbd");
+        assert!(e.contains("stock emulator"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn forwards_are_added_listed_and_removed_through_adb() {
         let (android, root, adb, _emulator) = device("forward");

@@ -19,12 +19,20 @@
 
 mod a11y;
 mod android;
+mod android_app_ops;
+mod android_app_state;
 mod android_car;
 mod android_clipboard;
+mod android_compat;
+mod android_connectivity;
+mod android_content;
 mod android_controls;
 mod android_crash;
+mod android_display_profile;
 mod android_fault;
 mod android_files;
+mod android_ime;
+mod android_intent;
 mod android_locale;
 mod android_logs;
 mod android_media;
@@ -32,11 +40,17 @@ mod android_mem;
 mod android_method_trace;
 mod android_net;
 mod android_notify;
+mod android_screen_lock;
 mod android_settings;
+mod android_settings_provider;
 mod android_state;
+mod android_system;
+mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod app_bundle;
+mod app_info;
+mod app_state;
 pub mod backend;
 mod camera;
 // Only the iOS backend injects it; the injection is tested on every host.
@@ -53,16 +67,21 @@ mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+mod device_queue;
 mod farm;
 mod finish;
 mod forward;
 pub mod frames;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod icon_drag_shim;
+mod idle;
 mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod lease;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
@@ -71,18 +90,23 @@ mod ios_logs;
 mod ios_hang;
 #[cfg(test)]
 mod ios_service;
+mod keyboard;
 mod launchd_env;
 mod links;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod node_text;
 mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod outputs;
 mod params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
+mod android_users;
 mod app_series;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
@@ -105,7 +129,10 @@ pub mod shutdown;
 mod sizer;
 mod startup;
 mod storage;
+mod storage_leftovers;
+mod storage_runtimes;
 mod stream;
+mod tasks;
 mod thumbnail;
 mod tooling;
 mod transcode;
@@ -133,6 +160,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::{Listener, Stream};
 
+pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
 pub use camera_device::source_kind;
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
@@ -257,6 +285,37 @@ pub(crate) fn isolate_for_tests() -> PathBuf {
         dir
     });
     dir.path().to_owned()
+}
+
+/// A test's own store, in a directory removed when it drops (#2754): tests that name a
+/// directory under `temp_dir()` themselves leave it behind on every run.
+#[cfg(test)]
+pub(crate) struct TestStore<S> {
+    store: S,
+    _dir: PrivateStateDir,
+}
+
+#[cfg(test)]
+impl<S> TestStore<S> {
+    pub(crate) fn new(tag: &str, at: impl FnOnce(PathBuf) -> S) -> TestStore<S> {
+        let dir = private_state_dir(tag).expect("a private dir for the test");
+        TestStore { store: at(dir.path().join("store")), _dir: dir }
+    }
+}
+
+#[cfg(test)]
+impl<S: AsRef<Path>> AsRef<Path> for TestStore<S> {
+    fn as_ref(&self) -> &Path {
+        self.store.as_ref()
+    }
+}
+
+#[cfg(test)]
+impl<S> std::ops::Deref for TestStore<S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        &self.store
+    }
 }
 
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
@@ -477,6 +536,8 @@ const IO_BUFFER: usize = 64 * 1024;
 
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
     let mut session = make();
+    // A socket connection is a lease holder of its own; its close ends the leases it holds.
+    session.lease.bind();
     serve_stream(stream, |m, p| methods::call(&mut session, m, p));
 }
 

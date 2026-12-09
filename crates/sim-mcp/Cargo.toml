@@ -30,6 +30,7 @@ aws-lc-rs = { workspace = true, optional = true }
 sim-api.workspace = true
 # Random bytes for tokens and ids (`sim_core::entropy`).
 sim-core.workspace = true
+sim-recording.workspace = true
 
 # The HTTP transport's token file: opened without following links, its owner checked against the
 # effective user.

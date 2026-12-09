@@ -29,9 +29,9 @@ impl Rig {
         std::fs::write(self.dir.join(name), text).expect("answer");
     }
 
-    /// A recorded capture from `sim-core/testdata/compose-trace` as the answer `name`, and its pid.
+    /// A recorded capture from `sim-trace/testdata/compose-trace` as the answer `name`, and its pid.
     fn fixture(&self, name: &str, fixture: &str) {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/compose-trace").join(fixture);
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/compose-trace").join(fixture);
         std::fs::copy(&from, self.dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
     }
 

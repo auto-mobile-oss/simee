@@ -1,6 +1,6 @@
 //! Playback mode for an opened recording (#1054, docs/design/record-playback.md "The player"):
 //! one [`PlaybackSession`] per open recording, holding its [`Cursor`] (the only place its time
-//! lives), the transport ([`sim_core::playback`]) and a decoder thread that hands frames to the
+//! lives), the transport ([`sim_recording::playback`]) and a decoder thread that hands frames to the
 //! canvas. While a session is shown the stage draws its frame where the device's screen was, the
 //! live controls are dimmed with the reason ([`LIVE_OFF`]), and the transport sits under the frame.
 //!
@@ -26,8 +26,8 @@ use rune::{Drag, El, Key, KeyEvent, Pixels, SurfaceFit, Tx, col, el, row, text};
 use serde_json::json;
 use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
-use sim_core::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
-use sim_core::timeline::{Cursor, Dir};
+use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
+use sim_recording::timeline::{Cursor, Dir};
 
 use crate::{Action, State, icons};
 
@@ -773,7 +773,7 @@ fn command(c: Command) -> impl Fn(&mut State) + 'static {
 
 /// The stage in playback: what plays and that the live controls are off, the frame at the
 /// cursor, the transport, and the timeline with its `hidden` lanes left out.
-pub fn canvas(p: &PlaybackSession, hidden: &[sim_core::timeline::Track], dark: bool, t: Theme) -> El {
+pub fn canvas(p: &PlaybackSession, hidden: &[sim_recording::timeline::Track], dark: bool, t: Theme) -> El {
     let title = p.opened.as_ref().map_or_else(|| p.id.clone(), |o| o.title.clone());
     let banner = row()
         .key("playback-banner")
@@ -1385,8 +1385,8 @@ mod tests {
 
     /// A finished recording of `stream`'s access units at 30 fps, cut at an IDR every 2 s or more.
     fn bench_recording(stream: &[u8], root: &std::path::Path) -> String {
-        use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
-        use sim_core::recording::{Clock, Device, Origin, RecordingStore, State as RecState, Video};
+        use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+        use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State as RecState, Video};
         // Access units start at an access unit delimiter (NAL type 9).
         let starts: Vec<usize> =
             (0..stream.len().saturating_sub(4)).filter(|&i| stream[i..i + 4] == [0, 0, 0, 1] && stream[i + 4] & 0x1f == 9).collect();
@@ -1402,7 +1402,7 @@ mod tests {
         let first = nals(aus[0]);
         let sps = first.iter().find(|n| n[0] & 0x1f == 7).expect("an SPS").clone();
         let pps = first.iter().find(|n| n[0] & 0x1f == 8).expect("a PPS").clone();
-        let (w, h) = sim_core::fmp4::sps_size(&sps).expect("the SPS's size");
+        let (w, h) = sim_recording::fmp4::sps_size(&sps).expect("the SPS's size");
         let clock = Clock::start("CLOCK_MONOTONIC", 1_000_000_000, 1_700_000_000_000_000_000);
         let device =
             serde_json::from_value::<Device>(json!({"id": "bench", "name": "Bench", "platform": "android", "form_factor": "phone"}))
@@ -1471,7 +1471,7 @@ mod tests {
     /// A recording's directory read the way [`ApiSource`] reads one, decoded by [`CounterCodec`].
     struct Files {
         dir: std::path::PathBuf,
-        video: sim_core::recording::Video,
+        video: sim_recording::recording::Video,
         fed: Arc<AtomicUsize>,
         decoder: Option<sim_api::RecordingDecoder>,
         /// The codec to decode with; [`CounterCodec`] when none.
@@ -1504,8 +1504,8 @@ mod tests {
 
     /// A ring save's `video/` (#1049): 60 frames 100 ms apart on the ring's clock, an IDR every
     /// 10, 20 to a segment, and the origin 650 ms in, so frames 0 to 6 predate it.
-    fn ring_saved(dir: &std::path::Path) -> sim_core::recording::Video {
-        use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+    fn ring_saved(dir: &std::path::Path) -> sim_recording::recording::Video {
+        use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
         const SPS: [u8; 8] = [0x67, 0x42, 0xc0, 0x1e, 0xda, 0x18, 0x56, 0x80];
         const PPS: [u8; 4] = [0x68, 0xce, 0x3c, 0x80];
         let annexb = |nals: &[&[u8]]| -> Vec<u8> { nals.iter().flat_map(|n| [&[0, 0, 0, 1][..], n].concat()).collect() };
@@ -1834,8 +1834,8 @@ mod tests {
 
         /// A recording of ffmpeg's H.264 as a take writes one: `init.mp4` from the first IDR's SPS
         /// and PPS, two segments of 10 frames, `index.jsonl`.
-        fn h264_recording(dir: &Path) -> Option<sim_core::recording::Video> {
-            use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+        fn h264_recording(dir: &Path) -> Option<sim_recording::recording::Video> {
+            use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
             let stream_path = dir.join("fixture.h264");
             let keyint = format!("keyint={GOP}:min-keyint={GOP}:scenecut=0:aud=1");
             if !encode(&["-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", "-x264-params", &keyint, "-f", "h264"], &stream_path) {
@@ -1881,7 +1881,7 @@ mod tests {
         }
 
         /// A transcoded recording: ffmpeg's VP9 in `video.webm`.
-        fn vp9_recording(dir: &Path) -> Option<sim_core::recording::Video> {
+        fn vp9_recording(dir: &Path) -> Option<sim_recording::recording::Video> {
             let g = GOP.to_string();
             let args = [
                 "-c:v",
@@ -1910,7 +1910,7 @@ mod tests {
             Some(serde_json::from_value(json!({"state": "webm", "codec": "vp9", "file": "video.webm", "width": W, "height": H})).unwrap())
         }
 
-        fn play(name: &str, dir: &Path, video: sim_core::recording::Video, codec: Box<dyn sim_api::Codec>) -> PlaybackSession {
+        fn play(name: &str, dir: &Path, video: sim_recording::recording::Video, codec: Box<dyn sim_api::Codec>) -> PlaybackSession {
             let files = Files { dir: dir.to_owned(), video, fed: Arc::default(), decoder: None, codec: Some(codec) };
             let mut p = PlaybackSession::open(name, Box::new(files), Box::new(|| {}));
             settle(&mut p);

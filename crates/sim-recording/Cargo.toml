@@ -1,0 +1,24 @@
+[package]
+name = "simee-recording"
+description = "Recordings on disk and their playback: the manifest and store, tracks, the player's transport and timeline, and the WebM and fragmented-MP4 readers and writers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "recording"]
+categories = ["development-tools::testing", "multimedia::video"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sim-core.workspace = true
+
+[lints]
+workspace = true

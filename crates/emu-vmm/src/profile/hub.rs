@@ -25,8 +25,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sim_core::profile::raw::{self, Stats};
-use sim_core::profile::{Mode, Sample, Stop};
+use sim_trace::profile::raw::{self, Stats};
+use sim_trace::profile::{Mode, Sample, Stop};
 
 use super::sampler::{Profiler, Schedule};
 

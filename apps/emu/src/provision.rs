@@ -11,13 +11,24 @@ use crate::args::Opts;
 /// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
 /// Linux in software mode. KVM on arm64 Linux boots without one so far.
 const BOOTS: bool = cfg!(any(hv_hvf, soft));
+/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs): KVM on arm64 Linux
+/// boots arm64 guests though it needs no renderer ([`BOOTS`]).
+const HOST_ABI: Option<&str> = if cfg!(soft) {
+    Some("x86_64")
+} else if cfg!(any(hv_hvf, hv_kvm)) {
+    Some("arm64-v8a")
+} else {
+    None
+};
 const DEFAULT_TAG: &str = "google_apis";
 /// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
-fn sdk(env: &Env) -> Result<Sdk> {
-    Ok(Sdk::new(env.sdk_or_default())?)
+fn sdk(env: &Env, opts: &Opts) -> Result<Sdk> {
+    let mut sdk = Sdk::new(env.sdk_or_default())?;
+    sdk.refresh = opts.refresh;
+    Ok(sdk)
 }
 
 /// The channels `-channel` allows: stable alone by default.
@@ -34,6 +45,15 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
 }
 
+/// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
+/// where it boots none): the image installs, but an AVD made from it fails to boot here (#2366).
+fn abi_warning(api: &str, tag: &str, abi: &str, host_abi: Option<&str>) -> Option<String> {
+    let host_abi = host_abi.filter(|h| *h != abi)?;
+    Some(format!(
+        "this host boots {host_abi} images, not {abi}: an AVD made from this image won't boot here (try `emu -provision {api} -tag {tag} -abi {host_abi}`; `emu -list-images -tag {tag} -abi {host_abi}` shows what Google publishes)"
+    ))
+}
+
 /// Whether `-provision-package name` goes through `install_platform_tools`, not Google's manifest.
 fn routes_to_platform_tools(name: &str) -> bool {
     name == emu_sdk::adb::PACKAGE
@@ -41,7 +61,7 @@ fn routes_to_platform_tools(name: &str) -> bool {
 
 /// `-provision-package`: install one package from the main repository.
 pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     // platform-tools has its own path: simee's pinned adb where Google ships none (arm64 Linux).
     if routes_to_platform_tools(name) {
@@ -51,7 +71,7 @@ pub fn provision_package(env: &Env, name: &str, opts: &Opts) -> Result<()> {
 }
 
 pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
     println!("{:<16} {:<28} {:>5} {:>9}  installed", "api", "tag", "rev", "size");
     let mut n = 0;
@@ -78,9 +98,12 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
 }
 
 pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
+    if let Some(warning) = abi_warning(api, tag, abi, HOST_ABI) {
+        eprintln!("emu: warning: {warning}");
+    }
     // Refuse before a multi-gigabyte download, not after (also under -dry-run, which says so).
     if let Some(profile) = &opts.profile {
         emu_avd::check_profile(profile, tag)?;
@@ -200,7 +223,7 @@ fn install(sdk: &Sdk, opts: &Opts, path: &str, resolve: impl FnOnce() -> emu_sdk
 
 /// `-provision-renderer`: install (or update to) the newest renderer.
 pub fn provision_renderer(env: &Env, opts: &Opts) -> Result<()> {
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     renderer(&sdk, opts, true)
 }
@@ -250,7 +273,7 @@ fn warm_renderer(_: &std::path::Path) {}
 /// renderer the SDK already has will do, including the SDK's own emulator package.
 fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
     let root = sdk.root();
-    let chosen = renderer::choose_from_env(root);
+    let chosen = renderer::choose_lenient(root);
     let installed = renderer::installed(root);
     let existing = chosen.as_ref().map(|c| c.lib64.clone());
     if let Some(why) = renderer::sdk_arch_mismatch(root) {
@@ -285,7 +308,12 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         return Ok(());
     }
     println!("installing renderer r{} (lib64 of the {} package)", d.revision, renderer::PACKAGE);
-    let inst = sdk.install_renderer(&d)?;
+    // Asked again under the renderer's lock: a concurrent install may have finished meanwhile.
+    let present = || installed_and_current(&renderer::installed(root), renderer::current_revision(root), d.revision).is_some();
+    let Some(inst) = sdk.install_renderer_new(&d, present)? else {
+        println!("have renderer r{} (installed by another run)", d.revision);
+        return Ok(());
+    };
     println!(
         "installed renderer r{} at {} ({} on disk, from a {} archive)",
         d.revision,
@@ -293,7 +321,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         emu_sdk::format_size(renderer::disk_usage(&inst.dir)),
         emu_sdk::format_size(d.size)
     );
-    if let Some(c) = renderer::choose_from_env(root) {
+    if let Some(c) = renderer::choose_lenient(root) {
         println!("emu will use {} ({})", c.lib64.display(), c.reason);
     }
     Ok(())
@@ -306,7 +334,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
 /// fetched and under which license, and needs no acceptance.
 pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
     use emu_sdk::dhu;
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     let channel = if opts.dhu_beta { dhu::Channel::Beta } else { dhu::Channel::Stable };
     let plan = dhu::resolve(&sdk.manifest(&emu_sdk::repository_url())?, Host::current(), channel)?;
@@ -318,7 +346,7 @@ pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
 pub fn provision_tracing(env: &Env, version: &str, opts: &Opts) -> Result<()> {
     use emu_sdk::tracing;
     let plan = tracing::resolve(version, &tracing::maven_base())?;
-    let sdk = sdk(env)?;
+    let sdk = sdk(env, opts)?;
     println!("SDK: {}", sdk.root().display());
     let into = tracing::dir(sdk.root(), version);
     if opts.dry_run {
@@ -407,6 +435,29 @@ mod tests {
             Some("emu -provision 34 -tag default -abi x86_64")
         );
         assert_eq!(super::provision_command("/somewhere/else"), None);
+    }
+
+    #[test]
+    fn provisioning_another_hosts_abi_warns_with_the_one_that_boots() {
+        let w = super::abi_warning("36", "google_apis", "x86_64", Some("arm64-v8a")).expect("mismatch warns");
+        assert!(w.contains("boots arm64-v8a images, not x86_64"), "{w}");
+        assert!(w.contains("`emu -provision 36 -tag google_apis -abi arm64-v8a`"), "{w}");
+        assert_eq!(super::abi_warning("36", "google_apis", "arm64-v8a", Some("arm64-v8a")), None);
+        assert_eq!(super::abi_warning("36", "google_apis", "x86_64", None), None, "a host that boots nothing: no warning");
+    }
+
+    #[test]
+    fn host_abi_is_what_this_host_boots() {
+        let want = if cfg!(soft) {
+            Some("x86_64")
+        } else if cfg!(any(hv_hvf, hv_kvm)) {
+            Some("arm64-v8a")
+        } else {
+            None
+        };
+        assert_eq!(super::HOST_ABI, want);
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!(super::HOST_ABI, Some("arm64-v8a"), "arm64 Linux boots arm64 guests under KVM");
     }
 
     use super::*;

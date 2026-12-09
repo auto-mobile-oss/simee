@@ -81,6 +81,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "annotate-snippets"
+version = "0.12.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
+dependencies = [
+ "anstyle",
+ "memchr",
+ "unicode-width",
+]
+
+[[package]]
 name = "anstyle"
 version = "1.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -91,6 +102,12 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayvec"
@@ -229,6 +246,21 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -471,6 +503,12 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "coreaudio-rs"
@@ -844,6 +882,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "encoding_rs"
+version = "0.8.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
+dependencies = [
+ "cfg-if",
+ "core_detect",
+ "multiversion_no_op",
+ "rustversion",
+ "scopeguard",
+ "simdutf8",
+]
+
+[[package]]
+name = "encoding_rs_io"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fba3fe847045ecff794b9c138293a80db914678c453ad63fbf0c6a9eb6e00b22"
+dependencies = [
+ "encoding_rs",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -857,6 +918,17 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -950,6 +1022,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdbstub"
+version = "0.7.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bafc7e33650ab9f05dcc16325f05d56b8d10393114e31a19a353b86fa60cfe7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "log",
+ "managed",
+ "num-traits",
+ "pastey",
+]
+
+[[package]]
+name = "gdbstub_arch"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c02bfe7bd65f42bcda751456869dfa1eb2bd1c36e309b9ec27f4888d41cf258"
+dependencies = [
+ "gdbstub",
+ "num-traits",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -991,6 +1087,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
+]
+
+[[package]]
+name = "granit-parser"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5881e6505660c4aed7f51996c1de13aa09c1e9a61a09ab30132ed870bb26368"
+dependencies = [
+ "arraydeque",
+ "smallvec",
 ]
 
 [[package]]
@@ -1321,6 +1427,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "multiversion_no_op"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
 name = "nasm-rs"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1639,6 +1751,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
 name = "pem"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1784,6 +1902,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand 0.10.4",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "qrcodegen"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1855,6 +1989,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "raw-cpuid"
@@ -2183,6 +2326,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-saphyr"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc57e92db721674b093ae5f4381b58270e51703cb03c967c9b9cbb3a3195fe58"
+dependencies = [
+ "annotate-snippets",
+ "encoding_rs_io",
+ "granit-parser",
+ "num-traits",
+ "serde_core",
+ "smallvec",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2321,8 +2478,10 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "simee-a11y",
  "simee-android",
  "simee-api",
+ "simee-apple-tooling",
  "simee-core",
  "simee-emu-avd",
  "simee-host",
@@ -2332,22 +2491,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-a11y"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "png",
  "rsa",
+ "rustix",
  "serde_json",
  "sha2",
+ "simee-a11y",
+ "simee-body",
  "simee-bundle",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
  "simee-emu-hvf",
+ "simee-emu-proto",
  "simee-host",
  "simee-hostclock",
+ "simee-trace",
  "simee-winpipe",
+ "tungstenite",
 ]
 
 [[package]]
@@ -2360,29 +2534,57 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "simee-a11y",
  "simee-android",
+ "simee-apple-tooling",
  "simee-audio",
+ "simee-body",
  "simee-bundle",
  "simee-camera",
  "simee-core",
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
  "simee-encode",
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
+ "simee-recording",
  "simee-rtc",
+ "simee-trace",
  "simee-whep-tests",
  "simee-winpipe",
+]
+
+[[package]]
+name = "simee-apple-tooling"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "simee-core",
 ]
 
 [[package]]
 name = "simee-audio"
 version = "0.4.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "simee-apple-tooling",
+ "simee-core",
+]
+
+[[package]]
+name = "simee-body"
+version = "0.4.0"
+dependencies = [
+ "allocation-counter",
+ "png",
  "serde",
  "serde_json",
  "simee-core",
@@ -2432,14 +2634,19 @@ version = "0.4.0"
 dependencies = [
  "allocation-counter",
  "base64 0.23.1",
+ "flate2",
  "getrandom 0.4.3",
  "jpeg-encoder",
  "png",
  "regex",
  "roxmltree",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
+ "simee-a11y",
+ "simee-emu-proto",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -2453,6 +2660,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "serde_json",
+ "simee-apple-tooling",
  "simee-bundle",
  "simee-core",
  "simee-netshape",
@@ -2475,6 +2683,7 @@ dependencies = [
  "libc",
  "rustix",
  "simee-android",
+ "simee-apple-tooling",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
@@ -2482,9 +2691,11 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-vmm",
  "simee-hostclock",
+ "simee-trace",
 ]
 
 [[package]]
@@ -2499,6 +2710,7 @@ dependencies = [
  "simee-core",
  "simee-emu-ext4",
  "simee-emu-hvf",
+ "simee-emu-proto",
  "simee-winpipe",
  "thiserror 2.0.21",
 ]
@@ -2556,15 +2768,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-proto"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simee-emu-sdk"
 version = "0.4.0"
 dependencies = [
  "flate2",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha1_smol",
  "sha2",
+ "simee-apple-tooling",
  "simee-core",
  "simee-emu-sparse",
  "thiserror 2.0.21",
@@ -2586,6 +2809,8 @@ dependencies = [
  "anyhow",
  "cpal",
  "flate2",
+ "gdbstub",
+ "gdbstub_arch",
  "libc",
  "rustix",
  "simee-camera",
@@ -2594,9 +2819,11 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-whpx",
  "simee-hostclock",
+ "simee-trace",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2655,6 +2882,7 @@ dependencies = [
  "simee-api",
  "simee-core",
  "simee-emu-avd",
+ "simee-recording",
 ]
 
 [[package]]
@@ -2668,9 +2896,30 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
  "webpki-roots",
+]
+
+[[package]]
+name = "simee-prototype"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "fancy-regex",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-recording"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "simee-core",
 ]
 
 [[package]]
@@ -2678,6 +2927,14 @@ name = "simee-rtc"
 version = "0.4.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]
@@ -3074,6 +3331,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3093,6 +3356,12 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "universal-hash"
@@ -3509,7 +3778,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

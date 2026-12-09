@@ -113,6 +113,14 @@ pub struct RuntimeInfo {
     pub build: String,
     pub available: bool,
     pub platform: Platform,
+    /// Why CoreSimulator can't use it (Apple's reason, `-[SimRuntime isAvailableWithError:]`);
+    /// only on an unavailable runtime, and only when CoreSimulator gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_error: Option<String>,
+    /// The next step for an unavailable runtime ([`crate::runtime_why::fix`]): an installed Xcode
+    /// that runs it, a service restart for an image that isn't mounted, or a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_fix: Option<String>,
 }
 
 /// Whether `runtime` names one of the usable `runtimes`, by identifier or name (ignoring case):
@@ -135,6 +143,89 @@ fn runtime_family(runtime: &str) -> String {
     crate::form_factor::apple_os_alias(word.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or(""))
 }
 
+/// The numbers of a version: `26.5` and `iOS 26.5` are `[26, 5]`; `iOS-26-5` too.
+fn version_numbers(s: &str) -> Vec<u64> {
+    s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()
+}
+
+/// A runtime reference with no OS name: only digits and dots (`26.5`, `26`).
+fn bare_version(q: &str) -> Option<Vec<u64>> {
+    let q = q.trim();
+    (!q.is_empty() && q.chars().all(|c| c.is_ascii_digit() || c == '.') && !q.starts_with('.') && !q.ends_with('.'))
+        .then(|| version_numbers(q))
+}
+
+/// The usable runtime `query` names: an identifier or name (ignoring case), else a version prefix
+/// of one OS: `iOS 26` is the newest `iOS 26.x`, and a bare `26.5` or `26` is the newest iOS runtime
+/// of that version (`default_os` says which OS a bare number means). `None` when nothing matches.
+pub fn resolve_runtime<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str) -> Option<&'a RuntimeInfo> {
+    let usable = || runtimes.iter().filter(|r| r.available);
+    if let Some(r) = usable().find(|r| runtime_is(r, query)) {
+        return Some(r);
+    }
+    let (os, want) = match bare_version(query) {
+        Some(v) => (crate::form_factor::apple_os_alias(default_os), v),
+        None => {
+            let family = runtime_family(query);
+            let digits = version_numbers(query);
+            if family.is_empty() || digits.is_empty() {
+                return None;
+            }
+            (family, digits)
+        }
+    };
+    usable()
+        .filter(|r| runtime_family(&r.name) == os || runtime_family(&r.identifier) == os)
+        .filter(|r| {
+            let have = version_numbers(&r.name);
+            have.len() >= want.len() && have[..want.len()] == want[..]
+        })
+        .max_by_key(|r| version_numbers(&r.name))
+}
+
+/// The newest usable runtime that runs `form_factor` devices: what `create` uses when the call
+/// names none.
+pub fn default_runtime(runtimes: &[RuntimeInfo], form_factor: Option<crate::form_factor::FormFactor>) -> Option<&RuntimeInfo> {
+    let form_factor = form_factor.unwrap_or(crate::form_factor::FormFactor::Phone);
+    runtimes
+        .iter()
+        .filter(|r| r.available && crate::form_factor::runtime_fits(Platform::Ios, form_factor, &r.identifier))
+        .max_by_key(|r| version_numbers(&r.name))
+}
+
+/// The installed Android image `create` uses when the call names none: the newest one that fits
+/// `form_factor` (a phone when unset), preferring the host's ABI.
+pub fn default_system_image<'a>(
+    images: &'a [RuntimeInfo],
+    form_factor: Option<crate::form_factor::FormFactor>,
+    host_abi: &str,
+) -> Option<&'a RuntimeInfo> {
+    let form_factor = form_factor.unwrap_or(crate::form_factor::FormFactor::Phone);
+    images
+        .iter()
+        .filter(|r| r.available && crate::form_factor::runtime_fits(Platform::Android, form_factor, &r.identifier))
+        .max_by(|a, b| crate::form_factor::runtime_order(Platform::Android, &a.identifier, &b.identifier, host_abi))
+}
+
+/// The error for a `create` that named no system image when none fits: lists the installed ones
+/// and gives the `emu -provision` command for one (the tag the form factor needs, the host's ABI).
+pub fn no_default_system_image(images: &[RuntimeInfo], form_factor: Option<crate::form_factor::FormFactor>) -> String {
+    use crate::form_factor::FormFactor;
+    let list =
+        if images.is_empty() { "none".to_owned() } else { images.iter().map(|r| r.identifier.as_str()).collect::<Vec<_>>().join(", ") };
+    let tag = match form_factor.unwrap_or(FormFactor::Phone) {
+        FormFactor::Watch => " -tag android-wear",
+        FormFactor::Tv => " -tag android-tv",
+        FormFactor::Auto => " -tag android-automotive",
+        _ => "",
+    };
+    format!(
+        "`create` on Android needs a `system_image` and none installed fits; installed: {list}. \
+         `emu -provision 36{tag} -abi {}` installs one (`emu -list-images` lists what can be installed)",
+        crate::form_factor::host_abi()
+    )
+}
+
 /// The device types of `types` that `runtime` (an identifier) can run: those whose form factor
 /// fits its OS (an iOS runtime runs iPhone, iPad and the Duo; not Apple TV, Watch or Vision Pro).
 /// A type of an unknown family fits no runtime.
@@ -153,13 +244,7 @@ pub fn runtime_not_installed(runtimes: &[RuntimeInfo], runtime: &str) -> String 
     let same: Vec<&RuntimeInfo> = usable.iter().copied().filter(of_family).collect();
     let (shown, scope) = if same.is_empty() { (usable, "installed runtimes") } else { (same, "installed runtimes for that platform") };
     let mut items: Vec<String> = shown.iter().map(|r| format!("{} ({})", r.name, r.identifier)).collect();
-    items.extend(
-        runtimes
-            .iter()
-            .filter(|r| !r.available)
-            .filter(of_family)
-            .map(|r| format!("{} ({}) [unavailable: this Xcode or macOS can't run it; a newer Xcode may]", r.name, r.identifier)),
-    );
+    items.extend(runtimes.iter().filter(|r| !r.available).filter(of_family).map(crate::runtime_why::describe));
     let list = if items.is_empty() { "none".to_owned() } else { items.join(", ") };
     let why =
         if runtimes.iter().any(|r| !r.available && runtime_is(r, runtime)) { "is installed but unavailable" } else { "isn't installed" };
@@ -464,6 +549,8 @@ pub struct Searched<'a> {
     pub ios_set: Option<&'a str>,
     /// The set the server itself runs in (its `--set` or `$SIMEE_IOS_DEVICE_SET`), `None` for none.
     pub server_set: Option<&'a str>,
+    /// The AVD home the Android lookup searched (`ANDROID_AVD_HOME`, else `~/.android/avd`).
+    pub avd_home: Option<&'a str>,
 }
 
 /// `error` (a `` no device matches `<query>` `` answer) with where the lookup looked: the platforms
@@ -478,10 +565,14 @@ pub fn explain_no_match(error: &str, searched: &Searched) -> String {
         Some(dir) => format!("the iOS device set `{dir}`"),
         None => "the iOS default device set".to_owned(),
     };
+    let avds = match searched.avd_home {
+        Some(home) => format!("the Android AVDs in `{home}`"),
+        None => "the Android AVDs".to_owned(),
+    };
     let places = match searched.platform {
         Some(Platform::Ios) => ios,
-        Some(Platform::Android) => "the Android AVDs".to_owned(),
-        None => format!("{ios} and the Android AVDs"),
+        Some(Platform::Android) => avds.clone(),
+        None => format!("{ios} and {avds}"),
     };
     let mut out = format!("{error} (searched {places})");
     if searched.platform != Some(Platform::Android)
@@ -502,7 +593,16 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     fn rt(name: &str, id: &str, available: bool) -> RuntimeInfo {
-        RuntimeInfo { identifier: id.into(), name: name.into(), version: "1".into(), build: "b".into(), available, platform: Platform::Ios }
+        RuntimeInfo {
+            identifier: id.into(),
+            name: name.into(),
+            version: "1".into(),
+            build: "b".into(),
+            available,
+            platform: Platform::Ios,
+            availability_error: None,
+            availability_fix: None,
+        }
     }
 
     #[test]
@@ -852,7 +952,7 @@ mod tests {
     #[test]
     fn a_missing_device_says_where_it_looked() {
         let e = "no device matches `ABC`";
-        let at = |platform, ios_set, server_set| explain_no_match(e, &Searched { platform, ios_set, server_set });
+        let at = |platform, ios_set, server_set| explain_no_match(e, &Searched { platform, ios_set, server_set, avd_home: None });
         assert_eq!(at(None, None, None), "no device matches `ABC` (searched the iOS default device set and the Android AVDs)");
         assert_eq!(at(Some(Platform::Ios), Some("/s/a"), Some("/s/a")), "no device matches `ABC` (searched the iOS device set `/s/a`)");
         assert_eq!(at(Some(Platform::Android), None, Some("/s/a")), "no device matches `ABC` (searched the Android AVDs)");
@@ -867,11 +967,73 @@ mod tests {
 
     #[test]
     fn only_a_plain_no_match_error_is_explained() {
-        let s = Searched { platform: None, ios_set: None, server_set: None };
+        let s = Searched { platform: None, ios_set: None, server_set: None, avd_home: None };
         for other in ["boom", "no device matches `x` (the simulator service is unavailable)", "`x` matches several devices"] {
             assert_eq!(explain_no_match(other, &s), other);
         }
         let once = explain_no_match("no device matches `x`", &s);
         assert_eq!(explain_no_match(&once, &s), once);
+    }
+
+    fn ios_rt(v: &str) -> RuntimeInfo {
+        rt(&format!("iOS {v}"), &format!("com.apple.CoreSimulator.SimRuntime.iOS-{}", v.replace('.', "-")), true)
+    }
+
+    #[test]
+    fn bare_versions_and_os_prefixes_pick_the_newest_match() {
+        let all =
+            [ios_rt("18.6"), ios_rt("26.0"), ios_rt("26.5"), rt("watchOS 26.5", "com.apple.CoreSimulator.SimRuntime.watchOS-26-5", true)];
+        let pick = |q: &str, os: &str| resolve_runtime(&all, q, os).map(|r| r.name.clone());
+        assert_eq!(pick("26.5", "iOS").as_deref(), Some("iOS 26.5"));
+        assert_eq!(pick("iOS 26", "iOS").as_deref(), Some("iOS 26.5"));
+        assert_eq!(pick("26", "watchOS").as_deref(), Some("watchOS 26.5"));
+        assert_eq!(pick("ios 18", "iOS").as_deref(), Some("iOS 18.6"));
+        assert_eq!(pick("iOS 26.0", "iOS").as_deref(), Some("iOS 26.0"));
+        assert_eq!(pick("com.apple.CoreSimulator.SimRuntime.iOS-18-6", "iOS").as_deref(), Some("iOS 18.6"));
+        assert_eq!(pick("27", "iOS"), None);
+        assert_eq!(pick("iOS 2", "iOS"), None, "2 is not 26");
+    }
+
+    #[test]
+    fn the_default_runtime_is_the_newest_that_runs_the_form_factor() {
+        use crate::form_factor::FormFactor;
+        let all = [ios_rt("18.6"), ios_rt("26.5"), rt("watchOS 11.0", "com.apple.CoreSimulator.SimRuntime.watchOS-11-0", true), {
+            let mut r = ios_rt("27.0");
+            r.available = false;
+            r
+        }];
+        assert_eq!(default_runtime(&all, None).map(|r| r.name.as_str()), Some("iOS 26.5"));
+        assert_eq!(default_runtime(&all, Some(FormFactor::Watch)).map(|r| r.name.as_str()), Some("watchOS 11.0"));
+        assert_eq!(default_runtime(&all, Some(FormFactor::Tv)), None);
+    }
+
+    #[test]
+    fn the_default_system_image_prefers_the_host_abi_then_the_newest() {
+        let img = |id: &str| RuntimeInfo {
+            identifier: id.into(),
+            name: id.into(),
+            version: "1".into(),
+            build: "1".into(),
+            available: true,
+            platform: Platform::Android,
+            availability_error: None,
+            availability_fix: None,
+        };
+        let all = [
+            img("system-images;android-36;google_apis;arm64-v8a"),
+            img("system-images;android-34;google_apis;arm64-v8a"),
+            img("system-images;android-37;google_apis;x86_64"),
+        ];
+        let best = default_system_image(&all, None, "arm64-v8a").expect("one");
+        assert_eq!(best.identifier, "system-images;android-36;google_apis;arm64-v8a");
+        assert!(default_system_image(&[], None, "arm64-v8a").is_none());
+        let none = no_default_system_image(&all[..0], None);
+        assert!(none.contains("installed: none") && none.contains("emu -provision 36 -abi") && !none.contains("sdkmanager"), "{none}");
+    }
+
+    #[test]
+    fn a_missing_device_names_the_avd_home() {
+        let s = Searched { platform: Some(Platform::Android), ios_set: None, server_set: None, avd_home: Some("/h/avd") };
+        assert_eq!(explain_no_match("no device matches `x`", &s), "no device matches `x` (searched the Android AVDs in `/h/avd`)");
     }
 }

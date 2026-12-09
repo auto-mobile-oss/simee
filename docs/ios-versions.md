@@ -12,6 +12,11 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
 `cargo run -p simee-coresim --example frame_watch -- <udid>`. The AutoMobile harness
 (`scripts/automobile-harness.sh`) ran on the oldest and newest runtimes.
 
+Observe's keyboard `type` on iOS is read from the keys (docs/observe.md "Keyboard"). For each new
+runtime, capture the keyboard keys per field type like `crates/sim-a11y/testdata/a11y-ios-keyboard-keys-*.json`
+and add it to `IOS_KEYS` in `crates/sim-a11y/src/keyboard_tests.rs`: its tests fail if the number pad's
+blank key gets a label (the phone-pad rule, #2837) or a layout reads wrong.
+
 ## Set up Xcode
 
 `simee tooling setup` (the API's `tooling_setup_plan` and `tooling_setup`, #1357) gets a Mac to an
@@ -92,7 +97,7 @@ speedup.
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
    has. Wait for the device to settle (`simee settle`).
-2. Verified on iOS 26.5 (23F77, iPhone 17, Xcode 27.2, simee 4279b39a, 2026-12-04, kaeawc/simee#440): `carplay on`, an 800×480 screenshot of the dashboard (1x pixels), a tap that opened Settings, and `off`/`on` twice. `devices` lists the screen under its phone as `displays`.
+2. Verified on iOS 26.5 (23F77, iPhone 17, Xcode 27.2, simee 4279b39a, 2026-12-04, auto-mobile-oss/simee#440): `carplay on`, an 800×480 screenshot of the dashboard (1x pixels), a tap that opened Settings, and `off`/`on` twice. `devices` lists the screen under its phone as `displays`.
    The CarPlay dashboard renders on iOS 26.5 once `carplay on` calls
    `-[SimDevice enableCarPlay:error:]`, which starts CarPlayApp; before that call was added the
    car display stayed black ([form-factors.md](form-factors.md#known-gaps), #831).

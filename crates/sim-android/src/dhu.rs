@@ -39,6 +39,8 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use sim_core::hostfs::CommandExt;
+
 use crate::apps::Adb;
 use crate::{Android, Device};
 
@@ -685,6 +687,38 @@ fn start_time(pid: u32) -> Option<u64> {
     crate::host::Native.start(pid as i32)
 }
 
+/// Asks the process group `pid` leads to end (`force`: makes it): every process the head unit
+/// started goes with it. The caller has checked that `pid` is the recorded head unit (by start time)
+/// while it still ran. Where there are no groups (Windows) it is `signal`.
+fn signal_group(force: bool, pid: u32) {
+    #[cfg(unix)]
+    {
+        let signal = if force { rustix::process::Signal::KILL } else { rustix::process::Signal::TERM };
+        if let Some(group) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, signal);
+        }
+    }
+    #[cfg(not(unix))]
+    signal(force, pid);
+}
+
+/// Whether any process is left in the group `pid` led. A group's id can't be reused while it has a
+/// member, so a yes names the head unit's own leftovers; signal 0 harms nobody either way.
+pub(crate) fn group_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|g| rustix::process::test_kill_process_group(g).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Asks process `pid` to end (`force`: makes it): `kill -TERM|-KILL`, `taskkill [/F]` on Windows.
 fn signal(force: bool, pid: u32) {
     let (program, args) = sim_core::exe::terminate_command(sim_core::exe::Os::HOST, pid, force);
@@ -784,10 +818,15 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
         Xserver::Auto if !sim_core::xvfb::needs_private(env("DISPLAY").as_deref(), env("WAYLAND_DISPLAY").as_deref()) => return Ok(None),
         Xserver::Auto => sim_core::exe::find("Xvfb").ok_or_else(sim_core::xvfb::missing)?,
     };
+    spawn_xvfb(dir, &program).map(Some)
+}
+
+/// Starts `program` as the private `Xvfb` of `dir` and waits for the display number it reports.
+fn spawn_xvfb(dir: &Path, program: &Path) -> Result<Xvfb, String> {
     let log = OpenOptions::new().create(true).append(true).open(log_path(dir)).map_err(|e| format!("{}: {e}", log_path(dir).display()))?;
     // The server picks its own number and reports it on its stdout (`-displayfd 1`): our guess
     // at a free one could be another start's, which would then share this Xvfb.
-    let mut child = Process::new(&program)
+    let mut child = Process::new(program)
         .args(sim_core::xvfb::args())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -811,10 +850,26 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
     let display = match rx.recv_timeout(Duration::from_secs(10)).map(|l| sim_core::xvfb::parse_display(&l)) {
         Ok(Some(n)) => n,
         Ok(None) => {
-            let status = children(|c| c.get_mut(&pid).and_then(|ch| ch.wait().ok()));
+            // Killed before the wait: a server that printed something else is still running, and
+            // waiting on it (with the children lock held) would hang the start. Killing one that
+            // already exited is harmless.
+            let (status, killed) = children(|c| {
+                c.get_mut(&pid).map_or((None, false), |ch| {
+                    let exited = ch.try_wait().ok().flatten();
+                    if exited.is_some() {
+                        return (exited, false);
+                    }
+                    let _ = ch.kill();
+                    (ch.wait().ok(), true)
+                })
+            });
             children(|c| c.remove(&pid));
             let _ = std::fs::remove_file(xvfb_path(dir));
-            let how = status.map_or_else(|| "didn't report a display".to_owned(), |s| format!("exited ({s})"));
+            let how = match status {
+                _ if killed => "printed no display number on -displayfd (simee killed it)".to_owned(),
+                Some(s) => format!("exited ({s})"),
+                None => "didn't report a display".to_owned(),
+            };
             return Err(format!("Xvfb {how}: {}", log_tail(dir)));
         }
         Err(_) => {
@@ -824,7 +879,7 @@ fn private_display(dir: &Path, options: &Options) -> Result<Option<Xvfb>, String
     };
     let x = Xvfb { pid, display, started: start_time(pid) };
     let _ = std::fs::write(xvfb_path(dir), x.render());
-    Ok(Some(x))
+    Ok(x)
 }
 
 /// A free TCP port on the loopback (bound and released: another process could take it before
@@ -999,6 +1054,7 @@ pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result
         Err(e) => {
             // No record, so nothing could stop it later: stop it now.
             if let Some(mut child) = children(|c| c.remove(&p.pid)) {
+                signal_group(true, p.pid);
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -1038,7 +1094,9 @@ fn spawn(program: &Path, dir: &Path, port: u16, options: &Options, xvfb: Option<
     if let Some(parent) = program.parent().filter(|p| !p.as_os_str().is_empty()) {
         command.current_dir(parent);
     }
+    // A group of its own (the head unit leads it), so stopping it reaches what it started.
     command
+        .process_group(0)
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err))
@@ -1058,21 +1116,24 @@ pub fn stop(dir: &Path, adb: Option<&Adb>, grace: Duration) -> Result<Stopped, S
     let p = Projection::parse(&text).ok_or_else(|| format!("{} is unreadable; delete it", state_path(dir).display()))?;
     let was_running = alive(&p);
     if was_running {
-        signal(false, p.pid);
+        // The group, not just the leader: a shell's `cat` outlives the shell. The leader was
+        // checked above, and a group with members can't have its id reused.
+        let left = || alive(&p) || group_alive(p.pid);
+        signal_group(false, p.pid);
         let deadline = Instant::now() + grace;
-        while alive(&p) && Instant::now() < deadline {
+        while left() && Instant::now() < deadline {
             sleep(Duration::from_millis(25));
         }
-        if alive(&p) {
-            signal(true, p.pid);
+        if left() {
+            signal_group(true, p.pid);
             let deadline = Instant::now() + Duration::from_secs(2);
-            while alive(&p) && Instant::now() < deadline {
+            while left() && Instant::now() < deadline {
                 sleep(Duration::from_millis(25));
             }
         }
         // `alive` reaps a child of ours once it exits; one that survived SIGKILL stays in the
         // map (never waited on under its lock), and so does its record.
-        if alive(&p) {
+        if left() {
             return Err(format!("the Desktop Head Unit (PID {}) is still running after SIGKILL", p.pid));
         }
     }
@@ -1486,35 +1547,29 @@ done
             }
         }
 
-        /// An `Xvfb` that claims the first free number with an exclusive lock file holding its PID
-        /// (as the real server's `/tmp/.X<n>-lock` does), makes its socket, reports the number and
-        /// stays up. The numbers are kept in `dir` rather than in `/tmp/.X11-unix`, so tests running
-        /// at once in other processes can't take one, and on `TERM` it removes only a lock that is
-        /// still its own.
+        /// An `Xvfb` that makes its socket, as the real one does, and stays up. Like the real one it
+        /// claims the first free display with an exclusive create of its lock file (`set -C` is
+        /// `O_EXCL`), and on SIGTERM it releases that claim once and exits: a process that kept
+        /// running after releasing it could be signaled again and release a later owner's claim.
         #[cfg(target_os = "linux")]
-        fn fake_xvfb(dir: &Path) -> String {
-            format!(
-                r#"d='{}'
-mkdir -p "$d"
+        const FAKE_XVFB: &str = r#"d=/tmp/.X11-unix
+mkdir -p $d
 n=300
-until (set -C; echo $$ > "$d/lock$n") 2>/dev/null; do n=$((n+1)); done
-trap 'rm -f "$d/X$n"; [ "$(cat "$d/lock$n" 2>/dev/null)" = "$$" ] && rm -f "$d/lock$n"; exit 0' TERM
+until (set -C; echo $$ > "$d/.X$n-lock") 2>/dev/null; do n=$((n+1)); done
+trap 'rm -f "$d/X$n" "$d/.X$n-lock"; exit 0' TERM
 : > "$d/X$n"
 echo "$*" > "$(dirname "$0")/xvfb.argv"
 echo "$n"
 exec 1>/dev/null
-while :; do sleep 1 & wait $!; done
-"#,
-                dir.display()
-            )
-        }
+while :; do sleep 1; done
+"#;
 
         #[cfg(target_os = "linux")]
         #[test]
         fn a_headless_start_runs_the_dhu_on_a_private_xvfb_and_stop_ends_it() {
             let (root, adb, program, dir, _) = fixture("xvfb", "env > \"$(dirname \"$0\")/dhu.env\"\nsleep 60\n");
             let xvfb = program.with_file_name("Xvfb");
-            write_script(&xvfb, &fake_xvfb(&root.join("displays")));
+            write_script(&xvfb, FAKE_XVFB);
             let options = Options { headless: true, xserver: Xserver::Program(xvfb.clone()), ..quick() };
             let p = start(&program, &adb, &dir, &options).expect("start");
             let x = Xvfb::parse(&std::fs::read_to_string(xvfb_path(&dir)).expect("xvfb record")).expect("parse");
@@ -1527,6 +1582,25 @@ while :; do sleep 1 & wait $!; done
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
             assert!(!pid_alive(p.pid) && !pid_alive(x.pid), "both are gone");
             assert!(!xvfb_path(&dir).exists());
+            std::fs::remove_dir_all(root).ok();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn an_xvfb_that_prints_no_number_and_keeps_running_fails_the_start_without_hanging() {
+            let root = std::env::temp_dir().join(format!("simee-xvfb-nan-{}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("dir");
+            let xvfb = root.join("Xvfb");
+            write_script(&xvfb, "echo not-a-number\nexec sleep 300\n");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (dir, program) = (root.clone(), xvfb.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(spawn_xvfb(&dir, &program));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(8)).expect("the start must not hang on a live server");
+            let err = result.expect_err("refused");
+            assert!(err.starts_with("Xvfb printed no display number") && err.contains("simee killed it"), "{err}");
+            assert!(!xvfb_path(&root).exists());
             std::fs::remove_dir_all(root).ok();
         }
 
@@ -1630,7 +1704,9 @@ while :; do sleep 1 & wait $!; done
             start(&program, &adb, &dir, &quick()).expect("start");
             let err = screenshot_to(&dir, &root.join("x.png"), Duration::from_millis(200)).expect_err("none");
             assert!(err.contains("wrote no screenshot") && err.contains("dhu.log"), "{err}");
+            let pid = running(&dir).expect("running").pid;
             stop(&dir, Some(&adb), Duration::from_secs(2)).expect("stop");
+            assert!(!group_alive(pid), "the shell's `cat` went with it: group {pid} still has members");
             std::fs::remove_dir_all(root).ok();
         }
 
@@ -1803,15 +1879,12 @@ while :; do sleep 1 & wait $!; done
         #[cfg(target_os = "linux")]
         #[test]
         fn concurrent_headless_starts_of_two_phones_get_two_displays() {
-            // One number space for both fakes, private to this test.
-            let displays = PathBuf::from("/tmp").join(format!("sa-dhu-displays-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&displays);
             let phones: Vec<_> = ["racea", "raceb"]
                 .iter()
                 .map(|tag| {
                     let (root, adb, program, dir, _) = fixture(tag, "sleep 60\n");
                     let xvfb = program.with_file_name("Xvfb");
-                    write_script(&xvfb, &fake_xvfb(&displays));
+                    write_script(&xvfb, FAKE_XVFB);
                     (root, adb, program, dir, Options { headless: true, xserver: Xserver::Program(xvfb), ..quick() })
                 })
                 .collect();
@@ -1844,7 +1917,6 @@ while :; do sleep 1 & wait $!; done
             for (root, ..) in phones {
                 std::fs::remove_dir_all(root).ok();
             }
-            std::fs::remove_dir_all(displays).ok();
         }
 
         #[cfg(target_os = "linux")]

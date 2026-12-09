@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 #[cfg(unix)]
-use sim_core::recording::State;
+use sim_recording::recording::State;
 
 use super::read_tests::{Rig, event, events_fixture, logs_fixture, ms, write_track};
 
@@ -239,7 +239,7 @@ fn a_perfetto_export_holds_no_secret_unless_revealed_and_opens_with_the_reader()
     assert!(secrets.iter().all(|s| !contains(&bytes, s)), "a secret is in the redacted trace");
     // What the trace is for stays: the flow's slice with its URL, the launch's name.
     assert!(contains(&bytes, "GET https://api.test/v1?api_key=[redacted]&page=2") && contains(&bytes, "launch"));
-    let trace = sim_core::perfetto::read(&bytes).unwrap();
+    let trace = sim_trace::perfetto::read(&bytes).unwrap();
     let origin = 1_000_000_000;
     assert!(
         trace.track_events.iter().any(|e| e.ts == origin + ms(1) as u64 && &*e.name == "GET https://api.test/v1?api_key=[redacted]&page=2")

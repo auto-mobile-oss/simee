@@ -28,7 +28,7 @@ use objc2::{class, msg_send, sel};
 use sim_core::a11y::ax::{AxElement, AxFrame};
 
 use crate::error::{Error, Result};
-use crate::rt::{self, CGRect, Obj};
+use crate::rt::{self, CGRect, Obj, SendObj};
 
 const FRAMEWORK: &str = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation";
 /// How long the device gets to answer one accessibility request.
@@ -37,16 +37,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// with more is a web view or a very long list; the API trims what it returns anyway).
 const MAX_ELEMENTS: usize = 20_000;
 const MAX_DEPTH: usize = 80;
-
-/// An Objective-C object handed between threads. Retaining, releasing and messaging an object
-/// from any thread is allowed for the classes used here (a `SimDevice`, a response object).
-struct SendObj(Obj);
-
-// SAFETY: see the type's note; the objects are only retained, released and passed to the
-// service, which is thread-safe.
-unsafe impl Send for SendObj {}
-// SAFETY: as above; shared references only retain and message it.
-unsafe impl Sync for SendObj {}
 
 /// Devices with a read in flight, by bridge token. The translator names the token on every
 /// callback, and one process-wide delegate serves them all.

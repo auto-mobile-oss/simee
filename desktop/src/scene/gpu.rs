@@ -44,14 +44,14 @@ use std::sync::Arc;
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use rune::wgpu;
+use sim_body::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
+use sim_body::environment::Quality;
+use sim_body::hinge::face_source;
+use sim_body::screen_hold::{Hold, Show};
 #[cfg(test)]
-use sim_core::body::Face;
-use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
-use sim_core::environment::Quality;
-use sim_core::hinge::face_source;
-use sim_core::screen_hold::{Hold, Show};
+use sim_core::screen_spec::Face;
 
-use super::camera::{self, Camera, Framing, Mat4, Turn};
+use super::camera::{self, Camera, Framing, Mat4, Studio, Turn};
 use super::layout::{self, STRIDE};
 use super::pick::{Pick, Solid, Target};
 use super::{MARK, Placement};
@@ -63,7 +63,7 @@ const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
-const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
+const FRAME_BYTES: u64 = 224 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
 /// How dark the contact shadow is at its middle (a share of the stage's color taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
@@ -89,6 +89,8 @@ struct Job {
     device: String,
     camera: Camera,
     turn: Turn,
+    /// The studio light (#2157).
+    studio: Studio,
     /// The screen shown faces away from the front once the hinge is set (a book's cover screen
     /// folded shut, any back-face screen); a flip's cover screen on its lid faces the front shut.
     back: bool,
@@ -178,13 +180,13 @@ impl Item<'_> {
     /// The body's roll about z: clockwise as its screen is seen (from the back for a back-face
     /// screen).
     fn root(&self) -> Mat4 {
-        sim_core::scene::frame::root(&self.placement, self.back)
+        sim_body::scene::frame::root(&self.placement, self.back)
     }
 
     /// Each panel's transform: the one the body's motion profile holds still stays put, and the
     /// other turns about the hinge (panel 1 by the hinge's transform, panel 0 by its inverse).
     fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
-        sim_core::scene::frame::panel_model(self.body, root, self.placement.hinge, panel)
+        sim_body::scene::frame::panel_model(self.body, root, self.placement.hinge, panel)
     }
 
     /// The box the drawn body fills (every vertex under its panel's transform): what the camera
@@ -224,7 +226,7 @@ impl Job {
         let body = crate::look::styled(s, super::active(s)?);
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
         let detail = super::detail(s, &body);
-        let mesh = sim_core::body::cached_mesh_at(&body, detail);
+        let mesh = sim_body::body::cached_mesh_at(&body, detail);
         let quality = super::quality(s, &body, detail);
         let back = facing_back(&body, &raw);
         let view = &s.scene.view3d.view;
@@ -240,6 +242,7 @@ impl Job {
             device,
             camera: view.camera_now(),
             turn: view.turn_now(),
+            studio: view.studio_now(),
             back,
             mate: super::mate(s),
             hold: s.scene.hinge.hold.clone(),
@@ -265,12 +268,12 @@ impl Job {
     /// pop-out's panes all draw this way, #1459).
     fn for_scene(
         p: &crate::split_view::PaneScene,
-        detail: sim_core::body::Detail,
+        detail: sim_body::body::Detail,
         quality: Option<Quality>,
-        body: std::sync::Arc<sim_core::body::Body>,
+        body: std::sync::Arc<sim_body::body::Body>,
     ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
-        let mesh = sim_core::body::cached_mesh_at(&p.body, detail);
+        let mesh = sim_body::body::cached_mesh_at(&p.body, detail);
         let back = facing_back(&p.body, &raw);
         Some(Job {
             body,
@@ -281,6 +284,7 @@ impl Job {
             device: p.device.clone(),
             camera: p.view.camera_now(),
             turn: p.view.turn_now(),
+            studio: p.view.studio_now(),
             back,
             mate: None,
             hold: Hold::default(),
@@ -478,7 +482,7 @@ pub fn bleed(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option
 
 /// The job [`bleed`] measures: `body` alone at rest, face on, meshed at `detail`.
 fn bleed_job(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option<Mate>) -> Job {
-    let mesh = sim_core::body::cached_mesh_at(&body, detail);
+    let mesh = sim_body::body::cached_mesh_at(&body, detail);
     let (back, rest) = (facing_back(&body, &placement), placement.hinge);
     let placement = Placement { hinge: HingeAxis::FLAT, ..placement };
     let device = String::new();
@@ -492,6 +496,7 @@ fn bleed_job(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option
         device,
         camera: Camera::default(),
         turn: Turn::default(),
+        studio: Studio::default(),
         mate,
         hold: Hold::default(),
         quality: None,
@@ -530,7 +535,7 @@ pub fn drawn(s: &State) -> Option<(*const Body, *const Mesh, Placement, f32, boo
     Some((Arc::as_ptr(&j.body), Arc::as_ptr(&j.mesh), j.placement, j.hinge, j.back))
 }
 
-pub use sim_core::scene::frame::facing_back;
+pub use sim_body::scene::frame::facing_back;
 
 /// The floor under a body and the footprint it casts there.
 struct Floor {
@@ -762,7 +767,7 @@ struct Gpu {
 }
 
 /// One display's copies of its live frame, made as the job's [`Hold`] asks: a staged copy of the
-/// live screen's rect of the backdrop, kept once its verdict holds (`sim_core::screen_hold`), and
+/// live screen's rect of the backdrop, kept once its verdict holds (`sim_body::screen_hold`), and
 /// the kept one drawn on its face while another display is live, or on the live face while that
 /// one's frame is blank mid-posture-change.
 struct Cached {
@@ -1173,6 +1178,7 @@ impl Gpu {
             frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
             frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
+            frame.extend(job.studio.uniform());
             frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
@@ -1685,14 +1691,14 @@ mod tests {
 
     #[test]
     fn the_duos_camera_half_holds_still_and_its_cover_faces_the_camera_shut() {
-        let duo = sim_core::body::get("iPhone-Duo").unwrap();
+        let duo = sim_body::body::get("iPhone-Duo").unwrap();
         assert_eq!(super::super::fixed_panel(&duo), 1);
         let at = |display, hinge| Placement { display, face: duo.screen(display).unwrap().face, quarters: 0, hinge };
         // Shut, the cover half has swung over: its back (the cover screen) faces the camera, no flip.
-        assert!(!facing_back(&duo, &at(sim_core::body::Display::Outer, 0.0)));
-        assert!(!facing_back(&duo, &at(sim_core::body::Display::Inner, 177.0)));
-        let mesh = sim_core::body::cached_mesh(&duo);
-        let item = |hinge| Item { body: &duo, mesh: &mesh, placement: at(sim_core::body::Display::Inner, hinge), back: false };
+        assert!(!facing_back(&duo, &at(sim_core::screen_spec::Display::Outer, 0.0)));
+        assert!(!facing_back(&duo, &at(sim_core::screen_spec::Display::Inner, 177.0)));
+        let mesh = sim_body::body::cached_mesh(&duo);
+        let item = |hinge| Item { body: &duo, mesh: &mesh, placement: at(sim_core::screen_spec::Display::Inner, hinge), back: false };
         for angle in [0.0, 60.0, 120.0, 177.0] {
             let i = item(angle);
             assert_eq!(i.panel(&camera::IDENTITY, 1), camera::IDENTITY, "the camera half never moves");
@@ -1707,20 +1713,20 @@ mod tests {
         }
         // A Pixel Fold the same way: its cover is on panel 0, so panel 1 holds still and the cover
         // faces the camera shut; a phone has no hinge.
-        let fold = sim_core::body::get("pixel_fold").unwrap();
+        let fold = sim_body::body::get("pixel_fold").unwrap();
         assert_eq!(super::super::fixed_panel(&fold), 1);
         let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Outer, 0.0)));
     }
 
     #[test]
     fn the_camera_faces_the_screen_shown_with_the_hinge_set() {
-        let fold = sim_core::body::get("pixel_fold").unwrap();
+        let fold = sim_body::body::get("pixel_fold").unwrap();
         let at = |display, hinge| Placement { display, face: fold.screen(display).unwrap().face, quarters: 0, hinge };
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Inner, 180.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Inner, 180.0)));
         // Shut, a book's cover screen (on panel 0's back) has swung over the still half: it
         // faces the camera, with no flip of the view.
-        assert!(!facing_back(&fold, &at(sim_core::body::Display::Outer, 0.0)));
+        assert!(!facing_back(&fold, &at(sim_core::screen_spec::Display::Outer, 0.0)));
         // A flip (an AVD's horizontal hinge): its cover screen is on the lid's back, which faces
         // the front once shut.
         let config: std::collections::HashMap<&str, &str> = [
@@ -1742,18 +1748,21 @@ mod tests {
         .collect();
         let get = |k: &str| config.get(k).map(|v| (*v).to_owned());
         let profile = sim_core::form_factor::android_profile(get);
-        let flip = sim_core::body::for_android_hinge("flip", &profile, sim_core::fold::Hinge::from_config(get).as_ref()).unwrap();
+        let flip = sim_body::body::for_android_hinge("flip", &profile, sim_core::fold::Hinge::from_config(get).as_ref()).unwrap();
         let shut = super::super::place(&flip, (720, 748), sim_core::rotation::Rotation::Deg0).unwrap();
-        assert_eq!((shut.display, shut.hinge), (sim_core::body::Display::Outer, 0.0));
+        assert_eq!((shut.display, shut.hinge), (sim_core::screen_spec::Display::Outer, 0.0));
         assert!(!facing_back(&flip, &shut));
-        let phone = sim_core::body::get("iPhone-17").unwrap();
-        assert!(!facing_back(&phone, &Placement { display: sim_core::body::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }));
+        let phone = sim_body::body::get("iPhone-17").unwrap();
+        assert!(!facing_back(
+            &phone,
+            &Placement { display: sim_core::screen_spec::Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 }
+        ));
     }
 
     #[test]
     fn uniform_layouts_match_the_shader() {
-        // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
-        assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
+        // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot, studio lights, studio key (10 vec4).
+        assert_eq!(FRAME_BYTES, 64 + (10 + super::super::environment::VEC4 as u64) * 16);
         // The shader's struct holds as many vec4s as the environment packs.
         assert!(SCENE_WGSL.contains(&format!("env: array<vec4f, {}>", super::super::environment::GLASS_VEC4)));
         // model, base, params.
@@ -1822,9 +1831,9 @@ mod tests {
 
     /// An iPhone 17 showing its frame upright, with `camera` and `turn`.
     fn phone(camera: Camera, turn: Turn) -> Job {
-        let body = sim_core::body::get("iPhone-17").unwrap();
+        let body = sim_body::body::get("iPhone-17").unwrap();
         let placement = super::super::place(&body, (1206, 2622), sim_core::rotation::Rotation::Deg0).unwrap();
-        let mesh = sim_core::body::cached_mesh(&body);
+        let mesh = sim_body::body::cached_mesh(&body);
         Job {
             back: facing_back(&body, &placement),
             body,
@@ -1835,6 +1844,7 @@ mod tests {
             placement,
             camera,
             turn,
+            studio: Studio::default(),
             mate: None,
             hold: Hold::default(),
             quality: None,
@@ -1944,9 +1954,9 @@ mod tests {
     /// `id`'s body showing a `shown` frame turned `turn`, face on, and the flat screen the 3D
     /// view's stage lays out for it in `slot` (center offset and height, device pixels).
     fn shown(id: &str, shown: (u32, u32), turn: sim_core::rotation::Rotation, slot: (u32, u32)) -> (Job, [f32; 3]) {
-        let body = sim_core::body::get(id).unwrap();
+        let body = sim_body::body::get(id).unwrap();
         let placement = super::super::place(&body, shown, turn).unwrap();
-        let mesh = sim_core::body::cached_mesh(&body);
+        let mesh = sim_body::body::cached_mesh(&body);
         let camera = Camera::preset(super::super::Preset::Face);
         let job = Job {
             back: facing_back(&body, &placement),
@@ -1958,6 +1968,7 @@ mod tests {
             placement,
             camera,
             turn: Turn::default(),
+            studio: Studio::default(),
             mate: None,
             hold: Hold::default(),
             quality: None,
@@ -1969,9 +1980,11 @@ mod tests {
     #[test]
     fn zoomed_in_and_orbited_the_eye_stays_outside_the_body() {
         use sim_core::rotation::Rotation;
-        let fold = sim_core::body::get("pixel_fold").unwrap();
-        let (inner, outer) =
-            (fold.screen(sim_core::body::Display::Inner).unwrap().px, fold.screen(sim_core::body::Display::Outer).unwrap().px);
+        let fold = sim_body::body::get("pixel_fold").unwrap();
+        let (inner, outer) = (
+            fold.screen(sim_core::screen_spec::Display::Inner).unwrap().px,
+            fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px,
+        );
         // A landscape iPhone in a window refitted to it (the flat screen height-limited, 1404 of
         // 1500 px), and a foldable open and folded shut.
         let cases = [
@@ -2025,7 +2038,7 @@ mod tests {
         // are the flat screen's to a hundredth of a pixel, never backed off. A row a form
         // factor's module adds is covered here as it lands.
         let mut checked = 0;
-        for body in sim_core::body::all() {
+        for body in sim_body::body::all() {
             for s in &body.screens {
                 for slot in [DEFAULT_SLOT, (1700, 1500), (3200, 1500), WIDE_SLOT, SMALL_SLOT] {
                     let (job, flat) = shown(&body.id, s.px, sim_core::rotation::Rotation::Deg0, slot);
@@ -2037,7 +2050,7 @@ mod tests {
                 }
             }
         }
-        assert!(checked >= 5 * sim_core::body::all().len(), "every row has a screen");
+        assert!(checked >= 5 * sim_body::body::all().len(), "every row has a screen");
     }
 
     #[test]
@@ -2046,7 +2059,7 @@ mod tests {
         // The scenes' devices in the window the app opens at (and a wide and the smallest one),
         // the screen laid out with the 3D view's margin: a portrait iPhone 17 and Pixel 9, the
         // two turned to landscape, the Pixel Tablet in landscape and the Pixel Fold open.
-        let fold = sim_core::body::get("pixel_fold").unwrap().screen(sim_core::body::Display::Inner).unwrap().px;
+        let fold = sim_body::body::get("pixel_fold").unwrap().screen(sim_core::screen_spec::Display::Inner).unwrap().px;
         let cases = [
             ("iPhone-17", (1206, 2622), Rotation::Deg0),
             ("pixel_9", (1080, 2424), Rotation::Deg0),
@@ -2082,9 +2095,9 @@ mod tests {
         // body's farthest corner touches the slot's edge (#625): measured from where it looks,
         // not from the box's center, so never early. A watch's crown and a foldable's hinge
         // stand off one side only.
-        let fold = sim_core::body::get("pixel_fold").unwrap();
-        let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
-        let ultra = sim_core::body::get("Apple-Watch-Ultra-3-49mm").unwrap().screens[0].px;
+        let fold = sim_body::body::get("pixel_fold").unwrap();
+        let outer = fold.screen(sim_core::screen_spec::Display::Outer).unwrap().px;
+        let ultra = sim_body::body::get("Apple-Watch-Ultra-3-49mm").unwrap().screens[0].px;
         let cases = [
             ("iPhone-17", (2622, 1206), Rotation::Deg90),
             ("iPhone-17", (1206, 2622), Rotation::Deg0),
@@ -2125,7 +2138,7 @@ mod tests {
     /// stage lays out for the phone in `slot` (the margin made for both bodies).
     fn pair(slot: (u32, u32)) -> (Job, [f32; 3]) {
         use sim_core::rotation::Rotation;
-        let head_unit = sim_core::body::get(super::super::PAIR_BODY).unwrap();
+        let head_unit = sim_body::body::get(super::super::PAIR_BODY).unwrap();
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
         let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
@@ -2157,7 +2170,7 @@ mod tests {
         // fronts in one plane (so one camera looks at both face on).
         let shift = job.shift();
         let at: [f32; 3] = std::array::from_fn(|k| mate_box.0[k] + shift[k]);
-        assert!((at[0] - mate_box.1[0] - (mine.0[0] + mine.1[0] + sim_core::body::PAIR_GAP)).abs() < 1e-3);
+        assert!((at[0] - mate_box.1[0] - (mine.0[0] + mine.1[0] + sim_body::body::PAIR_GAP)).abs() < 1e-3);
         assert!((at[1] - mine.0[1]).abs() < 1e-3);
         assert!(((at[2] + mate_box.1[2]) - (mine.0[2] + mine.1[2])).abs() < 1e-3);
         // The scene's box holds both bodies, the phone's center off it.
@@ -2245,7 +2258,7 @@ mod tests {
     /// that margin still holds every vertex of what is drawn.
     #[test]
     fn the_margin_measures_the_mesh_at_the_drawn_detail() {
-        let unit = sim_core::body::get("CarPlay-800x480").expect("a head unit");
+        let unit = sim_body::body::get("CarPlay-800x480").expect("a head unit");
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&unit, px, sim_core::rotation::Rotation::Deg0).expect("placed");
         for detail in [Detail::Low, Detail::High] {

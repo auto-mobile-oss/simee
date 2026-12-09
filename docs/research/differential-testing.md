@@ -32,14 +32,14 @@ so it can flag that before the bump ships.
 
 | Piece | Where | Use here |
 | --- | --- | --- |
-| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-core/src/a11y/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
+| Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-a11y/src/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
 | Screenshots, raw or PNG, color-blindness simulation | `screenshot` in `docs/api.md` (`format: raw`, #121) | The pixels for the perceptual diff |
 | Plans: parse, validate, map steps to methods; run them under a lease | #2467 (`sim_core::plan`), #2468 (`plan_run`), `docs/design/session-broker.md` "Plans" | The input. A plan run already keeps per-step timing and failure artifacts |
 | Recording export as a plan | #2500 (`recording_export {format: "plan"}`) | A person records once on one device; the export is the plan the matrix runs |
 | Sessions, leases, requirements, pools, reset, journal | #2465, #2461, #2466, #2464, #2462; `docs/design/session-broker.md` | One session per matrix cell; reset between cells; every setting the run changes reverts |
 | Golden clones | `docs/farm.md` "Goldens", `docs/farm-android.md` "Golden user data per system image", #1100 | Every cell starts from a byte-identical settled device of its image or runtime |
 | Per-process traffic on iOS | boot-injected shaper `crates/sim-netshape/native/netshape.c`, `docs/research/network-shaping.md` | Sees every socket of every process, LAN addresses included, with hostnames learned from DNS |
-| Proxy flows, HAR, mocks | `network_flows`, `network_har`, `network_mock`, `network_inspect` (`docs/api.md`); `crates/sim-netshape/src/mock.rs` (#708), `sim_core::recording::har` (#1069) | Per-request outcomes to diff, and fixed responses so servers aren't a source of noise |
+| Proxy flows, HAR, mocks | `network_flows`, `network_har`, `network_mock`, `network_inspect` (`docs/api.md`); `crates/sim-netshape/src/mock.rs` (#708), `sim_recording::recording::har` (#1069) | Per-request outcomes to diff, and fixed responses so servers aren't a source of noise |
 | Per-uid byte counts on Android | `traffic` (`docs/api.md`) | Bytes per app, not per destination |
 | Crashes, ANRs, logs | `crash_reports`, `logs` (`docs/api.md`); `sim_core::logline` (#1042) | New crash or new error-level tag in one cell |
 | Startup and frame timing | `startup_time` (#166), `frame_stats` (`docs/api.md`) | The timing engine |
@@ -247,16 +247,25 @@ fixtures; the API method only loads files and calls them.
 One JSON document (the API answer and a file), and a Markdown or HTML rendering of it:
 
 ```json
-{"run": "diff-3f2a…", "baseline": "api36-phone",
- "cells": [{"id": "api37-target", "status": "differs", "findings": [
+{"run": "diff-3f2a…", "baseline": "api36-phone", "outcome": "differs",
+ "cells": [{"id": "api37-target", "baseline": "api36-phone", "status": "differs", "findings": [
    {"engine": "traffic", "severity": "break", "step": 7,
     "summary": "POST 192.168.1.20:8080/pair failed (timeout); passed on api36-phone",
+    "place": "POST 192.168.1.20:8080/pair",
     "label": "local_network", "evidence": ["api37-target/0/7/flows.json"]},
    {"engine": "dialogs", "severity": "change", "step": 3,
     "summary": "Nearby devices permission prompt appears; absent on api36-phone"}]}],
- "noise": {"api36-phone": {"pixels_regions": 0, "tree_changes": 0}},
+ "noise": {"api37-target": {"by_engine": {"tree": 1},
+   "places": [{"engine": "tree", "step": 4, "place": "id/clock"}]}},
  "unmeasured": ["timing: host verdict hold during api37-tablet"]}
 ```
+
+`baseline` at the top is the run's primary baseline; each cell names the one it was diffed against
+(its own platform's, `Spec::baseline_for`), and a baseline names none. `noise` lists only flaky
+cells, with every unstable place (engine, step, place), so a reader and the "mask this node" action
+see what was unstable. `outcome` is `same`, `differs`, `inconclusive` (more flaky cells than
+`max_flaky_cells`) or `incomplete` (a cell did not run: nothing is claimed about it, and a run
+with a missing cell never reads `same`).
 
 Severity has three levels: `break` (a step failed, a crash, a request failed), `change` (a
 difference a person must look at), `noise` (within the A/A floor, listed but collapsed). The
@@ -271,7 +280,7 @@ overrides with `am compat`. `enable: target_sdk:37` expands to every change whos
 `enableAfterTargetSdk` is 36, so a cell can preview "this app targeting 37" without rebuilding it.
 Each override is a journal entry of kind `compat:<package>:<change>` (#2462), reverted on release;
 toggling kills the app, which the setter reports. The stock path is `adb shell am compat`; the native
-path sends the same `cmd platform_compat` through simee's own adb wire client
+path sends the same command (`cmd activity compat`, which `am compat` runs) through simee's own adb wire client
 (`sim_core::adb_wire`, #2237), with no adb binary, per #2428. iOS has no per-app equivalent, which
 `help` says.
 

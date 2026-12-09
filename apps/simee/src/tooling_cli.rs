@@ -38,6 +38,11 @@ pub enum ToolingCmd {
     /// `DEVELOPER_DIR`, with no `sudo` and no change to `xcode-select`. An explicit `DEVELOPER_DIR`
     /// still wins. `--unpin` releases the pin.
     Xcode(XcodeArgs),
+    /// Install what the SDK lacks, from nothing: a system image (`--api 36`, with `--tag` and
+    /// `--abi` defaulting to google_apis and this host's), platform-tools and the renderer. What
+    /// is installed is left alone (`stage` and `apply` update it). Goes through the policy's
+    /// download class like `stage`, and refuses when the SDK's volume lacks room.
+    Install(InstallArgs),
     /// Download and unpack the newest revision of installed packages that have an update (see
     /// `check`), beside the SDK: the installed package isn't touched. Goes through the policy's
     /// download class: `ask` prompts (`--yes` answers it), a pin or `never` refuses, and it refuses
@@ -130,6 +135,34 @@ pub struct CleanArgs {
     /// Answer the bulk device prompt too (with `--all-devices`).
     #[arg(long)]
     pub yes_all_devices: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling install`'s arguments.
+#[derive(clap::Args)]
+pub struct InstallArgs {
+    /// What to install: `system-image` (needs `--api`), `platform-tools`, `simee-renderer`;
+    /// default: all three with `--api`, the last two without.
+    pub items: Vec<String>,
+    /// The system image's API level, such as 36.
+    #[arg(long)]
+    pub api: Option<String>,
+    /// The system image's tag (default google_apis).
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// The system image's ABI (default: this host's).
+    #[arg(long)]
+    pub abi: Option<String>,
+    /// The channel to take the image from: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// Say what would be downloaded and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -328,6 +361,10 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             } else {
                 print_xcode(&r, path.is_some() || unpin, out)?;
             }
+        }
+        ToolingCmd::Install(InstallArgs { items, api, tag, abi, channel, dry_run, yes, json }) => {
+            let params = json!({"items": (!items.is_empty()).then_some(items), "api": api, "tag": tag, "abi": abi, "channel": channel, "dry_run": dry_run});
+            change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Stage(StageArgs { items, channel, platform, yes, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});

@@ -139,17 +139,12 @@ crates/sim-camera/tcc.rs
 crates/sim-camera/video.rs
 crates/sim-camera/vp9.rs
 crates/sim-camera/yuv.rs
-crates/sim-core/a11y/
 crates/sim-core/accessibility.rs
 crates/sim-core/android_image.rs
 crates/sim-core/android_settings.rs
 crates/sim-core/app_usage.rs
-crates/sim-core/apple_cleanup.rs
-crates/sim-core/apple_setup.rs
-crates/sim-core/apple_setup_tests.rs
 crates/sim-core/autostart.rs
 crates/sim-core/backoff.rs
-crates/sim-core/body/
 crates/sim-core/bounded.rs
 crates/sim-core/ca_trust.rs
 crates/sim-core/cert.rs
@@ -165,9 +160,7 @@ crates/sim-core/dropbox.rs
 crates/sim-core/dtuhidd.rs
 crates/sim-core/duo.rs
 crates/sim-core/dyld.rs
-crates/sim-core/environment/
 crates/sim-core/fault.rs
-crates/sim-core/finish.rs
 crates/sim-core/fold.rs
 crates/sim-core/frame.rs
 crates/sim-core/frames.rs
@@ -175,7 +168,6 @@ crates/sim-core/fuzzy.rs
 crates/sim-core/geometry.rs
 crates/sim-core/gesture.rs
 crates/sim-core/hang.rs
-crates/sim-core/headnav.rs
 crates/sim-core/hid.rs
 crates/sim-core/hinge_relay.rs
 crates/sim-core/idle.rs
@@ -189,7 +181,6 @@ crates/sim-core/locale.rs
 crates/sim-core/logcat.rs
 crates/sim-core/media.rs
 crates/sim-core/mem_artifacts.rs
-crates/sim-core/memory.rs
 crates/sim-core/multitouch.rs
 crates/sim-core/netsim.rs
 crates/sim-core/pacing.rs
@@ -203,11 +194,8 @@ crates/sim-core/rotation.rs
 crates/sim-core/route.rs
 crates/sim-core/runtime_label.rs
 crates/sim-core/safe_area.rs
-crates/sim-core/scene/
-crates/sim-core/screen_hold.rs
 crates/sim-core/screenshot.rs
 crates/sim-core/scroll.rs
-crates/sim-core/segment.rs
 crates/sim-core/shot.rs
 crates/sim-core/signpost.rs
 crates/sim-core/stopping.rs

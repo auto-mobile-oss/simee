@@ -94,7 +94,14 @@ unsafe impl Sync for Api {}
 
 fn api() -> Result<Api> {
     static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
-    API.get_or_init(|| load().map_err(|e| e.to_string())).clone().map_err(Error::Unavailable)
+    // The cached text is the missing API alone, so wrapping it again doesn't repeat the advice.
+    let found = API.get_or_init(|| {
+        load().map_err(|e| match e {
+            Error::Unavailable(what) => what,
+            other => other.to_string(),
+        })
+    });
+    found.clone().map_err(Error::Unavailable)
 }
 
 fn load() -> Result<Api> {

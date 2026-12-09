@@ -23,6 +23,7 @@ pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod vendor_fix;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -317,14 +318,20 @@ impl Env {
 
     /// [`missing_image_message`] for `config`, judged against this env and the process's variables.
     fn explain_missing_image(&self, name: &str, config: &BTreeMap<String, String>) -> String {
+        let home =
+            home_dir(&|k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from), Os::HOST).or_else(std::env::home_dir);
+        let standard = home.map(|h| default_sdk(&|k: &str| std::env::var_os(k).map(PathBuf::from), &h, Os::HOST));
+        self.explain_missing_image_with(name, config, standard)
+    }
+
+    /// [`Env::explain_missing_image`] with the host's standard SDK location given, so a test
+    /// isn't at the mercy of the SDK installed on the machine running it.
+    fn explain_missing_image_with(&self, name: &str, config: &BTreeMap<String, String>, standard: Option<PathBuf>) -> String {
         let wanted: Vec<&str> = (1..=3).filter_map(|i| config.get(&format!("image.sysdir.{i}")).map(String::as_str)).collect();
         let mut choice = SdkChoice::from_env();
         if choice.root != self.sdk_root {
             choice = SdkChoice { root: self.sdk_root.clone(), source: SdkSource::Given, warnings: Vec::new() };
         }
-        let home =
-            home_dir(&|k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from), Os::HOST).or_else(std::env::home_dir);
-        let standard = home.map(|h| default_sdk(&|k: &str| std::env::var_os(k).map(PathBuf::from), &h, Os::HOST));
         let elsewhere = standard
             .filter(|s| Some(s) != self.sdk_root.as_ref())
             .filter(|s| wanted.iter().any(|w| Path::new(w).is_relative() && has_image(&s.join(w))));
@@ -1758,7 +1765,9 @@ mod tests {
             .expect("fixture");
         std::fs::write(avd_home.join("p.ini"), format!("path={}\n", avd_home.join("p.avd").display())).expect("fixture");
         let env = Env { sdk_root: Some(sdk.clone()), avd_home };
-        let err = env.load("p").expect_err("no image").to_string();
+        // The host's own SDK must not matter: judge against a standard location with no image.
+        let config = cache::ini(&env.content_dir("p").expect("dir").join("config.ini")).expect("read").expect("config");
+        let err = env.explain_missing_image_with("p", &config, Some(tmp.join("no-standard-sdk")));
         assert!(err.contains("system-images/android-34/google_apis/arm64-v8a/"), "{err}");
         assert!(err.contains(&sdk.display().to_string()), "{err}");
         assert!(err.contains("(given)") && !err.contains("default location"), "an explicit root isn't the default: {err}");

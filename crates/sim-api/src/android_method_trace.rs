@@ -1,5 +1,5 @@
 //! `method_trace` on Android: ART's method tracing over a short window of a running app
-//! (`sim_android::method_trace`, read by `sim_core::art_trace`, docs/research/compose-method-trace.md).
+//! (`sim_android::method_trace`, read by `sim_trace::art_trace`, docs/research/compose-method-trace.md).
 //! Every method entry is counted, so the calls are exact, and each method has a wall time and the
 //! threads that ran it; the composable functions (the methods that take the Compose compiler's
 //! `Composer`) are listed apart. A debuggable app or one with `<profileable android:shell="true"/>`.
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
-use sim_core::art_trace::{End, MethodStat, Profile, Rank};
+use sim_trace::art_trace::{End, MethodStat, Profile, Rank};
 
 use crate::params::need_str;
 
@@ -157,7 +157,7 @@ mod tests {
             std::fs::create_dir_all(&tools).expect("platform-tools");
             write_script(&tools.join("adb"), FAKE_METHOD_TRACE_ADB);
             std::fs::write(tools.join("pid"), "4321\n").expect("pid");
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/art-trace/compose-tiny.trace");
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/art-trace/compose-tiny.trace");
             std::fs::copy(fixture, tools.join("trace")).expect("fixture");
             let emulator = fake_emulator(&android, "phone");
             Rig { root, android, _emulator: emulator }

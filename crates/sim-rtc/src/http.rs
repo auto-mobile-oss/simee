@@ -373,7 +373,7 @@ mod tests {
 
     /// A server that replies without reading the request's body resets the connection when it
     /// closes. macOS then refuses socket options (EINVAL), which used to fail the request although
-    /// the whole reply had arrived: the flake behind this test's CI failure on PR kaeawc/simee#309.
+    /// the whole reply had arrived: the flake behind this test's CI failure on PR auto-mobile-oss/simee#309.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_reply_from_a_server_that_reset_the_connection_is_still_read() {

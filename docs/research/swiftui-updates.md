@@ -4,8 +4,8 @@ How to count which SwiftUI views re-evaluated their `body`, how often and at wha
 simulator and without changing the app: the iOS side of `ui_updates`
 (`docs/research/ui-updates.md`, which arrives with the shared `ui_updates` method, has the shape it
 shares with Compose). Spike
-[#724](https://github.com/kaeawc/simee/issues/724), milestone
-[#663](https://github.com/kaeawc/simee/issues/663).
+[#724](https://github.com/auto-mobile-oss/simee/issues/724), milestone
+[#663](https://github.com/auto-mobile-oss/simee/issues/663).
 
 - Measured 2026-11-28 on an Apple M3 Max (16 cores, macOS 26.6.2), Xcode 27.2 (27B52), an iPhone 16
   on the iOS 27.2 runtime (24B8117), in a device set of its own (`simctl --set`).
@@ -55,7 +55,7 @@ runtime's shared cache for switches found `AG_TRACE`, `AG_TRACE_FILE`, `AG_TRACE
 `AG_TRACE=1` in an app's environment makes it write `$TMPDIR/trace-0001.ag-trace` from launch
 (`AG_TRACE_FILE` is the name's prefix, or an absolute path's). `2` adds value and dirty events
 (`AG_TRACE=3`: 2.7 times the bytes), `4` adds stack frames to the events that make nodes and edges.
-The file is a protobuf stream with no header; `crates/sim-core/src/agtrace.rs` documents what was
+The file is a protobuf stream with no header; `crates/sim-trace/src/agtrace.rs` documents what was
 decoded, all of it from files this runtime wrote:
 
 - an event has a kind, a timestamp in seconds on the host's uptime clock, and arguments;
@@ -102,7 +102,7 @@ kqueue, and otherwise does nothing: no thread, no timer. `ui_updates` asks it th
 app's `TMPDIR` (a simulator app's files are the host's), and the trace's own first and last
 timestamps are the window.
 
-**An app already running without the library** ([#738](https://github.com/kaeawc/simee/issues/738)).
+**An app already running without the library** ([#738](https://github.com/auto-mobile-oss/simee/issues/738)).
 `ui_updates` refuses it and names the fix. `ui_updates {relaunch: true}` builds the library first
 (so a failed build leaves the app running), terminates the app, launches it again with the
 arguments it ran with and the libraries it had inserted (the shaper) plus the tracer, waits up to
@@ -149,7 +149,7 @@ that refuses inserted libraries, and physical devices, which simee doesn't drive
 
 A node type record in this runtime has `1` its id, `2` the computing type's name, `3` the value
 type's name, `4` a small number (4, 28), `5` a size in bytes (48, 64, 376) and `6` flags (10, 14,
-19, 34): no metadata pointer, image or module ([#737](https://github.com/kaeawc/simee/issues/737),
+19, 34): no metadata pointer, image or module ([#737](https://github.com/auto-mobile-oss/simee/issues/737),
 checked 2026-12-04 on 255 type records of a 4 s trace). The module is known inside the process, so
 the library writes it: at `stop`, before it answers, `<pid>.modules` lists the nominal types of
 every image inside the app's bundle (the directory of its executable: the app, its frameworks and
@@ -223,7 +223,7 @@ not made. What was measured is the host-wide recording:
 
 | | |
 | --- | --- |
-| Does Xcode 27.2 finish saving? | Two of three host-wide 5 s recordings saved, in 55 s and 65 s; one was still "Stopping recording" after 170 s and was killed. [#668](https://github.com/kaeawc/simee/issues/668)'s report was Xcode 26.6 never saving on an iOS 26.5 simulator; that pair wasn't installed to retry |
+| Does Xcode 27.2 finish saving? | Two of three host-wide 5 s recordings saved, in 55 s and 65 s; one was still "Stopping recording" after 170 s and was killed. [#668](https://github.com/auto-mobile-oss/simee/issues/668)'s report was Xcode 26.6 never saving on an iOS 26.5 simulator; that pair wasn't installed to retry |
 | Trace size | 186 MB for 5 s, all processes |
 | Export | `--toc` 2.5 s; one table 2.1 s |
 | xctrace's own CPU, and the app's with a recording attached | Not measured |
@@ -269,22 +269,22 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 
 | Field | iOS | Why |
 | --- | --- | --- |
-| `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/kaeawc/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
-| `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function, a body in a constrained extension or another module's extension, and a name two of the app's types share (two files' private types of one name included); only types with a SwiftUI `View` conformance count | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/kaeawc/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
-| `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`, `initial evaluation`) | Names (`__tick`, `_model`, `\Observed.value`) aren't in the trace: an external input is an `_External` node of value type `()`, and an observation invalidates the body itself, with no key path; `instruments` names them ([#735](https://github.com/kaeawc/simee/issues/735)). A host check (iPhone 17, iOS 27.2, 12 s of the sample app at `AG_TRACE=3`) classed every view's updates the way `_printChanges` did, with a separate reader; simee's decoder is tested on a synthetic trace of the same event sequences, and has not yet read a device's level 3 trace |
-| `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/kaeawc/simee/issues/736)) |
-| `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/kaeawc/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart, listed or not (SwiftUI's nested `RootView`s aren't). Checked on an iOS 27.2 simulator ([Modules](#modules)); an app's nested view is classed a framework's; no `app_only` filter yet |
-| A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/kaeawc/simee/issues/738)) |
-| `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/kaeawc/simee/issues/739)) |
-| watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/kaeawc/simee/issues/740)) |
-| UIKit screens | nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window | Only SwiftUI bodies are graph nodes ([#741](https://github.com/kaeawc/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Counting UIKit itself (`com.apple.UIKit` signposts through `log stream --signpost`, or layout passes per view class) is not built |
-| `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/kaeawc/simee/issues/742)) |
+| `skips` | null; with `skips: true`, parent evaluations that wrote no new input for an existing child | SwiftUI keeps no count of its own: read from the level 3 trace's input writes ([#733](https://github.com/auto-mobile-oss/simee/issues/733)); fixture-tested on synthetic traces, not yet checked against a device |
+| `file`, `line` | the app's views: the file and line of their `var body`, from the build's dSYM; null with the reason in `limits` without one, for a stripped build, a framework's view, a type local to a function, a body in a constrained extension or another module's extension, and a name two of the app's types share (two files' private types of one name included); only types with a SwiftUI `View` conformance count | The trace has type names only, so each name's `body` getter is looked up in the app's symbols ([Source locations](#source-locations), [#734](https://github.com/auto-mobile-oss/simee/issues/734)). Tested with stand-in tools and against the real ones on a host `swiftc -g` build; not yet checked on a device |
+| `causes` | empty for `trace`; with `causes: true`, classes (`@self (parent V)`, `external input #id`, `observation`, `initial evaluation`) | Names (`__tick`, `_model`, `\Observed.value`) aren't in the trace: an external input is an `_External` node of value type `()`, and an observation invalidates the body itself, with no key path; `instruments` names them ([#735](https://github.com/auto-mobile-oss/simee/issues/735)). A host check (iPhone 17, iOS 27.2, 12 s of the sample app at `AG_TRACE=3`) classed every view's updates the way `_printChanges` did, with a separate reader; simee's decoder is tested on a synthetic trace of the same event sequences, and has not yet read a device's level 3 trace |
+| `frames` | the app's Core Animation `Commit` signposts in the trace's span; null with the reason in `limits` when the device's `log stream` didn't run | Commits, not yet confirmed as displayed frames: `limits` says commits may outnumber them. `per_frame` is keyed by commit ([Frames](#frames), [#736](https://github.com/auto-mobile-oss/simee/issues/736)) |
+| `module`, `app` | the app's types: their module and `true`; others: null and `false`, except the SwiftUI row of a name the app also declares (`SwiftUI`, `false`); both null from a tracer that lists no modules | The trace has no module: the library lists the app's types at `stop` ([Modules](#modules), [#737](https://github.com/auto-mobile-oss/simee/issues/737)). A name the app and SwiftUI share is two rows where the body's value type tells them apart, listed or not (SwiftUI's nested `RootView`s aren't). Checked on an iOS 27.2 simulator ([Modules](#modules)); an app's nested view is classed a framework's; no `app_only` filter yet |
+| A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/auto-mobile-oss/simee/issues/738)) |
+| `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/auto-mobile-oss/simee/issues/739)) |
+| watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/auto-mobile-oss/simee/issues/740)) |
+| UIKit screens | nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window | Only SwiftUI bodies are graph nodes ([#741](https://github.com/auto-mobile-oss/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Counting UIKit itself (`com.apple.UIKit` signposts through `log stream --signpost`, or layout passes per view class) is not built |
+| `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/auto-mobile-oss/simee/issues/742)) |
 
 The desktop's Performance pane has no "UI updates" section yet: the pane is not on main.
 
 ## Source locations
 
-How `file` and `line` are found ([#734](https://github.com/kaeawc/simee/issues/734), host check
+How `file` and `line` are found ([#734](https://github.com/auto-mobile-oss/simee/issues/734), host check
 2026-12-04 on the sample's debug build, an iPhone 17, iOS 27.2). The first idea was the trace's
 stack frames (`AG_TRACE=7`, with `AG_TRACE_STACK_FRAMES=40`): a node-added event carries frames as
 `{image index, offset}` against the image table in the trace's first event. Even with 40 frames, a
@@ -324,7 +324,7 @@ the rest weren't, or why none could be. The window never fails for it.
 
 ## Frames
 
-Why `frames` is null ([#736](https://github.com/kaeawc/simee/issues/736), checked 2026-12-05 on the
+Why `frames` is null ([#736](https://github.com/auto-mobile-oss/simee/issues/736), checked 2026-12-05 on the
 code, without a device). AttributeGraph records when a view graph updated, not what Core Animation
 committed or the display showed. So `per_frame` groups the passes that begin within 8 ms of each
 other. That is a frame's worth of updating, not a drawn frame. Dividing the window by a refresh

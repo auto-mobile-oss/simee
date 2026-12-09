@@ -31,6 +31,7 @@ pub mod change;
 pub mod check;
 pub mod cleanup;
 pub mod cleanup_ios;
+pub mod install;
 pub mod policy;
 pub mod registry;
 pub mod setup;
@@ -51,6 +52,7 @@ pub const METHODS: &[&str] = &[
     "tooling_check",
     "tooling_policy",
     "tooling_pin",
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
@@ -61,7 +63,7 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
-/// of Apple's (`sim_core::apple_tooling::KINDS`).
+/// of Apple's (`sim_apple_tooling::apple_tooling::KINDS`).
 pub const KINDS: &[&str] =
     &["system_image", "renderer", "ffmpeg", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden"];
 
@@ -97,6 +99,25 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let (item, unpin) = pin_options(p)?;
             let dir = state_dir()?;
             policy::pin(&dir, &installed_now(s), item, unpin)
+        }
+        "tooling_install" => {
+            let o = install::options(p)?;
+            let env = s.android.backend().env.clone();
+            let state = state_dir()?;
+            // The first install creates the SDK root when it writes: there may be none yet.
+            let mut sdk = emu_sdk::Sdk::at(env.sdk_or_default());
+            sdk.quiet = true;
+            sdk.history = state.join(registry::DIR).join("history.jsonl");
+            sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
+            let view = install::InstallView {
+                sdk: &sdk,
+                state: &state,
+                free: &change::free_bytes,
+                minute: change::local_minute(),
+                have: &|item, o| install::host_have(&sdk, item, o),
+                resolve: &|item, o| install::host_resolve(&sdk, item, o),
+            };
+            install::run(&view, &o)
         }
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
@@ -164,16 +185,16 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             let state = state_dir()?;
             let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
             // Setup installs and selects Xcodes: look at the host again before and after.
-            sim_core::xcode_host::invalidate();
+            sim_apple_tooling::xcode_host::invalidate();
             let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
-            sim_core::xcode_host::invalidate();
+            sim_apple_tooling::xcode_host::invalidate();
             out
         }
         "tooling_xcode" => {
             let (developer_dir, unpin) = xcode::options(p)?;
-            sim_core::xcode_host::invalidate();
+            sim_apple_tooling::xcode_host::invalidate();
             let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
-            sim_core::xcode_host::invalidate();
+            sim_apple_tooling::xcode_host::invalidate();
             out
         }
         _ => Err(format!("unknown tooling method {method}")),
@@ -226,7 +247,7 @@ pub(crate) fn host_inventory(
     sizes: Sizes,
     platform: Option<&str>,
 ) -> Result<Value, String> {
-    let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
+    let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
     if platform == Some("ios") {
         return ios_inventory(kind, sizes);
     }
@@ -413,7 +434,7 @@ fn registry_note(err: Option<String>, kept: &[PathBuf]) -> Option<String> {
 pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static str>), String> {
     let platform = platform_param(p)?;
     let kind = kind_param(p)?;
-    let apple = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
+    let apple = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
     match (platform, kind) {
         // ffmpeg is the host's: it transcodes iOS recordings too.
         (Some("ios"), Some(k)) if !apple && k != "ffmpeg" => return Err(format!("kind '{k}' is Android's, not iOS's")),
@@ -445,7 +466,7 @@ pub(crate) fn platform_param(p: &Value) -> Result<Option<&'static str>, String> 
 }
 
 fn kind_param(p: &Value) -> Result<Option<&str>, String> {
-    let apple = sim_core::apple_tooling::KINDS;
+    let apple = sim_apple_tooling::apple_tooling::KINDS;
     match str_param(p, "kind") {
         Some(k) if !KINDS.contains(&k) && !apple.contains(&k) => {
             Err(format!("unknown kind '{k}': one of {}, {}", KINDS.join(", "), apple.join(", ")))
@@ -735,6 +756,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "platform": "android",
         "sdk_root": scan.sdk_root,
         "renderer_lib64": renderer_lib64,
+        "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
         "avd_homes": homes_out,
         "running": running_out,
         "items": items,
@@ -934,6 +956,17 @@ fn system_images(
         .collect()
 }
 
+/// Why the renderer override (`SIMEE_RENDERER` or `-renderer`, as `source`) is invalid, with the fix,
+/// or `None` when there is none or it is fine. `renderer_lib64` and the items use the lenient choice
+/// (what would load without the override), which would otherwise hide this: emu itself refuses to
+/// boot with a bad override (#2373, #2848).
+fn renderer_override_error(sdk: &Path, source: Option<(PathBuf, &str)>) -> Option<String> {
+    source.as_ref()?;
+    emu_sdk::renderer::choose_named(sdk, source)
+        .err()
+        .map(|e| format!("{e}; unset it, or point it at a directory with a valid renderer (a `lib64` of the emulator's libraries)"))
+}
+
 /// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them
 /// mapped (it doesn't yet record which `lib64` it loaded), so all count as in use while one runs.
 fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item> {
@@ -955,13 +988,14 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item
             };
             item.extra.insert("loaded".into(), json!(is_loaded));
             if !is_loaded {
-                item.note = Some(
-                    if let Some(c) = emu_sdk::renderer::choose_from_env(sdk).filter(|c| c.source != emu_sdk::renderer::Source::Simee) {
+                item.note = Some(match emu_sdk::renderer::choose_from_env(sdk) {
+                    // An invalid `SIMEE_RENDERER` stops emu at startup: say so here too (#2373).
+                    Err(e) => format!("not loaded: {e}"),
+                    Ok(Some(c)) if c.source != emu_sdk::renderer::Source::Simee => {
                         format!("not loaded: emu loads {} ({})", c.lib64.display(), c.reason)
-                    } else {
-                        "not loaded: a newer revision is installed".into()
-                    },
-                );
+                    }
+                    Ok(_) => "not loaded: a newer revision is installed".into(),
+                });
             }
             item
         })
@@ -1011,7 +1045,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
-    let loaded = emu_sdk::renderer::choose_from_env(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
+    let loaded = emu_sdk::renderer::choose_lenient(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::SdkPackage);
     let users: Vec<String> = running.iter().filter(|r| !r.simee || loaded).map(Running::serial).collect();
     let mut item = Item {
         kind: "sdk_emulator",

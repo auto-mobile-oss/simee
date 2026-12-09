@@ -64,6 +64,8 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
     }
     let e = call_with(&mut s, json!({"script": [{"hinge": 90}], "output": {"path": "a.mp4"}})).expect_err("not a foldable");
     assert!(e.contains("step 1") && e.contains("foldable"), "{e}");
+    let e = call_with(&mut s, json!({"script": [{"studio": {"key": 0.2}}], "output": {"path": "a.mp4"}})).expect_err("no studio light");
+    assert!(e.contains("step 1") && e.contains("`studio`"), "{e}");
     assert_eq!(*run_lock(), None, "nothing started");
     std::fs::remove_dir_all(root).ok();
 }
@@ -324,14 +326,14 @@ fn an_mp4_holds_every_frame_in_fragments_that_start_on_keyframes() {
     assert_eq!(kinds[0], b"ftyp");
     assert_eq!(kinds[1], b"moov");
     assert!(!kinds.contains(&b"styp"), "a file's fragments carry no segment type box");
-    let init = sim_core::fmp4_read::read_init(&file[..parts[0].1.len() + parts[1].1.len()]).expect("init");
+    let init = sim_recording::fmp4_read::read_init(&file[..parts[0].1.len() + parts[1].1.len()]).expect("init");
     assert_eq!((init.width, init.height), (160, 100));
     let (mut frames, mut fragments) = (0, 0);
     let mut at = parts[0].1.len() + parts[1].1.len();
     for pair in parts[2..].chunks(2) {
         assert_eq!((&pair[0].0, &pair[1].0), (b"moof", b"mdat"), "a fragment is a moof and its mdat");
         let len = pair[0].1.len() + pair[1].1.len();
-        let seg = sim_core::fmp4_read::read_segment(&file[at..at + len]).expect("segment");
+        let seg = sim_recording::fmp4_read::read_segment(&file[at..at + len]).expect("segment");
         assert!(seg.samples[0].keyframe, "a fragment starts on a keyframe");
         frames += seg.samples.len();
         fragments += 1;

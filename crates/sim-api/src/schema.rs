@@ -46,10 +46,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
         "button" if method == "stylus" => Bool,
+        // app_links (#2440): a state name or a verification code.
+        "state" if method == "app_links" => Doc,
+        // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
+        "state" if method == "wait_for_app_state" => Str,
+        "signal" if method == "crash_app" => Str,
+        "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
         "from" | "to" if method == "drag_and_drop" => Obj,
+        // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
+        "icon_drags" => Bool,
         "distance_start" | "distance_end" | "rotation_degrees" | "finger_spacing" | "distance" => Num,
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
@@ -76,7 +84,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "store" | "cursor" => Str,
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" || method == "watch" => Bool,
-        // observe and watch on iOS (#2180): `report` or `assert` the device's automation mode.
+        // observe and watch on iOS (#2180, #2228): `assert` or `off` (`report`, its deprecated name) the
+        // device's automation mode.
         "automation" if method == "observe" || method == "watch" => Str,
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
@@ -132,6 +141,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
         "hinge" => Num,
+        // scene_set's studio light (#2157): {key?, fill?, rim?, key_yaw?, key_pitch?}
+        "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
@@ -143,6 +154,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
+        // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
+        // Every method takes `owner` too: the holder a call acts as.
+        "owner" => Str,
+        "ttl_s" if method == "device_lease" => Num,
+        "persist" if method == "device_lease" => Bool,
         // every iOS method's device set (#409)
         "set" => Str,
         // connections (#651): add the DNS lookups the device's NAT saw as rows of their own.
@@ -186,8 +202,55 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
+        // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
+        "task" if method == "window_mode" => Int,
+        "bounds" if method == "window_mode" => Obj,
+        "side" if method == "window_mode" => Str,
+        // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
+        "op" | "listener" => Str,
+        "enabled" | "dnd_access" | "listener_access" => Bool,
+        // getprop (#2474): the property names to read.
+        "keys" if method == "getprop" => Strings,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
+        // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
+        // screen-off timeout, and the clock's Unix time and signed offset in seconds.
+        "dnd" => Str,
+        "animation_scale" | "time_s" | "offset_s" => Num,
+        "screen_timeout_ms" => Int,
+        // settings (#2444): an Android user id or `current` (a number is taken too).
+        "user" if method == "settings" || method == "content" => Str,
+        // content (#2476): the provider's URI, its query's columns, selection and order, a call's
+        // method and argument, and an insert or update's column values.
+        "uri" | "where" | "sort" | "method" | "arg" => Str,
+        "projection" => Strings,
+        "values" if method == "content" => Obj,
+        // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
+        // modifiers held first; whether to hold it as a long press.
+        "android_keycode" => Str,
+        // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
+        // app_links' state is a name or a code.
+        "component" => Str,
+        // launch on Android (#2439): an activity of the package; whether to wait until the app is in front.
+        "activity" => Str,
+        "wait_foreground" => Bool,
+        "categories" | "domains" => Strings,
+        "flags" | "user" => Doc,
+        "modifiers" => Strings,
+        "long_press" => Bool,
+        // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
+        "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // push_file and pull_file (#2475): host and device paths, and the APK switch.
+        "host_path" | "device_path" => Str,
+        "apks" if method == "pull_file" => Bool,
+        // display_profile and rotate's lock (#2484).
+        "cutout" | "nav_mode" | "oem" => Str,
+        "force_dark" => Bool,
+        // screen_lock (#2473): the credentials are strings; `none` clears the lock.
+        "pin" | "password" | "old" if method == "screen_lock" => Str,
+        "none" if method == "screen_lock" => Bool,
+        "lock" if method == "rotate" => Bool,
+        "user_rotation" => Int,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,
@@ -203,9 +266,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
-        | "url" | "bundle_id" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program" | "command"
-        | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope" | "display"
-        | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
+        | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
+        | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
+        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
         | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
@@ -280,6 +343,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
         "root" | "pm_clear" => Bool,
+        // keyboard (#2436): hide the software keyboard first.
+        "hide" => Bool,
         "env" => StrMap,
         "payload" | "region" => Obj,
         // Android notify and biometric (#419)
@@ -293,6 +358,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "device_port" | "host_port" => Int,
         // fault (#165): an app standby bucket, `am send-trim-memory`'s level, the space storage_fill leaves.
         "bucket" | "trim_level" => Str,
+        // fault (#2514): the MiB memory_pressure holds (`profile` is typed with boot's).
+        "mb" => Int,
         // locale (#164): which of language, locale, app_language, time_zone and rtl.
         "setting" => Str,
         // add_media (#163): the host files, and Android's album under /sdcard/DCIM.
@@ -326,6 +393,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
+        "api" | "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_apply {platform: ios} (#867)
@@ -343,6 +412,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_setup_plan and tooling_setup (#1357)
         "xcode" => Str,
         "runtimes" => Strings,
+        // runtimes (#2379): the fix for each unavailable one.
+        "explain" if method == "runtimes" => Bool,
         "select" if method.starts_with("tooling_setup") => Bool,
         // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
@@ -609,6 +680,8 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
+        // An intent's flags and user take a name or a number: no example (the rule lines below are a budget's).
+        Some(Ty::Doc) if matches!(param.name.as_str(), "flags" | "user") => json!({"type": ["string", "object", "array"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
@@ -734,7 +807,7 @@ mod tests {
         let create = schema("create");
         assert_eq!(create["required"], json!(["name"]));
         assert_eq!(create["properties"]["device_type"]["description"], "iOS only");
-        assert_eq!(create["properties"]["system_image"]["description"], "Android only");
+        assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")));
         // #421: bundles on both platforms; `allow_mismatch` is Android's, a device set iOS's.
         let (export, import) = (schema("export"), schema("import"));
         assert_eq!((&export["required"], &export["properties"]["to"]["type"]), (&json!(["device", "to"]), &json!("string")));
@@ -892,6 +965,7 @@ mod tests {
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
+            (_, "tooling_install") => text(crate::tooling::install::options(p)),
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
@@ -938,8 +1012,15 @@ mod tests {
             (Platform::Ios, "unpark") => text(crate::ios::unpark_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
-            #[cfg(target_os = "macos")]
-            (Platform::Ios, "wait_idle") => text(crate::ios::wait_idle_options(p)),
+            (_, "wait_idle") => text(crate::idle::options(p)),
+            (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
+                let mut p = p.clone();
+                p["bundle_id"] = json!("com.example.app");
+                if p.get("state").is_none() {
+                    p["state"] = json!("running");
+                }
+                text(crate::app_state::Request::parse(method, &p))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history") => text(Ok(crate::ios::mem_deadline(p))),
             _ => None,

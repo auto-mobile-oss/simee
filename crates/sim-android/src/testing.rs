@@ -305,7 +305,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         },
                         ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
-                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
+                        ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
@@ -460,7 +460,7 @@ impl Hardware {
     /// free page reporting: what the balloon holds comes out of the guest's free memory and the
     /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
     fn memory(&mut self, line: &str, waiting: bool) -> String {
-        use sim_core::memory::{Balloon, Report, target_refusal};
+        use emu_proto::memory::{Balloon, Report, target_refusal};
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["memory"] => {}
             ["memory", "target", mib] => match mib.parse::<u64>() {
@@ -595,7 +595,7 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// `-15`); an `exec` line, and its stop, run on the host's `sh`; and the audio commands keep a
 /// media stream (index 5 of 0..25, unmuted at first) that `dumpsys audio` reports
 /// ([`FakeAdb::image`] makes it an API 34 or an API 29 image). Airplane mode is a file
-/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads; the
+/// beside the script that `cmd connectivity airplane-mode` (or `settings put`) sets; `sdk` beside it sets the API level (36 without it) and `settings get` reads, and `settings list` lists two rows of any table; the
 /// network listings (`sim_android::net`) answer with a root listing of the kernel's socket tables
 /// and an eBPF per-uid stats dump. The settle probe
 /// (`sim_android::settle::PROBE`) answers a booted guest whose uptime moves 1 s per probe and whose
@@ -729,6 +729,12 @@ impl FakeAdb {
         }
     }
 
+    /// Makes every `forward tcp:0` pick host port `port`: where a test's own listener (a
+    /// [`FakeSettingsAgent`]) stands in for the guest socket forwarded to.
+    pub fn forward_to(&self, port: u16) {
+        std::fs::write(self.log.with_file_name("forward.fixed"), port.to_string()).expect("forward.fixed");
+    }
+
     /// Makes the next `n` forwards fail as adb does for a host port another program took.
     pub fn ports_taken(&self, n: u32) {
         std::fs::write(self.log.with_file_name("forward.busy"), n.to_string()).expect("busy flag");
@@ -854,6 +860,12 @@ impl FakeAdb {
     /// writes on the fake device (nothing without it).
     pub fn put(&self, name: &str, bytes: &[u8]) {
         std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
+    }
+
+    /// Makes adb itself fail every call with `message` (exit 1, on stderr), as for a device that
+    /// is offline, not found or unauthorized.
+    pub fn adb_error(&self, message: &str) {
+        std::fs::write(self.log.with_file_name("adb_error"), format!("{message}\n")).expect("adb_error");
     }
 
     /// Makes the guest have no root shell (`su`), as a google_play image.
@@ -989,6 +1001,8 @@ ca_pem() {
 }
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
+# `adb_error` beside the script: adb itself fails, as for an offline or unauthorized device.
+if [ -s "$(dirname "$0")/adb_error" ]; then cat "$(dirname "$0")/adb_error" >&2; exit 1; fi
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
 ps_rows() {
   printf '%s\n' \
@@ -1188,6 +1202,8 @@ case "$1" in
 exec-out)
   case "$2" in
     screencap) cat "$d/screencap.png";;
+    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script.
+    "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;
@@ -1196,7 +1212,7 @@ exec-out)
 # keeps it: `--no-rebind` refuses a host port already forwarded, and while `forward.busy` holds a
 # count above 0 that many more forwards are refused as taken by another program. `forward tcp:0
 # tcp:<device>` (net-forward links) allocates the next host port from 41001 (`forward.next`) and
-# prints it, as adb does.
+# prints it, as adb does; while `forward.fixed` holds a port, every one picks that port.
 forward)
   shift
   f="$d/forwards"
@@ -1207,8 +1223,9 @@ forward)
       grep -q " $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
       grep -v " $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
     tcp:0)
+      if [ -f "$d/forward.fixed" ]; then n=$(cat "$d/forward.fixed"); else
       n=$(( $(cat "$d/forward.next" 2>/dev/null || echo 41001) ))
-      echo $(( n + 1 )) > "$d/forward.next"
+      echo $(( n + 1 )) > "$d/forward.next"; fi
       echo "$serial tcp:$n $2" >> "$f"; echo "$n";;
     *)
       norebind=""
@@ -1331,7 +1348,7 @@ shell)
       if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
       else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
     "su 0 id -u")
-      if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     # sim_android::vm_profile: kallsyms read as root with kptr_restrict lowered for the read.
@@ -1419,10 +1436,159 @@ shell)
     # Device state (#418): settings and SystemUI's demo broadcasts succeed, com.example.app is in
     # the foreground, and a trim-memory signal reaches it.
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
-    "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+    # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
+    # no keyguard showing.
+    "dumpsys -t 3 activity activities; echo @@simee-foreground:policy"*)
+      # The file `foreground.fail` beside the script (a count) fails that many questions first.
+      if [ -s "$d/foreground.fail" ]; then
+        k=$(cat "$d/foreground.fail"); [ "$k" -gt 0 ] && { echo $((k - 1)) > "$d/foreground.fail"; echo "error: closed" >&2; exit 1; }
+      fi
+      printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
+    # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
+    "dumpsys package com.example.app")
+      if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
+      else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
+    "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
+    "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding
+    # its package mode, and `uidops.<OP>` per op set for its uid, printed first as AppOpsService's
+    # shell does on API 36 (`Uid mode: ` before the first only); `NOPE` is an op the device doesn't know (an error on a
+    # zero exit, as `appops` does it). `notification_policy`: `notif.listeners` and `notif.dnd`
+    # hold one entry a line, joined by the secure settings that read them; `notif.log` lists the
+    # commands run; `perm.post` is POST_NOTIFICATIONS' grant once `pm` set it (a revoke also sets
+    # the uid's op to ignore and the app's importance to NONE, as an API 36 device does);
+    # `notif.importance` overrides that importance; `notif.broken` fails the dump.
+    "appops get 'com.example.app'")
+      ls "$d" | grep -Eq '^(appops\.[A-Z]|uidops\.)' || { echo "No operations."; exit 0; }
+      pre="Uid mode: "; for f in "$d"/uidops.*; do [ -e "$f" ] && { echo "$pre${f##*uidops.}: $(cat "$f")"; pre=; }; done
+      for f in "$d"/appops.[A-Z]*; do [ -e "$f" ] && echo "${f##*appops.}: $(cat "$f"); time=+1m ago"; done; true;;
+    "appops get 'com.example.app' "*)
+      op=$(echo "${2##* }" | tr -d "'" | sed 's/^android://' | tr a-z A-Z)
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      [ -e "$d/uidops.$op" ] && echo "Uid mode: $op: $(cat "$d/uidops.$op")"
+      if [ -e "$d/appops.$op" ]; then echo "$op: $(cat "$d/appops.$op"); time=+1m ago"
+      elif [ ! -e "$d/uidops.$op" ]; then echo "No operations."; fi; true;;
+    "appops set 'com.example.app' "*)
+      rest=${2#appops set \'com.example.app\' }
+      op=$(echo "${rest%% *}" | tr -d "'" | sed 's/^android://' | tr a-z A-Z); mode=$(echo "${rest##* }" | tr -d "'")
+      [ "$op" = NOPE ] && { printf 'Error: Unknown operation string: NOPE\n'; exit 0; }
+      if [ -e "$d/appops.stuck" ]; then exit 0; fi
+      echo "$2" >> "$d/appops.log"; echo "$mode" > "$d/appops.$op";;
+    "appops "*) printf 'Package com.missing.app not found\n';;
+    "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;
+    "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
+      echo "$2" >> "$d/notif.log"; echo false > "$d/perm.post"; echo ignore > "$d/uidops.POST_NOTIFICATION";;
+    "dumpsys package 'com.example.app'")
+      printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n'
+      [ -e "$d/perm.post" ] && printf '    User 0: ceDataInode=1 installed=true\n      runtime permissions:\n        android.permission.POST_NOTIFICATIONS: granted=%s, flags=[ USER_SET ]\n' "$(cat "$d/perm.post")"; true;;
+    "cmd notification allow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      case "$c" in *Gone*) printf 'java.lang.IllegalArgumentException: Unknown component\n'; exit 0;; esac
+      echo "$c" >> "$d/notif.listeners";;
+    "cmd notification disallow_listener "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.listeners" ] && { grep -vx "$c" "$d/notif.listeners" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.listeners"; }; true;;
+    "cmd notification allow_dnd "*) echo "$2" >> "$d/notif.log"; echo "${2##* }" | tr -d "'" >> "$d/notif.dnd";;
+    "cmd notification disallow_dnd "*)
+      echo "$2" >> "$d/notif.log"; c=$(echo "${2##* }" | tr -d "'")
+      [ -e "$d/notif.dnd" ] && { grep -vx "$c" "$d/notif.dnd" > "$d/notif.tmp"; mv "$d/notif.tmp" "$d/notif.dnd"; }; true;;
+    "settings get secure 'enabled_notification_listeners'") if [ -s "$d/notif.listeners" ]; then paste -sd: "$d/notif.listeners"; else echo null; fi;;
+    "settings get secure 'enabled_notification_policy_access_packages'") if [ -s "$d/notif.dnd" ]; then paste -sd: "$d/notif.dnd"; else echo null; fi;;
+    "dumpsys notification --noredact")
+      [ -e "$d/notif.broken" ] && { echo "Can't find service: notification"; exit 1; }
+      imp=DEFAULT; [ "$(cat "$d/perm.post" 2>/dev/null)" = false ] && imp=NONE
+      [ -e "$d/notif.importance" ] && imp=$(cat "$d/notif.importance")
+      printf '%s\n' \
+        'Current Notification Manager state:' \
+        "      AppSettings: com.example.app (10164) importance=$imp userSet=false" \
+        "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
+        '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
+        "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
+    # `users` and `getprop` (#2474): `users.list` beside the script is `pm list users`' answer (user 0 and
+    # a work profile without it), `users.current` the current user (0), `users.broken` makes `pm` print
+    # an error on a zero exit and `users.nocurrent` makes `am` print its usage; `getprop` lists a few
+    # properties, an `ro.build.type` of `user` with `noroot` beside the script.
+    "pm list users")
+      if [ -e "$d/users.broken" ]; then echo "Error: java.lang.IllegalStateException: system server is dead"; exit 0; fi
+      if [ -e "$d/users.list" ]; then cat "$d/users.list"; else printf 'Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Work:1030}\n'; fi;;
+    "am get-current-user")
+      if [ -e "$d/users.nocurrent" ]; then printf 'usage: am [subcommand] [options]\n'; exit 0; fi
+      cat "$d/users.current" 2>/dev/null || echo 0;;
+    "getprop")
+      t=userdebug; dbg=1; if [ -e "$d/noroot" ]; then t=user; dbg=0; fi
+      printf '[dalvik.vm.heapsize]: [512m]\n[persist.sys.empty]: []\n[ro.build.type]: [%s]\n[ro.build.version.sdk]: [36]\n[ro.debuggable]: [%s]\n' "$t" "$dbg";;
+    # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
+    # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
+    # windowing state copies the file named for it over the dump when there is one:
+    # `activities.mode<n>` for `am start --windowingMode <n>`, `activities.resized` for `am task
+    # resize`, `activities.split` for the WM Shell's moveToSideStage (the module-prefixed form
+    # only when `wmshell.prefixed` is there, else the bare one), `activities.pip` for Home.
+    # `wm.refuse` makes `am start` print an error; `wm.log` lists the commands run.
+    "dumpsys activity activities")
+      if [ -e "$d/activities.dump" ]; then cat "$d/activities.dump"; else printf '%s\n' \
+        'ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)' \
+        'Display #0 (activities from top to bottom):' \
+        '  * Task{4a1c2d3 #12 type=standard A=10164:com.example.app U=0 visible=true mode=fullscreen translucent=false sz=2}' \
+        '    mBounds=Rect(0, 0 - 0, 0)' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #1: ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}' \
+        '    * Hist  #0: ActivityRecord{9e8f7a6 u0 com.example.app/.MainActivity t12}' \
+        '  * Task{b7e1a90 #3 type=home I=com.android.launcher3/.Launcher U=0 visible=false mode=fullscreen translucent=false sz=1}' \
+        '    bounds=[0,0][1080,2400]' \
+        '    * Hist  #0: ActivityRecord{1c2d3e4 u0 com.android.launcher3/.Launcher t3}' \
+        'ActivityTaskSupervisor state:' \
+        '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.DetailActivity t12}'; fi;;
+    "am start "*" --windowingMode "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wm.refuse" ]; then printf 'Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n'; exit 0; fi
+      [ -e "$d/activities.mode${2##* }" ] && cp "$d/activities.mode${2##* }" "$d/activities.dump"
+      printf 'Starting: Intent { act=android.intent.action.MAIN cmp=com.example.app/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n';;
+    "am task resize "*) echo "$2" >> "$d/wm.log"; [ -e "$d/activities.resized" ] && cp "$d/activities.resized" "$d/activities.dump"; true;;
+    "dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell moveToSideStage "*)
+      echo "$2" >> "$d/wm.log"
+      if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
+    "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "input keyevent KEYCODE_HOME") echo "$2" >> "$d/wm.log"; [ -e "$d/activities.pip" ] && cp "$d/activities.pip" "$d/activities.dump"; true;;
+    "settings get global enable_freeform_support"|"settings get global force_resizable_activities") cat "$d/wm.setting.${2##* }" 2>/dev/null || echo null;;
+    "settings put global enable_freeform_support "*|"settings put global force_resizable_activities "*)
+      k=${2#settings put global }; echo "$2" >> "$d/wm.log"; echo "${k#* }" > "$d/wm.setting.${k%% *}";;
+    # `intent` (#2440): a broadcast to `x.FAIL` is refused as a protected one; a
+    # service named `.Gone` isn't found.
+    "am broadcast "*"x.FAIL"*) echo "java.lang.SecurityException: Permission Denial: not allowed to send broadcast x.FAIL from pid=1, uid=2000";;
+    "am startservice "*".Gone"*) echo "Error: Not found; no service started.";;
+    "am startservice "*) printf 'Starting service: Intent { cmp=com.example.app/.Sync }\n';;
+    # `app_links` (#2440): `applinks.state` holds example.com's state (`none` at first); a `set-app-links`
+    # writes the code it was given, a verify makes it `verified` and a reset puts back `none`.
+    "pm get-app-links "*"com.nope"*) echo "Error: unknown package: com.nope" >&2; exit 1;;
+    "pm get-app-links "*)
+      printf '%s\n' 'com.example.app:' '    ID: 01234567-89ab-cdef-0123-456789abcdef' '    Signatures: [1A:2B:3C]' '    Domain verification state:' "      example.com: $(cat "$d/applinks.state" 2>/dev/null || echo none)" '    User 0:' '      Verification link handling allowed: true' '      Selection state:' '        Enabled:' "          $(cat "$d/applinks.selected" 2>/dev/null || echo none.example)";;
+    "pm set-app-links-user-selection "*) case "$2" in *" true "*) echo example.com > "$d/applinks.selected";; *) rm -f "$d/applinks.selected";; esac;;
+    "pm set-app-links "*) set -- $2; echo "$5" > "$d/applinks.state";;
+    "pm verify-app-links "*) echo verified > "$d/applinks.state";;
+    "pm reset-app-links "*) rm -f "$d/applinks.state" "$d/applinks.selected";;
+    # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
+    # from the nth question on, and nothing else changes with time.
+    "dumpsys activity activities | grep "*)
+      n=$(( $(cat "$d/fg.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/fg.n"
+      pkg=com.example.app
+      if [ -e "$d/foreground.switch" ]; then read at to < "$d/foreground.switch"; [ $n -ge $at ] && pkg=$to; fi
+      echo "  topResumedActivity=ActivityRecord{6d5b2c1 u0 $pkg/.MainActivity t12}";;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+    # wait_idle's stock count (#2448): a still app, two processes.
+    "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
+    "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
+    # An app that hasn't drawn: no report until its third question.
+    "dumpsys gfxinfo com.example.late | grep -F 'Total frames rendered:'; true")
+      n=$(( $(cat "$d/late.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/late.n"
+      if [ $n -ge 3 ]; then printf 'Total frames rendered: 3\n'; fi;;
+    # An app that isn't running: gfxinfo says "No process found", which the grep drops.
+    "dumpsys gfxinfo com.example.gone | grep -F 'Total frames rendered:'; true") ;;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
@@ -1537,6 +1703,20 @@ shell)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
       root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
+    # The compat framework (#2589): the platform's change list, and the setters' words either way (`am compat` and `cmd activity compat`).
+    "dumpsys platform_compat")
+      printf '%s\n' 'ChangeId(135634846; name=DOWNSCALED; enableSinceTargetSdk=29)' \
+        'ChangeId(300; name=LOCAL_NETWORK; enableSinceTargetSdk=37; packageOverrides={com.example.app=true})';;
+    "am compat "*|"cmd activity compat "*)
+      set -- $2; shift 2
+      [ "$1" = compat ] && shift
+      case "$1" in
+        enable) printf 'Enabled change %s for %s.\n' "$2" "$3";;
+        disable) printf 'Disabled change %s for %s.\n' "$2" "$3";;
+        reset) printf 'Reset change %s for %s.\n' "$2" "$3";;
+        reset-all) printf 'Reset all compat changes for %s.\n' "$2";;
+        *) echo "Unknown command: $1";;
+      esac;;
     "getprop ro.build.version.sdk") if [ -e "$here/sdk" ]; then cat "$here/sdk"; elif [ -e "$here/api34" ]; then echo 34; else echo 36; fi;;
     # `cmd audio adj-mute` arrived in API 35. AOSP 13 and 14's AudioManagerShellCommand has no
     # default case: an unknown command prints nothing and exits 0.
@@ -1704,6 +1884,17 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_api's `ime` (#2438): one installed, enabled and default method; `settings get secure
+    # default_input_method` below says the same.
+    "ime 'list' '-s'"|"ime 'list' '-a' '-s'") echo com.example.ime/.Service;;
+    "ime 'set' 'com.example.ime/.Service'"|"ime 'enable' 'com.example.ime/.Service'") echo "Input method com.example.ime/.Service: done";;
+    "settings get secure default_input_method") echo com.example.ime/.Service;;
+    # sim_api's `system` reads keys no test set: no row.
+    "settings get "*) echo null;;
+    # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
+    # guest refuses it (exit 255).
+    "settings list bogus") echo "Invalid namespace 'bogus'"; exit 255;;
+    "settings list "*|"settings --user "*" list "*) printf 'accelerometer_rotation=1\nfont_scale=1.0\n';;
     "am broadcast -a android.intent.action.AIRPLANE_MODE"*) echo "Broadcast completed: result=0";;
     # sim_android::notify: com.example.app has an FCM receiver; the broadcast goes as root unless
     # `noroot` is beside the script (no su); BOOT_COMPLETED is a protected broadcast.
@@ -1735,10 +1926,30 @@ shell)
     "r='simee_start() "*)
       [ -e "$(dirname "$0")/exec.slow" ] && sleep 1
       /bin/sh -c "$2" & wait $!; exit $?;;
+    # `exec {root: true}` (#2474): the same line under `su 0 sh -c`, logged as `root.log` beside the
+    # script (the stop line too), and run as the shell would run what `su` hands it.
+    "su 0 sh -c "*"simee_start() "*)
+      echo "$2" >> "$(dirname "$0")/root.log"
+      /bin/sh -c "${2#su 0 }" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # sim_api's `content` (#2476): a settings query lists two rows, any other provider is empty; a
+    # write prints nothing; a call answers a Bundle; a provider the shell can't open throws (exit 0,
+    # as the real command does).
+    "'content' 'query' '--uri' 'content://secret'"*)
+      printf 'java.lang.SecurityException: Permission Denial: opening provider\n\tat android.os.Binder.execTransact(Binder.java:1)\n';;
+    "'content' 'query' '--uri' 'content://settings/system'"*)
+      printf 'Row: 0 name=accelerometer_rotation, value=1\nRow: 1 name=font_scale, value=NULL\n';;
+    "'content' 'query'"*) echo "No result found.";;
+    "'content' 'call'"*) echo 'Result: Bundle[{success=true, result=[]}]';;
+    "'content' "*) ;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `key {android_keycode}`'s stock path (#2437).
+    "input keycombination "*) ;;
+    # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
+    # (`input` prints its failures and still exits 0).
+    "input touchscreen "*) [ -e "$here/input.error" ] && cat "$here/input.error"; true;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)
@@ -1852,6 +2063,131 @@ pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
         let body =
             if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
         std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}
+
+/// A fake settings agent's tables: (user, namespace, key) to value.
+pub type SettingsRows = std::collections::BTreeMap<(i64, String, String), String>;
+
+/// The settings agent's side of its socket (`settings_agent`, `native/SimeeSettings.java`) on a host
+/// port, over one in-memory settings table per (user, namespace): what the host reaches through
+/// [`FakeAdb::forward_to`]. It answers as the agent does, refusing a request of another
+/// version, and keeps every request line it got.
+pub struct FakeSettingsAgent {
+    pub port: u16,
+    pub requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub rows: Arc<Mutex<SettingsRows>>,
+}
+
+impl FakeSettingsAgent {
+    pub fn start() -> FakeSettingsAgent {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let requests: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let rows: Arc<Mutex<SettingsRows>> = Arc::default();
+        let (log, table) = (requests.clone(), rows.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let mut line = String::new();
+                if BufReader::new(&conn).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap_or_default();
+                log.lock().expect("requests").push(req.clone());
+                let reply = Self::answer(&req, &mut table.lock().expect("rows"));
+                let _ = conn.write_all(format!("{reply}\n").as_bytes());
+            }
+        });
+        FakeSettingsAgent { port, requests, rows }
+    }
+
+    fn answer(req: &serde_json::Value, rows: &mut SettingsRows) -> serde_json::Value {
+        use serde_json::json;
+        let op = req["op"].as_str().unwrap_or_default();
+        if op == "ping" || op == "quit" {
+            return json!({"ok": true, "version": crate::settings_agent::version(), "pid": 4242, "api": 36});
+        }
+        if req["v"].as_str() != Some(crate::settings_agent::version().as_str()) {
+            return json!({"ok": false, "code": "version", "error": "another version"});
+        }
+        let (user, ns) = (req["user"].as_i64().unwrap_or(0), req["ns"].as_str().unwrap_or_default().to_owned());
+        let user = if user == -2 { 0 } else { user };
+        let row = |key: &serde_json::Value| (user, ns.clone(), key.as_str().unwrap_or_default().to_owned());
+        match op {
+            "get" => json!({"ok": true, "value": rows.get(&row(&req["key"]))}),
+            "put" => {
+                rows.insert(row(&req["key"]), req["value"].as_str().unwrap_or_default().to_owned());
+                json!({"ok": true})
+            }
+            "delete" => json!({"ok": true, "deleted": u8::from(rows.remove(&row(&req["key"])).is_some())}),
+            "list" => {
+                let listed: Vec<String> =
+                    rows.iter().filter(|((u, n, _), _)| *u == user && *n == ns).map(|((_, _, k), v)| format!("{k}={v}")).collect();
+                json!({"ok": true, "rows": listed})
+            }
+            "intent" => Self::intent(req),
+            "links" => Self::links(req),
+            other => json!({"ok": false, "code": "bad", "error": format!("op {other}")}),
+        }
+    }
+
+    /// An intent as the agent answers it (#2617): echoed as `Intent { act=.. cmp=.. }`; a
+    /// broadcast's result 0 (a `com.example.FAIL` action is refused as a protected broadcast); a
+    /// start's code 0 (a component whose class ends in `Gone` doesn't exist, -92); a service's
+    /// component (none for one ending in `Gone`).
+    fn intent(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let mut parts = Vec::new();
+        if let Some(a) = req["action"].as_str() {
+            parts.push(format!("act={a}"));
+        }
+        if let Some(d) = req["data"].as_str() {
+            parts.push(format!("dat={d}"));
+        }
+        let kind = req["kind"].as_str().unwrap_or_default();
+        if kind == "broadcast" {
+            parts.push("flg=0x400000".into());
+        }
+        let cmp = req["component"].as_str();
+        if let Some(c) = cmp {
+            parts.push(format!("cmp={c}"));
+        }
+        let intent = format!("Intent {{ {} }}", parts.join(" "));
+        let gone = cmp.is_some_and(|c| c.ends_with("Gone"));
+        match kind {
+            "broadcast" if req["action"] == "com.example.FAIL" => json!({"ok": false, "code": "failed",
+                "error": "broadcast: java.lang.SecurityException: Permission Denial: not allowed to send broadcast com.example.FAIL"}),
+            "broadcast" => json!({"ok": true, "intent": intent, "sent": intent, "result": 0, "resultFrom": "enqueue"}),
+            "start" => {
+                let mut r = json!({"ok": true, "intent": intent, "sent": intent, "code": if gone { -92 } else { 0 }, "cmp": cmp.map(|c| format!("{{{c}}}"))});
+                if req["wait"] == true {
+                    r["wait"] = json!({"timeout": false, "activity": cmp, "total_time": 812, "launch_state": 1});
+                }
+                r
+            }
+            _ => {
+                let component = cmp.filter(|_| !gone).and_then(|c| c.split_once('/')).map(|(p, c)| json!([p, c]));
+                json!({"ok": true, "intent": intent, "sent": intent, "component": component})
+            }
+        }
+    }
+
+    /// `com.example.app`'s app links as the agent reads them (#2617): `example.com` verified,
+    /// `none.example` declared but not autoVerify; any other package is unknown.
+    fn links(req: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        if req["package"] != "com.example.app" {
+            return json!({"ok": false, "code": "failed", "error": format!("unknown package {}", req["package"].as_str().unwrap_or_default())});
+        }
+        let mut r = json!({"ok": true, "id": "01234567-89ab-cdef-0123-456789abcdef", "signatures": ["1A:2B"], "system": false,
+            "info": [["example.com", 1]],
+            "user": {"user": req["user"].as_i64().unwrap_or(0), "asked": !req["user"].is_null(), "allowed": true,
+                "hosts": [["example.com", 2], ["none.example", 0]]}});
+        if req["call"] == "status" {
+            r["set"] = json!(0);
+        }
+        r
     }
 }
 

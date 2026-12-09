@@ -418,15 +418,15 @@ pub fn px_per_pt(s: &State) -> f32 {
 }
 
 /// The body's screen that is showing: the one whose shape is the frame's.
-fn screen_of(s: &State) -> Option<sim_core::body::Screen> {
+fn screen_of(s: &State) -> Option<sim_core::screen_spec::Screen> {
     let body = crate::scene::body_for(s)?;
     let (w, h) = panel(s);
     let aspect = w as f32 / h.max(1) as f32;
     body.screens
         .iter()
-        .filter(|sc| sc.face == sim_core::body::Face::Front)
+        .filter(|sc| sc.face == sim_core::screen_spec::Face::Front)
         .min_by(|a, b| {
-            let d = |sc: &sim_core::body::Screen| (sc.px.0 as f32 / sc.px.1.max(1) as f32 - aspect).abs();
+            let d = |sc: &sim_core::screen_spec::Screen| (sc.px.0 as f32 / sc.px.1.max(1) as f32 - aspect).abs();
             d(a).total_cmp(&d(b))
         })
         .cloned()

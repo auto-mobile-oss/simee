@@ -180,6 +180,20 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
 }
 
 #[test]
+fn a_bad_renderer_override_is_reported_while_the_lenient_choice_stays() {
+    use super::renderer_override_error;
+    let f = Fixture::new("renderer-override");
+    let empty = f.sdk.join("not-a-renderer");
+    fs::create_dir_all(&empty).expect("mkdir");
+    assert_eq!(renderer_override_error(&f.sdk, None), None, "no override, no finding");
+    let e = renderer_override_error(&f.sdk, Some((empty, "SIMEE_RENDERER"))).expect("a finding");
+    assert!(e.contains("SIMEE_RENDERER") && e.contains("unset it"), "{e}");
+    // The inventory still names what loads without the override.
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(v["renderer_lib64"], serde_json::json!(f.sdk.join("emulator/lib64")));
+}
+
+#[test]
 fn ffmpeg_is_reported_found_or_missing_and_never_managed() {
     use sim_core::ffmpeg::{Origin, Report, Status};
     let f = Fixture::new("ffmpeg");

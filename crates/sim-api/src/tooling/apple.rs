@@ -1,7 +1,7 @@
 //! The Apple half of `tooling_inventory` and `tooling_check` (#865): runs the read-only commands
 //! (`simctl runtime list -j`, `simctl runtime match list -j` with each installed Xcode, `simctl
 //! list devices -j` in every known device set, `xcodes list|runtimes` for the check) and hands
-//! their output to `sim_core::apple_tooling`, which does the parsing and judging (tested on every
+//! their output to `sim_apple_tooling::apple_tooling`, which does the parsing and judging (tested on every
 //! host from fixtures). macOS only: elsewhere both answer that Apple's tools need macOS. They change
 //! nothing, but for `delete_runtime` (`tooling_cleanup`), which checks every known device set for a
 //! booted device on the runtime itself, right before simctl runs (simctl would shut one down), and
@@ -15,14 +15,14 @@ use serde_json::Value;
 #[cfg(not(target_os = "macos"))]
 const NOT_HERE: &str = "Apple's tools (Xcode, simulator runtimes, device sets) are only on macOS";
 
-/// The Apple inventory: `sim_core::apple_tooling::inventory`, plus `developer_dir` (the Xcode
+/// The Apple inventory: `sim_apple_tooling::apple_tooling::inventory`, plus `developer_dir` (the Xcode
 /// simee uses and why) and `xcode_select`.
 #[cfg(not(target_os = "macos"))]
 pub fn inventory(_kind: Option<&str>, _sizes: super::Sizes) -> Result<Value, String> {
     Err(NOT_HERE.to_owned())
 }
 
-/// The Apple check: `sim_core::apple_tooling::check`. `offline` leaves xcodes out (it fetches).
+/// The Apple check: `sim_apple_tooling::apple_tooling::check`. `offline` leaves xcodes out (it fetches).
 #[cfg(not(target_os = "macos"))]
 pub fn check(_offline: bool) -> Result<Value, String> {
     Err(NOT_HERE.to_owned())
@@ -42,18 +42,18 @@ pub fn change_exec(_id: &str, _argv: &[String]) -> super::setup::Exec {
 
 /// What guided setup (`tooling_setup_plan`, #1357) reads of this host.
 #[cfg(not(target_os = "macos"))]
-pub fn setup_probe() -> Result<sim_core::apple_setup::Probe, String> {
+pub fn setup_probe() -> Result<sim_apple_tooling::apple_setup::Probe, String> {
     Err(NOT_HERE.to_owned())
 }
 
 /// Runs one setup step; never reached off macOS (the probe refuses first).
 #[cfg(not(target_os = "macos"))]
-pub fn setup_exec(_step: &sim_core::apple_setup::Step) -> super::setup::Exec {
+pub fn setup_exec(_step: &sim_apple_tooling::apple_setup::Step) -> super::setup::Exec {
     super::setup::Exec::Failed { status: "not run".into(), tail: NOT_HERE.into() }
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, inventory, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -63,13 +63,15 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
-    use sim_core::apple_setup as setup;
-    use sim_core::apple_tooling::{self as at, Available, DeviceSet, Inventory, Xcode};
+    use sim_apple_tooling::apple_setup as setup;
+    use sim_apple_tooling::apple_tooling::{self as at, Available, DeviceSet, Inventory, Xcode};
+    use sim_apple_tooling::xcode_host;
     use sim_core::support::{xcode_app, xcode_version};
-    use sim_core::xcode_host;
 
     /// How long a simctl call may take: CoreSimulator answers in well under a second when healthy.
     const SIMCTL: Duration = Duration::from_secs(30);
+    /// How long one listing behind an unavailable runtime's fix may take: it is a hint.
+    const HINT: Duration = Duration::from_secs(5);
     /// xcodes fetches its lists from the network.
     const XCODES: Duration = Duration::from_secs(60);
     /// `brew --version` and the like answer at once.
@@ -80,7 +82,7 @@ mod mac {
         let simee_dir = resolution.chosen.as_ref().ok().map(|c| c.dir.clone());
         let wants = |k: &str| kind.is_none_or(|w| w == k);
         let xcodes = xcodes(simee_dir.as_deref(), sizes.of("xcode") && wants("xcode"));
-        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o));
+        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| sim_core::apple_runtime::parse_runtimes(&o));
         let sets = if wants("sim_runtime") || wants("sim_device") || wants("ios_golden") { device_sets() } else { Vec::new() };
         let (goldens, goldens_error) = match golden_marks() {
             Ok(g) => (g, None),
@@ -111,12 +113,12 @@ mod mac {
     /// device's use is known (a golden must not pass for a plain device).
     fn golden_marks() -> Result<Vec<at::GoldenMark>, String> {
         let Some(state) = crate::state_dir() else { return Ok(Vec::new()) };
-        let reg = sim_core::ios_golden::read(&state)?;
+        let reg = sim_apple_tooling::ios_golden::read(&state)?;
         Ok(reg
             .goldens
             .into_iter()
             .map(|golden| {
-                let cloning = sim_core::ios_golden::cloning(&state, &golden.udid);
+                let cloning = sim_apple_tooling::ios_golden::cloning(&state, &golden.udid);
                 at::GoldenMark { golden, cloning }
             })
             .collect())
@@ -130,7 +132,7 @@ mod mac {
         if image_id.is_empty() || !image_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(format!("'{image_id}' isn't a runtime image identifier"));
         }
-        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o))?;
+        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| sim_core::apple_runtime::parse_runtimes(&o))?;
         let sets: Vec<(String, Result<Vec<at::SimDevice>, String>)> =
             device_sets().into_iter().filter(|s| s.exists).map(|s| (s.path, s.devices)).collect();
         if let Some(why) = at::stage::delete_blocked(image_id, &runtimes, &sets) {
@@ -155,7 +157,7 @@ mod mac {
     pub fn check(offline: bool) -> Result<Value, String> {
         let simee_dir = xcode_host::developer_dir().ok();
         let xcodes = xcodes(simee_dir.as_deref(), false);
-        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o));
+        let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| sim_core::apple_runtime::parse_runtimes(&o));
         let available = if offline {
             Available::Unavailable("offline: xcodes wasn't asked (it fetches Apple's and xcodereleases.com's lists)".into())
         } else {
@@ -329,6 +331,45 @@ mod mac {
         }
     }
 
+    /// What explains an unavailable runtime (#2379): the disk images (`simctl runtime list -j`)
+    /// and, for each installed Xcode but the one simee uses, the runtimes it can run (`simctl list
+    /// runtimes -j` with its developer directory). Read-only, but each listing under another
+    /// Xcode starts a CoreSimulator service context for that developer directory, so callers ask
+    /// only for detail or on an error path ([`sim_core::runtime_why::explain`]), never on a
+    /// listing a farm repeats. The listings run at once, each within [`HINT`]; one that fails or
+    /// is late is left out (it is a hint).
+    pub fn runtime_hints() -> sim_core::runtime_why::Hints {
+        let in_use = xcode_host::developer_dir().ok();
+        let same = |d: &str| in_use.as_deref().is_some_and(|u| u.trim_end_matches('/') == d.trim_end_matches('/'));
+        let dirs: Vec<String> = xcode_host::installed_dirs().into_iter().filter(|dir| !same(dir)).collect();
+        std::thread::scope(|scope| {
+            let images = scope.spawn(|| {
+                let mut cmd = xcode_host::xcrun();
+                cmd.args(["simctl", "runtime", "list", "-j"]);
+                in_use
+                    .as_ref()
+                    .and_then(|_| run(cmd, HINT, "simctl runtime list -j").ok())
+                    .and_then(|o| sim_core::apple_runtime::parse_runtimes(&o).ok())
+            });
+            let others: Vec<_> = dirs
+                .iter()
+                .map(|dir| {
+                    scope.spawn(move || {
+                        let mut cmd = Command::new("/usr/bin/xcrun");
+                        cmd.env("DEVELOPER_DIR", dir).args(["simctl", "list", "runtimes", "-j"]);
+                        let listed = run(cmd, HINT, "simctl list runtimes -j").ok()?;
+                        let listed = sim_core::runtime_why::parse_list_runtimes(&listed).ok()?;
+                        Some((xcode_app(dir).unwrap_or(dir).to_owned(), listed))
+                    })
+                })
+                .collect();
+            sim_core::runtime_why::Hints {
+                images: images.join().ok().flatten().unwrap_or_default(),
+                others: others.into_iter().filter_map(|h| h.join().ok().flatten()).collect(),
+            }
+        })
+    }
+
     pub fn setup_probe() -> Result<setup::Probe, String> {
         let simee_dir = xcode_host::developer_dir().ok();
         let selected = select_link();
@@ -340,7 +381,7 @@ mod mac {
         let runtimes = dirs.first().map(|d| {
             let mut cmd = Command::new("/usr/bin/xcrun");
             cmd.env("DEVELOPER_DIR", d).args(["simctl", "runtime", "list", "-j"]);
-            run(cmd, SIMCTL, "simctl runtime list -j").and_then(|o| at::parse_runtimes(&o))
+            run(cmd, SIMCTL, "simctl runtime list -j").and_then(|o| sim_core::apple_runtime::parse_runtimes(&o))
         });
         let installed = dirs
             .iter()

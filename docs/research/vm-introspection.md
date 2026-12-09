@@ -9,8 +9,8 @@ are scans of the kernel files in a local SDK, marked as such.
 
 ## Who it serves
 
-- **Always-on per-app CPU and memory on Android** ([#666](https://github.com/kaeawc/simee/issues/666),
-  [#678](https://github.com/kaeawc/simee/issues/678)). An iOS app is a host process, so #666 gets its
+- **Always-on per-app CPU and memory on Android** ([#666](https://github.com/auto-mobile-oss/simee/issues/666),
+  [#678](https://github.com/auto-mobile-oss/simee/issues/678)). An iOS app is a host process, so #666 gets its
   CPU and footprint every second from the libproc pass simee already makes
   (`crates/sim-host/src/usage.rs`). An Android app lives in the guest, so #666's plan reads `/proc`
   over adb at 0.2 Hz, only while a reader holds a lease. #678 asks for the same series always on
@@ -18,7 +18,7 @@ are scans of the kernel files in a local SDK, marked as such.
   which no in-guest sampler can match.
 - **Farm density.** Every adb poll is a process in the guest and a round trip on the host. Reads
   of guest RAM are host memory reads.
-- **Cheaper observe and record.** The observe epic ([#2112](https://github.com/kaeawc/simee/issues/2112))
+- **Cheaper observe and record.** The observe epic ([#2112](https://github.com/auto-mobile-oss/simee/issues/2112))
   and recording can ask "did the foreground process change?" from a host read (a task's
   `oom_score_adj`, its UID) instead of a guest query, and only then do the expensive read.
 - **Instrumentation an app can't see.** Reads don't trap and don't change guest state. An app that
@@ -51,7 +51,7 @@ are scans of the kernel files in a local SDK, marked as such.
   `base + text_offset` in guest RAM (`crates/emu-vmm/src/boot.rs`), so the image's physical
   placement is known to emu. emu passes a random `kaslr-seed` in the device tree
   (`crates/emu-vmm/src/board.rs`, `crates/emu-vmm/src/machine.rs`), so the kernel's virtual
-  base moves every boot ([#186](https://github.com/kaeawc/simee/issues/186) measured `_text` moving).
+  base moves every boot ([#186](https://github.com/auto-mobile-oss/simee/issues/186) measured `_text` moving).
 - **Pausing.** The guest clock's `Gate` (`crates/emu-vmm/src/clock.rs`) can hold every vCPU out of
   the guest, which a consistent snapshot could use.
 - **Where results go.** The performance store (`crates/sim-core/src/perf/`,
@@ -289,7 +289,7 @@ and the per-app perf series name the same fields, with `backend` saying which pa
 
 ## Phased plan
 
-1. **Image readers** (pure): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
+1. **Image readers** (pure; landed in `sim_core::kernel`, #2576, tested on synthetic images, and `sdk_kernels_read` (ignored; `SIMEE_KERNEL_DIR` points it at a directory of kernels) reads real ones: read on 2026-12-08 from the SDK's API 29, 31, 33, 35, 36 and 37.0 arm64 `google_apis` images, 68K to 155K symbols each in 0.2-0.5 s; API 29's 4.14 kernel has `kallsyms_relative_base` zero in the file (the loader fills it in), no `swapper_pg_dir` symbol and no BTF; 6.12 still emits `kallsyms_relative_base`): BTF, kallsyms tables, config and build id from `kernel-ranchu`, the
    layout cache. Unit tests plus the ignored SDK test. Also gives #186 kernel symbols on Play images.
 2. **Kernel reads with no vCPU**: `swapper_pg_dir` and the derived TCR through `mmu.rs`, checked
    against `kimage_voffset` and, on HVF, against a vCPU's registers.

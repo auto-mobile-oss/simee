@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::tooling_apply::{self, Gate};
+use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::tooling_cleanup::{self as plan, Candidate, Step};
 use sim_core::tooling_policy::{Action, Class};
 

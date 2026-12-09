@@ -1,7 +1,7 @@
 //! Direct sunlight (#1379) in the 3D view: its `--scene`s. Its readout is the parent's contrast
 //! line (shared with the highway), and it packs nothing of its own.
 
-use sim_core::environment::{Quality, Settings};
+use sim_body::environment::{Quality, Settings};
 
 use super::scene_with;
 use crate::State;
@@ -32,7 +32,7 @@ fn sunlight(hours: f32, f: impl FnOnce(&mut Settings)) -> Settings {
 mod tests {
     use super::super::{contrast_text, hud, pack, sample};
     use super::*;
-    use sim_core::environment::Resolved;
+    use sim_body::environment::Resolved;
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -51,7 +51,7 @@ mod tests {
         let lens = on(&|v| (v.polarized, v.roll) = (Some(true), Some(45.0)));
         let l = pack(&lens, Quality::High, 0.0);
         assert!(
-            (l.uniform[54] - sim_core::environment::POLARIZED_GLARE).abs() < 1e-6 && (l.uniform[55] - 0.5).abs() < 1e-3,
+            (l.uniform[54] - sim_body::environment::POLARIZED_GLARE).abs() < 1e-6 && (l.uniform[55] - 0.5).abs() < 1e-3,
             "{:?}",
             &l.uniform[52..56]
         );

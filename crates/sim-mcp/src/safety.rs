@@ -57,6 +57,7 @@ pub const CONFIRM: &[&str] = &[
     "mem_artifact_delete",
     "recording_delete",
     "perf_retention",
+    "tooling_install",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
@@ -68,7 +69,8 @@ pub const CONFIRM: &[&str] = &[
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
-const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
+const CONFIRMED_BY_SERVER: &[&str] =
+    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -79,8 +81,9 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads), and
-/// `fault` with `kind: kill` (an app's processes end, as `kill` does) or `kind: storage_fill`
-/// filling `/data` (the device's apps lose their free space; `on: false` only frees it).
+/// `fault` with `kind: kill` (an app's processes end, as `kill` does; so does `kill_profile` with
+/// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
+/// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "fault",
     "prefs_batch",
@@ -131,7 +134,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
-            "for `kind: kill` (the app's processes are killed) and `kind: storage_fill` filling `/data` (apps lose their free space)"
+            "for `kind: kill` (the app's processes are killed; also `kind: kill_profile` with `recents-swipe-kill`), `kind: storage_fill` filling `/data` (apps lose their free space) `kind: readonly_data` (apps can't write) and `kind: package_disable`, `package_hide` and `hibernate` (the app stops running)"
         }
         _ => "every time",
     };
@@ -291,8 +294,10 @@ impl Safety {
         }
         let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
         // `perf_retention` with no limit named reads the settings; only a change can delete history.
-        let reads_only =
-            tool == "perf_retention" && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null));
+        // A `tooling_install` dry run installs nothing: it reports what would run, so it asks nobody.
+        let reads_only = (tool == "perf_retention"
+            && ["raw_h", "mid_d", "long_d", "records_gb"].iter().all(|k| args.get(*k).is_none_or(Value::is_null)))
+            || (tool == "tooling_install" && args.get("dry_run") == Some(&Value::Bool(true)));
         let asks = (CONFIRM.contains(&tool) && !reads_only) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
@@ -860,8 +865,14 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
-        "fault" if args.get("kind").and_then(Value::as_str) == Some("kill") => {
+        "fault" if matches!(args.get("kind").and_then(Value::as_str), Some("kill" | "kill_profile")) => {
             format!("kill every process of `{}` on {on}: its unsaved state is lost", app())
+        }
+        "fault" if matches!(args.get("kind").and_then(Value::as_str), Some("package_disable" | "package_hide" | "hibernate")) => {
+            format!("take `{}` out of use on {on} (disabled, hidden or hibernated): it stops running and can't be launched", app())
+        }
+        "fault" if args.get("kind").and_then(Value::as_str) == Some("readonly_data") => {
+            format!("remount `/data` read-only on {on}: apps can no longer write, and may crash")
         }
         "fault" => format!(
             "fill `/data` on {on} until {} MiB stay free: apps can no longer save, and any earlier fill is replaced",
@@ -903,6 +914,18 @@ fn what_it_does(
                  copies, partial downloads), or punch holes in idle images when it compacts{which}. Nothing runs if the plan changed since it \
                  was reviewed",
                 text("plan_token")
+            )
+        }
+        "tooling_install" => {
+            let what = if args.get("items").is_some_and(|v| !v.is_null()) {
+                text("items")
+            } else if args.get("api").is_some_and(|v| !v.is_null()) {
+                format!("the Android {} system image, platform-tools and the renderer (whichever the SDK lacks)", text("api"))
+            } else {
+                "platform-tools and the renderer (whichever the SDK lacks)".to_owned()
+            };
+            format!(
+                "download and install {what} into the Android SDK (gigabytes for a system image); installed packages are never replaced"
             )
         }
         "tooling_stage" => {
@@ -1103,7 +1126,13 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
 fn fault_destroys(args: &Value) -> bool {
     match args.get("kind").and_then(Value::as_str) {
         Some("kill") => true,
-        Some("storage_fill") => args.get("on") != Some(&Value::Bool(false)),
+        Some("storage_fill" | "readonly_data" | "package_disable" | "package_hide" | "hibernate") => {
+            args.get("on") != Some(&Value::Bool(false))
+        }
+        // The profile that ends the app's processes, as `kill` does.
+        Some("kill_profile") => {
+            args.get("profile").and_then(Value::as_str) == Some("recents-swipe-kill") && args.get("on") != Some(&Value::Bool(false))
+        }
         _ => false,
     }
 }

@@ -48,6 +48,9 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Spanned;
+import android.text.style.ClickableSpan;
+import android.text.style.URLSpan;
 import android.util.DisplayMetrics;
 import android.util.SparseArray;
 import android.view.Display;
@@ -86,6 +89,15 @@ import org.json.JSONObject;
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /** The peers served: shell (adbd) and, on userdebug images, root. */
+    static final int SHELL_UID = 2000;
+    static final int ROOT_UID = 0;
+    /**
+     * A client that connects and sends no request is dropped after this long. It applies to the
+     * first request only: a `watch` connection then idles between requests with no limit.
+     */
+    static final int FIRST_REQUEST_TIMEOUT_MS = 10_000;
+
     /** The wire format version every frame carries. */
     static final int WIRE = 1;
     static final long QUICK_MS = 5;
@@ -213,6 +225,23 @@ public final class SimeeUi {
             try {
                 LocalSocket socket = server.accept();
                 failures = 0;
+                // Only adbd (shell, or root on userdebug images) reaches the server: any app can
+                // connect to an abstract socket, and this one reads every window and injects input.
+                // Checked before anything is read; a peer that can't be identified is refused too.
+                try {
+                    int uid = socket.getPeerCredentials().getUid();
+                    if (uid != SHELL_UID && uid != ROOT_UID) {
+                        socket.close();
+                        continue;
+                    }
+                } catch (IOException e) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // Already gone.
+                    }
+                    continue;
+                }
                 Client c = new Client(socket);
                 Thread t = new Thread(c, "simee-ui-client");
                 t.setDaemon(true);
@@ -727,11 +756,12 @@ public final class SimeeUi {
                 f.put("focused", w.isFocused());
                 f.put("title", nz(w.getTitle()));
                 f.put("pip", w.isInPictureInPictureMode());
-                win.fields = f;
-                win.json = members(f);
                 if (root != null) {
                     win.root = visit(root, win, obs, "0", 0, pkg);
+                    f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
                 }
+                win.fields = f;
+                win.json = members(f);
                 H full = new H(false);
                 full.window(win);
                 win.hash = full.hex();
@@ -764,6 +794,79 @@ public final class SimeeUi {
             // TYPE_SYSTEM, TYPE_SPLIT_SCREEN_DIVIDER, and a type a later release adds.
             default: return "system";
         }
+    }
+
+    /**
+     * docs/observe.md "Windows" (#2431): an app or system window showing a dialog is `alert`. Android
+     * has no window type for one, so its tree says: AlertDialog's title or buttons (`*:id/alertTitle`,
+     * `android:id/button1` to `button3`, which AppCompat's and Material's dialogs keep), or the
+     * permission controller's grant dialog (`*:id/grant_dialog`, `*:id/permission_*_button`).
+     */
+    /**
+     * docs/observe.md "Android native fields" (#2431): the links in a node's text, one
+     * `{start, end, text, url?}` per ClickableSpan (a URLSpan gives its URL), offsets in UTF-16
+     * units of `native.text`; null when there are none.
+     */
+    static List<Object> links(CharSequence text) {
+        if (!(text instanceof Spanned)) {
+            return null;
+        }
+        Spanned sp = (Spanned) text;
+        ClickableSpan[] spans;
+        try {
+            spans = sp.getSpans(0, sp.length(), ClickableSpan.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (spans == null || spans.length == 0) {
+            return null;
+        }
+        List<Object> out = new ArrayList<>();
+        for (ClickableSpan span : spans) {
+            int start = sp.getSpanStart(span);
+            int end = sp.getSpanEnd(span);
+            if (start < 0 || end < start) {
+                continue;
+            }
+            TreeMap<String, Object> l = obj();
+            l.put("start", (long) start);
+            l.put("end", (long) end);
+            l.put("text", sp.subSequence(start, end).toString());
+            String url = span instanceof URLSpan ? ((URLSpan) span).getURL() : null;
+            l.put("url", url == null || url.isEmpty() ? null : url);
+            out.add(l);
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    static String alertKind(String kind, Iterable<Node> nodes) {
+        if (!kind.equals("app") && !kind.equals("system")) {
+            return kind;
+        }
+        for (Node n : nodes) {
+            Object id = n.fields == null ? null : n.fields.get("identifier");
+            if (id instanceof String && dialogId((String) id)) {
+                return "alert";
+            }
+        }
+        return kind;
+    }
+
+    static boolean dialogId(String id) {
+        int at = id.indexOf(":id/");
+        if (at < 0) {
+            return false;
+        }
+        String pkg = id.substring(0, at);
+        String name = id.substring(at + 4);
+        if (name.equals("alertTitle")) {
+            return true;
+        }
+        if (pkg.equals("android") && (name.equals("button1") || name.equals("button2") || name.equals("button3"))) {
+            return true;
+        }
+        boolean permissions = pkg.endsWith(".permissioncontroller") || pkg.endsWith(".packageinstaller");
+        return permissions && (name.equals("grant_dialog") || (name.startsWith("permission_") && name.endsWith("_button")));
     }
 
     /** The node's key: its source node id (the view's accessibility id and virtual id), stable for as long as the view lives; its path when that can't be read. */
@@ -876,6 +979,7 @@ public final class SimeeUi {
         }
         nat.put("flags", names);
         nat.put("text", text);
+        nat.put("links", links(n.getText()));
         nat.put("desc", desc);
         nat.put("class", cls);
         nat.put("resource-id", rid);
@@ -1727,6 +1831,8 @@ public final class SimeeUi {
                 writer.setDaemon(true);
                 writer.start();
                 DataInputStream in = new DataInputStream(socket.getInputStream());
+                socket.setSoTimeout(FIRST_REQUEST_TIMEOUT_MS);
+                boolean first = true;
                 while (!closed) {
                     int len = in.readInt();
                     if (len < 0 || len > MAX_REQUEST) {
@@ -1735,6 +1841,10 @@ public final class SimeeUi {
                     }
                     byte[] body = new byte[len];
                     in.readFully(body);
+                    if (first) {
+                        first = false;
+                        socket.setSoTimeout(0);
+                    }
                     JSONObject request;
                     try {
                         request = new JSONObject(new String(body, StandardCharsets.UTF_8));

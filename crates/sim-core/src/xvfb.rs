@@ -18,7 +18,9 @@ pub fn needs_private(display: Option<&str>, wayland: Option<&str>) -> bool {
 /// `Xvfb`'s arguments: no display number, so it takes the first free one itself and writes it
 /// (then a newline) to `-displayfd` 1, its standard output, once it listens. Two starts at once
 /// can't pick the same number this way, as picking and claiming are one step in the server. No TCP
-/// listener, so nothing else on the host can reach it.
+/// listener, so nothing else on the host can reach it. There is no way to start the search above
+/// a floor: Xvfb's `-displayfd` search always begins at `:0` (a positional `:N` turns it off and
+/// pins `N`), so the server may take `:0` or `:1` when nothing else holds them.
 pub fn args() -> Vec<String> {
     ["-displayfd", "1", "-screen", "0", SCREEN, "-nolisten", "tcp"].iter().map(|s| (*s).to_owned()).collect()
 }

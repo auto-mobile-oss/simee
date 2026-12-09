@@ -4,7 +4,7 @@
 //! The queue is the directories: a recording whose `video.state` is `segments` or `transcoding`
 //! (and that is not `transcode_off`) is pending. [`drain`] takes the host lock, runs the host's
 //! ffmpeg over each one at low priority, and rescans until nothing is pending. A job writes
-//! `video.webm.part`, checks it ([`sim_core::webm::check`]), renames it to `video.webm`, sets
+//! `video.webm.part`, checks it ([`sim_recording::webm::check`]), renames it to `video.webm`, sets
 //! `video.state: "webm"` through [`RecordingStore::update`] and only then removes `video/`. A
 //! failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>`.
 //! An ffmpeg that simee itself stopped because the process is shutting down (SIGINT or SIGTERM:
@@ -22,7 +22,7 @@
 //! re-encoded, `audio/` goes only after a successful mux (which clears the warning), and each
 //! failed attempt adds `audio_retry_failed:<reason>`, up to [`MAX_AUDIO_RETRIES`].
 //!
-//! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_core::recording::queue`]);
+//! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_recording::recording::queue`]);
 //! who starts a worker (the startup scan, the detached child of the foreground `simee record
 //! start`) is `record/worker.rs`.
 
@@ -36,11 +36,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
-use sim_core::fmp4_read;
-use sim_core::recording::audio as pcm;
-use sim_core::recording::queue::{self, TranscodeLock};
-use sim_core::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState};
-use sim_core::webm;
+use sim_recording::fmp4_read;
+use sim_recording::recording::audio as pcm;
+use sim_recording::recording::queue::{self, TranscodeLock};
+use sim_recording::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState};
+use sim_recording::webm;
 
 /// The host-wide lock's file name, in `recordings/`.
 pub(crate) const LOCK: &str = "transcode.lock";
@@ -871,7 +871,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
         [one] => Input::File(one),
         many => {
             let files: Vec<String> = many.iter().map(|p| p.display().to_string()).collect();
-            let text = sim_core::playback::ffconcat_list(&files, &run_starts(&dir.join("video")));
+            let text = sim_recording::playback::ffconcat_list(&files, &run_starts(&dir.join("video")));
             fs::write(&list, text).map_err(|e| format!("list.ffconcat: {e}"))?;
             Input::Concat(&list)
         }
@@ -944,7 +944,7 @@ fn index_runs(video: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     for line in index.lines().filter(|l| !l.trim().is_empty()) {
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("index.jsonl: {e}"))?;
         let seq = v.get("seq").and_then(serde_json::Value::as_u64).ok_or("index.jsonl: a line without seq")?;
-        let init = sim_core::playback::carry_init(&mut current, v.get("init").and_then(serde_json::Value::as_str)).to_owned();
+        let init = sim_recording::playback::carry_init(&mut current, v.get("init").and_then(serde_json::Value::as_str)).to_owned();
         let seg = format!("seg-{seq:06}.m4s");
         match runs.last_mut() {
             Some((i, segs)) if *i == init => segs.push(seg),

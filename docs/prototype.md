@@ -1,0 +1,68 @@
+# Prototype specs (`simee-prototype`)
+
+`crates/sim-prototype` is a pure-Rust port of AutoMobile's prototype spec host logic
+(`src/features/prototype/*`), so simee can validate, patch and track a spec without a Node
+process. It has no device code and no FFI; it is below `sim-api` and has no API method yet (#2526,
+part of #2427).
+
+| Piece | Module | What it does |
+| --- | --- | --- |
+| Validator | `validate`, `semantic`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
+| Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
+| Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
+| Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
+| Revisions | `revisions` | The specs the host saw land, per id: the first show is 1, each show or landed patch adds one, 20 kept per id, 32 MiB overall, session filters. |
+| Conflicts | `conflict` | A host `/data` patch after a device data write needs a `baseRevision`, and conflicts when a newer write touched an overlapping path (`DataPatchGuard`); `parse_patch_reply` keeps the well-formed fields of a device's answer. |
+| Events | `events` | One bounded buffer (64) per session, device and prototype; the high-water sequence drops duplicates and late arrivals; delivery is destructive and filtered. |
+
+## Input and errors
+
+`validate_spec` takes JSON text and decodes it strictly: no duplicate member names, no lone
+surrogate escapes, no number outside the finite range, nesting of at most 128, one leading
+byte-order mark. `validate_spec_bytes` refuses invalid UTF-8 rather than repairing it.
+`validate_value` takes a decoded value and measures its compact JSON. All three answer
+`Result<(), ValidationError>` with `path` and `message`; `$` is the document, other paths are
+`root.children[1].text` or `root["a-b"]`.
+
+A patch addresses `/data/<pointer>`, `/state/<key>` or a node by id (`replaceNode`), never
+`/root`, `/window` or `/theme`. `apply_patch` returns the patched spec; validate it with
+`validate_value` before showing it. A spec patched on `/state` needs a `baseRevision`
+(`patch_touches_state`); `patch_data_paths` lists the paths for `data_patch_guard`.
+
+## The corpus
+
+`crates/sim-prototype/testdata/prototype-spec/` is AutoMobile's shared corpus, copied unchanged
+at commit `c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (`NOTICE.md` has the license): 496 valid
+specs, 2189 invalid ones with the path (and for some, the message) each must be rejected at, 118
+patch cases and the revision case. AutoMobile's TypeScript, Kotlin and Swift validators all run
+it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
+
+| Corpus | Result |
+| --- | --- |
+| `valid/` (496) | all accepted |
+| `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
+| `invalid/` (2189) | 1050 rejected at the recorded path, with the recorded message where every host compares it |
+| capability sets of the valid specs | the ported gates never name a capability the corpus does not record |
+
+No invalid spec is rejected at a different path than the corpus names: the other 1139 are specs
+this crate accepts because the check that rejects them is not ported yet.
+`testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
+mismatch and on a fixture that now matches but is still listed
+(`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
+
+## Not yet
+
+The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
+(file names are AutoMobile's, by the corpus groups they decide):
+
+- strict policy: library and secure-value taint (`strict-*`, `secure-*`, 199 fixtures)
+- platform modules and their gates (`platform-*`, `open-*`, `permissions-*`, `camera-*`, `map-*` and the rest, about 170)
+- realtime channels (`realtime-*`, 98)
+- checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
+- share, media, notifications, routes, strings, keyframes, shared elements, adaptive, repeat expansion and `derive`
+- component expansion (`use`), which patches refuse and `show` expands
+- the capability gate table: 4 of about 100 gates are ported
+- object key order: JSON objects here iterate sorted, AutoMobile's in authored order; it only decides which of two errors in one object is reported first
+
+Port one group at a time: add the check to `semantic.rs`, run the corpus, and delete the fixtures
+that now match from the baseline.

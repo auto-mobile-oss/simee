@@ -21,7 +21,7 @@ use crate::tooling_policy::Decision;
 /// The policy's item id for the desktop's download (pins and the lock file name it).
 pub const ITEM: &str = "simee-desktop";
 /// Where releases are downloaded from.
-pub const RELEASES: &str = "https://github.com/kaeawc/simee/releases/download";
+pub const RELEASES: &str = "https://github.com/auto-mobile-oss/simee/releases/download";
 /// Under the state directory: one folder per version.
 pub const DIR: &str = "desktop";
 
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(asset_name("0.4.0", "x86_64-pc-windows-msvc"), "simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip");
         assert_eq!(
             asset_url("0.4.0", "simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip"),
-            "https://github.com/kaeawc/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip"
+            "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-pc-windows-msvc.zip"
         );
         assert_eq!(archive_entry("x86_64-apple-darwin"), "simee.app");
         assert_eq!(archive_entry("x86_64-unknown-linux-gnu"), "simee-desktop");

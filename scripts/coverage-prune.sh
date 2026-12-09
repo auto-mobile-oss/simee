@@ -29,19 +29,26 @@ if [ ! -d "$dir" ]; then
   exit 2
 fi
 
-total=0
+# `llvm-profdata show` reads one file per call, and a workspace run leaves thousands (7423 on
+# 2026-12-08, 107-129 s one at a time on a 4-CPU runner): check them in parallel, a batch per call
+# of `sh`, one job per CPU (COVERAGE_PRUNE_JOBS overrides). Only the unreadable ones come back,
+# and they are named and dropped one at a time below, in name order.
+jobs=${COVERAGE_PRUNE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+total=$(find "$dir" -maxdepth 1 -name '*.profraw' -type f | wc -l | tr -d ' ')
+# The inner script's $1 and $f are its own, expanded by `sh`, not here.
+# shellcheck disable=SC2016
+bad=$(find "$dir" -maxdepth 1 -name '*.profraw' -type f -print0 |
+  xargs -0 -n 64 -P "$jobs" sh -c 'p=$1; shift; for f; do "$p" show "$f" >/dev/null 2>&1 || printf "%s\n" "$f"; done' sh "$profdata" |
+  LC_ALL=C sort)
 dropped=0
-for f in "$dir"/*.profraw; do
-  [ -e "$f" ] || continue
-  total=$((total + 1))
-  if ! "$profdata" show "$f" >/dev/null 2>&1; then
-    mtime=$(date -u -r "$f" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
-    head16=$(head -c 16 -- "$f" | od -An -tx1 | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
-    echo "coverage-prune: dropping unreadable profile $f ($(wc -c <"$f" | tr -d ' ') bytes, written $mtime, starts ${head16:-empty})"
-    rm -f -- "$f"
-    dropped=$((dropped + 1))
-  fi
-done
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  mtime=$(date -u -r "$f" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
+  head16=$(head -c 16 -- "$f" | od -An -tx1 | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+  echo "coverage-prune: dropping unreadable profile $f ($(wc -c <"$f" | tr -d ' ') bytes, written $mtime, starts ${head16:-empty})"
+  rm -f -- "$f"
+  dropped=$((dropped + 1))
+done <<<"$bad"
 echo "coverage-prune: kept $((total - dropped)) of $total profile(s)"
 if [ "$dropped" -gt 0 ]; then
   note="dropped $dropped unreadable .profraw file(s) of $total before merging coverage (#758)"

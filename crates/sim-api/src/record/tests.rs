@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sim_core::device::DeviceState;
-use sim_core::recording::{Manifest, State, VideoState};
 use sim_encode::stream::{AccessUnit, Controls, Encoder, Flow, Source};
 use sim_encode::{EncoderConfig, pacing::Pacing};
+use sim_recording::recording::{Manifest, State, VideoState};
 
 use super::*;
 use crate::stream::Target;
@@ -705,7 +705,7 @@ fn a_marker_lands_in_the_events_with_its_time_and_in_the_manifest() {
         (Some("marker"), Some("marker"), Some("login tapped"))
     );
     assert_eq!(rows[0]["t"], first);
-    let page = sim_core::recording::track::TrackReader::open(&events).unwrap().range(0, i64::MAX, 10, None).unwrap();
+    let page = sim_recording::recording::track::TrackReader::open(&events).unwrap().range(0, i64::MAX, 10, None).unwrap();
     assert_eq!(page.rows.len(), 2);
     let m = rig.call("record_stop", json!({"id": id})).unwrap();
     assert_eq!((m["markers"].as_u64(), m["tracks"]["events"]["count"].as_u64()), (Some(2), Some(2)));
@@ -989,7 +989,7 @@ mod segmenter {
 
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod real_encoder {
-    use sim_core::recording::track::TrackReader;
+    use sim_recording::recording::track::TrackReader;
     use sim_whep_tests::display::{BLUE, FakeDisplay};
 
     use super::*;
@@ -1146,7 +1146,7 @@ mod real_encoder {
         let t = rec.call("record_mark", &json!({"id": id, "label": "here"}), &mut find).expect("mark")["t_ns"].as_i64().unwrap();
         let events = root.0.join("recordings/emulator-5554").join(&id).join("events.jsonl");
         let row = TrackReader::open(&events).unwrap().row_at(t).unwrap().expect("a row at the marker");
-        assert_eq!(row.parse::<sim_core::recording::events::Event>().unwrap().args["label"], "here");
+        assert_eq!(row.parse::<sim_recording::recording::events::Event>().unwrap().args["label"], "here");
         rec.call("record_stop", &json!({"id": id}), &mut find).expect("record_stop");
     }
 }
@@ -1155,8 +1155,8 @@ mod real_encoder {
 // The owner (#1064): one process records a device, the others talk to it.
 
 mod owners {
-    use sim_core::recording::queue::Limits;
-    use sim_core::recording::{Clock as ManifestClock, Device as ManifestDevice, Video};
+    use sim_recording::recording::queue::Limits;
+    use sim_recording::recording::{Clock as ManifestClock, Device as ManifestDevice, Video};
 
     use super::*;
 
@@ -1434,7 +1434,7 @@ mod owners {
         let pinned = seed(&rig, 1_500, true, VideoState::Webm, 1_795_000_010);
         let newer = seed(&rig, 1_500, false, VideoState::Webm, 1_795_000_020);
         // One byte over: the oldest unkept recording is enough.
-        let total = sim_core::recording::queue::used(&rig.rec.store.usage(None).unwrap());
+        let total = sim_recording::recording::queue::used(&rig.rec.store.usage(None).unwrap());
         let rec = limited(&rig, Limits { quota: total - 1, backlog: 1 << 30 });
         let started = rec.call("record_start", &json!({}), &mut devices).expect("room is made");
         assert!(!exists(&rig, &oldest), "the oldest unkept went");
@@ -1498,7 +1498,7 @@ mod owners {
             rig.media.clone(),
             Arc::new(Hubs::new()),
             Arc::new(devices),
-            sim_core::recording::queue::Limits::from_var(Some("lots")),
+            sim_recording::recording::queue::Limits::from_var(Some("lots")),
         );
         let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
         assert!(err.starts_with("SIMEE_RECORDINGS_QUOTA: "), "{err}");
@@ -2395,7 +2395,7 @@ mod audio_tap {
     use std::sync::mpsc::{Sender, channel};
 
     use sim_audio::stream::Buffer;
-    use sim_core::recording::audio::{self, IndexLine};
+    use sim_recording::recording::audio::{self, IndexLine};
 
     use super::*;
 

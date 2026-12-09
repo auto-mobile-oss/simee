@@ -11,9 +11,9 @@ exclude = ["desktop"]
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT"
-repository = "https://github.com/kaeawc/simee"
-homepage = "https://github.com/kaeawc/simee"
+license = "Apache-2.0"
+repository = "https://github.com/auto-mobile-oss/simee"
+homepage = "https://github.com/auto-mobile-oss/simee"
 
 # Every crate inherits deps from here, so each dependency is built with one feature set no matter
 # which `-p` subset you build.
@@ -22,6 +22,10 @@ homepage = "https://github.com/kaeawc/simee"
 # named after its package (`simee_core`). The keys keep the old names, so dependents say
 # `sim_core::`; the `=` pins move with the workspace version (scripts/release.sh).
 sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.4.0" }
+sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.4.0" }
+sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.4.0" }
+emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.4.0" }
+sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.4.0" }
 sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.4.0" }
 sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.4.0" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.4.0" }
@@ -31,6 +35,8 @@ sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.4.0
 sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.4.0" }
 sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.4.0" }
 sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.4.0" }
+sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.4.0" }
+sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.4.0" }
 sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.4.0" }
 sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.4.0" }
 sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.4.0" }
@@ -45,6 +51,7 @@ emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0
 emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.4.0" }
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.4.0" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.4.0" }
+sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.4.0" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.4.0" }
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.4.0" }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
@@ -65,7 +72,12 @@ qrcodegen = { version = "1", default-features = false }
 font8x8 = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Prototype spec patterns (sim-prototype): the contract's JavaScript regexes use lookahead, which `regex` lacks.
+fancy-regex = { version = "0.16", default-features = false, features = ["std", "unicode"] }
+# Property tests (sim-prototype): no shrinking forks or persistence, so they run anywhere.
+proptest = { version = "1", default-features = false, features = ["std"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 thiserror = "2"
 crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
@@ -99,6 +111,10 @@ sha2 = { version = "0.11", default-features = false }
 # The user-mode NAT behind virtio-net (emu-vmm): smoltcp's TCP state machine, in safe Rust. Its
 # unsafe code is only in the tap, raw-socket and bpf backends, which stay off.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
+# `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
+gdbstub = { version = "0.7", default-features = false, features = ["std"] }
+gdbstub_arch = { version = "0.3", default-features = false }
 # SDK repository manifests (emu-sdk): a small read-only XML tree.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The SDK repository publishes sha1 checksums; dependency-free pure Rust.
@@ -194,8 +210,8 @@ unused_must_use = "deny"
 # `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
-# shim); nothing shipped sets it.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)"] }
+# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

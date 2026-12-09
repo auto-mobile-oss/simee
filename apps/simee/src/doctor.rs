@@ -9,14 +9,14 @@ use std::process::Command;
 use serde_json::{Value, json};
 use sim_core::support::{self, Host, Version};
 
-/// The developer directory and who chose it (`sim_core::xcode_host`: `DEVELOPER_DIR`, the selection
+/// The developer directory and who chose it (`sim_apple_tooling::xcode_host`: `DEVELOPER_DIR`, the selection
 /// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
 /// what was tried.
 fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value>) {
     if !cfg!(target_os = "macos") && std::env::var_os("DEVELOPER_DIR").is_none() {
         return (None, None, Vec::new());
     }
-    let r = sim_core::xcode_host::resolve();
+    let r = sim_apple_tooling::xcode_host::resolve();
     let tried = r
         .tried
         .iter()
@@ -27,6 +27,13 @@ fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value
         // Never an explicit DEVELOPER_DIR (that is always accepted): the message says what was tried.
         Err(e) => (None, Some(e).filter(|e| !e.is_empty()), tried),
     }
+}
+
+/// The newest installed Xcode app with SimulatorKit (`/Applications/Xcode-27.2.0.app`).
+fn installed_xcode() -> Option<String> {
+    let installed = sim_apple_tooling::xcode_host::installed();
+    let best = sim_apple_tooling::xcode::newest_installed(&installed, true)?;
+    support::xcode_app(&best.dir).map(str::to_owned)
 }
 
 /// The selected Xcode: its version and build, read from `Contents/version.plist`.
@@ -67,6 +74,9 @@ pub fn report(health: Option<&Value>) -> Value {
         chip: m.chip,
         macos: m.macos,
         xcode: xc.as_ref().map(|x| x.0),
+        // Looked for only when no Xcode is in use (the fix names it).
+        installed_xcode: if xc.is_none() && cfg!(target_os = "macos") { installed_xcode() } else { None },
+        developer_dir_env: std::env::var_os("DEVELOPER_DIR").is_some_and(|v| !v.is_empty()),
         hv_support: m.hv_support,
         // An emu codesign couldn't read counts as unsigned: it can't be shown to be entitled.
         emu_entitled: emu.as_ref().map(|_| emu_entitled.unwrap_or(false)),
@@ -142,6 +152,12 @@ pub fn text(r: &Value) -> String {
         _ => "no emu found".to_owned(),
     };
     out.push_str(&format!("hypervisor:  {hv}; emu: {emu}\n"));
+    if let (Value::String(p), Some(false)) = (&h["emu"], h["emu_entitled"].as_bool()) {
+        out.push_str(&format!(
+            "             {}\n",
+            sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), Path::new(p))
+        ));
+    }
     if let Some(health) = r["health"].as_object() {
         out.push_str(&format!(
             "health:      thermal {}, power {}, {} ({})\n",

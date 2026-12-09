@@ -263,7 +263,7 @@ took the shim and both variables out of the device's launchd.
 
 `boot {profile: "slim"}` and `profile {name: "slim"}` turn off a set of the device's launchd jobs
 ([farm.md](farm.md#the-slim-profile) has what that does to a farm, and how the disables are written
-before a boot). The set is data, not code: `crates/sim-core/src/launchd_profiles.rs` holds each
+before a boot). The set is data, not code: `crates/sim-trace/src/launchd_profiles.rs` holds each
 profile as a table, one entry per job:
 
 | field | what it holds |

@@ -1,5 +1,5 @@
 //! `ui_updates`' `file` and `line` on iOS (#734): where each of the app's SwiftUI views declares
-//! `body`, from the app's debug symbols. `sim_core::swift_symbols` parses and matches; this file
+//! `body`, from the app's debug symbols. `sim_trace::swift_symbols` parses and matches; this file
 //! finds the symbols and runs the tools, each with a deadline:
 //!
 //! 1. the app's executable (the traced process's own path; a simulator app is a host process) and
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use sim_core::swift_symbols::{self, BodyGetter, SourceLine};
+use sim_trace::swift_symbols::{self, BodyGetter, SourceLine};
 
 use crate::memtools;
 

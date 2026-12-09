@@ -20,7 +20,8 @@ check() { # description, expected exit, expected text, bytes of the main entry
 }
 check "under the warning level is quiet" 0 "7.50 GB in 2 entries" 7000000000
 check "past 8 GB warns and passes" 0 "::warning::" 7600000000
-check "past 9.5 GB fails" 1 "::error::" 9450000000
+check "past 9.5 GB still only warns" 0 "::warning::" 9450000000
+check "past 10 GB still only warns" 0 "::warning::" 12000000000
 check "bytes per ref" 0 "500 MB	1 entries	refs/pull/7/merge" 1000000000
 check "the largest entry first" 0 "Largest entries:
 1000 MB	refs/heads/main	v0-rust-linux-Linux-x64-a-b

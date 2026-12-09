@@ -1,0 +1,43 @@
+# XcodeGen spec for the #1841 baseline: the touch probe app and its UI tests. run.sh generates the
+# project into an output directory; nothing generated is kept in the repository.
+name: IconLift
+options:
+  bundleIdPrefix: dev.simee.research
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: "NO"
+    DEVELOPMENT_TEAM: ""
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: "YES"
+targets:
+  IconLiftProbe:
+    type: application
+    platform: iOS
+    sources: [Probe]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.simee.research.iconlift
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UIFileSharingEnabled: "YES"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+  IconLiftUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [IconLiftUITests]
+    dependencies:
+      - target: IconLiftProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.simee.research.iconlift.uitests
+        TEST_TARGET_NAME: IconLiftProbe
+schemes:
+  IconLift:
+    build:
+      targets:
+        IconLiftProbe: all
+        IconLiftUITests: [test]
+    test:
+      targets: [IconLiftUITests]

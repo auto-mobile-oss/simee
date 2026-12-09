@@ -353,17 +353,40 @@ impl Adb {
         })
     }
 
+    /// The words that put a command in front of root's `exec`: none when adbd is root, `su 0`
+    /// when that is there. No `adb root` is run (it restarts adbd); the error says why there is no
+    /// root, as the end of a sentence.
+    pub fn root_prefix(&self) -> Result<Vec<String>, String> {
+        match self.root(Allow::default())? {
+            Access::Su => Ok(vec!["su".to_owned(), "0".to_owned()]),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Root on this device: adbd already root, then `su 0`, then (with [`Allow::adb_root`]) `adb
     /// root`. Err says why not, as the end of a sentence, offering `root: true` only to a caller
     /// that takes it ([`Allow::offer_adb_root`]).
     pub(crate) fn root(&self, allow: Allow) -> Result<Access, String> {
+        self.probe_root(allow)?
+    }
+
+    /// [`Adb::root`] with the two kinds of failure apart: the outer `Err` is adb failing (a device
+    /// that is offline, a timeout), the inner one a device that answered and has no root.
+    pub(crate) fn probe_root(&self, allow: Allow) -> Result<Result<Access, String>, String> {
         let q = self.deadlines.query;
-        let uid = |command: &str| self.run(&["shell", command], q).map(|(ok, text)| ok && text.trim() == "0");
+        // A nonzero exit is a device without `su` unless adb itself said it couldn't reach the device.
+        let uid = |command: &str| {
+            let (ok, text) = self.run(&["shell", command], q)?;
+            if !ok && sim_core::root_access::is_adb_failure(&text) {
+                return Err(last_line(&text).to_owned());
+            }
+            Ok(ok && text.trim() == "0")
+        };
         if uid("id -u")? {
-            return Ok(Access::Root);
+            return Ok(Ok(Access::Root));
         }
         if uid("su 0 id -u")? {
-            return Ok(Access::Su);
+            return Ok(Ok(Access::Su));
         }
         if !allow.adb_root {
             let mut why = String::from("adbd isn't root and `su 0` isn't there");
@@ -373,21 +396,21 @@ impl Adb {
                      and open shells) and works on userdebug and eng images only",
                 );
             }
-            return Err(why);
+            return Ok(Err(why));
         }
         let (ok, text) = self.run(&["root"], q)?;
         if !ok || text.contains("cannot run as root") {
-            return Err(format!("the device has no root (adb root: {})", last_line(&text)));
+            return Ok(Err(format!("the device has no root (adb root: {})", last_line(&text))));
         }
         // adbd restarts: wait for it to come back as root.
         let deadline = Instant::now() + self.deadlines.start;
         loop {
             self.run(&["wait-for-device"], self.deadlines.start)?;
             if uid("id -u").unwrap_or(false) {
-                return Ok(Access::Root);
+                return Ok(Ok(Access::Root));
             }
             if Instant::now() >= deadline {
-                return Err(format!("adb root said `{}` but adbd isn't root", last_line(&text)));
+                return Ok(Err(format!("adb root said `{}` but adbd isn't root", last_line(&text))));
             }
             sleep(Duration::from_millis(200));
         }
@@ -403,8 +426,15 @@ impl Adb {
     }
 
     /// `adb exec-out <command>`: its output, byte for byte, failing once it is more than `cap`
-    /// bytes.
-    fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
+    /// bytes. Through simee's own adb client first when this device has one (as [`Adb::via`]
+    /// does for `shell`), then the binary when that client couldn't run it and may fall back.
+    pub(crate) fn exec_out(&self, command: &str, cap: usize) -> Result<Vec<u8>, String> {
+        if let Some(native) = &self.native {
+            match native.exec_out(command, cap, self.deadlines.install) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
         let what = format!("adb -s {} exec-out", self.serial);
         let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-out", command]);

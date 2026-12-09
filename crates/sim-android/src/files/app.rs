@@ -109,7 +109,7 @@ impl Adb {
     }
 
     /// The app's APKs on the device: `pm path`'s, base first. None when it isn't installed.
-    fn apk_paths(&self, package: &str) -> Result<Vec<String>, String> {
+    pub(crate) fn apk_paths(&self, package: &str) -> Result<Vec<String>, String> {
         let (ok, text) = self.run(&["shell", &format!("pm path {package}")], self.deadlines.query)?;
         let mut paths = if ok { parse_apk_paths(&text) } else { Vec::new() };
         paths.sort_by_key(|p| (!p.ends_with("/base.apk"), p.clone()));

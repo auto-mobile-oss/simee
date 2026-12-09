@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
-use emu_vmm::{DiskMode, DiskSpec};
+use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
@@ -459,6 +459,9 @@ impl Instance {
         if let Some(Err(why)) = &plan.system_ca {
             eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
         }
+        if let Some(Err(why)) = &plan.vendor_fix {
+            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
+        }
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -885,14 +888,29 @@ impl std::io::Write for RotatingFile {
 
 /// Why a KVM boot has no graphics, and what that means for the guest.
 #[cfg(boots)]
-const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics, so Android \
+const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics (-no-renderer), so Android \
      stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
 #[cfg(boots)]
 const NO_RENDERER_SDK: &str = "no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without \
-     graphics, so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
+     graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer. Install it with \
      emu -provision-renderer";
+
+/// Refuses a boot that can't reach `sys.boot_completed` for want of the renderer
+/// ([`emu_avd::gpu::renderer_gap`]), before anything is created, unless `-no-renderer` asks for
+/// one that stops short (#2363). The error is the last line launchers show.
+#[cfg(boots)]
+pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
+    if opts.no_renderer {
+        return Ok(());
+    }
+    let has = cfg!(any(hv_hvf, soft)) && renderer(avd).is_some();
+    match emu_avd::gpu::renderer_gap(has, cfg!(hv_kvm), avd.sdk_root.as_deref()) {
+        Some(why) => bail!(why),
+        None => Ok(()),
+    }
+}
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
 /// `-gpu off` renders in software rather than not at all (`emu_avd::gpu`).
@@ -927,7 +945,7 @@ pub struct BootPlan {
     pub renderer_why: Option<String>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
-    /// Intel HDA as card 0 instead (API 29 and 30, #2269).
+    /// Intel HDA as card 0 instead (API 29 to 31, #2269, #2094).
     pub hda: bool,
     /// `qemud:xr_service`.
     pub xr: bool,
@@ -948,7 +966,7 @@ pub struct BootPlan {
     /// An x86_64 image: stock's x86 board under QEMU's TCG (software mode, #55).
     pub x86: bool,
     /// `-net-segment`: the second NIC on a link subnet (#539).
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
     pub wifi: bool,
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
@@ -957,6 +975,10 @@ pub struct BootPlan {
     /// The CAs simee declared for the image (#713, [`system_ca`]): the patch laid over the system
     /// disk, or why this boot goes without it. None when nothing is declared.
     pub system_ca: Option<std::result::Result<emu_avd::system_ca::Patch, String>>,
+    /// The fixes to the image's prebuilt vendor files (`sim_core::vendor_fix`, #1542), laid over
+    /// the system disk with [`Self::system_ca`]'s writes, or why this boot goes without them. None
+    /// when no fix is for the image's API level.
+    pub vendor_fix: Option<std::result::Result<emu_avd::vendor_fix::Patch, String>>,
 }
 
 impl BootPlan {
@@ -1007,7 +1029,7 @@ impl BootPlan {
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
-                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_from_env)?;
+                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient)?;
                 (&c.lib64 == r).then_some(c.reason)
             }),
             renderer,
@@ -1025,6 +1047,7 @@ impl BootPlan {
             wifi: wifi(avd),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             system_ca: system_ca(avd),
+            vendor_fix: emu_avd::vendor_fix::for_avd(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
         if simulated_mic(avd.api_level(), plan.hda) {
@@ -1044,12 +1067,12 @@ impl BootPlan {
             bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
         }
+        if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
+            system.patch = system_patch(plan.system_ca.as_ref(), plan.vendor_fix.as_ref());
+        }
         if let Some(Ok(patch)) = &plan.system_ca
             && !patch.is_empty()
         {
-            if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
-                system.patch = Some(std::sync::Arc::new(patch.writes.clone()));
-            }
             // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
             // changed signature accepts) only on an unlocked device.
             for (k, v) in emu_avd::system_ca::BOOTCONFIG {
@@ -1195,6 +1218,11 @@ impl std::fmt::Display for BootPlan {
             Some(Ok(p)) => writeln!(f, "system CA + {} (in memory; dm-verity off, verifiedbootstate orange)", p.added.join(", "))?,
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
+        match &self.vendor_fix {
+            Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
+            Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
+            _ => {}
+        }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => match &self.renderer_why {
@@ -1274,7 +1302,8 @@ const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
 /// (`!mSource`) and restarts each time something opens the mic, about every 5 s, leaving a
 /// tombstone each time (#2094); playback already falls back to a null sink. With the card (the
 /// default, #2269) the mic is card 0's capture, as on stock. API 29's HAL is the older
-/// `audio.primary.goldfish`, which doesn't read the switch, and API 31 and later are left alone.
+/// `audio.primary.goldfish`, which doesn't read the switch; API 31 has the card, and later images
+/// virtio-snd.
 fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
     api == Some(30) && !hda
 }
@@ -1286,16 +1315,17 @@ fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
     hda && opts.allow_host_audio && !opts.no_audio
 }
 
-/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
-/// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
-/// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
-/// it out, `1` adds it to any other arm64 image without virtio-snd.
+/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29, 30 and 31 (its
+/// `-soundhw hda`; the images don't enable `VirtioSndCard`, and 29 and 30 have no virtio-snd
+/// driver). Without a card 0, API 31's ranchu audio HAL aborts (`!mSource`) and restarts each time
+/// something opens the mic (#2094). Only on the arm64 board and never beside virtio-snd.
+/// `EMU_INTEL_HDA=0` leaves it out, `1` adds it to any other arm64 image without virtio-snd.
 fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     let fits = !avd.is_x86_64() && !virtio_snd;
     match hda_override {
         Some("0" | "off" | "no") => false,
         Some("1" | "on" | "yes") => fits,
-        _ => fits && matches!(avd.api_level(), Some(29 | 30)),
+        _ => fits && matches!(avd.api_level(), Some(29..=31)),
     }
 }
 
@@ -1371,6 +1401,17 @@ fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch,
         return (!problems.is_empty()).then(|| Err(problems.join("; ")));
     }
     Some(emu_avd::system_ca::for_avd(avd, &certs))
+}
+
+/// The writes a boot lays over the system disk's in-memory copy: the declared CAs' patch, then
+/// the image's vendor fixes. None when neither has any.
+fn system_patch(
+    ca: Option<&std::result::Result<emu_avd::system_ca::Patch, String>>,
+    vendor: Option<&std::result::Result<emu_avd::vendor_fix::Patch, String>>,
+) -> Option<std::sync::Arc<DiskPatch>> {
+    let mut writes: DiskPatch = ca.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default();
+    writes.extend(vendor.and_then(|r| r.as_ref().ok()).map(|p| p.writes.clone()).unwrap_or_default());
+    (!writes.is_empty()).then(|| std::sync::Arc::new(writes))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -1483,6 +1524,21 @@ pub fn unsupported(avd: &Avd) -> Option<String> {
         "{}: API {api} images don't run on emu yet: {why}. emu runs API 29 and newer; create the AVD from a newer image (`emu -provision 36`), or boot this one with the SDK's emulator",
         avd.name
     ))
+}
+
+/// Why the hypervisor (arm64 guests only) can't run this AVD's image, if it can't: an x86_64
+/// image would otherwise fail at the kernel load as "not an arm64 kernel Image" (#2366). Names
+/// the `emu -provision` that fetches the same API level and tag for arm64.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub fn wrong_arch(avd: &Avd) -> Option<String> {
+    if !avd.is_x86_64() {
+        return None;
+    }
+    let fix = crate::provision::provision_command(&avd.sysdir.with_file_name("arm64-v8a").to_string_lossy()).map_or_else(
+        || "create the AVD from an arm64-v8a image".to_owned(),
+        |c| format!("`{c}` tries to fetch an arm64 image (if Google publishes it), then create the AVD from it"),
+    );
+    Some(format!("{}: x86_64 images run in simee only on an x86_64 Linux host; this host boots arm64 images: {fix}", avd.name))
 }
 
 /// Whether `EMU_ALLOW_OLD_IMAGES` lets an unsupported image boot anyway.
@@ -1845,19 +1901,23 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
     }
 
-    /// API 29 and 30 get Intel HDA as card 0, as on stock, so API 30's HAL records from it rather
-    /// than the generated mic of #2094; API 31 and later (and virtio-snd images) are unchanged.
+    /// API 29, 30 and 31 get Intel HDA as card 0, as on stock, so their HALs record from it
+    /// rather than aborting (`!mSource`, #2094) or using API 30's generated mic; API 32 and later
+    /// (and virtio-snd images) are unchanged.
     #[test]
-    fn api_29_and_30_get_intel_hda_and_no_simulated_mic() {
+    fn api_29_to_31_get_intel_hda_and_no_simulated_mic() {
         let s = sdk("hda");
         add_image(&s, "q", 29, "");
         add_image(&s, "r", 30, "");
         add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
+        add_image(&s, "t", 33, "AndroidbootProps2 = on\nVirtioSndCard = on\n");
         add_image(&s, "u", 34, "VirtioSndCard = on\n");
         // The shell's EMU_INTEL_HDA must not reach the test: the override is injected.
         let p = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, None);
-        assert_eq!((p("q").hda, p("r").hda), (true, true));
-        for name in ["s", "u", "phone", "car", "glasses"] {
+        assert_eq!((p("q").hda, p("r").hda, p("s").hda), (true, true, true));
+        assert!(!p("s").sound, "API 31 has no VirtioSndCard: HDA alone, as stock");
+        assert_eq!(p("s").bootconfig.get(SIMULATE_INPUT), None, "API 31 records from the card");
+        for name in ["t", "u", "phone", "car", "glasses"] {
             let plan = p(name);
             assert!(!plan.hda, "{name}: unchanged");
             assert_eq!(plan.bootconfig.get(SIMULATE_INPUT), None, "{name}");
@@ -1869,7 +1929,7 @@ mod tests {
         assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
         assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
         let off = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, Some("0"));
-        assert!(!off("q").hda && !off("r").hda, "EMU_INTEL_HDA=0 leaves the card out");
+        assert!(!off("q").hda && !off("r").hda && !off("s").hda, "EMU_INTEL_HDA=0 leaves the card out");
         // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
         assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
         assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");
@@ -2144,6 +2204,16 @@ mod tests {
     }
 
     #[test]
+    fn x86_64_images_are_refused_with_the_arm64_provision_command() {
+        let s = sdk("wrong-arch");
+        let why = |n: &str| wrong_arch(&s.env.load(n).expect("load"));
+        let w = why("x86").expect("x86_64 refused");
+        assert!(w.starts_with("x86: x86_64 images"), "{w}");
+        assert!(w.contains("`emu -provision 36 -tag default -abi arm64-v8a`"), "{w}");
+        assert_eq!(why("phone"), None);
+    }
+
+    #[test]
     fn pipe_images_get_no_virtio_gpu() {
         let s = sdk("pipe-gles");
         add_image(&s, "q", 29, "");
@@ -2240,6 +2310,25 @@ mod tests {
         emu_avd::system_ca::withdraw(&avd.dir, &sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root").sha256).expect("withdraw");
         let after = BootPlan::new(&avd, &Opts::default(), None);
         assert!(after.system_ca.is_none() && system(&after).is_none() && orange(&after).is_none());
+    }
+
+    /// The system disk carries the declared CAs' writes, then the image's vendor fixes (#1542); a
+    /// part that failed adds nothing, and an image whose API level no fix is for isn't read.
+    #[test]
+    fn the_system_disk_carries_the_ca_patch_then_the_vendor_fixes() {
+        let ca = Ok(emu_avd::system_ca::Patch { writes: vec![(1, vec![1])], added: vec![] });
+        let vendor = Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9, 9])], fixed: vec!["fix"] });
+        let failed_ca: std::result::Result<emu_avd::system_ca::Patch, String> = Err("no room".into());
+        let both = system_patch(Some(&ca), Some(&vendor)).expect("both");
+        assert_eq!(*both, vec![(1, vec![1]), (9, vec![9, 9])]);
+        assert_eq!(system_patch(Some(&failed_ca), Some(&vendor)).as_deref(), Some(&vec![(9, vec![9, 9])]));
+        assert_eq!(system_patch(Some(&failed_ca), None), None);
+        assert_eq!(system_patch(None, Some(&Ok(emu_avd::vendor_fix::Patch::default()))), None);
+        assert_eq!(system_patch(None, None), None);
+        let s = sdk("vendor-fix");
+        let phone = plan(&s, "phone");
+        assert!(phone.vendor_fix.is_none(), "API 36: no fix, the image isn't read");
+        assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
     }
 
     /// sim-core's test root CA (`0297e8ef.0`).
@@ -2769,7 +2858,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let avd = s.env.load("phone").expect("load");
         let plain = BootPlan::new(&avd, &Opts::default(), None);
         assert!(plain.net_segment.is_none() && !plain.to_string().contains("segment   eth1"), "unlinked devices are unchanged");
-        let spec: sim_core::segment::SegmentSpec = "dir=/tmp/seg/pair,subnet=3,member=1".parse().expect("spec");
+        let spec: emu_proto::segment::SegmentSpec = "dir=/tmp/seg/pair,subnet=3,member=1".parse().expect("spec");
         let linked = BootPlan::new(&avd, &Opts { net_segment: Some(spec), ..Opts::default() }, None);
         assert!(linked.to_string().contains("segment   eth1 at 10.77.3.2 on the link in /tmp/seg/pair, member 1"), "{linked}");
         // The NAT's NIC is still there, and it is still the first.

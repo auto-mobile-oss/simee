@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use sim_core::app_usage::{self, AppSample, Tracker};
 use sim_core::device::DeviceState;
-use sim_core::frames::SeriesSink;
 use sim_core::perf::valid_device;
 use sim_host::usage::{Kind, Report, Usage};
+use sim_trace::frames::SeriesSink;
 
 use crate::methods::Session;
 

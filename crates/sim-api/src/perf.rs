@@ -119,7 +119,7 @@ impl StoreSink {
     }
 }
 
-impl sim_core::frames::SeriesSink for StoreSink {
+impl sim_trace::frames::SeriesSink for StoreSink {
     fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
         self.push_all(device, unix_ms, samples.iter().map(|(m, v)| (*m, *v)));
     }
@@ -137,9 +137,9 @@ pub const SAMPLE_ENV: &str = "SIMEE_PERF_SAMPLE";
 /// The interval `on` stands for: one pass a second, as the sampler first ran (#1233).
 pub const DEFAULT_SAMPLE_S: u64 = 1;
 
-/// The longest interval taken: a frame source answers over at most [`sim_core::frames::MAX_WINDOW_S`],
+/// The longest interval taken: a frame source answers over at most [`sim_trace::frames::MAX_WINDOW_S`],
 /// so a pass further apart than that would leave gaps. A longer ask is this.
-pub const MAX_SAMPLE_S: u64 = sim_core::frames::MAX_WINDOW_S as u64;
+pub const MAX_SAMPLE_S: u64 = sim_trace::frames::MAX_WINDOW_S as u64;
 
 /// The sampler's interval for `value` ([`SAMPLE_ENV`]'s), or `None` when it is off. An
 /// unreadable value is an `Err` saying so, and leaves the sampler off.
@@ -1356,7 +1356,7 @@ mod tests {
 
     #[test]
     fn a_window_recorded_under_load_is_judged_loaded_when_checked_on_a_quiet_host() {
-        use sim_core::frames::SeriesSink;
+        use sim_trace::frames::SeriesSink;
         let t = toggled("recorded-load");
         let s = &t.0;
         // The sampler's own path writes the ON minute through a build (load 2.5 at one second) and

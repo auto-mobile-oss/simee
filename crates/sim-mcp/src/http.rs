@@ -1692,7 +1692,7 @@ impl Exchange<'_> {
         let conn = self.stream();
         let start = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-            sim_core::avcc_stream::CONTENT_TYPE
+            sim_recording::avcc_stream::CONTENT_TYPE
         );
         let mut out = conn;
         if conn.set_write_timeout(viewer::STALL).is_err() || out.write_all(start.as_bytes()).and_then(|()| out.flush()).is_err() {

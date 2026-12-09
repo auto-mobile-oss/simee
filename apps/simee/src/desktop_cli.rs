@@ -586,7 +586,7 @@ mod tests {
         let e = run(DesktopArgs { path: true, ..args(false, false) }, &ctx(&root), &mut empty, &mut out, &mut err)
             .expect_err("fails")
             .to_string();
-        assert!(e.contains("downloads https://github.com/kaeawc/simee/releases/download/v9.8.7/"), "{e}");
+        assert!(e.contains("downloads https://github.com/auto-mobile-oss/simee/releases/download/v9.8.7/"), "{e}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

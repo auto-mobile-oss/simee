@@ -241,10 +241,17 @@ pub struct Sdk {
 impl Sdk {
     /// Opens (creating if needed) the SDK at `root`.
     pub fn new(root: impl Into<PathBuf>) -> Result<Sdk> {
+        let sdk = Sdk::at(root);
+        std::fs::create_dir_all(&sdk.root).map_err(io(&sdk.root))?;
+        Ok(sdk)
+    }
+
+    /// An SDK at `root` without creating the directory: for a caller that may only look (a dry
+    /// run) and creates it when it first writes.
+    pub fn at(root: impl Into<PathBuf>) -> Sdk {
         let root = root.into();
-        std::fs::create_dir_all(&root).map_err(io(&root))?;
         let history = root.join("simee/tooling/history.jsonl");
-        Ok(Sdk {
+        Sdk {
             root,
             manifest_max_age: Duration::from_secs(24 * 3600),
             quiet: false,
@@ -254,7 +261,7 @@ impl Sdk {
             offline: false,
             refresh: false,
             hooks: Hooks::default(),
-        })
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -290,16 +297,27 @@ impl Sdk {
     }
 
     fn run(&self, cmd: &mut Command) -> Result<std::process::ExitStatus> {
+        Ok(self.run_capture(cmd, false)?.0)
+    }
+
+    /// [`Sdk::run`] that, with `capture`, also tees the child's stderr to ours line by line and
+    /// returns its last non-empty line: a server's stderr goes nowhere, so the error carries it.
+    fn run_capture(&self, cmd: &mut Command, capture: bool) -> Result<(std::process::ExitStatus, String)> {
         let program = PathBuf::from(cmd.get_program());
-        if self.hooks.canceled.is_none() {
-            return cmd.status().map_err(|e| self.tool_error(&program, e));
+        if self.hooks.canceled.is_none() && !capture {
+            return cmd.status().map(|s| (s, String::new())).map_err(|e| self.tool_error(&program, e));
         }
         // A watched call polls the child so a cancel stops it.
         self.check_canceled()?;
+        if capture {
+            cmd.stderr(std::process::Stdio::piped());
+        }
         let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
+        let reader = child.stderr.take().map(|err| std::thread::spawn(move || tee_progress(err, &mut std::io::stderr())));
+        let last = |reader: Option<std::thread::JoinHandle<String>>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
+                Ok(Some(status)) => return Ok((status, last(reader))),
                 Ok(None) if self.check_canceled().is_err() => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -352,7 +370,6 @@ impl Sdk {
 
     fn fetch_cached_as(&self, url: &str, curl_flags: &str) -> Result<String> {
         let dl = self.downloads();
-        std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let cache = self.cache_path(url);
         if self.offline {
             return std::fs::read_to_string(&cache)
@@ -360,14 +377,16 @@ impl Sdk {
         }
         let age = self.cache_age(url);
         if self.refresh || age.is_none_or(|a| a > self.manifest_max_age) {
+            std::fs::create_dir_all(&dl).map_err(io(&dl))?;
             let part = cache.with_extension("part");
-            let status = self.run(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url))?;
+            let (status, stderr) =
+                self.run_capture(Command::new(&self.curl).args([curl_flags, "--retry", "3", "-o"]).arg(&part).arg(url), true)?;
             if status.success() {
                 std::fs::rename(&part, &cache).map_err(io(&cache))?;
             } else if cache.is_file() {
                 self.say(&format!("warning: could not refresh {url} ({status}); using the cached copy"));
             } else {
-                return Err(Error::Command(format!("fetching {url} failed ({status})")));
+                return Err(Error::Command(curl_failure("fetching", url, status.code(), &stderr, self.root(), None)));
             }
         }
         std::fs::read_to_string(&cache).map_err(io(&cache))
@@ -424,6 +443,22 @@ impl Sdk {
     /// incomplete one is discarded. Callers skip installed packages with [`Sdk::is_installed`].
     pub fn install(&self, d: &Download) -> Result<PathBuf> {
         self.install_with(d, false, |_| Ok(()))
+    }
+
+    /// [`Sdk::install`] for a first install: with the package's lock held and the archive
+    /// unpacked, it checks once more that the package is still absent and returns `None`, replacing
+    /// nothing, when another run (or a download that took minutes) got there first.
+    pub fn install_new(&self, d: &Download) -> Result<Option<PathBuf>> {
+        let _lock = self.lock_package(&d.path)?;
+        // Right after the lock: a run that waited for it must not download what the holder installed.
+        if self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
+        let staged = self.stage_locked(d, false, |_| Ok(()))?;
+        if self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
+        Ok(Some(self.apply_locked(&staged, "install")?.dest))
     }
 
     /// [`Sdk::install`], calling `prepare` on the unpacked package before it is staged (a failure
@@ -493,6 +528,21 @@ impl Sdk {
     /// and the revision `current` named before is recorded as the rollback copy
     /// ([`renderer::PREVIOUS`]). [`Sdk::prune`] removes the rest once they are past retention.
     pub fn install_renderer(&self, d: &Download) -> Result<renderer::Installed> {
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
+        self.install_renderer_locked(d)
+    }
+
+    /// [`Sdk::install_renderer`] for a first install: with the renderer's lock held, `present`
+    /// is asked once more before anything is downloaded, and `None` means another run installed it.
+    pub fn install_renderer_new(&self, d: &Download, present: impl FnOnce() -> bool) -> Result<Option<renderer::Installed>> {
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
+        if present() {
+            return Ok(None);
+        }
+        self.install_renderer_locked(d).map(Some)
+    }
+
+    fn install_renderer_locked(&self, d: &Download) -> Result<renderer::Installed> {
         let part = self.fetch_verified(d)?;
         // LICENSE or NOTICE.txt may be missing from some revision; the backend may not.
         let tmp = self.unpack(d, true, |dest| renderer::unzip_args(&part, dest))?;
@@ -551,6 +601,8 @@ impl Sdk {
     /// rollback can be undone. Recorded in [`Sdk::history`] with `who`. It doesn't check for
     /// running devices: callers decide when it is safe. Returns `(from, to)`.
     pub fn rollback_renderer(&self, who: &str) -> Result<(Option<Revision>, Revision)> {
+        // The renderer's lock, so a rollback can't interleave with an install.
+        let _lock = self.lock_package(renderer::HISTORY_PACKAGE)?;
         let none = || Error::NoPrevious(renderer::HISTORY_PACKAGE.to_owned());
         let prev = renderer::previous(&self.root).ok_or_else(none)?;
         let to: Revision = prev.revision.parse().map_err(|_| none())?;
@@ -583,6 +635,8 @@ impl Sdk {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let part = dl.join(format!("{}.part", d.file_name()));
+        let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0).min(d.size);
+        check_free_space(free_bytes(&dl), d, have, self.root())?;
         self.fetch_archive(d, &part)?;
 
         let got = std::fs::metadata(&part).map_err(io(&part))?.len();
@@ -664,7 +718,7 @@ impl Sdk {
             if self.quiet {
                 cmd.arg("-sS");
             }
-            let status = self.run(&mut cmd)?;
+            let (status, stderr) = self.run_capture(&mut cmd, true)?;
             if status.success() {
                 return Ok(());
             }
@@ -673,16 +727,125 @@ impl Sdk {
                 let _ = std::fs::remove_file(part);
                 continue;
             }
-            return Err(Error::Command(format!("downloading {} failed ({status}); rerun to resume", d.url)));
+            return Err(Error::Command(curl_failure("downloading", &d.url, status.code(), &stderr, self.root(), Some(d.size))));
         }
         Ok(())
     }
+}
+
+/// Bytes available to a user on the volume holding `path`; `None` where that isn't known
+/// (Windows, or a path with no existing ancestor).
+fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        path.ancestors().find_map(|p| rustix::fs::statvfs(p).ok()).map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Refuses an install before any download when `free` can't take the rest of the archive
+/// (`d.size` less the `have` bytes already downloaded) and its unpacked copy. An unknown `free`
+/// passes: the download fails by itself if the disk fills.
+fn check_free_space(free: Option<u64>, d: &Download, have: u64, sdk: &Path) -> Result<()> {
+    let need = sim_apple_tooling::tooling_apply::space_needed(d.size).saturating_sub(have);
+    match free {
+        Some(free) if free < need => Err(Error::Command(format!(
+            "not enough disk space to install {}: it needs about {} free (the archive, the unpacked package and a margin) and {} is free, {} short; free that on the volume holding the SDK ({}) and rerun",
+            d.path,
+            format_size(need),
+            format_size(free),
+            format_size(need - free),
+            sdk.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// What to try for a curl exit code, `None` for one with no better advice than the message.
+pub fn curl_hint(code: i32) -> Option<&'static str> {
+    Some(match code {
+        5..=7 => "the host couldn't be resolved or reached: check the network, and set HTTPS_PROXY if this network needs a proxy",
+        22 => {
+            "the server answered with an HTTP error, such as a 404 from a manifest cached for 24 hours: rerun with `emu -provision … -refresh`, or check the SDK_TEST_BASE_URL mirror"
+        }
+        23 => "curl couldn't write the file: the disk is full, free space on the volume holding the SDK",
+        28 => "the connection timed out: check the network, and set HTTPS_PROXY if this network needs a proxy; rerun to resume",
+        33 => "the server can't resume the download: rerun to start it over",
+        35 | 51 | 58 | 59 | 60 | 77 | 83 | 90 | 91 => {
+            "TLS or certificate failure, often a network that intercepts TLS: set CURL_CA_BUNDLE to the CA bundle it signs with"
+        }
+        56 | 52 | 18 => "the connection dropped mid-transfer: rerun to resume",
+        _ => return None,
+    })
+}
+
+/// A failed curl as an error message: the verb, the URL, the exit status, curl's last stderr
+/// line and the hint for the exit code. `archive` is the size of a resumable download.
+fn curl_failure(verb: &str, url: &str, code: Option<i32>, stderr: &str, sdk: &Path, archive: Option<u64>) -> String {
+    let mut msg = format!("{verb} {url} failed (curl exit {})", code.map_or("signal".to_owned(), |c| c.to_string()));
+    if !stderr.is_empty() {
+        msg.push_str(&format!(": {stderr}"));
+    }
+    match code.and_then(curl_hint) {
+        Some(hint) => msg.push_str(&format!("; {hint}")),
+        None if archive.is_some() => msg.push_str("; rerun to resume"),
+        None => {}
+    }
+    if code == Some(23)
+        && let Some(free) = free_bytes(sdk)
+    {
+        msg.push_str(&format!(" ({} free on {})", format_size(free), sdk.display()));
+    }
+    msg
 }
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+
+/// Copies `input` to `out` as it arrives, each fragment with the separator it came with (curl's
+/// progress meter redraws in place with `\r`; a `\n` would scroll it), flushing at each one, and
+/// returns the last non-empty fragment, trimmed.
+fn tee_progress(input: impl std::io::Read, out: &mut impl std::io::Write) -> String {
+    use std::io::BufRead;
+    let mut last = String::new();
+    let mut input = std::io::BufReader::new(input);
+    let mut frag = Vec::new();
+    loop {
+        let buf = match input.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(buf) => buf,
+        };
+        let (take, end) = match buf.iter().position(|&b| b == b'\r' || b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        frag.extend_from_slice(&buf[..take]);
+        input.consume(take);
+        if end {
+            flush_fragment(&mut frag, out, &mut last);
+        }
+    }
+    flush_fragment(&mut frag, out, &mut last);
+    last
+}
+
+fn flush_fragment(frag: &mut Vec<u8>, out: &mut impl std::io::Write, last: &mut String) {
+    if frag.is_empty() {
+        return;
+    }
+    let _ = out.write_all(frag).and_then(|()| out.flush());
+    let text = String::from_utf8_lossy(frag);
+    if !text.trim().is_empty() {
+        *last = text.trim().to_owned();
+    }
+    frag.clear();
+}
 
 /// Copies `src` into the empty file `dst`, writing only blocks that aren't all zeros (4 KiB, the
 /// APFS and ext4 block size), and deallocates the zero runs: they read back as zeros without

@@ -39,7 +39,12 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
-  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed)
+  -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed);
+                    with -avd: skip the renderer check and boot even when there is none, a boot
+                    that stops short (refused otherwise)
+  -renderer DIR     load the gfxstream renderer from DIR (a lib64 with libgfxstream_backend); also
+                    SIMEE_RENDERER=DIR. Wins over the SDK's and simee's own; a DIR without the
+                    library, or built for another architecture, is an error, not a fallback
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -58,6 +63,8 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -abi ABI          default arm64-v8a
   -dry-run          resolve and print URL, size and sha1 without downloading; with -avd, print
                     the boot plan (cmdline, bootconfig, boot props, disks, devices) instead of booting
+  -refresh          with -provision and -list-images: fetch the repository manifests again, not
+                    the copies cached for 24 hours
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
@@ -217,7 +224,7 @@ pub struct Opts {
     /// `-netspeed`, `-netdelay` (`-netfast`: both unlimited, the default).
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// `-bt-netsim GROUP`: the netsim group the `bluetooth` port joins (#435).
     pub bt_netsim: Option<String>,
     /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
@@ -252,8 +259,10 @@ pub struct Opts {
     pub dhu_beta: bool,
     /// `-accept-licenses`: the user accepts the SDK license of what is being installed.
     pub accept_licenses: bool,
-    /// `-no-renderer`: `-provision` without the renderer.
+    /// `-no-renderer`: `-provision` without the renderer; a boot without one, on purpose.
     pub no_renderer: bool,
+    /// `-renderer DIR`: the `lib64` to load the renderer from.
+    pub renderer: Option<String>,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,
     /// `-require-golden`: `-create-avd` fails when it was asked to build a golden and couldn't.
@@ -262,6 +271,8 @@ pub struct Opts {
     pub tag: Option<String>,
     pub abi: Option<String>,
     pub dry_run: bool,
+    /// `-refresh`: fetch the SDK manifests again whatever the age of the cached copies.
+    pub refresh: bool,
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
@@ -393,12 +404,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "dhu-beta" => o.dhu_beta = true,
             "accept-licenses" => o.accept_licenses = true,
             "no-renderer" => o.no_renderer = true,
+            "renderer" => o.renderer = Some(value(flag)?),
             "no-golden" => o.no_golden = true,
             "require-golden" => o.require_golden = true,
             "list-images" => o.list_images = true,
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "refresh" => o.refresh = true,
             "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;
@@ -512,14 +525,14 @@ mod tests {
     #[test]
     fn the_golden_rebuild_command_is_two_emu_invocations_that_parse() {
         // `tooling_apply` hands this command to a farm: its `emu` arguments must be ones emu accepts.
-        let plan = sim_core::tooling_apply::GoldenPlan::new(
+        let plan = sim_apple_tooling::tooling_apply::GoldenPlan::new(
             "system-images;android-36;google_apis;arm64-v8a",
             "3",
             &[("g".into(), Some("2".into()))],
             0,
         )
         .expect("plan");
-        let name = format!("{}-ab12", sim_core::tooling_apply::REBUILD_AVD);
+        let name = format!("{}-ab12", sim_apple_tooling::tooling_apply::REBUILD_AVD);
         let command = plan.command("/avd", "/sdk", &name).expect("rebuild");
         // The delete runs whether or not the create succeeded, and the create's status is kept.
         let [create, status, delete, exit] = command.split("; ").collect::<Vec<_>>()[..] else { panic!("four parts: {command}") };
@@ -739,6 +752,7 @@ mod tests {
         assert!(o.dry_run && !o.list_images && o.ignored.is_empty());
         assert!(!o.no_renderer && !o.provision_renderer);
 
+        assert_eq!(p("-avd x -renderer /r/lib64").renderer.as_deref(), Some("/r/lib64"));
         let o = p("-provision 36 -no-renderer");
         assert!(o.no_renderer && !o.provision_renderer && o.ignored.is_empty());
         let o = p("-provision-renderer -dry-run");

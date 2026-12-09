@@ -30,10 +30,10 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use sim_android::mem::Target;
 use sim_android::{Android, Device};
-use sim_core::androidmem::{meminfo, native_heap, smaps, unreachable};
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
+use sim_trace::androidmem::{meminfo, native_heap, smaps, unreachable};
 
 use crate::params::{opt_bool, str_param};
 
@@ -134,8 +134,12 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
 fn store() -> Result<Store, String> {
     #[cfg(test)]
     {
-        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        Ok(Store::new(ROOT.get_or_init(|| PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone()))
+        // A fresh private directory per process (never a name a reused pid would find again); a static
+        // is never dropped, so the next process's `private_state_dir` reaps it (#2833).
+        static ROOT: std::sync::OnceLock<crate::PrivateStateDir> = std::sync::OnceLock::new();
+        Ok(Store::new(
+            ROOT.get_or_init(|| crate::private_state_dir("sa-mem-perf").expect("a private dir for the test")).path().join("perf"),
+        ))
     }
     #[cfg(not(test))]
     Store::default_root(|k| std::env::var(k).ok()).map(Store::new).ok_or_else(Store::no_default_root)
@@ -496,7 +500,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         }
     };
     let file = std::fs::File::open(&artifact).map_err(|e| format!("{}: {e}", artifact.display()))?;
-    let h = sim_core::hprof::histogram(std::io::BufReader::new(file))
+    let h = sim_trace::hprof::histogram(std::io::BufReader::new(file))
         .map_err(|e| format!("heap dump `{}` was kept at {} but can't be read: {e}", manifest.id, artifact.display()))?;
     let class_count = h.classes.len();
     let classes: Vec<Value> = h
@@ -526,9 +530,9 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
     }
     if opts.retained {
         let analysis = std::fs::File::open(&artifact).map_err(|e| e.to_string()).and_then(|f| {
-            sim_core::hprof::analyze(
+            sim_trace::hprof::analyze(
                 std::io::BufReader::new(f),
-                &sim_core::hprof::Options { top: opts.top, path_to: opts.path_to, ..Default::default() },
+                &sim_trace::hprof::Options { top: opts.top, path_to: opts.path_to, ..Default::default() },
             )
         });
         match analysis {
@@ -547,7 +551,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
 }
 
 /// `mem_heap`'s `retained`: the graph's totals, `limit` classes, the biggest dominators and the leaks.
-fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
+fn retained_json(r: &sim_trace::hprof::Retained, limit: usize) -> Value {
     let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
     let mut v = json!({
         "reachable": r.reachable,
@@ -578,7 +582,7 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
 }
 
 /// A path from a GC root as `retained.path` and each of `retained.leaks` answer it.
-fn path_json(p: &sim_core::hprof::LeakPath) -> Value {
+fn path_json(p: &sim_trace::hprof::LeakPath) -> Value {
     json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable, "root": p.root,
         "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
             "shallow_bytes": s.shallow_bytes, "reference": s.reference})).collect::<Vec<_>>()})

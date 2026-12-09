@@ -215,7 +215,7 @@ fn every_pane_builds_on_both_platforms() {
                 }
                 if let Some(e) = info(&rt, "pane-empty") {
                     let help = e.help.unwrap_or_default();
-                    assert!(help.contains("github.com/kaeawc/simee/issues/"), "{what}: the empty state links its issue: {help}");
+                    assert!(help.contains("github.com/auto-mobile-oss/simee/issues/"), "{what}: the empty state links its issue: {help}");
                 }
             }
         }

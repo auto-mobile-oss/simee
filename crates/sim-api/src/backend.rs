@@ -21,6 +21,117 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("screenshot", Platform::Android, Support::All, Support::All),
     // Native: CoreSimulator's framebuffer. Stock: `xcrun simctl io <udid> screenshot`.
     ("screenshot", Platform::Ios, Support::All, Support::All),
+    // Native: simee's settings agent in the guest (#2603), a provider call over its socket, from
+    // API 30 (the provider's DELETE_ and LIST_ calls). Stock: `adb shell settings`.
+    ("settings", Platform::Android, Support::Since(30), Support::All),
+    // `system` and `clock` (#2446). Native: the guest channel's settings call and emu's console
+    // clock (not built yet). Stock: adb's `settings`, `cmd notification set_dnd`, `cmd alarm
+    // set-time` and `date`.
+    ("system", Platform::Android, Support::Missing, Support::All),
+    ("clock", Platform::Android, Support::Missing, Support::All),
+    // `content` (#2476). Native: the app_process server's `ContentResolver` (not built yet).
+    // Stock: `adb shell content query|insert|update|delete|call`.
+    ("content", Platform::Android, Support::Missing, Support::All),
+    // `ime` (#2438). Native: the app_process server's `InputMethodManager` (not built yet).
+    // Stock: adb's `ime` and `settings get secure default_input_method`.
+    ("ime", Platform::Android, Support::Missing, Support::All),
+    // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
+    // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
+    // keyevent|keycombination`.
+    ("key", Platform::Android, Support::Since(34), Support::All),
+    // `tap`, `swipe` and `button` (#2452). Native: emu's display socket (touch) and console
+    // (buttons). Stock: `adb shell input touchscreen tap|swipe` and `input keyevent`. A stock
+    // emulator has no display socket, so `auto` falls back to stock for touch there.
+    ("tap", Platform::Android, Support::All, Support::All),
+    ("swipe", Platform::Android, Support::All, Support::All),
+    ("button", Platform::Android, Support::All, Support::All),
+    // What is in front (#2447). Android: native, emu's guest channel, isn't built yet; stock is one
+    // `adb shell` of dumpsys. iOS: native is observe's helper and SpringBoard's notification
+    // states through CoreSimulator; stock is `simctl spawn`'s `notifyutil -g` and `launchctl
+    // list`, and the host's `ps -o pri` for the app RunningBoard made focal.
+    ("foreground", Platform::Android, Support::Missing, Support::All),
+    ("foreground", Platform::Ios, Support::All, Support::All),
+    // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
+    // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
+    // `pm path` and the base APK's signing block (three small `exec-out` ranges).
+    ("app_info", Platform::Android, Support::All, Support::All),
+    // Native: the bundle container found on the host by its metadata. Stock: `xcrun simctl
+    // get_app_container`. Both read the same bundle.
+    ("app_info", Platform::Ios, Support::All, Support::All),
+    // `tasks` and `window_mode` (#2483). Stock: `dumpsys activity activities`, `am start
+    // --windowingMode`, `am task resize` and the WM Shell. Native, ActivityTaskManager's calls
+    // from an app_process server, is missing.
+    ("tasks", Platform::Android, Support::Missing, Support::All),
+    ("window_mode", Platform::Android, Support::Missing, Support::All),
+    // `users` and `getprop` (#2474). Stock: `pm list users`, `am get-current-user` and `getprop`
+    // over the `adb` binary. Native, emu's guest channel, is missing.
+    ("users", Platform::Android, Support::Missing, Support::All),
+    ("getprop", Platform::Android, Support::Missing, Support::All),
+    // A still screen (#2448). Native: emu's count of the frames the guest posts (console `frames`).
+    // Stock: the app's `Total frames rendered` (`adb shell dumpsys gfxinfo <package>`). iOS has
+    // one path (the display's frame callback) and refuses `backend`.
+    ("wait_idle", Platform::Android, Support::All, Support::All),
+    // `app_compat` (#2589), from API 30. Native: `cmd activity compat` through simee's own adb
+    // client. Stock: `am compat` through the `adb` binary.
+    ("app_compat", Platform::Android, Support::Since(30), Support::Since(30)),
+    // `connectivity` (#2445). Native: simee's own adb client to adbd (no `adb` binary or server;
+    // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
+    // `cmd location` in the guest and read the same settings back.
+    ("connectivity", Platform::Android, Support::All, Support::All),
+    // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
+    // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
+    // push`, `adb pull` and `adb shell` through the binary.
+    ("push_file", Platform::Android, Support::All, Support::All),
+    ("pull_file", Platform::Android, Support::All, Support::All),
+    // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
+    // Native, the same over the guest channel, is missing.
+    ("display_profile", Platform::Android, Support::Missing, Support::All),
+    // `screen_lock` (#2473). Stock: `locksettings set-pin|set-password|clear` over the `adb` binary.
+    // Native, the `LockSettings` binder calls, is missing.
+    ("screen_lock", Platform::Android, Support::Missing, Support::All),
+    // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
+    // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
+    // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
+    // (get, and set to verified; a user selection (shell lacks its permission), verify, reset and the other states fall
+    // back to stock). Stock: adb `am start|broadcast|startservice` and `pm get-app-links|
+    // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
+    ("intent", Platform::Android, Support::Since(30), Support::All),
+    // `keyboard` and `ime_action` (#2436). Native: the observe frame's keyboard through the UI
+    // reader, its global Back and `act ime_enter` (`ACTION_IME_ENTER`, API 30+); on iOS the
+    // helper's frames and HID keys. Stock: Android's `dumpsys input_method` and `input keyevent`;
+    // iOS has none (simctl can't read or drive the keyboard), and `keyboard.rs` refuses it as
+    // unsupported.
+    ("keyboard", Platform::Android, Support::All, Support::All),
+    ("keyboard", Platform::Ios, Support::All, Support::Missing),
+    ("ime_action", Platform::Android, Support::Since(30), Support::All),
+    ("ime_action", Platform::Ios, Support::All, Support::Missing),
+    ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `app_ops` and `notification_policy` (#2472). Stock: `appops`, `cmd notification` and
+    // `settings` over adb. Native, the app_process server's AppOpsManager and NotificationManager,
+    // is missing (the native path and its parity check stay open on #2472).
+    ("app_ops", Platform::Android, Support::Missing, Support::All),
+    ("notification_policy", Platform::Android, Support::Missing, Support::All),
+    // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
+    // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
+    // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl
+    // spawn`'s `launchctl list` and `launchctl kill`, the host's `ps -o stat=` and `foreground`'s
+    // stock read. simctl has no Home, so `background_app` has no stock path on iOS.
+    ("app_state", Platform::Android, Support::All, Support::All),
+    ("app_state", Platform::Ios, Support::All, Support::All),
+    ("wait_for_app_state", Platform::Android, Support::All, Support::All),
+    ("wait_for_app_state", Platform::Ios, Support::All, Support::All),
+    ("background_app", Platform::Android, Support::All, Support::All),
+    ("background_app", Platform::Ios, Support::All, Support::Missing),
+    ("crash_app", Platform::Android, Support::All, Support::All),
+    ("crash_app", Platform::Ios, Support::All, Support::All),
+    // `observe` (#2430). Native: the resident reader (Android's UiAutomation server, iOS's in-device
+    // accessibility helper). Stock: none; `simctl` and `adb` have no equivalent, so `backend: stock`
+    // answers `unsupported`.
+    ("observe", Platform::Android, Support::All, Support::Missing),
+    ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `act`'s text edits on iOS (#2434). Native: a tap, key chords and typing through simee's HID,
+    // read back through observe's accessibility helper. Stock: none; simctl can't edit a node.
+    ("act", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -80,7 +191,8 @@ pub fn refuse_on_bypass(method: &str, p: &Value, why: &str) -> Result<(), String
 /// Runs `method` on a `platform` device by the `backend` its parameters ask for. `native` and
 /// `stock` are its two paths, each a `(check, act)` pair given `ctx` (`sim_core::backend::run`):
 /// the check looks before anything reaches the device, and only its error lets a mutating method
-/// fall back. `os` gives the device's OS major version, read only when a declared path has a
+/// fall back. A `check` must therefore do no device work: only that convention keeps the fallback
+/// of a mutating method safe, since a check that touched the device could act and then fail. `os` gives the device's OS major version, read only when a declared path has a
 /// minimum. An object result carries `backend_used` and, after a fallback, `fallback_reason`. A
 /// method not declared on `platform` runs native only.
 #[allow(clippy::type_complexity)]
@@ -105,10 +217,26 @@ pub fn run<C, N, S>(
 
 /// The fields of `method`'s result that legitimately differ between its two paths, which the
 /// parity harness leaves out of its comparison (`sim_core::backend::parity_diff`): the image
-/// bytes of a screenshot (compared by pixels instead), and where they went.
+/// bytes of a screenshot (compared by pixels instead), and where they went; what only one path
+/// of `foreground` reads.
 pub fn parity_ignored(method: &str) -> &'static [&'static str] {
     match method {
         "screenshot" => &["png", "jpeg", "raw", "path"],
+        // How long each waited and how many changes it saw: the paths poll at different rates and
+        // count different frames (every window vs the app's). Which app stock counted is its own.
+        "wait_idle" => &["waited_ms", "frames", "bundle_id"],
+        // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
+        "intent" => &["command"],
+        "app_links" => &["commands"],
+        // iOS's stock tools have no source for the interface orientation or the App Switcher.
+        "foreground" => &["orientation", "app_switcher"],
+        // dumpsys names no keyboard window and no key label; each path says what it sent.
+        "keyboard" => &["window", "return_label"],
+        "ime_action" => &["via"],
+        // How long each path took, and which report it found (the same one, read the same way).
+        "wait_for_app_state" | "background_app" => &["waited_ms"],
+        // A crash is of a new process each run: its pid and report differ.
+        "crash_app" => &["waited_ms", "pid", "report"],
         _ => &[],
     }
 }
@@ -137,18 +265,58 @@ mod tests {
         }
     }
 
-    /// Each declared method's platform backend calls [`run`] in its dispatcher: Android's is also
-    /// driven on a fake emulator (`android.rs`' tests); iOS's only builds on macOS with a real
-    /// simulator service, so its arm is read from the source.
+    /// Each declared method's platform backend calls [`run`] with its name in its dispatcher:
+    /// Android's is also driven on a fake emulator (`android.rs`' tests); iOS's only builds on
+    /// macOS with a real simulator service, so its arm is read from the source.
+    /// A method served by its own module (`android_connectivity.rs`) calls `backend::run("<method>", ...)` there.
     #[test]
     fn every_declared_method_dispatches_through_run() {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
-                Platform::Ios => include_str!("ios.rs"),
-                Platform::Android => include_str!("android.rs"),
+                Platform::Ios => {
+                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("observe.rs"))
+                }
+                Platform::Android => {
+                    concat!(
+                        include_str!("observe.rs"),
+                        include_str!("android.rs"),
+                        include_str!("android_connectivity.rs"),
+                        include_str!("android_display_profile.rs"),
+                        include_str!("android_app_ops.rs"),
+                        include_str!("android_screen_lock.rs"),
+                        include_str!("android_transfer.rs")
+                    )
+                }
             };
+            // An app's lifecycle (#2442): one module per platform runs each of its methods by name.
+            if crate::app_state::METHODS.contains(m) {
+                let module = match platform {
+                    Platform::Ios => include_str!("ios/app_state.rs"),
+                    Platform::Android => include_str!("android_app_state.rs"),
+                };
+                assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
+            // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).
             let arm = format!("\"{m}\" => crate::backend::run(\n");
-            assert!(source.contains(&arm), "{m} declares two backends on {} but its arm doesn't call backend::run", platform.as_str());
+            let call = format!("crate::backend::run(\n                \"{m}\",\n");
+            let module = format!("crate::backend::run(\n        \"{m}\",");
+            // `observe`'s arm runs it inside a block (its stock refusal comes first).
+            let block = format!("crate::backend::run(\n                \"{m}\",");
+            let nested = format!("crate::backend::run(\n            \"{m}\",");
+            // `keyboard.rs` serves its methods through one call per platform, given the method's name.
+            let keyboard =
+                crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
+            assert!(
+                source.contains(&arm)
+                    || source.contains(&call)
+                    || source.contains(&module)
+                    || source.contains(&nested)
+                    || source.contains(&block)
+                    || keyboard,
+                "{m} declares two backends on {} but its arm doesn't call backend::run",
+                platform.as_str()
+            );
         }
     }
 
@@ -168,7 +336,7 @@ mod tests {
             refuse_on_bypass("screenshot", &json!({"backend": "stock"}), "on display car").expect_err("refused").contains("display car")
         );
         assert_eq!(refuse_on_bypass("screenshot", &json!({}), "on display car"), Ok(()));
-        assert_eq!(refuse_on_bypass("tap", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
+        assert_eq!(refuse_on_bypass("scroll", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
     }
 
     #[test]
@@ -177,17 +345,17 @@ mod tests {
             help("screenshot"),
             Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
         );
-        assert_eq!(help("tap"), None, "one path: no backends");
+        assert_eq!(help("scroll"), None, "one path: no backends");
     }
 
     #[test]
     fn the_parameter_is_checked_before_the_call() {
         assert_eq!(check_param("screenshot", &json!({"backend": "stock"})), Ok(()));
-        assert_eq!(check_param("tap", &json!({})), Ok(()));
+        assert_eq!(check_param("scroll", &json!({})), Ok(()));
         assert!(check_param("screenshot", &json!({"backend": "adb"})).expect_err("bad").contains("auto|native|stock"));
         assert!(check_param("screenshot", &json!({"backend": 1})).is_err());
-        let e = check_param("tap", &json!({"backend": "native"})).expect_err("one path");
-        assert!(e.contains("`tap` has one path"), "{e}");
+        let e = check_param("scroll", &json!({"backend": "native"})).expect_err("one path");
+        assert!(e.contains("`scroll` has one path"), "{e}");
     }
 
     #[test]
@@ -207,7 +375,7 @@ mod tests {
         assert_eq!(both(&json!({"backend": "native"})), Err("no console".into()));
         assert_eq!(both(&json!({"backend": "stock"})), Ok(json!({"width": 1, "backend_used": "stock"})));
         let ok = || (|_: &mut ()| Ok(()), |_: &mut (), ()| Ok(Value::Null));
-        let undeclared = run("tap", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
+        let undeclared = run("scroll", Platform::Android, &json!({"backend": "stock"}), &mut (), |_| None, ok(), ok());
         assert!(undeclared.expect_err("no stock").contains("no stock path"));
     }
 }

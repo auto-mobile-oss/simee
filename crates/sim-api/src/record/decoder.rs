@@ -3,7 +3,7 @@
 //! forward decodes one frame and a seek into another GOP decodes from its keyframe, with no
 //! process started and no file re-read per frame (as `recording_frame` does per call).
 //!
-//! [`RecordingDecoder`] reads each frame's bytes where the frame index (`sim_core::playback`) says
+//! [`RecordingDecoder`] reads each frame's bytes where the frame index (`sim_recording::playback`) says
 //! they are (an H.264 sample of a segment, as Annex B with the SPS and PPS before a keyframe; a
 //! WebM block's VP9 frame) and hands them to a [`Codec`]:
 //!
@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sim_core::ffmpeg;
-use sim_core::fmp4_read::{self, Init};
 use sim_core::frame::Frame;
 use sim_core::ivf::{self, Fourcc};
-use sim_core::playback::{self, FrameIndex, Loc};
-use sim_core::recording::{Manifest, Video};
-use sim_core::webm::{self, VideoBlock};
+use sim_recording::fmp4_read::{self, Init};
+use sim_recording::playback::{self, FrameIndex, Loc};
+use sim_recording::recording::{Manifest, Video};
+use sim_recording::webm::{self, VideoBlock};
 
 use super::frame::{check_frame_size, ffmpeg_path, passthrough, webm_clock};
 use super::read::inside;
@@ -586,7 +586,7 @@ impl Media {
         let mut current = String::new();
         for line in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
             let Some(seq) = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok()) else { continue };
-            init_of.insert(seq, sim_core::playback::carry_init(&mut current, line["init"].as_str()).to_owned());
+            init_of.insert(seq, sim_recording::playback::carry_init(&mut current, line["init"].as_str()).to_owned());
         }
         Ok(())
     }

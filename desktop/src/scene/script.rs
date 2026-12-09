@@ -1,5 +1,5 @@
 //! `--scene-script FILE` (#2153): a `scene_play` script (the same JSON, planned by
-//! `sim_core::scene::timeline`) played in a headless run on Rune's capture clock, so `--video`,
+//! `sim_body::scene::timeline`) played in a headless run on Rune's capture clock, so `--video`,
 //! `--out` and `--snap --at` render a timeline frame-exact and the same script renders the same
 //! frames every time.
 //!
@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use rune::Tx;
 use serde_json::Value;
-use sim_core::scene::timeline::{self, Plan, Script};
-use sim_core::scene::{Ease, Edit, Scene, View as Named};
+use sim_body::scene::timeline::{self, Plan, Script};
+use sim_body::scene::{Ease, Edit, Scene, StudioEdit, View as Named};
 
 use super::follow;
 use crate::State;
@@ -196,6 +196,13 @@ impl Run {
             if at > now + EARLY {
                 break;
             }
+            if a.method != timeline::SCENE_SET {
+                return Err(format!(
+                    "step {}: a headless script can't make `{}` calls (the backdrop and the case color are the API's: use `scene_play`)",
+                    a.step + 1,
+                    a.method
+                ));
+            }
             let e = edit_of(&a.params);
             self.scene.apply(&e).map_err(|m| format!("step {}: {m}", a.step + 1))?;
             let hinge = e.hinge.filter(|_| e.device.is_some() && e.device.as_deref() == device);
@@ -232,6 +239,7 @@ fn edit_of(p: &Value) -> Edit {
         flip: p.get("flip").and_then(Value::as_bool),
         spin: p.get("spin").and_then(Value::as_i64),
         hinge: num("hinge"),
+        studio: p.get("studio").and_then(|v| StudioEdit::parse(v).ok()).unwrap_or_default(),
         duration_ms: p.get("duration_ms").and_then(Value::as_u64).map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
         ease: p.get("ease").and_then(Value::as_str).and_then(Ease::parse),
     }
@@ -311,6 +319,23 @@ mod tests {
         Run::new(prepare(&script(text), device).expect("plans"), start, seed(view, device))
     }
 
+    /// #2157: the studio light plays on the capture clock like the camera; the API's backdrop and
+    /// case color steps are refused before Rune starts.
+    #[test]
+    fn a_script_moves_the_studio_light_and_refuses_the_backdrop() {
+        let view = View::new(Preset::ThreeQuarter);
+        let mut r = run(r#"[{"studio": {"key": 3}, "duration_ms": 1000, "ease": "linear"}]"#, None, 0.0, &view);
+        let due = r.due(0.0, None).expect("due");
+        let mut v = view;
+        follow::apply(&mut v, &due[0].scene, None, due[0].at);
+        assert_eq!(v.studio.at(0.0).key, 1.0);
+        assert!((v.studio.at(0.5).key - 2.0).abs() < 1e-5);
+        assert_eq!(v.studio.at(1.0).key, 3.0);
+        let s = script(r#"[{"environment": {"name": "forest"}}]"#);
+        let e = prepare(&s, Some("dev")).expect_err("the API's");
+        assert!(e.contains("step 1") && e.contains("scene_play"), "{e}");
+    }
+
     const TOUR: &str = r#"{"name": "t", "steps": [
         {"view": "front", "duration_ms": 600},
         {"yaw": 80, "pitch": 20, "duration_ms": 900},
@@ -320,7 +345,7 @@ mod tests {
     ]}"#;
 
     /// The camera and turn a run shows at each of `samples`, polling every `step` seconds.
-    fn play(step: f64, samples: &[f64]) -> Vec<(sim_core::scene::CameraPose, f32)> {
+    fn play(step: f64, samples: &[f64]) -> Vec<(sim_body::scene::CameraPose, f32)> {
         let mut view = View::new(Preset::ThreeQuarter);
         let mut run = run(TOUR, Some("dev"), 0.0, &view);
         let mut out = Vec::new();
@@ -382,7 +407,7 @@ mod tests {
     fn a_script_starts_from_the_views_own_pose() {
         let mut view = View::new(Preset::Front);
         let front = pose_of(view.camera.target());
-        assert_ne!(front, sim_core::scene::CameraPose::preset(Named::ThreeQuarter), "not the default");
+        assert_ne!(front, sim_body::scene::CameraPose::preset(Named::ThreeQuarter), "not the default");
         let mut run = run(r#"[{"flip": true, "duration_ms": 1000}]"#, Some("dev"), 0.0, &view);
         for d in run.due(0.0, Some("dev")).expect("due") {
             follow::apply(&mut view, &d.scene, Some("dev"), d.at);
@@ -510,13 +535,13 @@ mod tests {
     #[test]
     fn a_playing_script_pins_the_environment() {
         let mut s = crate::init();
-        s.scene.envfx.fix(&sim_core::environment::Settings { name: "jogging".into(), ..Default::default() });
+        s.scene.envfx.fix(&sim_body::environment::Settings { name: "jogging".into(), ..Default::default() });
         s.scene.envfx.started = Some(std::time::Instant::now());
         s.scene.script = Some(run(TOUR, Some("dev"), 1.0, &View::new(Preset::ThreeQuarter)));
         pin(&mut s, 3.5);
         assert!((super::super::environment::elapsed(&s) - 2.5).abs() < 1e-6);
         let r = s.scene.envfx.resolved().expect("resolved");
-        assert_eq!(r.quality, Some(sim_core::environment::Quality::High));
+        assert_eq!(r.quality, Some(sim_body::environment::Quality::High));
         let first = super::super::environment::draw_of(&s).expect("drawn");
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(super::super::environment::draw_of(&s).expect("drawn"), first, "the wall clock moves nothing");

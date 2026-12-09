@@ -24,10 +24,10 @@ use sim_android::compose_inspector::Capture;
 use sim_android::compose_trace::Request;
 use sim_android::{Android, Device};
 use sim_core::compose_inspector::{self, Node};
-use sim_core::compose_trace::Summary;
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
 use sim_core::r8::Mapping;
+use sim_trace::compose_trace::Summary;
 
 use crate::params::{need_str, str_param};
 
@@ -35,7 +35,7 @@ use crate::params::{need_str, str_param};
 const DEFAULT_SECONDS: f64 = 5.0;
 const MAX_SECONDS: f64 = 300.0;
 /// The longest `trace` window: the capture's buffer is sized for 128 s of an app recomposing every
-/// frame (`sim_core::compose_trace::config`).
+/// frame (`sim_trace::compose_trace::config`).
 const TRACE_MAX_SECONDS: f64 = 120.0;
 /// Names `libtracing_perfetto.so` (or the `jni` directory of `tracing-perfetto-binary`) for an
 /// app that bundles Compose up to 1.12's runtime-tracing without it (source `trace`). Unset, the
@@ -628,7 +628,7 @@ mod tests {
         use super::super::*;
 
         /// A running AVD whose adb is the compose-trace fake (`sim_android::testing`), answering a
-        /// capture with a recorded one from `sim-core/testdata/compose-trace`.
+        /// capture with a recorded one from `sim-trace/testdata/compose-trace`.
         struct Rig {
             root: PathBuf,
             android: sim_android::Android,
@@ -658,7 +658,7 @@ mod tests {
                 ] {
                     std::fs::write(tools.join(name), text).expect("answer");
                 }
-                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/compose-trace");
+                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/compose-trace");
                 std::fs::copy(fixtures.join(capture), tools.join("trace")).expect("fixture");
                 let emulator = fake_emulator(&android, "phone");
                 Rig { root, android, _emulator: emulator }

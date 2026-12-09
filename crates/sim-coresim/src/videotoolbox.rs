@@ -12,7 +12,7 @@
 //! Public frameworks, linked; the symbols newer than macOS 10.15
 //! (`kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel`, macOS 12;
 //! `VTRegisterSupplementalVideoDecoderIfAvailable`, macOS 11) are looked up at runtime, so a
-//! missing one is [`Error::Unavailable`].
+//! missing one is [`Error::Unsupported`].
 
 use std::ffi::c_void;
 use std::ptr;
@@ -704,7 +704,7 @@ impl CompressionSession {
             )
         };
         if rc == COULD_NOT_FIND_ENCODER {
-            return Err(Error::Unavailable(format!("no H.264 encoder for {width}x{height} with hardware {:?}", config.hardware)));
+            return Err(Error::Unsupported(format!("no H.264 encoder for {width}x{height} with hardware {:?}", config.hardware)));
         }
         check("VTCompressionSessionCreate", rc)?;
         if session.is_null() {
@@ -839,7 +839,7 @@ impl Drop for CompressionSession {
 fn profile_level(profile: H264Profile) -> Result<CFStringRef> {
     if profile == H264Profile::ConstrainedBaseline {
         let sym = rt::default_symbol(c"kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel")
-            .map_err(|_| Error::Unavailable("Constrained Baseline needs macOS 12 or later".into()))?;
+            .map_err(|_| Error::Unsupported("Constrained Baseline needs macOS 12 or later".into()))?;
         // SAFETY: the symbol is a `const CFStringRef` VideoToolbox exports, live for the process.
         return Ok(unsafe { *sym.as_ptr().cast::<CFStringRef>() });
     }
@@ -964,11 +964,11 @@ impl DecompressionSession {
 
     /// VP9 of `width` x `height`, described by `vpcc` (a `VPCodecConfigurationRecord` with its
     /// version and flags, as in an MP4's `vpcC` box); samples are the WebM's frames as they are.
-    /// [`Error::Unavailable`] when the host has no VP9 decoder (see [`vp9_support`]).
+    /// [`Error::Unsupported`] when the host has no VP9 decoder (see [`vp9_support`]).
     pub fn vp9(width: u32, height: u32, vpcc: &[u8]) -> Result<DecompressionSession> {
         let support = vp9_support();
         if !support.decodes {
-            return Err(Error::Unavailable(format!(
+            return Err(Error::Unsupported(format!(
                 "VideoToolbox has no VP9 decoder here (supplemental decoder registration {})",
                 if support.register_symbol { "found" } else { "missing: macOS 11 or later" }
             )));
@@ -1011,7 +1011,7 @@ impl DecompressionSession {
         let rc =
             unsafe { VTDecompressionSessionCreate(ptr::null(), format.0.cast_mut(), ptr::null(), destination.0, &record, &mut session) };
         if NO_DECODER.contains(&rc) {
-            return Err(Error::Unavailable(format!("no VideoToolbox decoder for this stream (OSStatus {rc})")));
+            return Err(Error::Unsupported(format!("no VideoToolbox decoder for this stream (OSStatus {rc})")));
         }
         check("VTDecompressionSessionCreate", rc)?;
         if session.is_null() {

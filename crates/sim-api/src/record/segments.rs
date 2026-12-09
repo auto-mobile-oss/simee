@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use sim_core::fmp4::{self, Fmp4Muxer, Sample};
 use sim_core::perf::{private_dir, private_file};
-use sim_core::recording::{SEGMENT_NS, ring};
 use sim_encode::annexb::{self, NAL_PPS, NAL_SPS};
 use sim_encode::stream::AccessUnit;
+use sim_recording::fmp4::{self, Fmp4Muxer, Sample};
+use sim_recording::recording::{SEGMENT_NS, ring};
 
 /// A segment is cut at the first IDR once it holds this much: two 1 s GOPs, less what jitter in
 /// their timestamps can take off.

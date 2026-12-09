@@ -164,7 +164,7 @@ pub fn memory(d: &Debug, t: Theme) -> El {
     c = c.child(
         text(format!("Heap dumps and reports aren't kept yet (#{ARTIFACTS_ISSUE}): each answer shows here until the next."))
             .key("mem-artifacts")
-            .help(format!("Tracked in #{ARTIFACTS_ISSUE}: https://github.com/kaeawc/simee/issues/{ARTIFACTS_ISSUE}"))
+            .help(format!("Tracked in #{ARTIFACTS_ISSUE}: https://github.com/auto-mobile-oss/simee/issues/{ARTIFACTS_ISSUE}"))
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),

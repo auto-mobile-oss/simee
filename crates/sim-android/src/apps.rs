@@ -122,6 +122,28 @@ impl Device {
     }
 }
 
+impl Device {
+    /// adb through simee's own client only, no `adb` binary and no adb server: what a method's
+    /// native path (#2428) runs over. Fails on a device the stock emulator runs, whose adbd simee's
+    /// client doesn't claim, so `backend: auto` falls back to [`Device::adb_stock`].
+    pub fn adb_native(&self) -> Result<Adb, String> {
+        let running = self.running()?;
+        if !running.simee {
+            return Err("simee's own adb client is for devices simee's emu runs; this one is the stock emulator's".into());
+        }
+        let serial = running.serial();
+        let native =
+            crate::adb::native::NativeAdb { fallback: false, ..crate::adb::native::NativeAdb::new(running.adb_port, &serial, false) };
+        Ok(Adb { native: Some(native), ..Adb::bound(PathBuf::new(), serial) })
+    }
+
+    /// adb through the `adb` binary only: a method's stock path (#2428).
+    pub fn adb_stock(&self, android: &Android) -> Result<Adb, String> {
+        let serial = self.running()?.serial();
+        Ok(Adb::bound(android.adb().ok_or(NO_ADB)?, serial))
+    }
+}
+
 impl Adb {
     /// The adb binary, or the "adb not found" error when this device has only simee's own client
     /// (`adb` is empty): what every call that still runs the binary starts with.
@@ -199,6 +221,13 @@ impl Adb {
         }
     }
 
+    /// `adb shell <command>` with its output whether or not it succeeded, as the stock tool's
+    /// commands (`am`, `pm`) report refusals in their text: `(ok, output)`. The call runs through
+    /// simee's own adb client where the device has one.
+    pub fn shell_output(&self, command: &str, limit: Duration) -> Result<(bool, String), String> {
+        self.run(&["shell", command], limit)
+    }
+
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
     /// `.aab` through `bundletool` when the host has it.
     pub fn install(&self, path: &Path) -> Result<(), String> {
@@ -268,18 +297,44 @@ impl Adb {
         if let Some(error) = am_error(&started) {
             return Err(format!("launching {package}: {error}"));
         }
+        Ok(Launched { pid: self.wait_pid(package)?, activity })
+    }
+
+    /// Waits up to `pid_wait` for a process named for `package` (a checked name), as `launch` does.
+    pub fn wait_pid(&self, package: &str) -> Result<Option<u32>, String> {
+        let package = package_name(package)?;
         let deadline = Instant::now() + self.pid_wait;
         loop {
             let pid = self.pid(package)?;
             if pid.is_some() || Instant::now() >= deadline {
-                return Ok(Launched { pid, activity });
+                return Ok(pid);
+            }
+            sleep(PID_POLL);
+        }
+    }
+
+    /// Waits up to `limit` until `package` is the app in front (`foreground`'s resumed activity),
+    /// polling every `PID_POLL`; a failed read is retried until the deadline, and the error names
+    /// who was in front last or the last read error.
+    pub fn wait_foreground(&self, package: &str, limit: Duration) -> Result<(), String> {
+        let package = package_name(package)?;
+        let deadline = Instant::now() + limit;
+        let mut why;
+        loop {
+            match self.foreground() {
+                Ok(f) if f.bundle_id.as_deref() == Some(package) => return Ok(()),
+                Ok(f) => why = format!("in front: {}", f.bundle_id.as_deref().unwrap_or("nothing")),
+                Err(e) => why = format!("last read failed: {e}"),
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{package} didn't come to the front within {} ms ({why})", limit.as_millis()));
             }
             sleep(PID_POLL);
         }
     }
 
     /// `package`'s launcher activity (a checked package name).
-    fn launcher_activity(&self, package: &str) -> Result<String, String> {
+    pub fn launcher_activity(&self, package: &str) -> Result<String, String> {
         let found =
             self.shell(&format!("cmd package query-activities --brief --components {LAUNCHER_INTENT} {package}"), self.deadlines.query)?;
         launcher_component(&found, package)
@@ -357,6 +412,63 @@ impl Adb {
     /// The installed packages, sorted: the third-party ones, or with `all` the system's too.
     pub fn apps(&self, all: bool) -> Result<Vec<String>, String> {
         Ok(parse_packages(&self.shell(if all { "pm list packages" } else { "pm list packages -3" }, self.deadlines.query)?))
+    }
+
+    /// What `app_info` reads of an installed app (#2443): `dumpsys package <package>`, and its base
+    /// APK's signing block in three small `exec-out` reads (the end of central directory record,
+    /// the block's footer, the block), never the whole APK. Not installed is an error; a signing
+    /// block that can't be read is [`AppSources::signing_error`].
+    pub fn app_sources(&self, package: &str) -> Result<AppSources, String> {
+        let package = package_name(package)?;
+        let dumpsys = self.shell(&format!("dumpsys package {package}"), self.deadlines.query)?;
+        if !dumpsys.contains(&format!("Package [{package}]")) {
+            return Err(format!("`{package}` isn't installed on {}", self.serial));
+        }
+        let base = self.apk_paths(package)?.into_iter().next();
+        // Signing is extra: an unreadable or ZIP64 APK answers empty signing and says why.
+        let (signing_block, signing_error) = match &base {
+            Some(apk) => match self.signing_block(apk) {
+                Ok(block) => (block, None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
+        };
+        Ok(AppSources { dumpsys, base_apk: base, signing_block, signing_error })
+    }
+
+    /// The signing block of the APK at `apk` on the device; `None` when it has none.
+    fn signing_block(&self, apk: &str) -> Result<Option<Vec<u8>>, String> {
+        use sim_core::apk_sign::{FOOTER_LEN, MAX_BLOCK, TAIL_LEN, block_len, central_directory_offset};
+        let q = shell_quote(apk);
+        // `tail -c +N` counts from 1.
+        let range = |start: u64, len: u64| format!("tail -c +{} {q} | head -c {len}", start + 1);
+        let tail = self.exec_out(&format!("tail -c {TAIL_LEN} {q}"), TAIL_LEN as usize + 1)?;
+        let cd = central_directory_offset(&tail).ok_or_else(|| format!("{apk} isn't a ZIP file this can read"))?;
+        let Some(footer_at) = cd.checked_sub(FOOTER_LEN) else { return Ok(None) };
+        let footer = self.exec_out(&range(footer_at, FOOTER_LEN), FOOTER_LEN as usize + 1)?;
+        let Some(len) = block_len(&footer) else { return Ok(None) };
+        let Some(start) = cd.checked_sub(len) else { return Ok(None) };
+        let block = self.exec_out(&range(start, len), MAX_BLOCK as usize + 1)?;
+        Ok((block.len() as u64 == len).then_some(block))
+    }
+
+    /// Presses Android keys with `adb shell input` (#2437): `command` is
+    /// [`sim_core::keys::stock_command`]'s, holding the keys for up to `hold`. `input` prints an
+    /// `Error:` line (and may still exit 0) for a key or option it doesn't take.
+    pub fn input_keys(&self, command: &str, hold: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + hold)?;
+        match out.lines().find(|l| l.contains("Error") || l.contains("Exception")) {
+            Some(line) => Err(format!("{command}: {}", line.trim())),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs one `input` command of [`sim_core::input`] (#2452), allowing it `lasting` beyond the
+    /// usual query deadline (a swipe blocks for its duration). `input` exits 0 on most failures,
+    /// so its output is read for them.
+    pub fn input(&self, command: &str, lasting: Duration) -> Result<(), String> {
+        let out = self.shell(command, self.deadlines.query + lasting)?;
+        sim_core::input::check_output(command, &out)
     }
 
     /// Opens `url` with whatever handles it (`am start -a android.intent.action.VIEW -d`).
@@ -647,6 +759,20 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.
+/// What [`Adb::app_sources`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSources {
+    /// `dumpsys package <package>`'s whole output.
+    pub dumpsys: String,
+    /// The base APK's path on the device (`pm path`'s first).
+    pub base_apk: Option<String>,
+    /// The base APK's v2/v3 signing block, `None` for an APK signed with v1 alone.
+    pub signing_block: Option<Vec<u8>>,
+    /// Why the signing block couldn't be read (an unreadable or ZIP64 APK); `None` when it was
+    /// read or the APK has none.
+    pub signing_error: Option<String>,
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -878,6 +1004,28 @@ mod tests {
         assert!(gone.starts_with("launching com.example.crash: Error: Activity class"), "{gone}");
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
         assert_eq!(f.calls.calls().len(), 3, "the bad name never reached adb: {:?}", f.calls.calls());
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn wait_foreground_returns_when_the_app_is_in_front_and_names_who_is_not() {
+        let f = fixture("frontwait");
+        // The fake guest keeps Settings in front.
+        f.adb.wait_foreground("com.android.settings", Duration::from_millis(50)).expect("in front");
+        let err = f.adb.wait_foreground("com.example.app", Duration::from_millis(250)).expect_err("behind");
+        assert!(err.contains("com.example.app didn't come to the front") && err.contains("in front: com.android.settings"), "{err}");
+        assert!(f.adb.wait_foreground("a b", Duration::ZERO).is_err(), "the package name is checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_foreground_retries_a_failed_read() {
+        let f = fixture("frontretry");
+        f.calls.put("foreground.fail", b"1");
+        f.adb.wait_foreground("com.android.settings", Duration::from_secs(5)).expect("one failed read doesn't end the wait");
+        f.calls.put("foreground.fail", b"1000");
+        let err = f.adb.wait_foreground("com.android.settings", Duration::from_millis(250)).expect_err("never reads");
+        assert!(err.contains("last read failed") && err.contains("closed"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
 

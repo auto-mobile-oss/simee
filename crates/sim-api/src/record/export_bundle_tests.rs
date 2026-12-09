@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::recording::tar::entries;
-use sim_core::recording::{Attachment, Manifest};
+use sim_recording::recording::tar::entries;
+use sim_recording::recording::{Attachment, Manifest};
 
 use super::read_tests::{Rig, event, logs_fixture, ms, write_track};
 
@@ -60,9 +60,9 @@ fn fixture(rig: &Rig) -> (String, PathBuf) {
                 kind: "perfetto".into(),
                 ..Default::default()
             });
-            m.tracks.events = Some(sim_core::recording::EventsTrack { file: "events.jsonl".into(), count: 5 });
+            m.tracks.events = Some(sim_recording::recording::EventsTrack { file: "events.jsonl".into(), count: 5 });
             m.tracks.network =
-                Some(sim_core::recording::NetworkTrack { file: "network/flows.jsonl".into(), count: 1, ..Default::default() });
+                Some(sim_recording::recording::NetworkTrack { file: "network/flows.jsonl".into(), count: 1, ..Default::default() });
         })
         .unwrap();
     (id, dir)

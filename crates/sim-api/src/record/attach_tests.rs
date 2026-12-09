@@ -10,9 +10,9 @@ use sim_core::clock::{ClockMap, Snapshot};
 use sim_core::perf::record::{Manifest as PerfRecord, Records};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
-use sim_core::recording::Manifest;
+use sim_recording::recording::Manifest;
 #[cfg(unix)]
-use sim_core::recording::{State, Video, VideoState};
+use sim_recording::recording::{State, Video, VideoState};
 
 use super::read_tests::Rig;
 use super::*;
@@ -340,7 +340,7 @@ fn samples_at_1_hz_for_ten_seconds_land_as_ten_rows_per_metric_at_the_right_time
 fn the_frame_passes_sink_hands_a_recording_its_metrics_only() {
     let (rig, id) = recording();
     let sink = perf_window::Sink { recorders: Arc::downgrade(&rig.rec) };
-    use sim_core::frames::SeriesSink;
+    use sim_trace::frames::SeriesSink;
     sink.append(
         "pixel",
         0,
@@ -423,7 +423,7 @@ fn at_stop_the_store_fills_what_the_sampler_missed_and_is_only_read() {
     assert_eq!(got, want);
     assert!(rows.windows(2).all(|w| w[0].0 <= w[1].0), "in time order, so the seek index holds");
     // The index was rewritten with the file: a reader finds the row at 4 s.
-    let mut reader = sim_core::recording::track::TrackReader::open(&dir.join("perf/samples.jsonl")).unwrap();
+    let mut reader = sim_recording::recording::track::TrackReader::open(&dir.join("perf/samples.jsonl")).unwrap();
     assert_eq!(reader.range(4 * s, 4 * s + 1, 10, None).unwrap().rows.len(), 1);
     let series_after: Vec<_> = std::fs::read_dir(rig.root.join("series/pixel")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(series_before, series_after, "the perf store's files are the ones it had");
@@ -544,17 +544,17 @@ fn a_rewritten_samples_file_reads_whole_with_or_without_its_index() {
     let rig = Rig::new();
     let path = rig.root.join("perf/samples.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let rows: Vec<sim_core::recording::events::Sample> =
-        (0..50).map(|i| sim_core::recording::events::Sample { t: i * 1_000_000_000, m: "frames.fps".into(), v: 60.0 }).collect();
+    let rows: Vec<sim_recording::recording::events::Sample> =
+        (0..50).map(|i| sim_recording::recording::events::Sample { t: i * 1_000_000_000, m: "frames.fps".into(), v: 60.0 }).collect();
     // An old pair whose index is for other data.
     super::read_tests::write_track(&path, &[json!({"t": 1, "m": "frames.fps", "v": 1.0})]);
     perf_window::rewrite(&path, &rows).unwrap();
-    let mut r = sim_core::recording::track::TrackReader::open(&path).unwrap();
+    let mut r = sim_recording::recording::track::TrackReader::open(&path).unwrap();
     assert_eq!(r.count().unwrap(), 50);
     assert_eq!(r.range(40_000_000_000, i64::MAX, 100, None).unwrap().rows.len(), 10);
     // Without the index the data still reads: it is rebuilt by a scan, never read at stale offsets.
-    std::fs::remove_file(sim_core::recording::track::index_path(&path)).unwrap();
-    let mut r = sim_core::recording::track::TrackReader::open(&path).unwrap();
+    std::fs::remove_file(sim_recording::recording::track::index_path(&path)).unwrap();
+    let mut r = sim_recording::recording::track::TrackReader::open(&path).unwrap();
     assert_eq!(r.range(40_000_000_000, i64::MAX, 100, None).unwrap().rows.len(), 10);
     assert!(!path.parent().unwrap().join(".fill").exists());
 }

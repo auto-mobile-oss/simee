@@ -1,5 +1,5 @@
 //! A device's live H.264 for a viewer in this process (#1175): the MCP server's `/stream.avcc`
-//! subscribes here and frames what arrives for a browser (`sim_core::avcc_stream`).
+//! subscribes here and frames what arrives for a browser (`sim_recording::avcc_stream`).
 //!
 //! A [`Feed`] is a subscription to the device's shared encoder (`sim_encode::hub`): it joins the
 //! encoder a stream or a recording already runs, whatever its fps and size, or opens one at the

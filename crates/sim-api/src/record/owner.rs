@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sim_core::perf::private_file;
-use sim_core::recording::RecordingStore;
+use sim_recording::recording::RecordingStore;
 
 const LOCK: &str = "owner.lock";
 const INFO: &str = "owner.json";
@@ -62,6 +62,9 @@ impl Drop for Guard {
             let _ = std::fs::remove_file(self.dir.join(INFO));
         }
         let _ = std::fs::remove_file(&self.info.socket);
+        // Unlock before the file closes: a child forked meanwhile (any `Command` in the process)
+        // shares the open file until it execs, and closing alone would leave the lock held by it.
+        let _ = self._lock.unlock();
     }
 }
 
@@ -137,8 +140,14 @@ pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> 
 pub(super) fn find(store: &RecordingStore, device: &str) -> Option<Info> {
     let dir = store.device_dir(device).ok()?;
     let lock = private_file().write(true).open(dir.join(LOCK)).ok()?;
-    if !matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)) {
-        return None;
+    match lock.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Ok(()) => {
+            // The probe's own shared hold: released by `unlock`, not by closing (see `Guard`).
+            let _ = lock.unlock();
+            return None;
+        }
+        Err(std::fs::TryLockError::Error(_)) => return None,
     }
     // Read after the lock is seen held: a new owner replaces its predecessor's file just after
     // taking the lock, and a file read before that is the dead one's.

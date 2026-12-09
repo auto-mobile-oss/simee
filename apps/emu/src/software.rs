@@ -97,6 +97,7 @@ pub fn boot(
     {
         anyhow::bail!(why);
     }
+    instance::refuse_without_renderer(&avd, opts)?;
     if opts.net_segment.is_some() {
         anyhow::bail!("-net-segment isn't available in software mode yet (a second NIC would need QEMU's vhost-user net; #539)");
     }
@@ -142,11 +143,16 @@ pub fn boot(
     opts.camera_links(|k| avd.get(k).map(str::to_string))
         .into_iter()
         .for_each(|(f, s)| emu_vmm::pipe::camera::Cameras::global().link(f, s));
-    let adb_port = inst.console_port + 1;
+    // While an adb server lists this instance the thread follows its device list with no timer
+    // (#2722, #2814); once the server goes away or drops it, it re-announces every few seconds.
+    let (console_port, adb_port) = (inst.console_port, inst.console_port + 1);
     let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
         loop {
-            std::thread::sleep(crate::ADB_REANNOUNCE);
-            emu_vmm::pipe::adb::AdbService::announce_port(adb_port);
+            crate::adb_announce_turn(
+                || emu_vmm::pipe::adb::AdbService::follow_listing(console_port),
+                || std::thread::sleep(crate::ADB_REANNOUNCE),
+                || emu_vmm::pipe::adb::AdbService::announce_port(adb_port),
+            );
         }
     });
     console::serve(

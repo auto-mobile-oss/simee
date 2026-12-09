@@ -8,12 +8,12 @@
 //! by size and SHA-256 in `adb-pin.txt`; one that differs is deleted, never unpacked.
 use std::path::{Path, PathBuf};
 
-use crate::{Download, Error, Host, Manifest, Result, Revision, Sdk, io, tracing};
+use crate::{Download, Error, Host, Manifest, Result, Revision, Sdk, install_dir, io, tracing};
 
 /// The repository package this build stands in for.
 pub const PACKAGE: &str = "platform-tools";
 /// Where simee's releases are served from.
-pub const RELEASES_URL: &str = "https://github.com/kaeawc/simee/releases/download/";
+pub const RELEASES_URL: &str = "https://github.com/auto-mobile-oss/simee/releases/download/";
 
 /// The text of `adb-pin.txt`.
 const PIN: &str = include_str!("../adb-pin.txt");
@@ -117,12 +117,25 @@ impl Sdk {
     /// checked against `pin`'s size and SHA-256 (a bad archive is deleted), then installed like any
     /// package (sha1 too, stage, apply, rollback copy, history).
     pub fn install_adb(&self, d: &Download, pin: &Pin) -> Result<PathBuf> {
+        self.install_adb_inner(d, pin, false).map(|p| p.unwrap_or_default())
+    }
+
+    /// [`Sdk::install_adb`] for a first install: `None`, replacing nothing, when the package
+    /// appeared while this run fetched it (see [`Sdk::install_new`]).
+    pub fn install_adb_new(&self, d: &Download, pin: &Pin) -> Result<Option<PathBuf>> {
+        self.install_adb_inner(d, pin, true)
+    }
+
+    fn install_adb_inner(&self, d: &Download, pin: &Pin, only_new: bool) -> Result<Option<PathBuf>> {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let part = dl.join(format!("{}.part", d.file_name()));
         // The package lock covers the fetch too: two runs resuming into one `.part` would corrupt
         // it and fail the SHA-256 check.
         let _lock = self.lock_package(&d.path)?;
+        if only_new && self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
         self.fetch_archive(d, &part)?;
         let got = std::fs::metadata(&part).map_err(io(&part))?.len();
         if got != pin.size {
@@ -136,7 +149,10 @@ impl Sdk {
             return Err(Error::Verify { path: part, what: "sha256", expected: pin.sha256.clone(), got: sha });
         }
         let staged = self.stage_locked(d, false, |_| Ok(()))?;
-        Ok(self.apply_locked(&staged, "install")?.dest)
+        if only_new && self.is_installed(&install_dir(&d.path)) {
+            return Ok(None);
+        }
+        Ok(Some(self.apply_locked(&staged, "install")?.dest))
     }
 }
 

@@ -1,7 +1,7 @@
 //! The audio tap of a take (#1057; design: docs/design/record-playback.md, "Ownership" and "The
 //! files"): an [`AudioSource`] (an iOS device's own `sim-audio` stream tap, an Android device's
 //! emu tee (#1058), a fake in tests) read
-//! on a thread of its own into `audio/` by `sim_core::recording::audio::Writer`.
+//! on a thread of its own into `audio/` by `sim_recording::recording::audio::Writer`.
 //!
 //! The recorder starts its **own** tap, independent of `audio_capture_*` (which belong to their
 //! caller): two taps of one device both capture (measured on the host, #1057). The tap waits for
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use sim_audio::stream::Buffer;
 use sim_core::platform::Platform;
-use sim_core::recording::audio::{Summary, Writer};
+use sim_recording::recording::audio::{Summary, Writer};
 
 /// One running audio source of a device.
 pub struct AudioSource {
