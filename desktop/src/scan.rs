@@ -85,8 +85,9 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
     out
 }
 
-/// One scan with no scope and nothing selected, for tests elsewhere.
-#[cfg(test)]
+/// One scan with no scope and nothing selected, for tests elsewhere. Its one caller is compiled
+/// off macOS only, so on macOS this would be dead code (`-D warnings` in clippy).
+#[cfg(all(test, not(target_os = "macos")))]
 pub fn scan_for_test(ctx: Result<&Context, &str>, android: &sim_android::Android) -> Scan {
     scan(ctx, android, &mut scope::Scope::default(), None)
 }
