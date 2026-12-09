@@ -39,12 +39,14 @@ use crate::pointer_mark::{self, PointerMark};
 pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
+mod act;
 mod app_state;
 mod golden;
 mod park;
 mod paste;
 mod ready;
 mod text;
+pub(crate) use act::{act_node, global as global_action};
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
 pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};

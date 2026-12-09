@@ -138,6 +138,31 @@ fn clashing_window_ids_and_keys_are_made_unique() {
     assert!(ids.iter().all(|&id| (0..=0x7fff_ffff).contains(&id)));
 }
 
+#[test]
+fn every_key_a_frame_sends_locates_its_node_with_its_ax_identity() {
+    // `act` (#2429) finds the node a frame's (window, key) names, suffixed keys included, and acts
+    // on that node's AX identity.
+    for capture in [KEYBOARD, ALERT] {
+        let o = observe(capture);
+        let v = frame(&o, 1);
+        let mut checked = 0;
+        for w in v["windows"].as_array().expect("windows") {
+            let id = w["id"].as_i64().expect("id");
+            for n in nodes(&w["root"]) {
+                let key = n["key"].as_str().expect("key");
+                let (window, found) = locate(&o, id, key).unwrap_or_else(|| panic!("{key} in {id}"));
+                assert_eq!(window.pid, w["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).expect("pid"));
+                assert_eq!((found.label.as_deref(), found.id.as_str()), (n["label"].as_str(), n["id"].as_str().expect("id")), "{key}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "{checked}");
+        assert!(locate(&o, 1, "nothing").is_none(), "an unknown window");
+        let first = v["windows"][0]["id"].as_i64().expect("id");
+        assert!(locate(&o, first, "no/such/key").is_none(), "an unknown key");
+    }
+}
+
 /// An observation as the helper answered it with one process failing (`ios_ax_tests.rs`'s capture
 /// shape): an app whose accessibility server isn't loaded, beside SpringBoard.
 fn with_failed_app() -> Observation {

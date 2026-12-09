@@ -756,6 +756,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "platform": "android",
         "sdk_root": scan.sdk_root,
         "renderer_lib64": renderer_lib64,
+        "renderer_override_error": scan.sdk_root.as_deref().and_then(|sdk| renderer_override_error(sdk, emu_sdk::renderer::override_source())),
         "avd_homes": homes_out,
         "running": running_out,
         "items": items,
@@ -953,6 +954,17 @@ fn system_images(
             item
         })
         .collect()
+}
+
+/// Why the renderer override (`SIMEE_RENDERER` or `-renderer`, as `source`) is invalid, with the fix,
+/// or `None` when there is none or it is fine. `renderer_lib64` and the items use the lenient choice
+/// (what would load without the override), which would otherwise hide this: emu itself refuses to
+/// boot with a bad override (#2373, #2848).
+fn renderer_override_error(sdk: &Path, source: Option<(PathBuf, &str)>) -> Option<String> {
+    source.as_ref()?;
+    emu_sdk::renderer::choose_named(sdk, source)
+        .err()
+        .map(|e| format!("{e}; unset it, or point it at a directory with a valid renderer (a `lib64` of the emulator's libraries)"))
 }
 
 /// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them

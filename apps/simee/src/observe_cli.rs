@@ -73,7 +73,9 @@ pub struct ActArgs {
     /// The node's `key` in that window.
     pub key: String,
     /// An action the node lists (`click`, `scroll_forward`, `set_text`, `custom:<label>`...) or
-    /// `clear_text`; iOS: `set_text`, `append_text` or `clear_text` on a text field.
+    /// `clear_text`; iOS (`simee help act`): `click`, `long_click`, `increment`, `decrement`,
+    /// `show_on_screen`, `scroll_forward`, `dismiss`, `focus`, `activate_link`, `custom:<name>`...,
+    /// and `set_text`, `append_text` or `clear_text` on a text field.
     pub action: String,
     /// `set_text`'s and `append_text`'s text (`args.text`).
     #[arg(long)]
@@ -85,7 +87,7 @@ pub struct ActArgs {
     /// observe (`{"label":"Battery"}`): a recycled row now showing something else answers `stale`.
     #[arg(long)]
     pub expect: Option<String>,
-    /// iOS: which path edits the text (`auto`, `native`, `stock`); only native exists.
+    /// iOS: which path acts (`auto`, `native`, `stock`); only native exists.
     #[arg(long)]
     pub backend: Option<String>,
 }
@@ -96,6 +98,7 @@ pub struct GlobalArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     pub device: String,
     /// `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`...
+    /// (iOS: `home`).
     pub action: String,
 }
 
