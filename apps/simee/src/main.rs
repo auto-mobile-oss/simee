@@ -1513,6 +1513,12 @@ enum Cmd {
     GlobalAction(observe_cli::GlobalArgs),
     /// The node at a screen pixel, from one observe read: its window, key and fields
     HitTest(observe_cli::HitArgs),
+    /// The software keyboard: shown, its type and return key, as one JSON line; `--hide` hides it
+    /// first and waits for it to go
+    Keyboard(observe_cli::KeyboardArgs),
+    /// Perform the focused text field's editor action (go, search, send, done, next), as its
+    /// return key does; refused when no keyboard is shown or its return key is another action
+    ImeAction(observe_cli::ImeActionArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
     /// App Switcher is up. Prints one `field: value` line per known field
@@ -3335,6 +3341,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = wake_and_unlock_params(&device, pin, timeout, backend);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("wake_and_unlock", params)?)?)?;
         }
+        Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
+        Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::Foreground { device, backend, json } => {
             let r = call("foreground", json!({"device": device, "backend": backend}))?;
             if json {

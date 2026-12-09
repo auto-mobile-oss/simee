@@ -313,6 +313,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `act`
   - `global_action`
   - `wake_and_unlock`
+  - `keyboard`
+  - `ime_action`
   - `sensor`
   - `shake`
   - `motion_trace`
@@ -850,6 +852,8 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `fault`
 - `foreground`
 - `wake_and_unlock`
+- `keyboard`
+- `ime_action`
 - `app_state`
 - `wait_for_app_state`
 - `background_app`

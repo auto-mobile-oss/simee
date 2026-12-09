@@ -134,8 +134,12 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
 fn store() -> Result<Store, String> {
     #[cfg(test)]
     {
-        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        Ok(Store::new(ROOT.get_or_init(|| PathBuf::from("/tmp").join(format!("sa-mem-perf-{}", std::process::id()))).clone()))
+        // A fresh private directory per process (never a name a reused pid would find again); a static
+        // is never dropped, so the next process's `private_state_dir` reaps it (#2833).
+        static ROOT: std::sync::OnceLock<crate::PrivateStateDir> = std::sync::OnceLock::new();
+        Ok(Store::new(
+            ROOT.get_or_init(|| crate::private_state_dir("sa-mem-perf").expect("a private dir for the test")).path().join("perf"),
+        ))
     }
     #[cfg(not(test))]
     Store::default_root(|k| std::env::var(k).ok()).map(Store::new).ok_or_else(Store::no_default_root)

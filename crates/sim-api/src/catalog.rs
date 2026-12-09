@@ -63,6 +63,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "hit_test" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
+        // The software keyboard (#2436): reads, or with `hide` hides it (`call_effect`: a read
+        // without); an editor action is input, as `act` is.
+        "keyboard" => Set,
+        "ime_action" => Act,
         // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
         // change what's running and may lose the app's unsaved state, as `kill` does.
         "app_state" | "wait_for_app_state" => Read,
@@ -354,6 +358,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
+    // `keyboard` hides the keyboard only with `hide: true` (#2436).
+    if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
@@ -520,6 +528,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" => Input,
+        "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
