@@ -731,8 +731,7 @@ impl Android {
     ) -> Result<Vec<BootOutcome>, String> {
         let locks = emu_avd::port_lock_dir();
         let free = |p: u16| port_usable(locks.as_deref(), p, port_free);
-        // A farm stays silent: N devices would open N host audio streams.
-        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.launch_command(Some(port), false), hook)
+        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.farm_launch_command(port), hook)
     }
 
     #[cfg(all(test, unix))]
@@ -1707,6 +1706,17 @@ impl Device {
                 cmd.arg(format!("-camera-{facing}")).arg(camera_arg(&avd.dir, &facing, &source));
             }
         }
+        cmd
+    }
+
+    /// How [`Android::boot_many`] starts a device on `port`. A farm stays silent (N devices would
+    /// open N host audio streams), and its sensors send on enable and change, not every
+    /// `set-delay` tick (`-sensors-on-change`, #2722): an idle device's sensor feed then costs no
+    /// host wakeups. emu keeps stock's every-tick feed below API 31, whose sensors HAL needs it;
+    /// a lone `boot` keeps stock's feed everywhere.
+    fn farm_launch_command(&self, port: u16) -> Command {
+        let mut cmd = self.launch_command(Some(port), false);
+        cmd.arg("-sensors-on-change");
         cmd
     }
 
@@ -4640,6 +4650,23 @@ esac
         assert_eq!(Path::new(&args[at + 1]), emu_avd::state_dir(&d.avd.as_ref().expect("avd").dir).join(LOGCAT_FILE));
         let at = args.iter().position(|a| a == "-logcat").expect("-logcat");
         assert_eq!(args[at + 1], LOGCAT_FILTER);
+    }
+
+    /// A farm's devices get the on-change sensor feed (no idle wakeups, #2722); a lone boot keeps
+    /// stock's every-tick feed.
+    #[test]
+    fn farm_launches_send_sensors_on_change_and_lone_boots_do_not() {
+        let f = fixture("farm-sensors");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        let args = |c: Command| -> Vec<String> { c.get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
+        let farm = args(d.farm_launch_command(5600));
+        assert!(farm.iter().any(|a| a == "-sensors-on-change"), "{farm:?}");
+        assert!(farm.iter().any(|a| a == "-no-audio"), "a farm stays silent: {farm:?}");
+        assert_eq!(farm[farm.iter().position(|a| a == "-port").expect("-port") + 1], "5600");
+        for audio in [false, true] {
+            assert!(!args(d.launch_command(None, audio)).iter().any(|a| a == "-sensors-on-change"));
+        }
     }
 
     #[test]
