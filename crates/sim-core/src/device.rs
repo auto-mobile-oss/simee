@@ -121,6 +121,12 @@ pub struct RuntimeInfo {
     /// that runs it, a service restart for an image that isn't mounted, or a download.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability_fix: Option<String>,
+    /// The identifiers of the device types the runtime runs, when it lists them
+    /// (`supportedDeviceTypes`); empty when it doesn't (then it runs every type of its OS). A
+    /// device-specific runtime (`iOS-27-2-iPhone19-4`) lists one. Not in `runtimes`' output: it
+    /// is for picking a runtime ([`resolve_runtime`], [`default_runtime`]).
+    #[serde(skip)]
+    pub supported_device_types: Vec<String>,
 }
 
 /// Whether `runtime` names one of the usable `runtimes`, by identifier or name (ignoring case):
@@ -158,9 +164,28 @@ fn bare_version(q: &str) -> Option<Vec<u64>> {
 /// The usable runtime `query` names: an identifier or name (ignoring case), else a version prefix
 /// of one OS: `iOS 26` is the newest `iOS 26.x`, and a bare `26.5` or `26` is the newest iOS runtime
 /// of that version (`default_os` says which OS a bare number means). `None` when nothing matches.
-pub fn resolve_runtime<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str) -> Option<&'a RuntimeInfo> {
+///
+/// When `device_type` (an identifier) is given, a runtime that runs it wins over one that doesn't,
+/// and of two runtimes of one version the one that runs more device types wins: `27.2` is
+/// `iOS-27-2`, not the device-specific `iOS-27-2-iPhone19-4` that shares its name and version
+/// (#2854). When no match runs it, the pick is as without a device type, so `create` names the
+/// types the runtime does run.
+pub fn resolve_runtime<'a>(
+    runtimes: &'a [RuntimeInfo],
+    query: &str,
+    default_os: &str,
+    device_type: Option<&str>,
+) -> Option<&'a RuntimeInfo> {
+    device_type.and_then(|t| resolve_for(runtimes, query, default_os, Some(t))).or_else(|| resolve_for(runtimes, query, default_os, None))
+}
+
+fn resolve_for<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str, device_type: Option<&str>) -> Option<&'a RuntimeInfo> {
     let usable = || runtimes.iter().filter(|r| r.available);
-    if let Some(r) = usable().find(|r| runtime_is(r, query)) {
+    if let Some(r) = usable().find(|r| r.identifier.eq_ignore_ascii_case(query)) {
+        return Some(r);
+    }
+    // A name can be shared (`iOS 27.2`), so a name match is ranked like a version match.
+    if let Some(r) = usable().filter(|r| r.name.eq_ignore_ascii_case(query) && runs(r, device_type)).max_by_key(|r| rank(r)) {
         return Some(r);
     }
     let (os, want) = match bare_version(query) {
@@ -177,20 +202,48 @@ pub fn resolve_runtime<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os:
     usable()
         .filter(|r| runtime_family(&r.name) == os || runtime_family(&r.identifier) == os)
         .filter(|r| {
-            let have = version_numbers(&r.name);
+            let have = runtime_version(r);
             have.len() >= want.len() && have[..want.len()] == want[..]
         })
-        .max_by_key(|r| version_numbers(&r.name))
+        .filter(|r| runs(r, device_type))
+        .max_by_key(|r| rank(r))
+}
+
+/// Whether runtime `r` runs device type `device_type` (an identifier): always when either is
+/// unknown, as a runtime that lists no types runs every type of its OS.
+fn runs(r: &RuntimeInfo, device_type: Option<&str>) -> bool {
+    match device_type {
+        Some(t) if !r.supported_device_types.is_empty() => r.supported_device_types.iter().any(|s| s.eq_ignore_ascii_case(t)),
+        _ => true,
+    }
+}
+
+/// A runtime's version, from its name (`iOS 27.2`): both iOS 27.2 runtimes, the general one and
+/// the device-specific one, carry the same name and version string.
+fn runtime_version(r: &RuntimeInfo) -> Vec<u64> {
+    version_numbers(&r.name)
+}
+
+/// How runtimes of one OS rank: the newest version, then the one that runs the most device types
+/// (one that lists none runs them all), so a device-specific runtime only wins when it is all
+/// there is for a device type.
+fn rank(r: &RuntimeInfo) -> (Vec<u64>, usize) {
+    let breadth = if r.supported_device_types.is_empty() { usize::MAX } else { r.supported_device_types.len() };
+    (runtime_version(r), breadth)
 }
 
 /// The newest usable runtime that runs `form_factor` devices: what `create` uses when the call
-/// names none.
-pub fn default_runtime(runtimes: &[RuntimeInfo], form_factor: Option<crate::form_factor::FormFactor>) -> Option<&RuntimeInfo> {
+/// names none. With `device_type` (an identifier), the newest that runs it, when one does; of one
+/// version, the runtime that runs the most device types ([`resolve_runtime`]).
+pub fn default_runtime<'a>(
+    runtimes: &'a [RuntimeInfo],
+    form_factor: Option<crate::form_factor::FormFactor>,
+    device_type: Option<&str>,
+) -> Option<&'a RuntimeInfo> {
     let form_factor = form_factor.unwrap_or(crate::form_factor::FormFactor::Phone);
-    runtimes
-        .iter()
-        .filter(|r| r.available && crate::form_factor::runtime_fits(Platform::Ios, form_factor, &r.identifier))
-        .max_by_key(|r| version_numbers(&r.name))
+    let fitting =
+        || runtimes.iter().filter(move |r| r.available && crate::form_factor::runtime_fits(Platform::Ios, form_factor, &r.identifier));
+    device_type.and_then(|t| fitting().filter(|r| runs(r, Some(t))).max_by_key(|r| rank(r))).or_else(|| fitting().max_by_key(|r| rank(r)))
 }
 
 /// The installed Android image `create` uses when the call names none: the newest one that fits
@@ -602,6 +655,7 @@ mod tests {
             platform: Platform::Ios,
             availability_error: None,
             availability_fix: None,
+            supported_device_types: Vec::new(),
         }
     }
 
@@ -983,7 +1037,7 @@ mod tests {
     fn bare_versions_and_os_prefixes_pick_the_newest_match() {
         let all =
             [ios_rt("18.6"), ios_rt("26.0"), ios_rt("26.5"), rt("watchOS 26.5", "com.apple.CoreSimulator.SimRuntime.watchOS-26-5", true)];
-        let pick = |q: &str, os: &str| resolve_runtime(&all, q, os).map(|r| r.name.clone());
+        let pick = |q: &str, os: &str| resolve_runtime(&all, q, os, None).map(|r| r.name.clone());
         assert_eq!(pick("26.5", "iOS").as_deref(), Some("iOS 26.5"));
         assert_eq!(pick("iOS 26", "iOS").as_deref(), Some("iOS 26.5"));
         assert_eq!(pick("26", "watchOS").as_deref(), Some("watchOS 26.5"));
@@ -994,6 +1048,57 @@ mod tests {
         assert_eq!(pick("iOS 2", "iOS"), None, "2 is not 26");
     }
 
+    /// Xcode 27.2's two iOS 27.2 runtimes, as CoreSimulator lists them (2026-12-09): the general
+    /// one and a device-specific one with the same name and version that runs one device type.
+    fn ios_27_2_pair() -> [RuntimeInfo; 3] {
+        const ID: &str = "com.apple.CoreSimulator.SimDeviceType.";
+        let mut general = ios_rt("27.2");
+        general.build = "24B8117".into();
+        general.supported_device_types =
+            ["iPhone-17", "iPhone-17-Pro", "iPhone-Air", "iPad-Pro-11-inch-M5-12GB"].map(|t| format!("{ID}{t}")).into();
+        let mut specific = rt("iOS 27.2", "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4", true);
+        specific.build = "24B91016s".into();
+        specific.supported_device_types = vec![format!("{ID}iPhone-Duo")];
+        let mut older = ios_rt("26.5");
+        older.supported_device_types = general.supported_device_types.clone();
+        // Listed after the general one, as the service lists them: the old pick took the last of
+        // the tie.
+        [older, general, specific]
+    }
+
+    #[test]
+    fn a_bare_version_is_the_general_runtime_not_a_device_specific_one_of_the_same_name() {
+        let all = ios_27_2_pair();
+        let general = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
+        let specific = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4";
+        let pick = |q: &str, t: Option<&str>| resolve_runtime(&all, q, "iOS", t).map(|r| r.identifier.as_str());
+        let phone = Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17");
+        for q in ["27.2", "27", "iOS 27.2", "ios 27"] {
+            assert_eq!(pick(q, phone), Some(general), "{q}");
+            assert_eq!(pick(q, None), Some(general), "{q}, no device type: the one that runs more");
+        }
+        // The device it was made for gets it, and naming it by identifier always does.
+        assert_eq!(pick("27.2", Some("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")), Some(specific));
+        assert_eq!(pick(specific, phone), Some(specific));
+        // A type no match runs picks as without one, so `create` says what the runtime runs.
+        assert_eq!(pick("27.2", Some("com.apple.CoreSimulator.SimDeviceType.iPhone-6")), Some(general));
+        assert_eq!(pick("26", phone).map(|id| id.ends_with("iOS-26-5")), Some(true));
+    }
+
+    #[test]
+    fn the_default_runtime_skips_a_device_specific_one_unless_the_type_needs_it() {
+        let all = ios_27_2_pair();
+        let pick = |t: Option<&str>| default_runtime(&all, None, t).map(|r| r.identifier.as_str());
+        let general = Some("com.apple.CoreSimulator.SimRuntime.iOS-27-2");
+        assert_eq!(pick(None), general);
+        assert_eq!(pick(Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17")), general);
+        assert_eq!(
+            pick(Some("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")),
+            Some("com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4")
+        );
+        assert_eq!(pick(Some("com.apple.CoreSimulator.SimDeviceType.iPhone-6")), general, "none runs it: the newest");
+    }
+
     #[test]
     fn the_default_runtime_is_the_newest_that_runs_the_form_factor() {
         use crate::form_factor::FormFactor;
@@ -1002,9 +1107,9 @@ mod tests {
             r.available = false;
             r
         }];
-        assert_eq!(default_runtime(&all, None).map(|r| r.name.as_str()), Some("iOS 26.5"));
-        assert_eq!(default_runtime(&all, Some(FormFactor::Watch)).map(|r| r.name.as_str()), Some("watchOS 11.0"));
-        assert_eq!(default_runtime(&all, Some(FormFactor::Tv)), None);
+        assert_eq!(default_runtime(&all, None, None).map(|r| r.name.as_str()), Some("iOS 26.5"));
+        assert_eq!(default_runtime(&all, Some(FormFactor::Watch), None).map(|r| r.name.as_str()), Some("watchOS 11.0"));
+        assert_eq!(default_runtime(&all, Some(FormFactor::Tv), None), None);
     }
 
     #[test]
@@ -1018,6 +1123,7 @@ mod tests {
             platform: Platform::Android,
             availability_error: None,
             availability_fix: None,
+            supported_device_types: Vec::new(),
         };
         let all = [
             img("system-images;android-36;google_apis;arm64-v8a"),
