@@ -47,15 +47,14 @@ fn archive(work: &Path, revision: &str) -> Download {
 
 /// An SDK with platform-tools 36 installed, a state directory, and the work directory.
 struct World {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     sdk: Sdk,
     state: PathBuf,
 }
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("simee-change-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new(&format!("simee-change-{name}"));
         fs::create_dir_all(&root).expect("root");
         let mut sdk = Sdk::new(root.join("sdk")).expect("sdk");
         sdk.quiet = true;
@@ -98,12 +97,6 @@ impl World {
         let mut sdk = self.sdk.clone();
         sdk.history = self.state.join("tooling/history.jsonl");
         sdk.history_entries()
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

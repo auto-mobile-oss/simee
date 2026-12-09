@@ -951,9 +951,10 @@ mod tests {
     /// #409: a set is named by its real directory, symlinks resolved (`/tmp` is `/private/tmp` on
     /// macOS), so two spellings of one set share one connection; a part that doesn't exist yet
     /// (a set `create` will make) keeps its name under its real parent.
+    #[cfg(unix)] // a device set is a `/`-rooted path (iOS simulators, macOS hosts); a Windows temp dir is not
     #[test]
     fn a_device_set_is_named_by_its_real_directory() {
-        let dir = std::path::PathBuf::from("/tmp").join(format!("simee-409-real-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short("simee-409-real");
         std::fs::create_dir_all(dir.join("set")).expect("dir");
         let real = dir.canonicalize().expect("real");
         let named = |set: String| device_set_with(&json!({"set": set}), None).expect("set").expect("a set");
@@ -962,7 +963,6 @@ mod tests {
         assert_eq!(named(format!("{}/./set/", dir.display())), shown(&real.join("set")));
         assert_eq!(named(shown(&dir.join("new/set"))), shown(&real.join("new/set")), "made later by create");
         assert_eq!(device_set_with(&json!({}), Some(&shown(&dir.join("set")))), Ok(Some(shown(&real.join("set")))), "the environment's");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -998,13 +998,14 @@ mod tests {
         assert!(std::panic::catch_unwind(|| taking_bytes(|| panic!("in the call"))).is_err());
         assert_eq!(inline(), Ok(base64));
         // With `path` the file holds them and nothing is inline.
-        let path = std::env::temp_dir().join(format!("simee-png-result-{}.png", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-png-result");
+        let path = dir.join("shot.png");
         let (saved, bytes) = taking_bytes(|| png_result(2, 1, &png, &json!({"path": path.to_str()})));
         assert_eq!((saved.map(|r| r["width"].clone()), bytes), (Ok(json!(2)), None));
         assert_eq!(std::fs::read(&path).ok(), Some(png.clone()));
         std::fs::remove_file(&path).ok();
         // A write that fails names the file and why (#801), not a bare OS error.
-        let missing = path.with_file_name(format!("simee-no-dir-{}", std::process::id())).join("e.png");
+        let missing = dir.join("no-dir").join("e.png");
         let e = png_result(2, 1, &png, &json!({"path": missing.to_str()})).expect_err("no directory");
         assert!(e.starts_with(&format!("can't write {}: its directory ", missing.display())) && e.ends_with(" doesn't exist"), "{e}");
         // The same before another process writes it.
@@ -1068,7 +1069,8 @@ mod tests {
         let (result, bytes) = taking_bytes(|| shaped_result(&frame, &shot_shape(&json!({"format": "jpeg"})).expect("shape"), &json!({})));
         let len = bytes.as_ref().map(Vec::len).expect("taken");
         assert_eq!(result.expect("jpeg")["jpeg"], json!({"binary": len}));
-        let path = std::env::temp_dir().join(format!("simee-shot-{}.jpg", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-shot");
+        let path = dir.join("shot.jpg");
         let saved = shaped_png_result(40, 20, png.clone(), &json!({"format": "jpeg", "path": path.to_str()})).expect("saved");
         assert_eq!((saved["path"].as_str(), saved["format"].clone(), saved.get("jpeg")), (path.to_str(), json!("jpeg"), None));
         assert!(std::fs::read(&path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));

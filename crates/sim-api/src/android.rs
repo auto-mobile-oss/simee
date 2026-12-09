@@ -1441,7 +1441,7 @@ mod tests {
 
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
-    fn session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_with(tag, |_, _| {})
     }
 
@@ -1449,8 +1449,8 @@ mod tests {
     fn session_with(
         tag: &str,
         setup: impl FnOnce(&mut sim_android::Android, &FakeAdb),
-    ) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-{tag}-{}", std::process::id()));
+    ) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-app-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -1466,7 +1466,7 @@ mod tests {
 
     /// [`session`] whose device has simee's settings agent running: a [`FakeSettingsAgent`] that
     /// adb's next forward reaches, and a dex this host would push.
-    fn agent_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
+    fn agent_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
         let agent = sim_android::testing::FakeSettingsAgent::start();
         let (s, root, adb, emulator) = session_with(tag, |android, adb| {
             adb.forward_to(agent.port);
@@ -1491,7 +1491,7 @@ mod tests {
 
     #[test]
     fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-foreign-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-foreign");
         let abi = foreign_abi();
         let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
         std::fs::create_dir_all(&image).expect("image dir");
@@ -1517,7 +1517,6 @@ mod tests {
         let err = out["devices"][0]["error"].as_str().unwrap_or_default();
         assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
         assert_eq!(out["failed"], 1, "{out}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The parameters a dispatch test calls a two-backend method with (beside `device`).
@@ -1855,7 +1854,7 @@ mod tests {
 
     /// [`session`] on a host that can't supply simee's guest agent (its dex is missing), so
     /// `auto` runs stock and says why.
-    fn agentless_session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn agentless_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_with(tag, |android, _| android.settings_agent_dex = Some(android.env.avd_home.with_file_name("no-such-agent.dex")))
     }
 
@@ -2982,7 +2981,7 @@ mod tests {
     /// why; `native` is refused with the fix; `button` stays native (the stock console takes it).
     #[test]
     fn touch_falls_back_to_adb_under_the_stock_emulator() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputstock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-inputstock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3000,14 +2999,13 @@ mod tests {
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
         assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not
     /// turn the refusal into an adb touch), before any adb call.
     #[test]
     fn touch_on_a_tv_is_refused_on_every_path() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-inputtv-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-inputtv");
         let image = root.join("sdk/system-images/android-34/android-tv/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3033,7 +3031,6 @@ mod tests {
         let e = run(&mut s, "tap", json!({"x": -1, "y": 2})).expect_err("negative");
         assert!(e.contains("`x` must be a pixel"), "{e}");
         assert_eq!(adb.calls().len(), n, "no adb call");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// `wait_idle` (#2448): native counts emu's frames, stock the app's (every process summed);
@@ -3058,7 +3055,7 @@ mod tests {
         );
         std::fs::remove_dir_all(&root).ok();
 
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-idlestock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-idlestock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3074,7 +3071,6 @@ mod tests {
         assert!(auto["fallback_reason"].as_str().is_some_and(|r| r.contains("needs simee's emu")), "{auto}");
         let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "backend": "native"})).expect_err("no counter");
         assert!(e.contains("needs simee's emu"), "{e}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// `wait_idle`'s stock path (#2622) waits for an app that hasn't drawn yet (right after
@@ -3120,7 +3116,7 @@ mod tests {
 
     #[test]
     fn audio_capture_needs_simees_emu() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-audiostock-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-app-audiostock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -3132,7 +3128,6 @@ mod tests {
         let mut s = Session::with_android(android);
         let err = run(&mut s, "audio_capture_start", json!({})).expect_err("stock");
         assert!(err.contains("needs simee's emu"), "{err}");
-        std::fs::remove_dir_all(root).ok();
     }
 
     /// The iOS side is untouched: the same platforms and the same result shapes.

@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_route_file_is_read_by_path() {
-        let dir = std::env::temp_dir().join(format!("simee-route-file-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-route-file");
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("r.gpx");
         std::fs::write(&path, r#"<gpx><wpt lat="1" lon="2"/><wpt lat="1.001" lon="2"/></gpx>"#).expect("write");
@@ -848,18 +848,12 @@ mod tests {
 
         struct Fixture {
             s: Session,
-            root: std::path::PathBuf,
+            root: sim_core::scratch::Scratch,
             emulator: FakeEmulator,
         }
 
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.root);
-            }
-        }
-
         fn fixture(tag: &str) -> Fixture {
-            let dir = std::path::PathBuf::from("/tmp").join(format!("sa-route-{tag}-{}", std::process::id()));
+            let dir = sim_core::scratch::Scratch::short(&format!("sa-route-{tag}"));
             let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");

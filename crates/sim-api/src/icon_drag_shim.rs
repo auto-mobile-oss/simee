@@ -91,7 +91,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stage_copies_to_a_stable_path_named_for_the_shim() {
-        let dir = std::env::temp_dir().join(format!("simee-icondrag-stage-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-icondrag-stage");
         std::fs::create_dir_all(&dir).expect("dir");
         let built = dir.join("icon_drag_shim-0123.dylib");
         std::fs::write(&built, b"shim").expect("write");
@@ -99,6 +99,5 @@ mod tests {
         assert_eq!(staged.file_name().and_then(|n| n.to_str()), Some(SHIM_NAME));
         assert!(staged.parent().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().starts_with(STAGED_PREFIX)));
         assert_eq!(stage(&dir, &built).expect("again"), staged);
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

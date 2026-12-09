@@ -1026,8 +1026,7 @@ mod tests {
         for other in ["simee-state-123-0a1b", "simee-state-x-y-0a1b", "simee-state-x-12-zz", "simee-desktop-12-ab", "simee-state-x-12-"] {
             assert_eq!(private_owner(other), None, "{other}");
         }
-        let temp = std::env::temp_dir().join(format!("simee-reap-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp);
+        let temp = sim_core::scratch::Scratch::new("simee-reap-test");
         let me = std::process::id();
         let names = [
             "simee-state-t-1001-ab".to_owned(),
@@ -1041,7 +1040,6 @@ mod tests {
         reap_private_state_dirs(&temp, |pid| pid == 1002);
         let left: Vec<bool> = names.iter().map(|n| temp.join(n).exists()).collect();
         assert_eq!(left, [false, true, true, true], "only the gone process's own goes");
-        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[cfg(unix)]
@@ -1106,9 +1104,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_socket_path_at_the_limit_is_served() {
-        let name = format!("simee-api-limit-{}-", std::process::id());
-        let pad = transport::MAX_SOCKET_PATH - format!("/tmp/{name}.sock").len();
-        let path = PathBuf::from(format!("/tmp/{name}{}.sock", "x".repeat(pad)));
+        let dir = sim_core::scratch::Scratch::short("simee-api-limit");
+        let pad = transport::MAX_SOCKET_PATH - dir.join(".sock").as_os_str().len();
+        let path = dir.join(format!("{}.sock", "x".repeat(pad)));
         assert_eq!(path.as_os_str().len(), transport::MAX_SOCKET_PATH);
         std::fs::remove_file(&path).ok();
         serve_in_background(path.clone()).expect("the longest path binds");
@@ -1541,7 +1539,8 @@ mod tests {
         let served = png.clone();
         std::thread::spawn(move || serve_stream(theirs, move |_, p| params::png_result(1206, 2622, served.as_slice(), p)));
         let mut client = Client::from_stream(ours);
-        let file = std::env::temp_dir().join(format!("simee-binary-bench-{}.png", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-binary-bench");
+        let file = dir.join("shot.png");
         let to_file = json!({"path": file.to_str()});
         let mut runs: [Vec<f64>; 4] = Default::default();
         let mut time = |i: usize, f: &mut dyn FnMut()| {

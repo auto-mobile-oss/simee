@@ -186,8 +186,7 @@ mod tests {
 
     #[test]
     fn the_host_reads_a_containers_identifier_and_an_apps_version_from_plists() {
-        let dir = std::env::temp_dir().join(format!("sim-api-app-bundle-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("sim-api-app-bundle");
         std::fs::create_dir_all(dir.join("Demo.app")).expect("dirs");
         use crate::prefs::plist::{Plist, encode};
         let dict = |pairs: &[(&str, &str)]| {
@@ -205,7 +204,6 @@ mod tests {
         host.ensure_data("U", "com.example.demo").expect("ensure");
         host.install("U", Path::new("/x/Demo.app")).expect("install");
         assert_eq!(*control.0.borrow(), vec!["launch com.example.demo", "terminate com.example.demo", "install /x/Demo.app"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -218,19 +216,13 @@ mod tests {
 
         struct Fixture {
             s: Session,
-            root: std::path::PathBuf,
+            root: sim_core::scratch::Scratch,
             fake: FakeFiles,
             _emulator: FakeEmulator,
         }
 
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.root);
-            }
-        }
-
         fn fixture(tag: &str, root: Root) -> Fixture {
-            let dir = std::path::PathBuf::from("/tmp").join(format!("sa-appb-{tag}-{}", std::process::id()));
+            let dir = sim_core::scratch::Scratch::short(&format!("sa-appb-{tag}"));
             let image = dir.join("sdk/system-images/android-34/google_apis/x86_64");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");

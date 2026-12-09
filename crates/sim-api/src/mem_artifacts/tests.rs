@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn store(tag: &str) -> Store {
-    let root = PathBuf::from("/tmp").join(format!("sa-memart-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    Store::new(root)
+fn store(tag: &str) -> (sim_core::scratch::Scratch, Store) {
+    let root = sim_core::scratch::Scratch::short(&format!("sa-memart-{tag}"));
+    let store = Store::new(&root);
+    (root, store)
 }
 
 fn report<'a>(device: &'a str, app: Option<&'a str>, text: &'a str) -> Report<'a> {
@@ -20,7 +20,7 @@ fn ids(v: &Value) -> Vec<String> {
 
 #[test]
 fn a_kept_report_is_listed_with_its_device_app_kind_time_and_size() {
-    let s = store("list");
+    let (_dir, s) = store("list");
     let a = keep_report(&s, &report("udid-1", Some("com.example.app"), "leaks report\n")).expect("keep");
     assert_eq!(
         (a["device"].as_str(), a["app"].as_str(), a["kind"].as_str(), a["tool"].as_str()),
@@ -38,7 +38,7 @@ fn a_kept_report_is_listed_with_its_device_app_kind_time_and_size() {
 
 #[test]
 fn a_listing_filters_by_device_app_and_kind_and_refuses_an_unknown_kind() {
-    let s = store("filter");
+    let (_dir, s) = store("filter");
     let a = keep_report(&s, &report("d1", Some("com.a"), "a")).expect("a");
     let b = keep_report(&s, &report("d1", Some("com.b"), "b")).expect("b");
     let c = keep_report(&s, &report("d2", Some("com.a"), "c")).expect("c");
@@ -56,7 +56,7 @@ fn a_listing_filters_by_device_app_and_kind_and_refuses_an_unknown_kind() {
 
 #[test]
 fn an_artifact_is_fetched_as_text_or_base64_or_by_path_when_big() {
-    let s = store("fetch");
+    let (_dir, s) = store("fetch");
     let a = keep_report(&s, &report("d1", None, "Process: 77\n10 leaks\n")).expect("keep");
     let id = a["id"].as_str().expect("id");
     let got = call_in(&s, "mem_artifact", &json!({"id": id})).expect("fetch");
@@ -78,7 +78,7 @@ fn an_artifact_is_fetched_as_text_or_base64_or_by_path_when_big() {
 
 #[test]
 fn a_binary_artifact_is_base64_within_max_bytes_and_a_note_beyond() {
-    let s = store("binary");
+    let (_dir, s) = store("binary");
     let t0 = wall_ms();
     let id = Records::new_id("hprof", t0);
     let m = Manifest {
@@ -107,7 +107,7 @@ fn a_binary_artifact_is_base64_within_max_bytes_and_a_note_beyond() {
 
 #[test]
 fn deleting_removes_the_file_and_only_memory_artifacts_can_be_named() {
-    let s = store("delete");
+    let (_dir, s) = store("delete");
     let a = keep_report(&s, &report("d1", None, "x")).expect("keep");
     let id = a["id"].as_str().expect("id");
     let path = PathBuf::from(a["path"].as_str().expect("path"));
@@ -145,7 +145,7 @@ fn deleting_removes_the_file_and_only_memory_artifacts_can_be_named() {
 
 #[test]
 fn artifacts_are_owner_only() {
-    let s = store("perm");
+    let (_dir, s) = store("perm");
     let a = keep_report(&s, &report("d1", None, "secret heap contents")).expect("keep");
     #[cfg(unix)]
     {
@@ -162,7 +162,7 @@ fn artifacts_are_owner_only() {
 
 #[test]
 fn the_oldest_artifacts_go_when_the_budget_is_over_and_the_new_one_stays() {
-    let s = store("evict");
+    let (_dir, s) = store("evict");
     let a = keep_report(&s, &report("d1", None, &"a".repeat(2000))).expect("a");
     std::thread::sleep(std::time::Duration::from_millis(5));
     let b = keep_report(&s, &report("d1", None, &"b".repeat(2000))).expect("b");
@@ -186,7 +186,7 @@ fn the_oldest_artifacts_go_when_the_budget_is_over_and_the_new_one_stays() {
 
 #[test]
 fn a_memgraph_slot_is_kept_once_the_tool_wrote_it_and_gone_when_not() {
-    let s = store("graph");
+    let (_dir, s) = store("graph");
     let (id, path) = memgraph_slot(&s, "d1").expect("slot");
     std::fs::write(&path, b"graph").expect("write");
     let v = keep_memgraph(&s, &id, &report("d1", Some("com.x"), "")).expect("keep");
@@ -204,7 +204,7 @@ fn a_memgraph_slot_is_kept_once_the_tool_wrote_it_and_gone_when_not() {
 #[test]
 fn a_kept_memgraph_is_attached_to_the_devices_live_recording() {
     use sim_recording::recording::{Clock as RecordingClock, Device, Origin, OriginKind, RecordingStore, State};
-    let s = store("graph-attach");
+    let (_dir, s) = store("graph-attach");
     let recordings = RecordingStore::new(s.root().join("recordings"));
     let clock = RecordingClock::start("CLOCK_MONOTONIC", sim_hostclock::mono_ns(), wall_ms().unsigned_abs() * 1_000_000);
     let device = Device {

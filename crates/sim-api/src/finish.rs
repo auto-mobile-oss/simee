@@ -285,8 +285,7 @@ mod tests {
 
     #[test]
     fn the_store_keeps_a_choice_privately_and_default_clears_it() {
-        let dir = std::env::temp_dir().join(format!("simee-finish-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-finish-store");
         let st = Store::at(&dir);
         assert_eq!(st.read("A1").expect("none"), Choice::Default);
         st.write("A1", &Choice::Custom([1, 2, 3])).expect("write");
@@ -296,7 +295,6 @@ mod tests {
         st.write("A1", &Choice::Default).expect("clear");
         assert_eq!(st.read("A1").expect("cleared"), Choice::Default);
         assert!(st.read("../x").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -388,7 +386,7 @@ mod tests {
 
     /// A session with no devices: a call that tried to resolve one would fail.
     fn deviceless_session(name: &str) -> Session {
-        let root = std::env::temp_dir().join(format!("simee-finish-none-{name}-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::new(&format!("simee-finish-none-{name}"));
         Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home: root.join("avd") }))
     }
 
@@ -448,8 +446,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_session_picks_the_body_by_whether_the_device_runs() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-finish-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short("sa-finish");
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -480,14 +477,12 @@ mod tests {
         std::fs::remove_file(root.join("sdk/system-images/android-36/google_apis/arm64-v8a/system.img")).expect("no image");
         let e = device_body(&mut s, Platform::Android, "phone", &p).expect_err("unreadable");
         assert!(e.contains("can't be read"), "{e}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A deleted device keeps no saved look, and another device's stays.
     #[test]
     fn deleting_a_device_drops_its_finish_and_environment() {
-        let dir = std::env::temp_dir().join(format!("simee-finish-forget-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-finish-forget");
         let (fs, es) = (Store::at(dir.join("finish")), crate::EnvironmentStore::at(dir.join("environment")));
         let env = sim_body::environment::Settings { name: "daylight".into(), ..Default::default() };
         for d in ["A1", "B2"] {
@@ -500,6 +495,5 @@ mod tests {
         assert_eq!(fs.read("B2").expect("read"), Choice::Custom([1, 2, 3]));
         assert!(es.read("B2").expect("read").is_some());
         forget_in(&dir, "A1");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

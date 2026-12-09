@@ -305,9 +305,8 @@ mod tests {
     }
 
     /// A short directory under `/tmp` (the socket path must fit `sockaddr_un`).
-    fn short_dir(tag: &str) -> PathBuf {
-        let dir = PathBuf::from("/tmp").join(format!("sd-{tag}-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
+    fn short_dir(tag: &str) -> sim_core::scratch::Scratch {
+        let dir = sim_core::scratch::Scratch::short(&format!("sd-{tag}"));
         std::fs::create_dir_all(&dir).expect("dir");
         dir
     }

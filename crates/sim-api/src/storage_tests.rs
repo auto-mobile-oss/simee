@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -11,9 +11,8 @@ use super::*;
 const DAY: u64 = 86_400;
 const NOW: u64 = 1_800_000_000;
 
-fn temp(tag: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("simee-storage-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+fn temp(tag: &str) -> sim_core::scratch::Scratch {
+    let root = sim_core::scratch::Scratch::new(&format!("simee-storage-{tag}"));
     fs::create_dir_all(&root).expect("root");
     root
 }
@@ -358,7 +357,7 @@ fn stub_of(home: &Path, id: &str) -> Item {
     }
 }
 
-fn session(tag: &str) -> (crate::methods::Session, PathBuf) {
+fn session(tag: &str) -> (crate::methods::Session, sim_core::scratch::Scratch) {
     let root = temp(tag);
     let sdk = root.join("sdk");
     let image = sdk.join("system-images/android-36/google_apis/arm64-v8a");
@@ -598,7 +597,7 @@ fn a_created_tag_is_a_mark_that_keeps_the_others() {
 
 /// A fake host with `avds` AVDs holding a few files each, the SDK's `platform-tools` and
 /// `emulator` packages (which `storage` never lists), and an orphan `.avd` directory.
-fn sized_session(tag: &str, avds: usize) -> (crate::methods::Session, PathBuf) {
+fn sized_session(tag: &str, avds: usize) -> (crate::methods::Session, sim_core::scratch::Scratch) {
     let (s, root) = session(tag);
     let home = root.join("avd");
     for i in 0..avds {

@@ -36,20 +36,11 @@ impl Clock for FakeClock {
 }
 
 /// A fresh directory that goes away with the test.
-struct Temp(PathBuf);
+struct Temp(sim_core::scratch::Scratch);
 
 impl Temp {
     fn new() -> Temp {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("simee-record-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
-        Temp(dir)
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Temp(sim_core::scratch::Scratch::new("simee-record"))
     }
 }
 
@@ -530,7 +521,7 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
     let rig = Rig::new();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
-        .env("SIMEE_RECORD_CHILD_ROOT", &rig.root.0)
+        .env("SIMEE_RECORD_CHILD_ROOT", rig.root.0.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1338,7 +1329,7 @@ mod owners {
         let rig = Rig::new();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
-            .env("SIMEE_RECORD_CHILD_ROOT", &rig.root.0)
+            .env("SIMEE_RECORD_CHILD_ROOT", rig.root.0.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -2083,7 +2074,7 @@ mod events_hook {
         use sim_android::testing::fake_emulator;
         use sim_core::form_factor::FormFactor;
 
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-ev-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-ev");
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).unwrap();
         std::fs::write(sdk.join("system.img"), b"s").unwrap();
@@ -2114,7 +2105,6 @@ mod events_hook {
         let seen: Vec<(&str, Option<bool>)> = rows.iter().map(|r| (r["type"].as_str().unwrap(), r["ok"].as_bool())).collect();
         assert_eq!(seen, [("tap", Some(true))], "the tap on the recorded device only: {rows:?}");
         assert_eq!(rows[0]["args"], json!({"device": "fold", "x": 10, "y": 20}));
-        std::fs::remove_dir_all(root).ok();
     }
 }
 

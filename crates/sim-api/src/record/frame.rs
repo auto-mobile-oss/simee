@@ -411,12 +411,11 @@ mod tests {
 
     #[test]
     fn an_entry_after_an_init_change_reads_with_that_init() {
-        let dir = std::env::temp_dir().join(format!("simee-frame-index-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-frame-index");
         std::fs::create_dir_all(dir.join("video")).unwrap();
         let lines = "{\"seq\":0,\"t_ns\":0,\"init\":\"init-0.mp4\"}\n{\"seq\":1,\"t_ns\":1}\n{\"seq\":2,\"t_ns\":2,\"init\":\"init-2.mp4\"}\n{\"seq\":3,\"t_ns\":3}\n";
         std::fs::write(dir.join("video/index.jsonl"), lines).unwrap();
         let inits: Vec<_> = read_index(&dir).unwrap().into_iter().map(|e| e.init.unwrap()).collect();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(inits, ["init-0.mp4", "init-0.mp4", "init-2.mp4", "init-2.mp4"]);
     }
 

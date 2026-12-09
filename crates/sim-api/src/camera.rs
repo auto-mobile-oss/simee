@@ -1946,15 +1946,14 @@ mod tests {
     }
 
     struct Fixture {
-        root: std::path::PathBuf,
+        root: sim_core::scratch::Scratch,
         android: sim_android::Android,
         host: FakeHost,
     }
 
     impl Fixture {
         fn new(tag: &str) -> Fixture {
-            let root = std::path::PathBuf::from("/tmp").join(format!("sa-cam-{tag}-{}", std::process::id()));
-            std::fs::remove_dir_all(&root).ok();
+            let root = sim_core::scratch::Scratch::short(&format!("sa-cam-{tag}"));
             let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -1981,12 +1980,6 @@ mod tests {
 
         fn saved(&self) -> String {
             std::fs::read_to_string(self.root.join("avd/phone.avd/simee/cameras.ini")).unwrap_or_default()
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.root).ok();
         }
     }
 
@@ -2815,7 +2808,8 @@ mod tests {
 
     #[test]
     fn a_shim_path_dyld_would_split_is_refused() {
-        let root = Ios::new("colon", true).f.root.join("a:b");
+        let ios = Ios::new("colon", true);
+        let root = ios.f.root.join("a:b");
         std::fs::create_dir_all(&root).expect("dir");
         std::fs::write(root.join("libsimee-camera.dylib"), b"").expect("shim");
         std::fs::write(root.join("libsimee-camera-hooks.dylib"), b"").expect("hooks");
@@ -2950,13 +2944,16 @@ mod tests {
         asked
     }
 
-    fn short_socket(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("simee-{name}-{}.sock", std::process::id()))
+    /// A socket path in a directory of its own (it goes with the guard), short enough to bind.
+    fn short_socket(name: &str) -> (sim_core::scratch::Scratch, PathBuf) {
+        let dir = sim_core::scratch::Scratch::short(&format!("simee-{name}"));
+        let socket = dir.join("api.sock");
+        (dir, socket)
     }
 
     #[test]
     fn a_peer_handshake_reaches_another_executable_of_this_build_that_a_strict_one_refuses() {
-        let path = short_socket("peer-hs");
+        let (_dir_path, path) = short_socket("peer-hs");
         let asked = stand_in_desktop(&path, true);
         let t = std::time::Duration::from_secs(5);
         let e = crate::Client::handshake(&path, t).err().expect("another executable");
@@ -2970,7 +2967,7 @@ mod tests {
     #[test]
     fn a_peer_with_another_environment_is_refused() {
         // Another AVD home or SDK root: its feeds and devices aren't this process's.
-        let path = short_socket("peer-env");
+        let (_dir_path, path) = short_socket("peer-env");
         let asked = stand_in_server(&path, true, false);
         let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another environment");
         assert!(e.contains("another build or environment"), "{e}");
@@ -2981,7 +2978,7 @@ mod tests {
 
     #[test]
     fn a_peer_of_another_build_is_refused() {
-        let path = short_socket("peer-build");
+        let (_dir_path, path) = short_socket("peer-build");
         stand_in_desktop(&path, false);
         let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another build");
         assert!(e.contains("another build or environment"), "{e}");
@@ -2990,9 +2987,9 @@ mod tests {
 
     #[test]
     fn a_call_reaches_the_peer_over_the_real_handshake_and_is_marked_forwarded() {
-        let path = short_socket("peer-call");
+        let (_dir_path, path) = short_socket("peer-call");
         let asked = stand_in_desktop(&path, true);
-        let none = short_socket("peer-none");
+        let (_dir_none, none) = short_socket("peer-none");
         let r = super::call_peer(&[none, path.clone()], "camera_unlink", &json!({"forwarded": true}));
         assert_eq!(r.expect("answered").expect("ok"), json!({"stopped": true}));
         assert_eq!(*asked.lock().expect("asked"), ["identity null", "camera_unlink true"]);
@@ -3002,7 +2999,7 @@ mod tests {
     #[test]
     fn a_peer_that_takes_a_call_and_never_answers_is_an_error_not_a_hang() {
         use std::io::{BufRead, Write};
-        let path = short_socket("peer-wedged");
+        let (_dir_path, path) = short_socket("peer-wedged");
         std::fs::remove_file(&path).ok();
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
         std::thread::spawn(move || {
@@ -3037,7 +3034,7 @@ mod tests {
     fn a_process_never_calls_the_socket_it_serves_on() {
         // The desktop unlinking a feed `simee serve` holds must not call its own API, which
         // would wait on the per-device lock the call in progress holds.
-        let own = short_socket("peer-own");
+        let (_dir_own, own) = short_socket("peer-own");
         let asked = stand_in_desktop(&own, true);
         crate::forward::note_own_socket(&own);
         assert!(super::call_peer(std::slice::from_ref(&own), "camera_unlink", &Value::Null).is_none());
@@ -3245,7 +3242,7 @@ mod tests {
         // here hands the back to that server over its socket, and that server's unlink takes the
         // device's lock. Holding the lock across the handoff would wait for ever.
         let ios = Ios::new("two-holders", true);
-        let api = short_socket("two-holders");
+        let (_dir_api, api) = short_socket("two-holders");
         std::fs::remove_file(&api).ok();
         let (mine, theirs) = (listening_feeds(), listening_feeds());
         let shim = ios.shim.clone();
@@ -3299,7 +3296,7 @@ mod tests {
         // the unlink sees it under the lock, lets the lock go and hands the front over too.
         use std::sync::atomic::{AtomicUsize, Ordering};
         let ios = Ios::new("relink-race", true);
-        let api = short_socket("relink-race");
+        let (_dir_api, api) = short_socket("relink-race");
         std::fs::remove_file(&api).ok();
         let (mine, theirs) = (listening_feeds(), listening_feeds());
         let shim = ios.shim.clone();
@@ -3421,7 +3418,7 @@ mod tests {
         let ios = Ios::new("two-procs", true);
         let data_dir = ios.sim.target.lock().expect("target").data_dir.clone();
         save(&ios, "back=qr:b\n");
-        let api = short_socket("two-procs");
+        let (_dir_api, api) = short_socket("two-procs");
         std::fs::remove_file(&api).ok();
         let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "camera::tests::an_unlink_across_two_real_processes_finishes", "--nocapture", "--test-threads=1"])
@@ -3576,7 +3573,8 @@ mod tests {
             Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: Arc::default() })
                 as Box<dyn LiveFeed>)
         });
-        let socket = std::env::temp_dir().join(format!("simee-feed-quit-{}.sock", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short("simee-feed-quit");
+        let socket = dir.join("feed.sock");
         feeds.link(UDID, &socket, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("link");
         feeds.stop_all();
         assert_eq!(feeds.source(UDID), None);
@@ -3593,7 +3591,8 @@ mod tests {
             Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
                 as Box<dyn LiveFeed>)
         });
-        let socket = std::env::temp_dir().join(format!("simee-feed-shutdown-{}.sock", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short("simee-feed-shutdown");
+        let socket = dir.join("feed.sock");
         let source = sim_camera::SourceSpec::parse("qr:x").expect("spec");
         assert_eq!(feeds.link("u", &socket, source), Ok(super::Linked::Started));
         // FEEDS is a static: a signal's exit never drops the feed, so the shutdown removes its file.

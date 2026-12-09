@@ -6351,8 +6351,8 @@ mod tests {
         // (CI's macOS runner) fails that before any connection.
         // Resolved up front: set names are resolved (`/tmp` is `/private/tmp` on macOS) once the
         // directory exists, so the expected name must already be the resolved one.
-        let tmp = std::fs::canonicalize("/tmp").expect("/tmp");
-        let root = tmp.join(format!("simee-409-{}", std::process::id()));
+        let scratch = sim_core::scratch::Scratch::new("simee-409");
+        let root = std::fs::canonicalize(&scratch).expect("the scratch directory");
         let set_path = root.join("set");
         let set = set_path.to_str().expect("utf-8").to_owned();
         let set = set.as_str();
@@ -6428,14 +6428,13 @@ mod tests {
             default.set_path()
         );
         assert_eq!(Context::open(None).expect("default set").set_path(), default.set_path());
-        let dir = std::env::temp_dir().join(format!("simee-409-set-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-409-set");
         std::fs::create_dir_all(&dir).expect("the set's directory (`create` makes it)");
         let custom = Context::open(Some(dir.to_str().expect("utf-8"))).expect("custom set");
         // The service names the set by its resolved path (`/var` is `/private/var` on macOS).
         assert_eq!(std::path::PathBuf::from(custom.set_path()), dir.canonicalize().expect("the set's directory, made"));
         assert!(custom.devices().expect("devices").is_empty(), "a new set has no devices");
         drop(custom);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #409: only `create` makes a device set's directory. Any other method (`devices`, read-only,
@@ -6443,9 +6442,9 @@ mod tests {
     /// nothing and leaving a directory behind.
     #[test]
     fn only_create_makes_a_device_set() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("simee-409-missing-{}", std::process::id()));
+        let scratch = sim_core::scratch::Scratch::short("simee-409-missing");
+        let root = scratch.join("root");
         let dir = root.join("set");
-        std::fs::remove_dir_all(&root).ok();
         let set = dir.display().to_string();
         let err = Context::open(Some(&set)).err().expect("a missing set is refused").to_string();
         assert!(err.contains(&set) && err.contains("doesn't exist") && err.contains("create"), "{err}");
@@ -6464,7 +6463,6 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
-        std::fs::remove_dir_all(&root).ok();
     }
 
     /// #409: what a session keeps per device set is bounded: the sets used last stay, the one used
@@ -6548,7 +6546,7 @@ mod tests {
         if std::env::var_os("SIMEE_E2E_CREATE").is_none() {
             return;
         }
-        let set = std::env::temp_dir().join(format!("simee-608-set-{}", std::process::id()));
+        let set = sim_core::scratch::Scratch::new("simee-608-set");
         /// Removes the set's directory however the test ends (its devices go with it).
         struct Spare(std::path::PathBuf);
         impl Drop for Spare {
@@ -6556,7 +6554,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let _spare = Spare(set.clone());
+        let _spare = Spare(set.to_path_buf());
         let set_path = set.display().to_string();
         let mut s = crate::methods::Session::default();
         let ctx = s.ios.ctx().expect("service");
@@ -6720,7 +6718,7 @@ mod tests {
     #[test]
     fn procargs_of_live_processes_keep_an_empty_argv0() {
         use std::os::unix::process::CommandExt;
-        let dir = std::env::temp_dir().join(format!("simee-procargs-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-procargs");
         std::fs::create_dir_all(&dir).expect("dir");
         for n in 1..=8 {
             let link = dir.join("s".repeat(n));
@@ -6742,7 +6740,6 @@ mod tests {
             assert_eq!(args.argv, vec![String::new(), "30".into()], "path of {} bytes", args.exec_path.len());
             assert_eq!(args.var("FOO"), Some("bar"), "{args:?}");
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -7326,9 +7323,8 @@ mod tests {
 
     #[test]
     fn a_preset_disables_the_profile_before_boot_and_keeps_other_overrides() {
-        let dir = std::env::temp_dir().join(format!("simee-preset-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-preset");
         let path = dir.join("com.apple.CoreSimulator.SimDevice.X").join("disabled.plist");
-        let _ = std::fs::remove_dir_all(&dir);
         // A clone's first boot: no directory yet.
         assert_eq!(preset_disables(&path, "test", &["a", "b"]), Ok(2));
         {
@@ -7346,7 +7342,6 @@ mod tests {
         std::fs::write(&path, "bplist00").expect("write");
         assert!(preset_disables(&path, "test", &["a"]).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "bplist00");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7355,9 +7350,8 @@ mod tests {
         assert_eq!(automobile.disabled, ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd"]);
         // slim is unchanged by it: Live Activities stay on there.
         assert!(!profile("slim").expect("slim").disabled.contains(&"com.apple.liveactivitiesd"));
-        let dir = std::env::temp_dir().join(format!("simee-created-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-created");
         let path = dir.join("com.apple.CoreSimulator.SimDevice.Y").join("disabled.plist");
-        let _ = std::fs::remove_dir_all(&dir);
         let made = created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-27-2", automobile);
         assert_eq!(made["preset"], 3);
         assert_eq!(made["path"], path.display().to_string());
@@ -7374,13 +7368,11 @@ mod tests {
         assert!(failed["preset_error"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
         assert_eq!(failed["applied"], false, "{failed}");
         assert!(failed["reason"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_temp_file_for_the_disables_is_never_a_planted_symlink() {
-        let dir = std::env::temp_dir().join(format!("simee-write-new-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("simee-write-new");
         std::fs::create_dir_all(&dir).expect("dir");
         let victim = dir.join("victim");
         std::fs::write(&victim, "keep").expect("victim");
@@ -7398,14 +7390,12 @@ mod tests {
         write_new(&tmp, &dir, b"ok").expect("free name");
         assert_eq!(std::fs::read_to_string(&tmp).expect("read"), "ok");
         // A directory that is itself a symlink is refused, and leaves no file behind.
-        let link = std::env::temp_dir().join(format!("simee-write-new-link-{}", std::process::id()));
-        let _ = std::fs::remove_file(&link);
+        let link_dir = sim_core::scratch::Scratch::new("simee-write-new-link");
+        let link = link_dir.join("link");
         std::os::unix::fs::symlink(&dir, &link).expect("dir link");
         let via = link.join("new");
         assert!(write_new(&via, &link, b"x").is_err());
         assert!(!dir.join("new").exists());
-        let _ = std::fs::remove_file(&link);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7428,9 +7418,8 @@ mod tests {
 
     /// The two overrides directories of one device under a scratch root: (`/private/var/tmp`'s
     /// file, `/private/tmp`'s file).
-    fn overrides_dirs(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("simee-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn overrides_dirs(name: &str) -> (sim_core::scratch::Scratch, std::path::PathBuf, std::path::PathBuf) {
+        let root = sim_core::scratch::Scratch::new(&format!("simee-{name}"));
         let var = root.join("var").join("disabled.plist");
         let tmp = root.join("tmp").join("disabled.plist");
         for f in [&var, &tmp] {
@@ -7543,7 +7532,8 @@ mod tests {
         let slim = plan.profile.expect("a profile");
         assert_eq!((slim.name, slim.disabled.join(" ")), ("slim", SLIM_AT_199.to_owned()));
         // What the boot of a shut-down device hands CoreSimulator (no earlier overrides): each disabled.
-        let missing = std::env::temp_dir().join(format!("simee-no-such-{}/disabled.plist", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-no-such");
+        let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
         assert_eq!(jobs.len(), 80);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
@@ -7696,9 +7686,8 @@ mod tests {
     }
 
     /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).
-    fn scratch_overrides(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("simee-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn scratch_overrides(name: &str) -> (sim_core::scratch::Scratch, std::path::PathBuf) {
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-{name}"));
         let path = dir.join("com.apple.CoreSimulator.SimDevice.Z").join("disabled.plist");
         (dir, path)
     }

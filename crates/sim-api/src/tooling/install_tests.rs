@@ -36,26 +36,15 @@ fn view<'a>(
 }
 
 /// A scratch directory, removed on drop.
-struct Tmp(std::path::PathBuf);
+struct Tmp(sim_core::scratch::Scratch);
 
 impl Tmp {
     fn new() -> Tmp {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("simee-install-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("tmp");
-        Tmp(dir)
+        Tmp(sim_core::scratch::Scratch::new("simee-install"))
     }
 
     fn path(&self) -> &Path {
         &self.0
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

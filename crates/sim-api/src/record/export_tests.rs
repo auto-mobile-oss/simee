@@ -404,7 +404,7 @@ fn replace_defaults_to_replacing_the_file() {
 
 #[test]
 fn a_file_that_appears_while_writing_is_not_replaced() {
-    let dir = std::env::temp_dir().join(format!("simee-publish-{}", std::process::id()));
+    let dir = sim_core::scratch::Scratch::new("simee-publish");
     std::fs::create_dir_all(&dir).unwrap();
     let (tmp, out) = (dir.join("a.tmp"), dir.join("a.har"));
     std::fs::write(&tmp, "new").unwrap();
@@ -412,12 +412,11 @@ fn a_file_that_appears_while_writing_is_not_replaced() {
     let e = crate::inspect::publish(&tmp, &out, false).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn two_concurrent_writers_to_one_path_leave_exactly_one_whole_file() {
-    let dir = std::env::temp_dir().join(format!("simee-race-{}", std::process::id()));
+    let dir = sim_core::scratch::Scratch::new("simee-race");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("race.bin");
     for round in 0..20 {
@@ -448,5 +447,4 @@ fn two_concurrent_writers_to_one_path_leave_exactly_one_whole_file() {
     let strays: Vec<_> =
         std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect();
     assert!(strays.is_empty(), "{strays:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }

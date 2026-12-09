@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::path::Path;
-use std::path::PathBuf;
 
 use sim_apple_tooling::apple_setup::{Tool, XcodeState};
 use sim_core::platform::AppleOs;
@@ -14,7 +13,7 @@ use super::*;
 
 /// A host that starts bare (no Homebrew, no Xcode) and gains what each step installs.
 struct Host {
-    state: PathBuf,
+    state: sim_core::scratch::Scratch,
     probe: RefCell<Probe>,
     ran: RefCell<Vec<String>>,
     /// Step ids that fail, and with what output.
@@ -23,8 +22,7 @@ struct Host {
 
 impl Host {
     fn new(name: &str) -> Host {
-        let state = std::env::temp_dir().join(format!("simee-setup-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&state);
+        let state = sim_core::scratch::Scratch::new(&format!("simee-setup-{name}"));
         std::fs::create_dir_all(&state).expect("state");
         Host {
             state,
@@ -72,12 +70,6 @@ impl Host {
         let v = SetupView { state: &self.state, probe: &probe, exec: &exec };
         let o = options(&params)?;
         if method == "plan" { plan(&v, &o) } else { run(&v, &o) }
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.state);
     }
 }
 
