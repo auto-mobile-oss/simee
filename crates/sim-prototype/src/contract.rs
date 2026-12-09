@@ -62,7 +62,7 @@ fn count(map: &Map<String, Value>, key: &str) -> Option<usize> {
 }
 
 impl Rule {
-    fn parse(value: &Value) -> Rule {
+    pub(crate) fn parse(value: &Value) -> Rule {
         let Some(map) = value.as_object() else {
             return Rule::default();
         };

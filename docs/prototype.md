@@ -41,10 +41,10 @@ it; this crate runs it in `tests/corpus.rs` and `tests/patch.rs`.
 | --- | --- |
 | `valid/` (496) | all accepted |
 | `patch/` (118) | all behave as recorded, including the seven whose patched spec must fail validation |
-| `invalid/` (2189) | 1050 rejected at the recorded path, with the recorded message where every host compares it |
+| `invalid/` (2189) | 1332 rejected at the recorded path, with the recorded message where every host compares it |
 | capability sets of the valid specs | the ported gates never name a capability the corpus does not record |
 
-No invalid spec is rejected at a different path than the corpus names: the other 1139 are specs
+No invalid spec is rejected at a different path than the corpus names: the other 857 are specs
 this crate accepts because the check that rejects them is not ported yet.
 `testdata/corpus-baseline.txt` lists them. It only shrinks: `tests/corpus.rs` fails on a new
 mismatch and on a fixture that now matches but is still listed
@@ -56,7 +56,7 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 (file names are AutoMobile's, by the corpus groups they decide):
 
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`library-sensitive/`) and sensitive platform modules are not, and the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
-- platform modules and their gates (`platform-*`, `open-*`, `permissions-*`, `camera-*`, `map-*` and the rest, about 170)
+- platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks (channels, auth, commerce, location, sensors, notifications, media, map, webView, camera), handlers, `{platform}` reads, `{event}` bindings and the per-module call rules are not (about 200)
 - realtime channels (`realtime-*`, 98)
 - checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
 - share, media, notifications, routes, strings, keyframes, shared elements, adaptive, repeat expansion and `derive`

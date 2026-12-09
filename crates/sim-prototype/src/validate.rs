@@ -724,6 +724,13 @@ pub fn validate_spec_bytes(bytes: &[u8], options: &ValidationOptions) -> Result<
     }
 }
 
+/// A literal platform-call argument against its `platformModules` rule, walked with the base
+/// budget as AutoMobile's `platformArgumentError` does.
+pub(crate) fn check_value(value: &Value, rule: &Rule, path: &str) -> Failure {
+    let mut ctx = Ctx::new(&contract().limits);
+    walk(value, rule, path, &mut ctx, 0)
+}
+
 fn budget_of(options: &ValidationOptions) -> &'static Limits {
     let c = contract();
     if options.large_budget { &c.large_budget } else { &c.limits }
@@ -748,9 +755,12 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
         return Err(error);
     }
-    // Secure storage is a platform check: after the layout checks, before the node references.
+    // The platform checks run after the layout checks and before the node references: the
+    // secure storage block, then each platform call, then the secure storage action rules.
     let semantic = crate::semantic::layout_errors(spec, &ctx)
-        .or_else(|| crate::policy::secure_storage_errors(spec, &ctx))
+        .or_else(|| crate::policy::secure_storage_errors(spec))
+        .or_else(|| crate::platform::call_errors(spec))
+        .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx))
         .or_else(|| crate::semantic::reference_errors(spec, &ctx));
     if let Some(error) = semantic {
         return Err(error);
@@ -760,6 +770,11 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
         && let Some(message) = crate::capability::unsupported_error(spec, supported)
     {
         return Err(fail("$", message));
+    }
+    if let Some(ids) = &options.share_asset_ids
+        && let Some(error) = crate::platform::share_assets_error(spec, ids)
+    {
+        return Err(error);
     }
     if options.library
         && let Some(error) = crate::policy::library_errors(spec, &ctx)
