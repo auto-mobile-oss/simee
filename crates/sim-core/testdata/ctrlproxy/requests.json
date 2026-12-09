@@ -1,0 +1,369 @@
+{
+ "clear_preferences": {
+  "fileName": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "clear_preferences"
+ },
+ "dismiss_prototype": {
+  "requestId": "r1",
+  "type": "dismiss_prototype"
+ },
+ "export_attestation": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "export_attestation"
+ },
+ "get_current_focus": {
+  "requestId": "r1",
+  "type": "get_current_focus"
+ },
+ "get_data_store": {
+  "adapterName": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "storeName": "x",
+  "type": "get_data_store"
+ },
+ "get_device_owner_status": {
+  "requestId": "r1",
+  "type": "get_device_owner_status"
+ },
+ "get_preference": {
+  "fileName": "x",
+  "key": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "get_preference"
+ },
+ "get_preferences": {
+  "fileName": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "get_preferences"
+ },
+ "get_sdk_capabilities": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "get_sdk_capabilities"
+ },
+ "inspect_prototypes": {
+  "requestId": "r1",
+  "type": "inspect_prototypes"
+ },
+ "install_ca_cert": {
+  "certificate": "x",
+  "requestId": "r1",
+  "type": "install_ca_cert"
+ },
+ "install_ca_cert_from_path": {
+  "devicePath": "x",
+  "requestId": "r1",
+  "type": "install_ca_cert_from_path"
+ },
+ "list_data_stores": {
+  "adapterName": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "list_data_stores"
+ },
+ "list_saved_prototypes": {
+  "dataBase64": "x",
+  "id": "x",
+  "mimeType": "x",
+  "requestId": "r1",
+  "type": "list_saved_prototypes"
+ },
+ "patch_prototype": {
+  "id": "x",
+  "ops": [],
+  "requestId": "r1",
+  "type": "patch_prototype"
+ },
+ "pin_saved_prototype": {
+  "id": "x",
+  "requestId": "r1",
+  "type": "pin_saved_prototype"
+ },
+ "put_prototype_asset_chunk": {
+  "dataBase64": "x",
+  "id": "x",
+  "offset": 1,
+  "requestId": "r1",
+  "type": "put_prototype_asset_chunk"
+ },
+ "put_prototype_asset_commit": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "put_prototype_asset_commit"
+ },
+ "queue_prototype_call_outcome": {
+  "call": "x",
+  "id": "x",
+  "outcome": {},
+  "requestId": "r1",
+  "type": "queue_prototype_call_outcome"
+ },
+ "remove_ca_cert": {
+  "requestId": "r1",
+  "type": "remove_ca_cert"
+ },
+ "remove_preference": {
+  "fileName": "x",
+  "key": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "remove_preference"
+ },
+ "remove_prototype_asset": {
+  "id": "x",
+  "mimeType": "x",
+  "requestId": "r1",
+  "sha256": "x",
+  "size": 1,
+  "type": "remove_prototype_asset"
+ },
+ "request_activate_accessibility_link": {
+  "requestId": "r1",
+  "text": "x",
+  "type": "request_activate_accessibility_link"
+ },
+ "request_cancel_ime_commit": {
+  "requestId": "r1",
+  "targetRequestId": "x",
+  "type": "request_cancel_ime_commit"
+ },
+ "request_click_focused_input": {
+  "action": "x",
+  "requestId": "r1",
+  "type": "request_click_focused_input"
+ },
+ "request_clipboard": {
+  "action": "x",
+  "requestId": "r1",
+  "type": "request_clipboard"
+ },
+ "request_commit_text": {
+  "requestId": "r1",
+  "text": "x",
+  "type": "request_commit_text"
+ },
+ "request_device_info": {
+  "enabled": true,
+  "requestId": "r1",
+  "type": "request_device_info"
+ },
+ "request_drag": {
+  "requestId": "r1",
+  "type": "request_drag",
+  "x1": 1.5,
+  "x2": 1.5,
+  "y1": 1.5,
+  "y2": 1.5
+ },
+ "request_gesture_end": {
+  "gestureId": "x",
+  "requestId": "r1",
+  "type": "request_gesture_end",
+  "x": 1.5,
+  "y": 1.5
+ },
+ "request_gesture_move": {
+  "gestureId": "x",
+  "requestId": "r1",
+  "type": "request_gesture_move",
+  "x": 1.5,
+  "y": 1.5
+ },
+ "request_gesture_start": {
+  "gestureId": "x",
+  "requestId": "r1",
+  "type": "request_gesture_start",
+  "x": 1.5,
+  "y": 1.5
+ },
+ "request_global_action": {
+  "action": "x",
+  "requestId": "r1",
+  "type": "request_global_action"
+ },
+ "request_hierarchy": {
+  "requestId": "r1",
+  "type": "request_hierarchy"
+ },
+ "request_hierarchy_if_stale": {
+  "requestId": "r1",
+  "sinceTimestamp": 1,
+  "type": "request_hierarchy_if_stale"
+ },
+ "request_hit_test": {
+  "requestId": "r1",
+  "type": "request_hit_test",
+  "x": 1,
+  "y": 1
+ },
+ "request_ime_action": {
+  "action": "x",
+  "requestId": "r1",
+  "type": "request_ime_action"
+ },
+ "request_insert_text_state": {
+  "requestId": "r1",
+  "text": "x",
+  "type": "request_insert_text_state"
+ },
+ "request_installed_packages": {
+  "requestId": "r1",
+  "type": "request_installed_packages"
+ },
+ "request_launch_intent": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "request_launch_intent"
+ },
+ "request_list_keyboard_profiles": {
+  "requestId": "r1",
+  "supportedCatalogVersions": [],
+  "type": "request_list_keyboard_profiles"
+ },
+ "request_package_info": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "request_package_info"
+ },
+ "request_pinch": {
+  "centerX": 1.5,
+  "centerY": 1.5,
+  "distanceEnd": 1.5,
+  "distanceStart": 1.5,
+  "requestId": "r1",
+  "type": "request_pinch"
+ },
+ "request_screenshot": {
+  "requestId": "r1",
+  "type": "request_screenshot"
+ },
+ "request_select_all": {
+  "requestId": "r1",
+  "type": "request_select_all"
+ },
+ "request_set_keyboard_profile": {
+  "profileId": "x",
+  "requestId": "r1",
+  "type": "request_set_keyboard_profile"
+ },
+ "request_set_text": {
+  "requestId": "r1",
+  "text": "x",
+  "type": "request_set_text"
+ },
+ "request_settings_get": {
+  "key": "x",
+  "namespace": "x",
+  "requestId": "r1",
+  "type": "request_settings_get"
+ },
+ "request_settings_list": {
+  "namespace": "x",
+  "requestId": "r1",
+  "type": "request_settings_list"
+ },
+ "request_settings_put": {
+  "key": "x",
+  "namespace": "x",
+  "requestId": "r1",
+  "type": "request_settings_put"
+ },
+ "request_swipe": {
+  "requestId": "r1",
+  "type": "request_swipe",
+  "x1": 1.5,
+  "x2": 1.5,
+  "y1": 1.5,
+  "y2": 1.5
+ },
+ "request_tap_coordinates": {
+  "requestId": "r1",
+  "type": "request_tap_coordinates",
+  "x": 1.5,
+  "y": 1.5
+ },
+ "request_two_finger_swipe": {
+  "requestId": "r1",
+  "type": "request_two_finger_swipe",
+  "x1": 1.5,
+  "x2": 1.5,
+  "y1": 1.5,
+  "y2": 1.5
+ },
+ "reset_keystore": {
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "reset_keystore"
+ },
+ "save_prototype": {
+  "label": "x",
+  "requestId": "r1",
+  "spec": {},
+  "type": "save_prototype"
+ },
+ "set_accessibility_flags": {
+  "requestId": "r1",
+  "type": "set_accessibility_flags"
+ },
+ "set_hierarchy_interval": {
+  "requestId": "r1",
+  "type": "set_hierarchy_interval"
+ },
+ "set_network_error_simulation": {
+  "enabled": true,
+  "requestId": "r1",
+  "type": "set_network_error_simulation"
+ },
+ "set_network_mock_rules": {
+  "requestId": "r1",
+  "rules": [],
+  "type": "set_network_mock_rules"
+ },
+ "set_preference": {
+  "fileName": "x",
+  "key": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "set_preference",
+  "valueType": "x"
+ },
+ "show_prototype": {
+  "requestId": "r1",
+  "spec": {},
+  "type": "show_prototype"
+ },
+ "simulate_prototype_platform": {
+  "data": {},
+  "event": "x",
+  "id": "x",
+  "requestId": "r1",
+  "type": "simulate_prototype_platform"
+ },
+ "start_recording": {
+  "advanceTimeMs": 1,
+  "id": "x",
+  "requestId": "r1",
+  "type": "start_recording"
+ },
+ "subscribe_storage": {
+  "fileName": "x",
+  "packageName": "x",
+  "requestId": "r1",
+  "type": "subscribe_storage"
+ },
+ "unsubscribe_storage": {
+  "requestId": "r1",
+  "type": "unsubscribe_storage"
+ },
+ "validate_frame_context": {
+  "frameContext": "x",
+  "requestId": "r1",
+  "type": "validate_frame_context"
+ }
+}
