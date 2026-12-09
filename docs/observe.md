@@ -362,6 +362,16 @@ window's (#2838): its nodes carry `remote_view: true`, and the remote element ho
 `remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
 space).
 
+`native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
+UTF-16 units, over the node's `label` (a text field's or text view's `value`). iOS gives a text's
+inline links as child elements with the link role (SwiftUI's `LinkElement`; a UIKit text view's
+link subelements are read the same way but not yet checked on a device), not as ranges, so simee finds each child's label in the text, in order, each search
+starting after the last match; a link whose label isn't in the text is left out, and `url` is the
+child's own `url` when the helper read one (SwiftUI's links have none). The children stay in the
+tree. A link's own text isn't searched (web content gives a link a link child with its label).
+Seen on iPhone 17 simulators, iOS 26.5 and 27.2: Settings' Privacy & Security header, "Learn
+more…" at 106 to 117.
+
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
 
