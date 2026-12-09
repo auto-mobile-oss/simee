@@ -13,7 +13,8 @@
 //! The host reaches it through `adb forward tcp:0 localabstract:simee-ui` ([`Adb::forward_abstract`]).
 //! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
 //! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
-//! (`sim_hostclock::mono_ns()` when the frame arrived), and applies diffs with
+//! (`sim_hostclock::mono_ns()` when the frame arrived), adds `keyboard`, the keyboard's state the
+//! frame shows (`sim_a11y::keyboard`; on a diff when it changed), and applies diffs with
 //! `sim_a11y::wire::Frame`, which checks each window's hash.
 
 use std::io::{ErrorKind, Read, Write};
@@ -564,9 +565,11 @@ impl UiClient {
         let now = sim_hostclock::mono_ns();
         match message {
             Message::Observe(mut v) => {
+                let keyboard = json!(sim_a11y::keyboard::of_frame(&v));
                 if let Some(o) = v.as_object_mut() {
                     o.insert("captured_ns".into(), json!(now));
                     o.insert("device".into(), json!(self.device));
+                    o.insert("keyboard".into(), keyboard);
                 }
                 Message::Observe(v)
             }
@@ -773,9 +776,12 @@ impl Watch {
             match self.client.recv(deadline)? {
                 None => return Ok(None),
                 Some(Message::Diff(_)) if self.resyncing => {}
-                Some(Message::Diff(d)) => match self.frame.apply(&d) {
+                Some(Message::Diff(mut d)) => match self.frame.apply(&d) {
                     Ok(()) => {
                         self.after_resync = false;
+                        // The server doesn't send the keyboard's state: it is the host's, from
+                        // what the diff left (`sim_a11y::keyboard`), sent when it changed.
+                        d.keyboard = self.frame.refresh_keyboard();
                         return Ok(Some(Update::Diff(d)));
                     }
                     Err(e) if self.after_resync => return Err(format!("{e}, right after a resync")),
