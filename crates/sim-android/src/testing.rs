@@ -1804,6 +1804,11 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_api's `ime` (#2438): one installed, enabled and default method; `settings get secure
+    # default_input_method` below says the same.
+    "ime list -s"|"ime list -a -s") echo com.example.ime/.Service;;
+    "ime set com.example.ime/.Service"|"ime enable com.example.ime/.Service") echo "Input method com.example.ime/.Service: done";;
+    "settings get secure default_input_method") echo com.example.ime/.Service;;
     # sim_api's `system` reads keys no test set: no row.
     "settings get "*) echo null;;
     # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
