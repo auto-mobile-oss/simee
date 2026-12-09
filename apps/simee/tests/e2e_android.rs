@@ -724,3 +724,45 @@ fn intents_and_app_links_reach_the_guest() {
         assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     }
 }
+
+/// `push_file` / `pull_file` (#2475) on a real guest, by each backend: a multi-MiB binary file
+/// round trips through shared storage and `/data/local/tmp` with its checksum intact, a missing
+/// device file is refused, and an installed app's APKs (the base and any splits) come back as ZIPs.
+#[test]
+fn push_and_pull_files_round_trip_by_either_backend() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let dir = std::env::temp_dir().join(format!("simee-e2e-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    // 3 MiB of a non-repeating byte pattern: any truncation or text mangling changes the bytes.
+    let data: Vec<u8> = (0..3u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let src = dir.join("src.bin");
+    std::fs::write(&src, &data).expect("write src");
+    let src = src.to_str().expect("utf8").to_owned();
+    for backend in ["native", "stock"] {
+        for target in [format!("/sdcard/Download/simee-e2e-{backend}.bin"), format!("/data/local/tmp/simee-e2e-{backend}.bin")] {
+            let pushed = json(&["push-file", &avd, &src, &target, "--backend", backend]);
+            assert_eq!((pushed["bytes"].as_u64(), pushed["backend_used"].as_str()), (Some(data.len() as u64), Some(backend)), "{pushed}");
+            assert_eq!(pushed["device_path"], target.as_str(), "{pushed}");
+            let back = dir.join(format!("back-{backend}-{}.bin", target.contains("tmp")));
+            let pulled = json(&["pull-file", &avd, &target, back.to_str().expect("utf8"), "--backend", backend]);
+            assert_eq!((pulled["bytes"].as_u64(), pulled["backend_used"].as_str()), (Some(data.len() as u64), Some(backend)), "{pulled}");
+            assert!(std::fs::read(&back).expect("pulled file") == data, "{backend} {target}: bytes differ");
+            ok(&["exec", &avd, "rm", &target]);
+        }
+        let gone = dir.join("missing.bin");
+        let out = sim(&["pull-file", &avd, "/sdcard/Download/simee-no-such-file", gone.to_str().expect("utf8"), "--backend", backend]);
+        assert!(!out.status.success() && !gone.exists(), "{backend}: a missing device file is an error");
+    }
+    for package in ["com.android.settings", "com.google.android.gms"] {
+        let out = dir.join(format!("apks-{package}"));
+        let r = json(&["pull-file", &avd, package, out.to_str().expect("utf8"), "--apks"]);
+        let apks = r["apks"].as_array().expect("apks");
+        assert!(!apks.is_empty(), "{package}: {r}");
+        for a in apks {
+            let bytes = std::fs::read(a["host_path"].as_str().expect("host_path")).expect("apk");
+            assert_eq!((bytes.len() as u64, &bytes[..2]), (a["bytes"].as_u64().expect("bytes"), &b"PK"[..]), "{a}");
+        }
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
