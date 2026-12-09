@@ -485,6 +485,7 @@ mod tests {
             platform: sim_core::platform::Platform::Ios,
             availability_error: None,
             availability_fix: None,
+            supported_device_types: Vec::new(),
         };
         let list = [rt("beta.iOS-27-2", "iOS 27.2", "24B1", true), rt("com.apple.iOS-27-2", "iOS 27.2", "24B8117", true)];
         assert_eq!(runtime(&list, "COM.APPLE.iOS-27-2").map(|r| r.build.as_str()), Ok("24B8117"));

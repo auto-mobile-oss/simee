@@ -225,6 +225,7 @@ mod tests {
             platform: Platform::Ios,
             availability_error: error.map(str::to_owned),
             availability_fix: None,
+            supported_device_types: Vec::new(),
         }
     }
 

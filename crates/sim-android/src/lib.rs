@@ -586,6 +586,7 @@ impl Android {
                         platform: Platform::Android,
                         availability_error: None,
                         availability_fix: None,
+                        supported_device_types: Vec::new(),
                     });
                 }
             }
