@@ -96,6 +96,15 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // back to stock). Stock: adb `am start|broadcast|startservice` and `pm get-app-links|
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
+    // `keyboard` and `ime_action` (#2436). Native: the observe frame's keyboard through the UI
+    // reader, its global Back and `act ime_enter` (`ACTION_IME_ENTER`, API 30+); on iOS the
+    // helper's frames and HID keys. Stock: Android's `dumpsys input_method` and `input keyevent`;
+    // iOS has none (simctl can't read or drive the keyboard), and `keyboard.rs` refuses it as
+    // unsupported.
+    ("keyboard", Platform::Android, Support::All, Support::All),
+    ("keyboard", Platform::Ios, Support::All, Support::Missing),
+    ("ime_action", Platform::Android, Support::Since(30), Support::All),
+    ("ime_action", Platform::Ios, Support::All, Support::Missing),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
     // `observe` (#2430). Native: the resident reader (Android's UiAutomation server, iOS's in-device
     // accessibility helper). Stock: none; `simctl` and `adb` have no equivalent, so `backend: stock`
@@ -203,6 +212,9 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "app_links" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
+        // dumpsys names no keyboard window and no key label; each path says what it sent.
+        "keyboard" => &["window", "return_label"],
+        "ime_action" => &["via"],
         _ => &[],
     }
 }
@@ -260,12 +272,16 @@ mod tests {
             // `observe`'s arm runs it inside a block (its stock refusal comes first).
             let block = format!("crate::backend::run(\n                \"{m}\",");
             let nested = format!("crate::backend::run(\n            \"{m}\",");
+            // `keyboard.rs` serves its methods through one call per platform, given the method's name.
+            let keyboard =
+                crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
             assert!(
                 source.contains(&arm)
                     || source.contains(&call)
                     || source.contains(&module)
                     || source.contains(&nested)
-                    || source.contains(&block),
+                    || source.contains(&block)
+                    || keyboard,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );

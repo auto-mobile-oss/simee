@@ -163,6 +163,7 @@ pub mod settle;
 pub mod shell;
 pub mod shot;
 pub mod signpost;
+pub mod soft_keyboard;
 pub mod startup;
 pub mod state_dir;
 pub mod stopping;

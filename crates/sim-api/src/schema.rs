@@ -336,6 +336,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "panel" => Bool,
         // The Android file methods' opt-ins: `adb root` and `pm clear`.
         "root" | "pm_clear" => Bool,
+        // keyboard (#2436): hide the software keyboard first.
+        "hide" => Bool,
         "env" => StrMap,
         "payload" | "region" => Obj,
         // Android notify and biometric (#419)

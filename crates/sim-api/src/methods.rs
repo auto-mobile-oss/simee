@@ -1763,6 +1763,34 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
          fails leaves its fields null; the call fails only when every read did",
     ),
+    // The software keyboard (#2436): AutoMobile reads and closes it around text entry.
+    (
+        "keyboard",
+        "device, hide?, backend?(auto|native|stock); iOS: set?",
+        "The software keyboard: {shown, type (text|number|decimal|phone|email|url|datetime), return_key (return, go, \
+         search, send, done, next...), return_label, window}, as observe frames give it (docs/observe.md \"Keyboard\"); with \
+         no keyboard shown every field but shown is null. hide: true hides a shown keyboard first and waits up to 2 s for it \
+         to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
+         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
+         the reader's global Back, iOS with a hardware key (F13), which puts the software keyboard down only while the \
+         hardware keyboard is connected (the default) and keeps it down until hardware_keyboard {on: false}. \
+         Android's stock path is `adb shell dumpsys input_method` (mInputShown and the served field's inputType and \
+         imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
+         (simctl can't read the keyboard): backend stock is refused as unsupported",
+    ),
+    (
+        "ime_action",
+        "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
+        "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
+         before anything is sent when no keyboard is shown, or when the keyboard's return key is another action (a field \
+         whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
+         keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
+         reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
+         sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native \
+         also refuses (and auto runs stock) when the frame has no focused node or the keyboard doesn't name its return \
+         key (Gboard's toolbar after a hardware key). iOS taps the keyboard's return key (refused while it is disabled, as \
+         over an empty search field), or presses HID Return when the keyboard shows none; it has no stock path",
+    ),
     (
         "db_list",
         "device, bundle_id; iOS: set?",
@@ -2567,6 +2595,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "act",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
+    // The software keyboard (#2436): observe frames on both, Android's dumpsys over adb.
+    "keyboard",
+    "ime_action",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -4423,6 +4454,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         .map_err(|e| crate::params::bundle_id_hint(e, &p))
                 }
             }
+        }
+        // The software keyboard (#2436): the UI reader's frames, or Android's dumpsys over adb.
+        m if crate::keyboard::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            crate::keyboard::call(s, platform, &udid, m, p)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
         m if crate::observe::is_method(m) => {
@@ -7094,6 +7131,14 @@ pub(crate) mod tests {
             "takes only `device` and stops the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
         ),
         ("act", "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader"),
+        (
+            "keyboard",
+            "reads through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
+        (
+            "ime_action",
+            "acts through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",

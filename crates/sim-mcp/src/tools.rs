@@ -34,6 +34,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "fault",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
+    // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
+    "keyboard",
+    "ime_action",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",

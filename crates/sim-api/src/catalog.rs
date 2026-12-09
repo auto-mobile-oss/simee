@@ -63,6 +63,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "hit_test" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
+        // The software keyboard (#2436): reads, or with `hide` hides it (`call_effect`: a read
+        // without); an editor action is input, as `act` is.
+        "keyboard" => Set,
+        "ime_action" => Act,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
         // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
         // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
@@ -345,6 +349,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
+    // `keyboard` hides the keyboard only with `hide: true` (#2436).
+    if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
@@ -502,6 +510,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
         "act" | "global_action" => Input,
+        "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,

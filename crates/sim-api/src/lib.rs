@@ -87,6 +87,7 @@ mod ios_logs;
 mod ios_hang;
 #[cfg(test)]
 mod ios_service;
+mod keyboard;
 mod launchd_env;
 mod links;
 mod mem_artifacts;

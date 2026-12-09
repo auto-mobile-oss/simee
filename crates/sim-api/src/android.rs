@@ -1563,6 +1563,9 @@ mod tests {
                     *method,
                     "connectivity" | "app_info" | "display_profile" | "screen_lock" | "push_file" | "pull_file" | "observe"
                 )
+                // Their native path is the UI reader, which the fake emulator doesn't run:
+                // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
+                || matches!(*method, "keyboard" | "ime_action")
             {
                 continue;
             }

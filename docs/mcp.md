@@ -308,6 +308,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `biometric`
   - `act`
   - `global_action`
+  - `keyboard`
+  - `ime_action`
   - `sensor`
   - `shake`
   - `motion_trace`
@@ -841,6 +843,8 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `boot_many`
 - `fault`
 - `foreground`
+- `keyboard`
+- `ime_action`
 - `park`
 - `unpark`
 - `repair_input`
