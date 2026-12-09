@@ -1,0 +1,225 @@
+//! CoreSimulator's leftovers over fake roots and device sets: no simulator is touched.
+#![cfg(unix)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use sim_core::storage::Action;
+
+use super::*;
+
+const LIVE: &str = "5F0D2A4C-1B6E-4C0A-9D3F-7A8B9C0D1E2F";
+const RUNNING: &str = "00000000-0000-4000-8000-000000000001";
+const GONE: &str = "11111111-2222-4333-8444-555555555555";
+const FRESH: &str = "22222222-3333-4444-8555-666666666666";
+const DAY: u64 = 86_400;
+
+fn temp(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("simee-leftovers-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("root");
+    root
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_secs()
+}
+
+/// A file `age` seconds old in `dir`, made, with its directory, that old.
+fn aged(dir: &Path, age: u64) {
+    fs::create_dir_all(dir).expect("dir");
+    let file = dir.join("launchd.log");
+    fs::write(&file, "log").expect("file");
+    let when = SystemTime::now() - Duration::from_secs(age);
+    fs::File::options().write(true).open(&file).expect("open").set_modified(when).expect("mtime");
+    fs::File::open(dir).expect("dir").set_modified(when).expect("dir mtime");
+}
+
+struct World {
+    root: PathBuf,
+    host: Host,
+}
+
+/// Temp and log directories for a live device (in the default set), a running one (in no set),
+/// a gone one, a fresh gone one and strays; every directory two days old unless said.
+fn world(tag: &str) -> World {
+    let root = temp(tag);
+    let (tmp, logs, set) = (root.join("tmp"), root.join("logs"), root.join("Devices"));
+    fs::create_dir_all(set.join(LIVE)).expect("device");
+    for (udid, age) in [(LIVE, 2 * DAY), (RUNNING, 2 * DAY), (GONE, 2 * DAY), (FRESH, 60)] {
+        aged(&tmp.join(format!("{TMP}{udid}")), age);
+        aged(&logs.join(udid), age);
+    }
+    // Strays: a file, a directory that isn't a UDID's, another prefix.
+    fs::write(tmp.join(format!("{TMP}{GONE}.lock")), "x").expect("stray");
+    aged(&tmp.join("com.apple.CoreSimulator.SimDevice.Global"), 5 * DAY);
+    aged(&tmp.join("unrelated"), 5 * DAY);
+    let host = Host { tmp, logs, running: Ok(BTreeSet::from([RUNNING.to_owned()])), sets: Ok(vec![set, root.join("no-such-set")]) };
+    World { root, host }
+}
+
+const TMP: &str = sim_core::coresim_leftovers::TMP_PREFIX;
+
+fn by_id<'a>(items: &'a [Item], id: &str) -> &'a Item {
+    items.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("{id} isn't listed: {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>()))
+}
+
+#[test]
+fn both_places_are_listed_as_cache_with_strays_left_out() {
+    let w = world("list");
+    let (items, notes) = scan(&w.host, false, now());
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(items.len(), 8, "four devices in two places: {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
+    assert!(items.iter().all(|i| i.kind == Some(Kind::Cache) && i.platform == Some(Platform::Ios)));
+    assert_eq!(
+        by_id(&items, &format!("coresim_tmp:{GONE}")).path.as_deref(),
+        Some(w.host.tmp.join(format!("{TMP}{GONE}")).to_str().expect("utf8"))
+    );
+    assert_eq!(by_id(&items, &format!("coresim_log:{GONE}")).source, "coresim_log");
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn live_and_running_devices_are_in_use_and_gone_ones_are_not() {
+    let w = world("use");
+    let (items, _) = scan(&w.host, false, now());
+    for place in ["coresim_tmp", "coresim_log"] {
+        assert_eq!(by_id(&items, &format!("{place}:{LIVE}")).in_use, Some(true));
+        assert_eq!(by_id(&items, &format!("{place}:{RUNNING}")).in_use, Some(true));
+        assert!(!by_id(&items, &format!("{place}:{LIVE}")).in_use_by.is_empty());
+        assert_eq!(by_id(&items, &format!("{place}:{GONE}")).in_use, Some(false));
+    }
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn orphaned_selects_only_the_old_idle_unknown_ones_in_both_places() {
+    let w = world("select");
+    let n = now();
+    let (items, _) = scan(&w.host, false, n);
+    let rule = sim_core::storage::Rule { orphaned: true, ..Default::default() };
+    let s = sim_core::storage::select(&items, &rule, n);
+    let mut ids: Vec<&str> = s.selected.iter().map(|&i| items[i].id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [format!("coresim_log:{GONE}"), format!("coresim_tmp:{GONE}")], "the live, running and fresh ones stay");
+    assert!(s.selected.iter().all(|&i| sim_core::storage::action(&items[i]) == Action::RemoveLeftover));
+    // A live device is matched by nothing, however old: it's in use, not a candidate.
+    let old_rule = sim_core::storage::Rule { unused_days: Some(1), kinds: vec![Kind::Cache], ..Default::default() };
+    let s = sim_core::storage::select(&items, &old_rule, n);
+    assert!(s.selected.iter().all(|&i| items[i].in_use == Some(false)), "protection keeps a live device out of every rule");
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn nothing_is_removable_when_a_set_or_the_process_list_cant_be_read() {
+    let mut w = world("unknown");
+    w.host.running = Err("ps: not found".into());
+    let (items, notes) = scan(&w.host, false, now());
+    assert!(items.iter().all(|i| i.in_use.is_none()), "unknown, so protected");
+    assert!(notes.iter().any(|n| n.contains("running simulators")), "{notes:?}");
+    let protected = items.iter().filter_map(sim_core::storage::protection).count();
+    assert_eq!(protected, items.len());
+
+    let mut w2 = world("unknown-set");
+    w2.host.sets = Err("simee's registry: unreadable".into());
+    let (items, notes) = scan(&w2.host, false, now());
+    assert!(items.iter().all(|i| i.in_use.is_none()));
+    assert!(notes.iter().any(|n| n.contains("device sets")), "{notes:?}");
+    let gone = by_id(&items, &format!("coresim_tmp:{GONE}")).clone();
+    assert!(remove(&w2.host, &gone, now()).is_err());
+    assert!(Path::new(gone.path.as_deref().expect("path")).exists());
+    for r in [w.root, w2.root] {
+        let _ = fs::remove_dir_all(r);
+    }
+}
+
+#[test]
+fn remove_deletes_a_gone_directory_and_refuses_every_live_or_new_one() {
+    let w = world("remove");
+    let n = now();
+    let (items, _) = scan(&w.host, false, n);
+    let gone = by_id(&items, &format!("coresim_tmp:{GONE}"));
+    let path = PathBuf::from(gone.path.as_deref().expect("path"));
+    assert!(remove(&w.host, gone, n).is_ok());
+    assert!(!path.exists());
+    for id in [LIVE, RUNNING, FRESH] {
+        for place in ["coresim_tmp", "coresim_log"] {
+            let item = by_id(&items, &format!("{place}:{id}"));
+            let p = PathBuf::from(item.path.as_deref().expect("path"));
+            assert!(remove(&w.host, item, n).is_err(), "{place}:{id}");
+            assert!(p.exists(), "{place}:{id} stays");
+        }
+    }
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn a_device_that_appeared_after_the_plan_is_kept() {
+    let w = world("late");
+    let n = now();
+    let (items, _) = scan(&w.host, false, n);
+    let gone = by_id(&items, &format!("coresim_log:{GONE}")).clone();
+    // A device with that UDID is created between the plan and the run.
+    fs::create_dir_all(w.root.join("Devices").join(GONE)).expect("device");
+    let err = remove(&w.host, &gone, n).expect_err("live now");
+    assert!(err.contains("live"), "{err}");
+    assert!(Path::new(gone.path.as_deref().expect("path")).exists());
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn remove_refuses_a_path_outside_its_root_a_symlink_and_a_mismatched_id() {
+    let w = world("paths");
+    let n = now();
+    let (items, _) = scan(&w.host, false, n);
+    let gone = by_id(&items, &format!("coresim_tmp:{GONE}")).clone();
+
+    let mut elsewhere = gone.clone();
+    elsewhere.path = Some(w.root.join(format!("{TMP}{GONE}")).display().to_string());
+    assert!(remove(&w.host, &elsewhere, n).expect_err("outside").contains("isn't directly in"));
+
+    let mut other_id = gone.clone();
+    other_id.id = format!("coresim_tmp:{LIVE}");
+    assert!(remove(&w.host, &other_id, n).is_err());
+
+    let mut not_a_udid = gone.clone();
+    not_a_udid.path = Some(w.host.tmp.join("unrelated").display().to_string());
+    assert!(remove(&w.host, &not_a_udid, n).expect_err("name").contains("isn't named"));
+
+    let mut wrong_source = gone.clone();
+    wrong_source.source = "avd".into();
+    assert!(remove(&w.host, &wrong_source, n).is_err());
+
+    // The directory replaced by a link to a live device's directory: the link is not followed.
+    let target = w.root.join("precious");
+    aged(&target, 5 * DAY);
+    let link = PathBuf::from(gone.path.as_deref().expect("path"));
+    fs::remove_dir_all(&link).expect("clear");
+    std::os::unix::fs::symlink(&target, &link).expect("link");
+    assert!(remove(&w.host, &gone, n).expect_err("link").contains("plain directory"));
+    assert!(target.join("launchd.log").exists());
+    let _ = fs::remove_dir_all(w.root);
+}
+
+#[test]
+fn newest_file_decides_the_age_not_the_directory() {
+    let root = temp("newest");
+    let dir = root.join("d");
+    aged(&dir, 5 * DAY);
+    fs::create_dir_all(dir.join("sub")).expect("sub");
+    fs::write(dir.join("sub/new.log"), "x").expect("new");
+    let t = newest_mtime(&dir).expect("time");
+    assert!(now().saturating_sub(t) < 60, "the new file in a subdirectory counts");
+    assert_eq!(newest_mtime(&root.join("missing")), None);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sizes_are_measured_only_when_asked() {
+    let w = world("sizes");
+    let (items, _) = scan(&w.host, false, now());
+    assert!(items.iter().all(|i| i.bytes.is_none()));
+    let _ = fs::remove_dir_all(w.root);
+}
