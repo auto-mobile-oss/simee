@@ -1,6 +1,6 @@
 //! The process's trace once enabled: the global `mark` reaches the ring through the injected clock.
 
-use simee_core::frame_trace::{self, Stage};
+use simee_emu_proto::frame_trace::{self, Stage};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NOW: AtomicU64 = AtomicU64::new(1000);

@@ -268,6 +268,30 @@ pub(crate) fn isolate_for_tests() -> PathBuf {
     dir.path().to_owned()
 }
 
+/// A test's own store, in a directory removed when it drops (#2754): tests that name a
+/// directory under `temp_dir()` themselves leave it behind on every run.
+#[cfg(test)]
+pub(crate) struct TestStore<S> {
+    store: S,
+    _dir: PrivateStateDir,
+}
+
+#[cfg(test)]
+impl<S> TestStore<S> {
+    pub(crate) fn new(tag: &str, at: impl FnOnce(PathBuf) -> S) -> TestStore<S> {
+        let dir = private_state_dir(tag).expect("a private dir for the test");
+        TestStore { store: at(dir.path().join("store")), _dir: dir }
+    }
+}
+
+#[cfg(test)]
+impl<S> std::ops::Deref for TestStore<S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        &self.store
+    }
+}
+
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
 /// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
 pub fn default_device_set() -> Result<Option<String>, String> {

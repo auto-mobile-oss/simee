@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 use std::thread::JoinHandle;
 
-use sim_core::guest_time::Mode;
+use emu_proto::guest_time::Mode;
 
 use super::*;
 

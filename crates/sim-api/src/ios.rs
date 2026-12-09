@@ -2217,7 +2217,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
         if !(0.5..=8.0).contains(&scale) {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
-        let tree = sim_core::a11y::ax::convert(&root, scale);
+        let tree = sim_a11y::ax::convert(&root, scale);
         Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale) })
     }
 }

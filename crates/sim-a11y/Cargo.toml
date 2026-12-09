@@ -1,0 +1,27 @@
+[package]
+name = "simee-a11y"
+description = "The accessibility tree: the observe wire format, Android uiautomator and iOS AX readers, actions, watch triggers and iOS automation mode."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["accessibility", "ios", "android", "ui-automation"]
+categories = ["development-tools::testing"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+# `float_roundtrip`: `wire` hashes the binary64 a number's text means (docs/observe.md "Hashing"),
+# so a float must parse to the nearest value, not within one ULP of it.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# `uiautomator`: a window dump is a small read-only XML tree.
+roxmltree.workspace = true
+
+[lints]
+workspace = true

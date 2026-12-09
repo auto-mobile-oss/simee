@@ -2,13 +2,7 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-- `a11y/act.rs` (node and global actions through the observe reader, #2115: `act`'s action names and their arguments checked and turned into the typed `Bundle` entries the framework reads, `clear_text`, `custom:` actions, the global actions' ids and API levels, the reader's `acted` answer, and `hit_test`, the node an observe frame shows at a pixel; tests in `act_tests.rs`)
-- `a11y/ios_automation.rs` (iOS automation mode, #2120: the helper's `automation` request and answer, the one-shot setter's arguments and line, what an assert leaves the switches at when it stops (a reporter never writes them), and the assert marker (owner pid and start time, token, release) that claims a device and lets the next start undo a restore that didn't happen; tests in `ios_automation_tests.rs`)
-- `a11y/ios_ax.rs` (iOS observe, #2118: the accessibility helper's frames and requests, and its answer as per-window `A11yNode` trees with structural keys, window kinds, pixel bounds and focus, and `AppOrder`, the apps on screen front to back by when each came on screen; fixtures in `testdata/a11y-axserver-*`)
-- `a11y/ios_wire.rs` (iOS observations as wire format v1 observe frames, #2180: `source: "axserver"`, structural node keys, `native.traits`, window ids from window keys, windows topmost by kind, `automation` on every frame; tests in `ios_wire_tests.rs`)
-- `a11y/watch.rs` (watch triggers, #2119: the causes a change carries and their merging, the debounce with its quiet and automation-mode settle rules, `Retry` (reading again, backing off, after a read in which a process failed), an iOS observation's structural and full hashes, the iOS helper's `watch`/`settle` frames, and `pokes`, the process's registry that hands simee's own input and app calls to a device's watchers; tests in `watch_tests.rs`)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
-- `adb_wire.rs` (the adb wire protocol's host side, #2237: messages and checksums, the `CNXN`/`AUTH` handshake, one stream's `OPEN`/`OKAY`/`WRTE`/`CLSE`, `shell,v2` packets, `sync:` requests and replies, and the `adbkey.pub` public key structure; tests in `adb_wire_tests.rs`)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
 - `app_info.rs` (`app_info`'s answers, #2443: `dumpsys package`'s versions, SDK levels, `DEBUGGABLE`, install times and the Activity Resolver Table's filters of one package, launcher activities and deep links on Android; an `Info.plist`'s versions and URL schemes, the entitlements' associated domains and `get-task-allow`, and the signature on iOS)
 - `app_links.rs` (Android app links, #2440: `app_links`' request checked, the `pm get-app-links|set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links` commands, and `get-app-links`' report read into domains and per-user selections; the native path's agent request and its reply read into the same report, #2617)
@@ -40,15 +34,12 @@
 - `foreground.rs` (what is in front of a device, #2447: `Foreground`, one result for both platforms; Android's `dumpsys activity activities` resumed activity and its pid, `dumpsys window policy`'s keyguard, `dumpsys power`'s wakefulness, read from one marked shell (fixtures `testdata/foreground/`, API 29 to 36); iOS's front app and App Switcher from an observation, and SpringBoard's lock and blanking states)
 - `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with screen, density, shape, fold and inputs, inference from Apple device types and Android AVD configs)
 - `Frame` and PNG encoding
-- `frame_trace.rs` (the frame trace: a fixed ring of per-frame stage times in host mono ns, off by default (`SIMEE_FRAME_TRACE=<prefix>`), `mark` one load when off; JSONL files per process and `analyze`, the per-stage percentiles and deadline misses; `examples/frame_trace.rs`; docs/android.md "Performance notes")
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
 - geometry
 - gesture planning
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
-- `grpc/` (what a gRPC server speaks: HTTP/2 frames, HPACK with Huffman, length-prefixed messages and status trailers, the stock emulator's audio messages)
 - `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
-- `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
 - `hinge.rs` (a foldable's drawn hinge: motion profiles, postures, the `fold` throttle and when to ask a device its angle; #154)
 - `hitches.rs` (an iOS app's frames from Core Animation `Commit` and UIKit `UpdateSequence` signposts in `log stream --signpost --style ndjson`: commit intervals, janky, missed vsyncs, hitch time; the fields it can't give and why; #676; docs/research/ios-app-frames.md)
@@ -95,7 +86,6 @@
 - `tooling_cleanup.rs` (a cleanup plan as data: candidates, their order, the token that binds a deletion to the reviewed plan, selection of candidates and devices; #864)
 - `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863)
 - `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
-- `vhal.rs` (the vehicle HAL's `EmulatorMessage` codec, property names and values)
 - `wav.rs` (a captured WAV read back: its level and strongest tone)
 - `wear.rs` (Wear OS pairing: the `get-pairing-status` and `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state)
 - `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight)

@@ -14,7 +14,7 @@
 //! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
 //! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
 //! (`sim_hostclock::mono_ns()` when the frame arrived), and applies diffs with
-//! `sim_core::a11y::wire::Frame`, which checks each window's hash.
+//! `sim_a11y::wire::Frame`, which checks each window's hash.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::a11y::act::{self, Act, Acted, Global};
-use sim_core::a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
+use sim_a11y::act::{self, Act, Acted, Global};
+use sim_a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;

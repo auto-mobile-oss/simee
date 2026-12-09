@@ -68,7 +68,7 @@ matter more.
 | Need | simee today | Where |
 | --- | --- | --- |
 | Screenshots | `screenshot`: 20.1 ms on Android via `simee serve` against 562.7 ms for `adb exec-out screencap`; 36 ms on iOS against 601 ms for `simctl io screenshot` | `docs/benchmarks.md` |
-| Accessibility tree with diffs | `observe`, `watch` (cursor long poll, v1 frames with node keys and hashes), `observe_stop` | `docs/observe.md`, `crates/sim-core/src/a11y/wire.rs` |
+| Accessibility tree with diffs | `observe`, `watch` (cursor long poll, v1 frames with node keys and hashes), `observe_stop` | `docs/observe.md`, `crates/sim-a11y/src/wire.rs` |
 | Actions | `tap`, `swipe`, `type`, `key`, `button`, `act`, `global_action`, `hit_test`; iOS `tap` 12.6 ms, `type` of 20 characters 121 ms | `docs/mcp.md`, `docs/observe.md` "Actions", `docs/benchmarks.md` "iOS input defaults" |
 | App data reads | `db_query` (SQLite through the platform's `sqlite3 -json`; Android needs a debuggable build on API 34+ via `run-as`), `prefs_read`, `containers`, `ls`, `read` | `crates/sim-api/src/methods.rs`, `docs/mcp.md` |
 | Logs and network | `logs`, `network_flows`, `network_har`, `network_mock` | `docs/mcp.md` |

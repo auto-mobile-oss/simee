@@ -160,11 +160,11 @@ fn avd_snapshot(words: &[&str]) -> String {
 /// simee extension (stock has no console command for guest time; #187): `clock status`,
 /// `clock freeze`, `clock resume`, `clock step <duration>` (`1h`, `90s`, `250ms`, `1h30m`) and
 /// `clock rate <x>` (`10`, `0.5`). Each answers with the clock's status line
-/// ([`sim_core::guest_time::Status`]); a step first says how many sub-steps it took and how many
+/// ([`emu_proto::guest_time::Status`]); a step first says how many sub-steps it took and how many
 /// timer deadlines it crossed. Where no hypervisor clock drives the guest (this build has none,
 /// or software mode), a change is a `KO` that says nothing was applied and what the model says.
 fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
-    use sim_core::guest_time::{Rate, parse_duration};
+    use emu_proto::guest_time::{Rate, parse_duration};
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "guest time, host time and how far they differ"),
         ("freeze", "stop guest time"),
@@ -174,7 +174,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
         ("vtimer", "the guest counter's offset from the host's, its frequency and the host timebase"),
     ];
     const ABOUT: &str = "allows you to freeze, step and change the rate of the guest's clock (simee)";
-    let answer = |r: Result<sim_core::guest_time::Status, emu_vmm::clock::ClockError>| match r {
+    let answer = |r: Result<emu_proto::guest_time::Status, emu_vmm::clock::ClockError>| match r {
         Ok(status) => format!("{}\r\nOK", status.to_line()),
         Err(e) => format!("KO: {e}"),
     };
@@ -277,7 +277,7 @@ const SNAPSHOT_RENDERER: &str = "gfxstream";
 /// `parking-brake`) or numeric ids; values are typed by the property (`drive`, `10.5`, `true`).
 /// Value lines read `property=<name> id=<hex> area=<n> status=<s> value=<text>`.
 fn car(info: &ConsoleInfo, words: &[&str]) -> String {
-    use sim_core::vhal;
+    use emu_proto::vhal;
     let Some(car) = &info.car else { return "KO: not an Automotive image: there is no vehicle HAL".into() };
     let lines = |values: &[vhal::PropValue]| values.iter().map(|v| vhal::describe(v) + "\r\n").collect::<String>() + "OK";
     let result = match words {
@@ -810,10 +810,10 @@ const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(5
 /// simee extension: `memory` reports the emu process's resident memory, how much of that is guest RAM (measured over
 /// emu's own mapping of it, for callers that count guest RAM once) and, with `-balloon`, the
 /// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
-/// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
+/// `key=value` line (`emu_proto::memory::Report::to_line`). `memory target <MiB>` asks the
 /// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
 /// A target is bounded by `ram_bytes`, the guest's RAM as booted, and once the guest reports it,
-/// by its `MemTotal` (`sim_core::memory::target_refusal`). `software` names why there's no
+/// by its `MemTotal` (`emu_proto::memory::target_refusal`). `software` names why there's no
 /// balloon when there isn't one.
 fn memory(
     balloon: Option<&emu_vmm::virtio::balloon::Control>,
@@ -823,13 +823,13 @@ fn memory(
     host_rss: Option<u64>,
     guest_resident: Option<u64>,
 ) -> String {
+    use emu_proto::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
     use emu_vmm::virtio::balloon::stat;
-    use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
     const USAGE: &str = "KO: usage: memory | memory resident | memory target <MiB>";
     // The guest RAM figure alone: one `mincore` pass, without waiting for the balloon's statistics
     // (what `devices_usage` reads for every device it lists).
     if let ["resident"] = args {
-        return format!("{}\r\nOK", sim_core::memory::resident_line(guest_resident));
+        return format!("{}\r\nOK", emu_proto::memory::resident_line(guest_resident));
     }
     let Some(b) = balloon else {
         return match args {
@@ -884,13 +884,13 @@ fn memory(
 /// answers (Windows).
 fn host_rss() -> Option<u64> {
     if cfg!(target_os = "linux") {
-        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| sim_core::memory::rss_from_proc_status(&s));
+        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| emu_proto::memory::rss_from_proc_status(&s));
     }
     if !cfg!(unix) {
         return None;
     }
     let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
-    out.status.success().then(|| sim_core::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
+    out.status.success().then(|| emu_proto::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
 /// `camera list` (each camera's source) and `camera link <back|front> <source>`: a relink takes
@@ -1499,12 +1499,12 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
+    use emu_proto::vhal::{GEAR_SELECTION, Message, MsgType, PropValue};
     use emu_vmm::pipe::car::CarService;
     use emu_vmm::pipe::xr::XrService;
     use emu_vmm::pipe::{HostMsg, PipeCtx, PipeService, WorkerEvent};
     use emu_vmm::virtio::input::{EV_KEY, EV_REL, Input, InputEvent, Kind, REL_WHEEL};
     use sim_core::form_factor::FormFactor;
-    use sim_core::vhal::{GEAR_SELECTION, Message, MsgType, PropValue};
 
     use super::*;
 
@@ -2076,7 +2076,7 @@ mod tests {
 
     #[test]
     fn clock_answers_through_the_model_and_says_when_nothing_applies_it() {
-        use sim_core::guest_time::{Mode, Rate, Status};
+        use emu_proto::guest_time::{Mode, Rate, Status};
         let info = console(FormFactor::Phone);
         let status = run(&info, "clock status");
         let line = status.strip_suffix("\r\nOK").expect("a status line");
@@ -2170,7 +2170,7 @@ mod tests {
 
     #[test]
     fn memory_reports_the_host_and_sizes_the_balloon() {
-        use sim_core::memory::{Balloon, Report};
+        use emu_proto::memory::{Balloon, Report};
         let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
         // Without -balloon: the host's side only, and no target to set.
         const RAM: u64 = 2 << 30;
@@ -2690,7 +2690,7 @@ mod tests {
             Message { msg_type: MsgType::GetPropertyResp as i32, status: Some(0), values: vec![value], ..Default::default() }
         });
         let reply = get.join().expect("get");
-        let reading = sim_core::vhal::Reading::parse(reply.lines().next().expect("line")).expect("reading");
+        let reading = emu_proto::vhal::Reading::parse(reply.lines().next().expect("line")).expect("reading");
         assert_eq!((reading.id, reading.area_id, reading.status.as_str()), (GEAR_SELECTION, 0, "available"));
         assert!(reply.ends_with("\r\nOK"), "{reply}");
         assert!(run(&info, "car names").contains("GEAR_SELECTION 0x11400400\r\n"));

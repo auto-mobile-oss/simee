@@ -966,7 +966,7 @@ pub struct BootPlan {
     /// An x86_64 image: stock's x86 board under QEMU's TCG (software mode, #55).
     pub x86: bool,
     /// `-net-segment`: the second NIC on a link subnet (#539).
-    pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
     /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
     pub wifi: bool,
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
@@ -2852,7 +2852,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let avd = s.env.load("phone").expect("load");
         let plain = BootPlan::new(&avd, &Opts::default(), None);
         assert!(plain.net_segment.is_none() && !plain.to_string().contains("segment   eth1"), "unlinked devices are unchanged");
-        let spec: sim_core::segment::SegmentSpec = "dir=/tmp/seg/pair,subnet=3,member=1".parse().expect("spec");
+        let spec: emu_proto::segment::SegmentSpec = "dir=/tmp/seg/pair,subnet=3,member=1".parse().expect("spec");
         let linked = BootPlan::new(&avd, &Opts { net_segment: Some(spec), ..Opts::default() }, None);
         assert!(linked.to_string().contains("segment   eth1 at 10.77.3.2 on the link in /tmp/seg/pair, member 1"), "{linked}");
         // The NAT's NIC is still there, and it is still the first.

@@ -421,7 +421,7 @@ mod tests {
     fn a_second_nic_reports_its_own_mac() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x4000).expect("ram"));
         let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
-        let mac = sim_core::segment::mac_for(3, 1);
+        let mac = emu_proto::segment::mac_for(3, 1);
         let t = MmioTransport::new(Some(Box::new(Net::with_mac(mac, Box::new(LinkOnly)))), irq, mem);
         let mut b = [0u8; 6];
         t.read(0x100, &mut b);

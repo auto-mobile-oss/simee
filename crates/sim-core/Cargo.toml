@@ -16,6 +16,9 @@ include = ["/Cargo.toml", "/LICENSE", "/examples", "/src", "/testdata"]
 doctest = false
 
 [dependencies]
+# `a11y`, `vhal`, `grpc`, `guest_time`, `segment`, `frame_trace`, `adb_wire` and `memory` live below this crate.
+sim-a11y.workspace = true
+emu-proto.workspace = true
 # The trace and profile formats, re-exported under their old paths (`pub use` in lib.rs).
 sim-trace.workspace = true
 # `cert`: PEM bodies and certificate fingerprints.

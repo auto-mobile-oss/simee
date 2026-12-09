@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::a11y::wire::{Message, ObserveFrame};
+use crate::wire::{Message, ObserveFrame};
 
 fn act(action: &str, args: Value) -> Result<Act, String> {
     Act::new(12, "ffffffff0000002a", action, &args)

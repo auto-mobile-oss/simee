@@ -16,7 +16,7 @@
 //!
 //! One thread reads each connection and never waits on the guest: a `streamAudio` call writes
 //! from its own thread, and an `injectAudio` call paces its audio into the card from its own. The
-//! frame, header and message codecs are `sim_core::grpc`'s.
+//! frame, header and message codecs are `emu_proto::grpc`'s.
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -25,11 +25,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use emu_proto::grpc::audio::{AudioFormat, AudioPacket, MAX_RATE, SERVICE, decode_samples, encode_samples};
+use emu_proto::grpc::{Deframer, h2, hpack, status};
 use emu_vmm::audio::inject::{Claim, Inject};
 use emu_vmm::audio::tap::{PcmFormat, Tap};
 use emu_vmm::audio::{Frame, Resampler};
-use sim_core::grpc::audio::{AudioFormat, AudioPacket, MAX_RATE, SERVICE, decode_samples, encode_samples};
-use sim_core::grpc::{Deframer, h2, hpack, status};
 
 /// Stock's default gRPC port, and the last one tried after it.
 pub const FIRST_PORT: u16 = 8554;
@@ -314,7 +314,7 @@ impl Conn {
 
     /// Ends call `id` with `code`: trailers after its headers, or a trailers-only response.
     fn finish(&self, id: u32, code: u32, message: &str, headers_sent: bool) {
-        self.headers(id, &sim_core::grpc::trailers(code, message, !headers_sent), true);
+        self.headers(id, &emu_proto::grpc::trailers(code, message, !headers_sent), true);
         self.end_stream(id);
     }
 
@@ -777,7 +777,7 @@ impl Reader<'_> {
             None
         };
         let given = header(fields, "authorization").unwrap_or("");
-        if !sim_core::grpc::ct_eq(given.as_bytes(), self.auth.as_bytes()) {
+        if !emu_proto::grpc::ct_eq(given.as_bytes(), self.auth.as_bytes()) {
             return refuse(status::UNAUTHENTICATED, "a valid token is required (grpc.token in the running-instance file)");
         }
         self.authed = true;
@@ -806,7 +806,7 @@ impl Reader<'_> {
                 if std::thread::Builder::new().name("grpc-inject".into()).spawn(move || pacing.run()).is_err() {
                     return refuse(status::INTERNAL, "could not start the injection");
                 }
-                conn.headers(id, &sim_core::grpc::response_headers(), false);
+                conn.headers(id, &emu_proto::grpc::response_headers(), false);
                 (Method::InjectAudio { format: None, feed, credit }, INJECT_MAX_MESSAGE)
             }
             _ => return refuse(status::UNIMPLEMENTED, &format!("{path} is not implemented by simee's emu")),
@@ -938,7 +938,7 @@ impl Pacing {
             }
             std::thread::sleep(emu_vmm::audio::inject::CANCEL_SLICE);
         }
-        if self.conn.data(self.id, &sim_core::grpc::frame_message(&[])) {
+        if self.conn.data(self.id, &emu_proto::grpc::frame_message(&[])) {
             self.conn.finish(self.id, status::OK, "", true);
         }
     }
@@ -995,7 +995,7 @@ fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, c
         let conn = writer;
         // However it ends, the call no longer counts as open.
         let _done = Done(ended);
-        if !conn.headers(id, &sim_core::grpc::response_headers(), false) {
+        if !conn.headers(id, &emu_proto::grpc::response_headers(), false) {
             return;
         }
         let mut converter = Converter::new(format);
@@ -1007,7 +1007,7 @@ fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, c
                         continue;
                     }
                     let packet = AudioPacket { format: Some(format), timestamp_us: unix_micros(), audio };
-                    if !conn.data(id, &sim_core::grpc::frame_message(&packet.encode())) {
+                    if !conn.data(id, &emu_proto::grpc::frame_message(&packet.encode())) {
                         return;
                     }
                 }
@@ -1034,9 +1034,9 @@ impl Drop for Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emu_proto::grpc::audio::{Mode, SampleFormat};
+    use emu_proto::grpc::frame_message;
     use emu_vmm::audio::Format;
-    use sim_core::grpc::audio::{Mode, SampleFormat};
-    use sim_core::grpc::frame_message;
 
     /// A bare HTTP/2 client: what AutoMobile's node:http2 sends, frame by frame.
     struct Client {

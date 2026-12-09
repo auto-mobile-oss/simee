@@ -36,6 +36,7 @@ gdbstub_arch.workspace = true
 libc.workspace = true
 rustix.workspace = true
 sim-camera.workspace = true
+emu-proto.workspace = true
 sim-core.workspace = true
 sim-trace.workspace = true
 sim-hostclock.workspace = true
