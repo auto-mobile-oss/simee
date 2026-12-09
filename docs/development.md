@@ -771,7 +771,7 @@ test is `scripts/test-cargo-recover.sh`, and it runs on any host with bash.
 ## What a pull request runs
 
 `ci.yml`'s `changes` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
-and prints one true/false per scoped job: `lint` (the macOS `lint-test`), `desktop`, `emu`,
+and prints one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
 `streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
 Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
 lockfile and `.config/`). Two more, `desktop_mac` and `streaming_mac`, are the narrow reads of
@@ -818,6 +818,32 @@ a run with no base to compare, scopes everything. Scripts and actions `lint-test
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
 the scope of representative paths. `windows.yml` and `software-mode.yml` scope themselves with
 `paths`/`paths-ignore`.
+
+**Skipping the Mac.** `lint-test` runs on a pull request only when `mac`, `desktop_mac`,
+`streaming_mac` or `ondevice` is true (`lint` alone no longer starts it). `mac` is `lint` minus the Rust
+files whose behavior on macOS is what Linux's is, by `mac-filter`'s rules: a file that compiles on macOS
+reaches `mac` when it is a build script, when a cfg in it differs between macOS and Linux (or Linux doesn't
+compile it), or when its crate or a crate depending on it is one whose tests the Mac keeps whole (the
+macOS-only crates, a dispatch point such as `simee-api`, a crate listed only through a dependency). Every
+other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
+`.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
+tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
+compiles and lints it for macOS, and the `linux` job tests it. Pushes to main run no macOS job and the
+nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
+when `changes` wanted it (`MAC_WANTED`, the same four scopes and `event != push`), so a skip passes only when
+`ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
+
+The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
+commit against its parent, both trees judged as `changes --base` does). The `lint-test` condition before
+this change skipped 13 of them (docs, workflows, Linux-only files); this rule skips 14: the one added is a
+neutral file of `simee-emu-vmm`. Most of the cost is the dependents rule: nearly every crate is built into
+`simee-api`, which the Mac keeps whole. With no crate kept whole (not sound; a ceiling) the same replay
+skips 22, so file-level scope tops out near a fifth of pull requests. The 32 `lint-test` failures of that
+window's CI runs (each run's head against its fork point) were all judged as running it, but one: a run
+whose own change was two docs and script files, which failed because the base it merged into (main, then
+red) didn't compile, and its `linux` job failed on the same error. At a median of 4.8 minutes for a
+successful pull request `lint-test` (24 runs, 2026-12-08 and 09) the one extra skip is about 5 minutes
+saved per 100 pull requests, an estimate from the replay count and that median, not a measured run.
 
 **Fewer tests on the Mac's pull request run.** Within the crates the scope picks, a pull request's
 `lint-test` passes `-E "$(ci-scope.py mac-filter <crates>)"` to nextest: the tests that can behave

@@ -26,7 +26,7 @@ then the module trees) and fails when its pull_request paths skip a file that bu
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
-`changes` reads changed paths (one per line; renames as both paths) and prints `lint`,
+`changes` reads changed paths (one per line; renames as both paths) and prints `lint`, `mac`,
 `desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
@@ -45,6 +45,15 @@ tests the change can reach on macOS (the changed crates and every crate that dep
 dev dependencies included), or `all`. The macOS lint-test job tests the listed crates among
 them; the `linux` and `linux-coverage` jobs still test the whole workspace on every change that
 reaches it.
+`mac` is `lint` narrowed to what the Mac's `lint-test` job can tell apart from Linux's: a Rust
+file that compiles on macOS reaches `mac` only when it is a build script, its cfgs differ between
+macOS and Linux (or Linux doesn't compile it), or its crate, or a crate that depends on it, is one
+whose tests the Mac keeps whole (`mac-filter`: a macOS-only crate, a dispatch point, a dependency
+with macOS code). Every other way to reach `lint` (a non-Rust file of a crate, a Cargo.toml, the
+lockfile, the toolchain, `.cargo/`, an include, a script, ci.yml, a file no module tree knows)
+reaches `mac` too. The cross-clippy for macOS (`mac-cross-lint`) and the `linux` job cover the rest
+of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `streaming_mac` or
+`ondevice` is set; pushes to main run no macOS job, and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
 jobs (`linux`, `linux-tls-off`, `linux-coverage`, `mediamtx`, `kvm-x86`, `kvm-arm64-smoke`, `fmt`,
 `docs-scripts` and the push-only ones) set only their own scopes, not the macOS ones. The preamble
@@ -1245,7 +1254,7 @@ def script_scopes(rust_refs, linux_refs=None):
 
 # Set by scopes(): the scopes a ci.yml edit needs, or None for all of them (ci_yml_scopes).
 CI_SCOPES = None
-JOBS = ("lint", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
+JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 
@@ -1306,6 +1315,31 @@ def tree_scopes(paths):
     users = {n: {m for m in crates if n in closure(crates, m, dev=True)} for n in crates}
     crate_of = lambda f: next((n for d, n in by_dir if f.startswith(d)), None)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
+    # What each crate compiles on x86_64 Linux, tests and examples included: `mac` asks of a file
+    # that compiles on macOS whether its cfgs differ between the two.
+    lin_strict = {}
+    for c in crates.values():
+        for f, on in compiled(c, LINUX).items():
+            lin_strict[f] = lin_strict.get(f, False) or on
+    listed = read_list()
+    kept = {}
+
+    def kept_whole(d):
+        """Whether the Mac keeps every test of crate d (`mac-filter`): macOS-only, a dispatch point,
+        or no narrower selection known."""
+        if d not in kept:
+            whole, picks = mac_selection(crates[d])
+            kept[d] = bool(whole or not picks)
+        return kept[d]
+
+    def mac_reach(p, owner):
+        """Whether a changed file of `owner` that compiles on macOS can behave differently there, by
+        `mac-filter`'s rules: a build script, a file whose cfgs differ from Linux's (or that
+        Linux doesn't compile), or any file of a crate whose tests the Mac keeps whole, or whose
+        dependent's it does (a macOS-only crate, a dispatch point): the Mac runs those tests."""
+        if os.path.basename(p) == "build.rs" or file_differs(p, lin_strict.get(p, False)):
+            return True
+        return any(d in listed and d != STREAMING_CRATE and kept_whole(d) for d in users[owner])
     # What the desktop closure compiles on macOS and on Linux (desktop-linux covers the latter).
     desk_on = {"mac": {}, "linux": {}}
     for n, c in crates.items():
@@ -1369,6 +1403,10 @@ def tree_scopes(paths):
         if "desktop" in hit:
             hit.add("desktop_mac")
         owner = crate_of(p)
+        # `mac` follows `lint`, except for a Rust file of a crate the module trees know that
+        # `mac_reach` says behaves the same on macOS: that one the Linux jobs and the cross-clippy
+        # cover. What reached `lint` before this chain (an include, a script's reference) stays.
+        mac_skip = False
         # The tests p reaches: every crate's (None), or those of the crates in `tested`.
         tested = set()
         for f in sorted(includers.get(p, set()) | refs.get(p, set())):
@@ -1404,6 +1442,7 @@ def tree_scopes(paths):
             if not p.endswith(".md"):
                 if p.endswith(".rs") and p in on_mac:
                     if on_mac[p]:
+                        mac_skip = "lint" not in hit and not mac_reach(p, owner)
                         hit.add("lint")
                 else:
                     hit.add("lint")
@@ -1437,6 +1476,8 @@ def tree_scopes(paths):
         elif not NONE.search(p):
             hit |= set(JOBS)
             tested = None
+        if "lint" in hit and not mac_skip:
+            hit.add("mac")
         for k in hit:
             need[k].append(p)
         need[TESTS] += [ALL] if tested is None else sorted(tested)

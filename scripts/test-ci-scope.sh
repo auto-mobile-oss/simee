@@ -11,7 +11,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 here="$(cd "$(dirname "$0")" && pwd)"
 SIMEE_CI_SCOPE="$here/ci-scope.py" python3 -I -B - <<'PY'
-import importlib.util, os, sys
+import importlib.util, os, re, sys
 spec = importlib.util.spec_from_file_location("ci_scope", os.environ["SIMEE_CI_SCOPE"])
 cs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cs)
@@ -31,38 +31,45 @@ expect("repo= steps out of it", here_vars('repo=$(cd "$(dirname "$0")/.." && pwd
 cases = [
     ("docs/android.md", set()),
     ("AGENTS.md", set()),
-    ("docs/mcp.md", {"lint", "linux"}),  # sim-mcp's tests read its tool table
+    ("docs/mcp.md", {"lint", "mac", "linux"}),  # sim-mcp's tests read its tool table
     (".github/workflows/windows.yml", set()),
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
-    ("Cargo.lock", {"lint", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
+    ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
     ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
-    (".config/nextest.toml", {"lint", "streaming", "streaming_mac", "linux"}),
+    (".config/nextest.toml", {"lint", "mac", "streaming", "streaming_mac", "linux"}),
     # The Mac's WHEP run reads the streaming crates, the modules the tests name (`sim_api::video`,
     # `sim_mcp::http`, `sim_core::stream`) and MediaMTX's config; the Linux `mediamtx` job (`streaming`)
     # reads the whole closure: a change to a crate's other files skips the Mac's run.
-    ("crates/sim-encode/src/lib.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-rtc/src/lib.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-whep-tests/src/lib.rs", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-api/src/video.rs", {"lint", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-mcp/src/http.rs", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-core/src/stream.rs", {"lint", "emu", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-api/src/methods.rs", {"lint", "desktop", "streaming", "arm64", "linux"}),
-    ("crates/sim-mcp/src/tools.rs", {"lint", "streaming", "arm64", "linux"}),
-    ("crates/sim-core/src/gesture.rs", {"lint", "emu", "desktop", "streaming", "arm64", "linux"}),
+    ("crates/sim-encode/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-rtc/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-whep-tests/src/lib.rs", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-api/src/video.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-mcp/src/http.rs", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-core/src/stream.rs", {"lint", "mac", "emu", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-api/src/methods.rs", {"lint", "mac", "desktop", "streaming", "arm64", "linux"}),
+    ("crates/sim-mcp/src/tools.rs", {"lint", "mac", "streaming", "arm64", "linux"}),
+    ("crates/sim-core/src/gesture.rs", {"lint", "mac", "emu", "desktop", "streaming", "arm64", "linux"}),
     # The MediaMTX step of `lint-test` runs for `lint` or `streaming_mac`: a script that reaches
     # `streaming_mac` without `lint` would run the WHEP tests with no MEDIAMTX_BIN.
     # Spelled in two parts: naming a script here would make it one CI runs.
     ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
-    ("tests/mediamtx/mediamtx.yml", {"lint", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("tests/mediamtx/mediamtx.yml", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
-    ("crates/sim-coresim/src/axwatch.rs", {"lint", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
-    ("crates/sim-coresim/src/lib.rs", {"lint", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
+    ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
+    ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
     ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
+    # `mac` is `lint` narrowed to what can differ on the Mac: a file with no cfg that differs, in a
+    # crate no kept-whole crate depends on, is linted by the cross-clippy and tested on Linux.
     ("xtask/src/lib.rs", {"lint", "linux"}),
-    ("scripts/ci/apt-install.sh", {"lint", "desktop", "desktop_mac", "emu", "kvm", "arm64", "linux"}),
+    ("crates/emu-fdt/src/lib.rs", {"lint", "emu", "arm64", "linux"}),
+    ("crates/emu-vmm/src/acpi.rs", {"lint", "emu", "arm64", "linux"}),
+    ("crates/emu-vmm/src/display.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
+    ("crates/emu-vmm/Cargo.toml", {"lint", "mac", "emu", "arm64", "linux"}),
+    ("crates/sim-prototype/src/lib.rs", {"lint", "linux"}),
+    ("scripts/ci/apt-install.sh", {"lint", "mac", "desktop", "desktop_mac", "emu", "kvm", "arm64", "linux"}),
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
     ("scripts/parity" + ".sh", set()),
@@ -134,6 +141,17 @@ for wide in ("desktop", "streaming"):
 fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
 expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
+# `lint-test` starts on `mac` (not `lint`) or a narrow Mac scope, and `ci-ok` fails a skipped
+# `lint-test` exactly when those same four scopes say a macOS job was needed.
+ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
+run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
+scopes_of = lambda t: sorted(set(re.findall(r"needs\.changes\.outputs\.(\w+)", t)))
+expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice: %s" % run_if,
+       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"])
+wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
+expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted)
+expect("ci-ok fails a skipped lint-test that was wanted", 'MAC_RESULT" = skipped' in cs.ci_blocks(ci_text)["ci-ok"])
+
 # `mac-filter`: the nextest filterset that keeps, on a pull request's macOS run, the tests that can
 # behave differently there. Over a synthetic workspace: one crate with a macOS-only module, one
 # with a module declared once per platform (sim-api's `ios` / `ios_unavailable`), a cfg-neutral
@@ -191,6 +209,40 @@ with tempfile.TemporaryDirectory() as root:
     expect("mac-filter: a crate with no macOS code of its own keeps every test: %s" % filt, filt == "package(=downstream)")
     filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
     expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
+
+# `mac`: `lint` narrowed to what the Mac can tell apart from Linux. Over a synthetic workspace: `base`
+# is depended on by `dispatch` (a module declared once per platform, so the Mac keeps all its
+# tests); `leaf` and `other` have no kept-whole dependent.
+with tempfile.TemporaryDirectory() as root:
+    write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+    write(root, "desktop/Cargo.toml", '[package]\nname = "desktop"\n')
+    write(root, ".config/macos-tests.txt", "dispatch  # a module per platform\nleaf  # has a cfg\n")
+    def mcrate(name, lib, files=None, deps=""):
+        write(root, "crates/%s/Cargo.toml" % name, '[package]\nname = "%s"\n[dependencies]\n%s' % (name, deps))
+        write(root, "crates/%s/src/lib.rs" % name, lib)
+        for rel, text in (files or {}).items():
+            write(root, "crates/%s/%s" % (name, rel), text)
+    mcrate("base", "mod a;\n", {"src/a.rs": "pub fn f() {}\n"})
+    mcrate("dispatch", 'mod ios;\n%s\nmod ios;\n%s\n#[path = "ios_unavailable.rs"]\nmod ios;\n' % (MAC_CFG, NOT_MAC_CFG),
+           {"src/ios.rs": "", "src/ios_unavailable.rs": ""}, 'base = { path = "../base" }\n')
+    mcrate("leaf", "mod neutral;\nmod plat;\n", {"src/neutral.rs": "pub fn f() {}\n", "src/plat.rs": '#![cfg(target_os = "macos")]\n',
+           "build.rs": "fn main() {}\n", "data.json": "{}\n"})
+    mcrate("other", "mod a;\n", {"src/a.rs": "pub fn f() {}\n"})
+    def mac_of(*paths):
+        need, _ = cs.at_root(root, cs.tree_scopes, list(paths))
+        return {k: bool(need[k]) for k in ("lint", "mac")}
+    both = {"lint": True, "mac": True}
+    expect("mac: a neutral file with no kept-whole dependent skips the Mac",
+           mac_of("crates/other/src/a.rs") == {"lint": True, "mac": False})
+    expect("mac: a neutral file of a crate the Mac keeps whole's dependency reaches it",
+           mac_of("crates/base/src/a.rs") == both)
+    expect("mac: a neutral file of a listed crate with a differing module of its own skips it",
+           mac_of("crates/leaf/src/neutral.rs") == {"lint": True, "mac": False})
+    expect("mac: a file Linux doesn't compile reaches it", mac_of("crates/leaf/src/plat.rs") == both)
+    expect("mac: a build script reaches it", mac_of("crates/leaf/build.rs") == both)
+    expect("mac: a Cargo.toml reaches it", mac_of("crates/other/Cargo.toml") == both)
+    expect("mac: a non-Rust file of a crate reaches it", mac_of("crates/other/Cargo.toml", "crates/leaf/data.json")["mac"])
+    expect("mac: a path no tree has reaches it", cs.scopes(["crates/other/src/gone.rs"], [root])["mac"] == ["crates/other/src/gone.rs"])
 
 # On this tree: sim-api's `ios::tests` (the one macOS-only failure the filter has to keep) and the
 # dispatcher tests that reach `ios.rs` instead of `ios_unavailable.rs` are in the filter; the crates
