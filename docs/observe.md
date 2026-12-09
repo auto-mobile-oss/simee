@@ -25,7 +25,8 @@ method table (#2121).
 - `automation` (iOS, on `observe` and `watch`): left out, the call turns the device's automation
   mode on (without it the helper reads no windows) and holds it until the reader stops, which puts
   it back ([Automation mode](#automation-mode-ios)). Where another simee process already asserts
-  it, or the runtime can't set it, the call reads as it is. `assert` does the same but fails with
+  it, the runtime can't set it, or simee has no state directory (no `HOME` and no
+  `SIMEE_STATE_DIR`), the call reads as it is. `assert` does the same but fails with
   `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
   never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
 - `watch {device, cursor?, wait_ms?, stop?, automation?}`: a long poll on a cursor, the way
@@ -606,10 +607,18 @@ simee reports it on every frame and, on `observe` and `watch`, asserts it by def
   is device-wide: XCUITest runners and other accessibility clients see it while simee asserts.
   The device's helper in that process asserts from then until it stops: `observe_stop`, the
   server's shutdown, a one-shot call's end, or a helper that failed and was started again
-  (reporting, unless it asserted or the call that restarted it asks). A watch that joins a running
+  (reporting, unless it asserted, its default gave way, or the call that restarted it asks). A watch that joins a running
   feed asserts on its first call, not on each poll. Left out, the assert gives way: where another
-  simee process holds the device's assert (automation mode is on then), or the runtime can't set it,
-  the call reports instead of failing; `assert` answers that as an error. `automation: "off"`
+  simee process holds the device's assert (automation mode is on then), the runtime can't set it,
+  or there is no state directory for the marker, the call reports instead of failing; `assert`
+  answers that as an error. The default starts the helper reporting and then asserts on it, so
+  giving way costs one helper launch, not two. A helper that gave way to another process asks
+  again when that process lets go: the next default `observe` or change the watch feed reads that
+  finds automation mode off takes the mode, and an idle feed asks every 2 s (the holder's switches
+  going back don't wake the watch), so its next diff carries `automation: true`. Seen on an
+  iPhone 17 Pro simulator, iOS 27.2, 2026-12-08: a reporting helper still read every window after
+  the holder put the switches back, so the read's `automation`, not its windows, tells. A helper restarted by an `automation: "off"` call keeps asserting as the default
+  does, giving way rather than failing `busy`. `automation: "off"`
   (`--automation off`; `report` is its older name) uses the helper as it is. simee records both switches, writes a marker
   (`<state dir>/ios-automation/<UDID>.json`, written whole and read, replaced and removed only under
   `<UDID>.lock`), turns automation mode on, and turns it on again before any read or settle that
