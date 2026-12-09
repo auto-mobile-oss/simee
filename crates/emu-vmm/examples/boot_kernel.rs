@@ -31,6 +31,7 @@ fn main() -> std::process::ExitCode {
         disk_fsync: false,
         rng: true,
         balloon: None,
+        ram_advice: Default::default(),
         adb: None,
         gpu: None,
         boot_props: Vec::new(),
