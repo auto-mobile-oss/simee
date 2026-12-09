@@ -43,6 +43,7 @@ pub fn set_qos(qos: Qos) {
 }
 
 fn apply_qos(qos: Qos) {
+    let qos = qos.in_profile(farm_profile());
     #[cfg(target_os = "macos")]
     {
         // SAFETY: plain value arguments; affects only the calling thread's scheduling.
@@ -50,6 +51,40 @@ fn apply_qos(qos: Qos) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = qos;
+}
+
+impl Qos {
+    /// The class this one runs at under a profile: itself, or one class lower in the farm
+    /// profile ([`set_farm_profile`]): UserInteractive to UserInitiated, UserInitiated to Utility.
+    /// Utility and Background stay, so housekeeping never drops to Background, which may not run
+    /// for long stretches.
+    pub fn in_profile(self, farm: bool) -> Qos {
+        match (farm, self) {
+            (true, Qos::UserInteractive) => Qos::UserInitiated,
+            (true, Qos::UserInitiated) => Qos::Utility,
+            (_, q) => q,
+        }
+    }
+}
+
+/// Whether [`set_farm_profile`] was called.
+static FARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs every class this process sets from now on one class lower ([`Qos::in_profile`]): vCPUs
+/// and the frame path at UserInitiated instead of UserInteractive, device workers and the
+/// renderer's threads at Utility instead of UserInitiated (#2721). For a farm of headless devices,
+/// where 4N vCPU threads in the top class compete with each other and with the host. Call it
+/// before any thread starts; a thread classed earlier keeps its class. The threads
+/// [`class_new_threads`] classes follow it too. The vCPUs lose the top class's timer latency tier
+/// 0 with it (UserInitiated's is 1, docs/research/frame-path-qos.md 2.1), which fires an idle
+/// guest's timer on time (#1619): the farm A/B decides whether that costs a headless device.
+pub fn set_farm_profile() {
+    FARM.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the farm profile ([`set_farm_profile`]) is on.
+pub fn farm_profile() -> bool {
+    FARM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 thread_local! {
@@ -811,6 +846,20 @@ mod tests {
         .expect("thread");
         assert!(!own.0, "a thread set_qos classed is left alone");
         assert_eq!(own.1, cfg!(target_os = "macos").then_some(Qos::UserInitiated));
+    }
+
+    /// The farm profile lowers the two top classes by one and leaves the rest (#2721); off, every
+    /// class is itself. The profile itself is process-wide, so `tests/farm_profile.rs` runs it in
+    /// its own process.
+    #[test]
+    fn the_farm_profile_lowers_the_top_two_classes_by_one() {
+        let all = [Qos::UserInteractive, Qos::UserInitiated, Qos::Utility, Qos::Background];
+        let farm: Vec<Qos> = all.iter().map(|q| q.in_profile(true)).collect();
+        assert_eq!(farm, [Qos::UserInitiated, Qos::Utility, Qos::Utility, Qos::Background]);
+        for q in all {
+            assert_eq!(q.in_profile(false), q);
+        }
+        assert!(!farm_profile(), "off unless emu asks for it");
     }
 
     /// The frame thread's class holds (and counts as `set_qos` for `set_qos_once`); the tier it
