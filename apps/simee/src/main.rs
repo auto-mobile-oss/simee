@@ -2420,7 +2420,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(ttl) = ttl {
                 params["ttl_s"] = json!(ttl);
             }
-            let r = call("device_lease", params)?;
+            // A lease is state of the server process: taken in this command's own process it would
+            // end with the command, and look taken.
+            if action != "status" && !transport.connected() {
+                let why = transport.unused.as_deref().unwrap_or("no server answered");
+                anyhow::bail!(
+                    "`simee device-lease {action}` needs a running server of this build (`simee serve`): a lease lives in the server process and would end with this command ({why})"
+                );
+            }
+            let r = transport.call("device_lease", params)?;
             writeln!(out, "{}", lease_line(&r))?;
             if let Some(previous) = r["previous"]["owner"].as_str() {
                 writeln!(err, "simee: took the lease over from `{previous}`")?;

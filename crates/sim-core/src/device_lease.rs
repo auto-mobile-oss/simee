@@ -56,8 +56,8 @@ impl Refusal {
     pub fn message(&self, device: &str) -> String {
         match self {
             Refusal::Owned { holder, expires_in_ms } => format!(
-                "device_owned_by_other: {device} is leased by `{holder}` (expires in {}s); pass owner=`{holder}` to act as it, \
-                 or `device_lease {{action: \"force\"}}` to take it over",
+                "device_owned_by_other: {device} is leased by `{holder}` (expires in {}s); wait for it to end, or take it over with \
+                 `device_lease {{action: \"force\"}}`",
                 expires_in_ms.div_ceil(1000)
             ),
             Refusal::Observer { holder, expires_in_ms } => format!(
@@ -117,6 +117,17 @@ impl Leases {
     /// Whether no device has a lease or an observer (an expired lease not yet swept counts).
     pub fn is_empty(&self) -> bool {
         self.devices.is_empty()
+    }
+
+    /// Drops every expired holder, and the entries left with no holder and no observer, so a
+    /// stale lease stops costing every call a device lookup.
+    pub fn sweep(&mut self, now: u64) {
+        for e in self.devices.values_mut() {
+            if e.holder.as_ref().is_some_and(|h| h.expires_ms <= now) {
+                e.holder = None;
+            }
+        }
+        self.devices.retain(|_, e| e.holder.is_some() || !e.observers.is_empty());
     }
 
     /// The entry of `device` with an expired holder dropped.
@@ -390,5 +401,22 @@ mod tests {
         assert!(ttl_ms(Some(0.0)).is_err() && ttl_ms(Some(-1.0)).is_err() && ttl_ms(Some(f64::NAN)).is_err());
         assert!(ttl_ms(Some(3601.0)).is_err());
         assert_eq!(ttl_ms(Some(3600.0)), Ok(MAX_TTL_MS));
+    }
+
+    #[test]
+    fn sweep_drops_expired_leases_and_keeps_live_ones_and_observers() {
+        let mut l = Leases::new();
+        l.acquire("old", "a", None, 10, 0).expect("acquire");
+        l.acquire("live", "a", None, 1000, 0).expect("acquire");
+        l.acquire("watched", "a", None, 10, 0).expect("acquire");
+        l.observe("watched", 7).expect("observe");
+        l.sweep(500);
+        assert_eq!(l.status("old", 500).holder, None);
+        assert!(l.status("live", 500).holder.is_some());
+        assert_eq!((l.status("watched", 500).holder, l.status("watched", 500).observers), (None, 1));
+        l.unobserve("watched", 7);
+        l.sweep(500);
+        l.sweep(2000);
+        assert!(l.is_empty());
     }
 }

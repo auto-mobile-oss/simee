@@ -463,8 +463,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `release` gives it up, `force` takes it over from another holder (`previous` names it), `status` reads it. `observe` attaches \
          the socket connection as a read-only observer: its mutating calls on a leased device answer `device_observer_read_only`. \
          A lease ends at its ttl; one taken without `persist` also ends when its connection closes, and a session with no connection of \
-         its own (the CLI, MCP) holds by `owner` only, so its lease persists. Mutating calls on one device also run one at a time, in \
-         arrival order (a wait over 10 minutes fails with `device_busy`). State lives in the server process: a restart clears it. \
+         its own (the CLI, MCP) holds by `owner` only, so its lease persists. The short input calls (`lease::ORDERED`: docs/api.md) on one device also run one at a time, in \
+         arrival order (a wait over 10 minutes fails with `device_busy`); no other method queues. State lives in the server process: a restart clears it. \
          Returns device (its id), action, held, holder {owner, expires_in_s, persist}, previous (force), released (release), observers, observing. \
          Pure in-process state: no stock tool does this, so `backend` does not apply",
     ),
@@ -2782,6 +2782,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
     // at a time per device (#2461). Held until the call ends.
     let _turn = crate::lease::admit(s, method, p)?;
+    let p = crate::lease::without_owner(method, p);
+    let p = p.as_ref();
     let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
     let searched = set.clone().ok().flatten();

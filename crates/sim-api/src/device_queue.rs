@@ -1,4 +1,4 @@
-//! Mutating calls on one device run one at a time, in arrival order (#2461). A call takes a
+//! The short input calls on one device run one at a time, in arrival order (#2461, `lease::ORDERED`). A call takes a
 //! ticket for its device key and waits until every earlier ticket is gone; it holds the ticket
 //! until its call ends. In-process only: the pointer mark's file lock (`pointer_mark.rs`) is what
 //! keeps two simee processes apart.

@@ -9,6 +9,8 @@
 //! the lease. Leases and observers live in the server process and end with it; a lease taken
 //! without `persist` ends when its connection closes, and every lease ends at its ttl.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -68,9 +70,34 @@ fn holder_json(h: &Holder, now: u64) -> Value {
     json!({"owner": h.owner, "expires_in_s": h.expires_ms.saturating_sub(now).div_ceil(1000), "persist": h.conn.is_none()})
 }
 
-/// The device a call names, as the lease table keys it: its resolved id.
+/// The device a call names, as the lease table and the queue key it: its resolved id. `resolve`
+/// hands an iOS query back as written, so a simulator's name or `booted` is looked up here (a
+/// UDID is not: it keys itself, lowercased).
 fn key_of(s: &mut Session, p: &Value) -> Result<String, String> {
-    crate::methods::resolve(s, p).map(|(_, id)| id)
+    let (platform, id) = crate::methods::resolve(s, p)?;
+    if platform != sim_core::platform::Platform::Ios {
+        return Ok(id);
+    }
+    if sim_core::device::is_udid(&id) {
+        return Ok(id.to_ascii_lowercase());
+    }
+    crate::methods::pick_simulator(&simulators(s)?, &id).map(|u| u.to_ascii_lowercase())
+}
+
+#[cfg(not(test))]
+fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    crate::ios::selection_infos(&mut s.ios)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The simulators a test's thread has (there is no simulator service on Linux).
+    static SIMULATORS: std::cell::RefCell<Vec<sim_core::device::DeviceInfo>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn simulators(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    Ok(SIMULATORS.with(|s| s.borrow().clone()))
 }
 
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`.
@@ -130,44 +157,135 @@ pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
 }
 
-/// Whether `method` takes the device it works on as its `device` parameter.
+/// Whether `method` takes the device it works on as its `device` parameter. Computed once.
 fn takes_device(method: &str) -> bool {
+    static TAKING: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let names_device =
         |params: &str| params.split(',').any(|w| w.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("device"));
-    !matches!(method, "create" | "import") && crate::methods::METHODS.iter().any(|(m, params, _)| *m == method && names_device(params))
+    TAKING
+        .get_or_init(|| {
+            crate::methods::METHODS
+                .iter()
+                .filter(|(m, params, _)| !matches!(*m, "create" | "import") && names_device(params))
+                .map(|(m, _, _)| *m)
+                .collect()
+        })
+        .contains(method)
 }
 
-/// What a mutating call holds while it runs: its place in its device's queue.
-pub(crate) struct Admitted(#[allow(dead_code)] Option<Ticket<'static>>);
+/// The calls that run one at a time per device, in arrival order: the short input methods, whose
+/// order is the point (a tap then a type). Everything else (long-running methods, `exec`/`spawn`,
+/// streams, windowed reads, installs) is never queued, so one can't park the rest; the lease still
+/// refuses other owners' mutating calls to any of them. Listed in docs/api.md.
+pub(crate) const ORDERED: &[&str] = &[
+    "tap",
+    "swipe",
+    "scroll",
+    "touch",
+    "button",
+    "type",
+    "key",
+    "select",
+    "rotate",
+    "fold",
+    "touchpad",
+    "stylus",
+    "rotary",
+    "remote_swipe",
+    "pointer",
+    "pinch",
+    "multi_touch",
+    "drag_path",
+    "drag_and_drop",
+    "act",
+    "global_action",
+    "clipboard_set",
+];
+
+thread_local! {
+    /// How many admitted calls this thread is inside of (or authorized to act as, [`trusted`]).
+    static INSIDE: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks its thread as inside an admitted call while it lives: calls made from it (a method calling
+/// another through `methods::call`) were authorized by the outer one, and pass.
+struct Inside;
+
+impl Inside {
+    fn enter() -> Inside {
+        INSIDE.with(|n| n.set(n.get() + 1));
+        Inside
+    }
+}
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        INSIDE.with(|n| n.set(n.get() - 1));
+    }
+}
+
+/// Runs `f` as part of the admitted call that started the thread it runs on (a route player's
+/// thread sends fixes for a call the gate already passed): its calls skip the gate.
+pub(crate) fn trusted<T>(f: impl FnOnce() -> T) -> T {
+    let _inside = Inside::enter();
+    f()
+}
+
+/// What a mutating call holds while it runs: its place in its device's queue, if it has one.
+pub(crate) struct Admitted(#[allow(dead_code)] Option<Ticket<'static>>, #[allow(dead_code)] Option<Inside>);
 
 /// The gate before a call: a read passes at once; a mutating call on a device (by its effect in
 /// the catalog, an unclassified method counting as one) is refused when another owner holds the
-/// device's lease, then waits its turn behind the earlier mutating calls on that device. The
-/// returned value holds the turn until the call ends.
+/// device's lease; an [`ORDERED`] one then waits its turn behind the earlier ones on that device.
+/// The returned value holds the turn until the call ends.
 pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted, String> {
-    let pass = Ok(Admitted(None));
-    if is_method(method) || !takes_device(method) {
-        return pass;
+    let pass = || Ok(Admitted(None, None));
+    if INSIDE.with(Cell::get) > 0 {
+        return pass();
     }
-    if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) {
-        return pass;
+    if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) || is_method(method) || !takes_device(method) {
+        return pass();
     }
+    let leased = {
+        let mut table = leases();
+        table.sweep(now_ms());
+        !table.is_empty()
+    };
+    let queued = ORDERED.contains(&method);
+    if !leased && !queued {
+        return pass();
+    }
+    // A resolved id keys the lease; with nothing leased the name as given keys the queue, so a call
+    // pays no lookup (`resolve` lists devices, and an iOS name lists simulators).
     let named = str_param(p, "device").unwrap_or("booted");
-    let leased = !leases().is_empty();
-    // A resolved id keys the lease; the name as given keys the queue when nothing is leased, so a
-    // call pays no lookup (`resolve` lists devices).
     let key = if leased { key_of(s, p).unwrap_or_else(|_| named.to_owned()) } else { named.to_owned() };
     let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
     let check = |key: &str| leases().check(key, caller, true, now_ms()).map_err(|r| r.message(key));
     if leased {
         check(&key)?;
     }
+    if !queued {
+        return Ok(Admitted(None, Some(Inside::enter())));
+    }
     let ticket = device_queue::QUEUE.enter(&key, device_queue::MAX_WAIT)?;
     // The lease may have been taken while this call waited its turn.
     if !leases().is_empty() {
         check(&key)?;
     }
-    Ok(Admitted(Some(ticket)))
+    Ok(Admitted(Some(ticket), Some(Inside::enter())))
+}
+
+/// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
+/// `device_lease` takes one (`storage`'s strict parameter check rejects it).
+pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
+    if is_method(method) || p.get("owner").is_none() {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let mut rest = p.clone();
+    if let Some(o) = rest.as_object_mut() {
+        o.remove("owner");
+    }
+    std::borrow::Cow::Owned(rest)
 }
 
 #[cfg(test)]
@@ -251,6 +369,92 @@ mod tests {
         std::thread::sleep(Duration::from_millis(120));
         assert!(!tap(&mut b, &d, None).contains("device_owned_by_other"));
         assert_eq!(call(&mut b, "device_lease", &json!({"device": d})).expect("status")["held"], false);
+    }
+
+    fn simulator(udid: &str, name: &str) -> sim_core::device::DeviceInfo {
+        sim_core::device::DeviceInfo {
+            udid: udid.to_owned(),
+            name: name.to_owned(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-18-0".into(),
+            device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-16".into(),
+            available: true,
+            platform: sim_core::platform::Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+        }
+    }
+
+    /// A lease taken by a simulator's name holds against a call naming it by UDID, `booted` or the
+    /// UDID in another case, and the other way round.
+    #[test]
+    fn an_ios_lease_holds_whatever_name_reaches_the_simulator() {
+        let d = udid(10);
+        SIMULATORS.with(|s| *s.borrow_mut() = vec![simulator(&d.to_uppercase(), "Lease Phone")]);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        let got = lease(&mut a, "Lease Phone", "acquire", "alice").expect("acquire by name");
+        assert_eq!(got["device"], json!(d));
+        for query in [d.clone(), d.to_uppercase(), "booted".to_owned(), "Lease Phone".to_owned()] {
+            let e = tap(&mut b, &query, None);
+            assert!(e.starts_with("device_owned_by_other:"), "{query}: {e}");
+        }
+        assert!(!tap(&mut b, &d, Some("alice")).contains("device_owned_by_other"));
+        // Taken by UDID, refused by name.
+        lease(&mut a, &d, "release", "alice").expect("release");
+        lease(&mut a, &d, "acquire", "alice").expect("acquire by udid");
+        assert!(tap(&mut b, "Lease Phone", None).starts_with("device_owned_by_other:"));
+        lease(&mut a, &d, "release", "alice").expect("release");
+    }
+
+    /// The owner that named the holder is not a parameter of the method it reaches: `reclaim`
+    /// (strict about its keys) still runs, and a nested call inside an admitted call isn't refused.
+    #[test]
+    fn owner_is_stripped_after_the_gate_reads_it() {
+        let p = json!({"device": "x", "owner": "ci"});
+        assert_eq!(*without_owner("tap", &p), json!({"device": "x"}));
+        assert_eq!(*without_owner("device_lease", &p), p);
+        let e = call(&mut Session::default(), "reclaim", &json!({"owner": "ci"})).err().unwrap_or_default();
+        assert!(!e.contains("owner"), "{e}");
+    }
+
+    /// A call made inside an admitted one, and one a player thread sends for it, skip the gate.
+    #[test]
+    fn calls_inside_an_admitted_call_are_not_refused() {
+        let d = udid(11);
+        let (mut a, mut b) = (Session::default(), Session::default());
+        lease(&mut a, &d, "acquire", "alice").expect("acquire");
+        let p = json!({"device": d, "x": 1, "y": 1});
+        assert!(admit(&mut b, "tap", &p).is_err());
+        let _outer = admit(&mut a, "location", &json!({"device": d, "owner": "alice", "latitude": 1, "longitude": 1})).expect("holder");
+        assert!(admit(&mut b, "tap", &p).is_ok(), "a nested call is authorized by the outer one");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(admit(&mut Session::default(), "tap", &p).is_err());
+                trusted(|| assert!(admit(&mut Session::default(), "tap", &p).is_ok()));
+            });
+        });
+    }
+
+    /// Only the short input methods queue: a long-running or streaming one never holds a device's turn.
+    #[test]
+    fn only_input_methods_are_ordered() {
+        for m in ORDERED {
+            assert_eq!(crate::catalog::group(m), Some(crate::catalog::Group::Input), "{m}");
+            assert!(takes_device(m), "{m}");
+        }
+        let d = udid(12);
+        let mut s = Session::default();
+        let held = admit(&mut s, "tap", &json!({"device": d})).expect("tap");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut other = Session::default();
+                for m in ["exec", "spawn", "install", "fault", "startup_time", "scene_play", "db_exec", "app_import", "method_trace"] {
+                    drop(admit(&mut other, m, &json!({"device": d})).unwrap_or_else(|e| panic!("{m} waited: {e}")));
+                }
+            });
+        });
+        drop(held);
     }
 
     #[test]
