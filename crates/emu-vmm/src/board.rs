@@ -18,7 +18,7 @@ pub struct BoardInfo<'a> {
     pub late_slot: Option<u32>,
     /// Describe the PCIe host (goldfish address space lives there).
     pub pci: bool,
-    /// With `pci`: the host's INTx interrupt-map, stock's (an Intel HDA's INTA, API 29 and 30).
+    /// With `pci`: the host's INTx interrupt-map, stock's (an Intel HDA's INTA, API 29 to 31).
     pub pci_intx: bool,
     /// Describe the goldfish pipe device.
     pub goldfish_pipe: bool,
@@ -246,7 +246,7 @@ mod tests {
     }
 
     /// The INTx map is stock's, word for word, and only there when asked for: a board without
-    /// Intel HDA (API 31 and later) is unchanged.
+    /// Intel HDA (API 32 and later) is unchanged.
     #[test]
     fn the_pci_intx_map_is_stocks_and_only_with_hda() {
         let info = |pci_intx| BoardInfo {

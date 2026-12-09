@@ -1222,6 +1222,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (adb, plan)| crate::android_compat::stock(&adb, &plan),
             ),
         ),
+        m if crate::android_app_ops::METHODS.contains(&m) => crate::android_app_ops::call(&android, &d, m, p),
         m if crate::android_connectivity::METHODS.contains(&m) => crate::android_connectivity::call(&android, &d, p),
         m if crate::android_settings::METHODS.contains(&m) => crate::android_settings::call(&android, &d, m, p),
         // Intents and app links (#2440). Two backends (#2428): native is simee's guest agent
@@ -1513,6 +1514,8 @@ mod tests {
             "foreground" => json!({}),
             "app_info" => json!({"bundle_id": "com.example.app"}),
             "tasks" | "users" | "getprop" => json!({}),
+            "app_ops" => json!({"bundle_id": "com.example.app", "op": "POST_NOTIFICATION"}),
+            "notification_policy" => json!({"bundle_id": "com.example.app"}),
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" => json!({}),
@@ -1567,6 +1570,9 @@ mod tests {
                     *method,
                     "connectivity" | "app_info" | "display_profile" | "screen_lock" | "push_file" | "pull_file" | "observe"
                 )
+                // Their native path is the UI reader, which the fake emulator doesn't run:
+                // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
+                || matches!(*method, "keyboard" | "ime_action")
                 || crate::app_state::METHODS.contains(method)
             {
                 continue;
@@ -1592,6 +1598,128 @@ mod tests {
         }
         let shot = run(&mut s, "screenshot", json!({"backend": "stock"})).expect("stock");
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)), "{shot}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `app_ops` and `notification_policy` (#2472) over adb: reads, sets that read back, the
+    /// refusals `appops` and `cmd` print on a zero exit, and values that never reach a shell.
+    #[test]
+    fn app_ops_and_notification_policy_run_stock_and_read_back() {
+        let (mut s, root, adb, _emulator) = session("appops");
+        let tools = root.join("sdk/platform-tools");
+        let app = json!({"bundle_id": "com.example.app"});
+        let with = |extra: Value| {
+            let mut p = app.clone();
+            for (k, v) in extra.as_object().expect("object") {
+                p[k] = v.clone();
+            }
+            p
+        };
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("none set");
+        assert_eq!((out["backend_used"].as_str(), out["ops"].as_array().map(Vec::len)), (Some("stock"), Some(0)), "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "SCHEDULE_EXACT_ALARM"}))).expect("read");
+        assert_eq!(out["mode"], "default", "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "SCHEDULE_EXACT_ALARM", "mode": "allow"}))).expect("set");
+        assert_eq!((&out["mode"], &out["previous_mode"], &out["changed"]), (&json!("allow"), &json!("default"), &json!(true)), "{out}");
+        let out = run(&mut s, "app_ops", with(json!({"op": "android:schedule_exact_alarm", "mode": "allow"}))).expect("again");
+        assert_eq!(out["changed"], false, "{out}");
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("list");
+        assert_eq!(out["ops"][0]["op"], "SCHEDULE_EXACT_ALARM", "{out}");
+        assert_eq!(out["ops"][0]["mode"], "allow", "{out}");
+        // `appops` exits 0 on an unknown op and on a missing app: both are errors.
+        let e = run(&mut s, "app_ops", with(json!({"op": "NOPE", "mode": "allow"}))).expect_err("unknown op");
+        assert!(e.contains("Unknown operation"), "{e}");
+        let e = run(&mut s, "app_ops", json!({"bundle_id": "com.missing.app"})).expect_err("no app");
+        assert!(e.contains("not found"), "{e}");
+        // A set that doesn't read back is an error.
+        std::fs::write(tools.join("appops.stuck"), "").expect("stuck");
+        let e = run(&mut s, "app_ops", with(json!({"op": "WRITE_SETTINGS", "mode": "deny"}))).expect_err("stuck");
+        assert!(e.contains("reads default after setting it to deny"), "{e}");
+        let _ = std::fs::remove_file(tools.join("appops.stuck"));
+        let e = run(&mut s, "app_ops", with(json!({"backend": "native"}))).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
+        // Nothing hostile reaches a shell.
+        for p in [json!({"bundle_id": "x; reboot"}), with(json!({"op": "A;reboot"})), with(json!({"op": "A", "mode": "allow;reboot"}))] {
+            run(&mut s, "app_ops", p).expect_err("refused");
+        }
+        assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{:?}", adb.calls());
+
+        // The policy: nothing set, then each setting read back.
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("read");
+        assert_eq!((&out["listeners"], &out["dnd_access"], &out["notifications_enabled"]), (&json!([]), &json!([]), &json!(true)), "{out}");
+        assert_eq!(out["channels"], json!([{"id": "alerts", "name": "Alerts", "importance": 4}]), "{out}");
+        let out = run(&mut s, "notification_policy", with(json!({"enabled": false, "dnd_access": true}))).expect("set");
+        assert_eq!((&out["notifications_enabled"], &out["dnd_access"]), (&json!(false), &json!(["com.example.app"])), "{out}");
+        assert_eq!(out["changes"].as_array().map(Vec::len), Some(2), "{out}");
+        // API 36: the permission is what changes, and the uid's op (`Uid mode: …: ignore`) reads denied
+        // although the package's op allows.
+        let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
+        assert!(log.contains("pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'"), "{log}");
+        std::fs::write(tools.join("appops.POST_NOTIFICATION"), "allow\n").expect("package op");
+        let out = run(&mut s, "app_ops", with(json!({"op": "POST_NOTIFICATION"}))).expect("uid op");
+        assert_eq!((&out["mode"], &out["scope"]), (&json!("ignore"), &json!("uid")), "{out}");
+        // The full listing prints `Uid mode: ` once: the second uid op's line is unprefixed, and
+        // only an op listed twice (or with access times) has a scope the text proves.
+        std::fs::write(tools.join("uidops.RUN_IN_BACKGROUND"), "ignore\n").expect("second uid op");
+        let out = run(&mut s, "app_ops", with(json!({}))).expect("both scopes");
+        let listed: Vec<(&str, &str, Option<&str>)> = out["ops"]
+            .as_array()
+            .expect("ops")
+            .iter()
+            .map(|o| (o["op"].as_str().unwrap_or(""), o["mode"].as_str().unwrap_or(""), o["scope"].as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("POST_NOTIFICATION", "ignore", Some("uid")),
+                ("RUN_IN_BACKGROUND", "ignore", None),
+                ("POST_NOTIFICATION", "allow", Some("package")),
+                ("SCHEDULE_EXACT_ALARM", "allow", Some("package")),
+            ],
+            "{out}"
+        );
+        let _ = std::fs::remove_file(tools.join("uidops.RUN_IN_BACKGROUND"));
+        // Setting the package's op can't change it while the uid's mode overrides it: the error says why.
+        for mode in ["deny", "allow"] {
+            let e = run(&mut s, "app_ops", with(json!({"op": "POST_NOTIFICATION", "mode": mode}))).expect_err("uid overrides");
+            assert!(e.contains(&format!("reads ignore after setting it to {mode}")), "{e}");
+            assert!(e.contains("uid-level mode (ignore) overrides the package mode"), "{e}");
+            assert!(e.contains("notification_policy {enabled}"), "{e}");
+        }
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("denied for the uid");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(false), &json!("NONE")), "{out}");
+        let out = run(&mut s, "notification_policy", with(json!({"enabled": true}))).expect("grant");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(true), &json!("DEFAULT")), "{out}");
+        // Blocked in the notification settings (importance NONE): not enabled, although the
+        // permission is granted and the op allows.
+        std::fs::write(tools.join("notif.importance"), "NONE\n").expect("blocked");
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("blocked");
+        assert_eq!((&out["notifications_enabled"], &out["importance"]), (&json!(false), &json!("NONE")), "{out}");
+        let _ = std::fs::remove_file(tools.join("notif.importance"));
+        // A dump that fails says so instead of reading as no channels.
+        std::fs::write(tools.join("notif.broken"), "").expect("broken");
+        let out = run(&mut s, "notification_policy", with(json!({}))).expect("read");
+        assert_eq!(out["channels"], Value::Null, "{out}");
+        assert!(out["channels_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        // Without the dump the app's importance is unknown, so whether it may post is too.
+        assert_eq!(out["notifications_enabled"], Value::Null, "{out}");
+        assert!(out["notifications_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        let _ = std::fs::remove_file(tools.join("notif.broken"));
+        let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
+        let out = run(&mut s, "notification_policy", listener).expect("allow listener");
+        assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
+        let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
+        assert!(log.contains("allow_listener 'com.example.app/.Svc$Inner'"), "{log}");
+        let out =
+            run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
+        assert_eq!(out["listeners"], json!([]), "{out}");
+        let e =
+            run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Gone", "listener_access": true})).expect_err("refused");
+        assert!(e.contains("Unknown component"), "{e}");
+        let e = run(&mut s, "notification_policy", json!({"enabled": true})).expect_err("needs an app");
+        assert!(e.contains("bundle_id"), "{e}");
+        let e = run(&mut s, "notification_policy", json!({"backend": "native"})).expect_err("no native");
+        assert!(e.contains("native"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2551,6 +2679,41 @@ mod tests {
         let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
         assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
         crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A quitting front end calls `end_android_log_streams` (#2844): the `adb logcat` it started
+    /// is gone, killed and reaped, not left to outlive it.
+    #[test]
+    fn ending_the_log_streams_leaves_no_adb_logcat_running() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logsend");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        let pidfile = root.join("logcat.pid");
+        sim_android::testing::write_script(
+            &root.join("sdk/platform-tools/adb"),
+            &format!("echo $$ > {}\necho '11-29 10:00:00.000 1 1 I live: one'\nexec sleep 600\n", pidfile.display()),
+        );
+        run(&mut s, "logs", json!({"stream": true, "last": "1d"})).expect("logs");
+        let start = std::time::Instant::now();
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|p| p.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the fake adb logcat starts");
+            sleep(Duration::from_millis(10));
+        };
+        let alive = |pid: u32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(alive(pid), "streaming");
+        crate::end_android_log_streams();
+        assert!(!alive(pid), "`adb logcat` {pid} outlived the streams");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -42,6 +42,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -no-renderer      with -provision: skip the renderer (Android then stops short of boot_completed);
                     with -avd: skip the renderer check and boot even when there is none, a boot
                     that stops short (refused otherwise)
+  -renderer DIR     load the gfxstream renderer from DIR (a lib64 with libgfxstream_backend); also
+                    SIMEE_RENDERER=DIR. Wins over the SDK's and simee's own; a DIR without the
+                    library, or built for another architecture, is an error, not a fallback
   -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -258,6 +261,8 @@ pub struct Opts {
     pub accept_licenses: bool,
     /// `-no-renderer`: `-provision` without the renderer; a boot without one, on purpose.
     pub no_renderer: bool,
+    /// `-renderer DIR`: the `lib64` to load the renderer from.
+    pub renderer: Option<String>,
     /// `-no-golden`: `-create-avd` neither builds nor clones the image's golden user data.
     pub no_golden: bool,
     /// `-require-golden`: `-create-avd` fails when it was asked to build a golden and couldn't.
@@ -399,6 +404,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "dhu-beta" => o.dhu_beta = true,
             "accept-licenses" => o.accept_licenses = true,
             "no-renderer" => o.no_renderer = true,
+            "renderer" => o.renderer = Some(value(flag)?),
             "no-golden" => o.no_golden = true,
             "require-golden" => o.require_golden = true,
             "list-images" => o.list_images = true,
@@ -746,6 +752,7 @@ mod tests {
         assert!(o.dry_run && !o.list_images && o.ignored.is_empty());
         assert!(!o.no_renderer && !o.provision_renderer);
 
+        assert_eq!(p("-avd x -renderer /r/lib64").renderer.as_deref(), Some("/r/lib64"));
         let o = p("-provision 36 -no-renderer");
         assert!(o.no_renderer && !o.provision_renderer && o.ignored.is_empty());
         let o = p("-provision-renderer -dry-run");

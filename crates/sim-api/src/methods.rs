@@ -1808,6 +1808,40 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that \
          fails leaves its fields null; the call fails only when every read did",
     ),
+    // The software keyboard (#2436): AutoMobile reads and closes it around text entry.
+    (
+        "keyboard",
+        "device, hide?, backend?(auto|native|stock); iOS: set?",
+        "The software keyboard: {shown, type (text|number|decimal|phone|email|url|datetime), return_key (return, go, \
+         search, send, done, next...), return_label, window}, as observe frames give it (docs/observe.md \"Keyboard\"); with \
+         no keyboard shown every field but shown is null. hide: true hides a shown keyboard first and waits up to 2 s for it \
+         to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
+         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
+         the reader's global Back, iOS with a hardware key (F13), which puts the software keyboard down only while the \
+         hardware keyboard is connected (the default) and keeps it down until hardware_keyboard {on: false} (the result \
+         carries a `warning` saying so; a later field then reads shown: false). Android's Back as hide reads first, so a keyboard \
+         already gone is not Backed, but one that goes between the read and the Back lets Back reach the app. \
+         Android's stock path is `adb shell dumpsys input_method` (mInputShown and the served field's inputType and \
+         imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
+         (simctl can't read the keyboard): backend stock is refused as unsupported",
+    ),
+    (
+        "ime_action",
+        "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
+        "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
+         before anything is sent when no keyboard is shown, or when the keyboard's return key is another action (a field \
+         whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
+         keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
+         reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
+         sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native \
+         also can't act (and auto runs stock) when the frame has no focused node or the keyboard doesn't name its return \
+         key (Gboard's toolbar after a hardware key); stock then reads imeOptions and refuses, sending nothing, when the field \
+         names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read \
+         (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
+         over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \
+         hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}, and \
+         an ime_action refusal for a hidden keyboard says so); it has no stock path",
+    ),
     (
         "db_list",
         "device, bundle_id; iOS: set?",
@@ -2006,6 +2040,35 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          samsung-auto-disable hibernation, recents-swipe-kill `am kill`, doze-restricted Doze plus the restricted bucket; each recipe's gaps are in docs/android.md, Fault injection), \
          each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
+    ),
+    (
+        "app_ops",
+        "device, bundle_id, op?, mode?(allow|ignore|deny|default|foreground), backend?(auto|native|stock)",
+        "Android app ops (`appops`): with no op, every op the app has set: {bundle_id, ops: [{op, mode, scope(uid|package|null), detail}]}; \
+         scope is null where the listing can't tell (`appops get` prints `Uid mode: ` before the first uid op only; read the op for its scope); with op \
+         (SCHEDULE_EXACT_ALARM, SYSTEM_ALERT_WINDOW, MANAGE_EXTERNAL_STORAGE, WRITE_SETTINGS, POST_NOTIFICATION (API 33+), or \
+         any op name `appops` knows, with or without the android: prefix), its effective mode ({bundle_id, op, mode, scope}: a uid \
+         mode other than default wins over the package's; an op the app never set is default); with mode too, sets the package's \
+         mode and reads it back ({bundle_id, op, mode, scope, previous_mode, changed}; \
+         a mode that doesn't read back, or an op the device doesn't know, is an error because `appops` exits 0 either way; \
+         when the uid-level mode overrides the package's the error says so: on API 33+ POST_NOTIFICATION's is kept by the runtime \
+         permission, so use notification_policy {enabled}). \
+         backend: stock is adb `appops`; native (AppOpsManager from an app_process server) isn't built yet, so auto runs \
+         stock. Not on iOS",
+    ),
+    (
+        "notification_policy",
+        "device, bundle_id?, enabled?, dnd_access?, listener?, listener_access?, backend?(auto|native|stock)",
+        "Android's notification policy. Reads {listeners: [component], dnd_access: [package], changes: [], and, with bundle_id, \
+         notifications_enabled (the POST_NOTIFICATIONS permission, the POST_NOTIFICATION op's effective mode, API 33+, and the app's \
+         importance in `dumpsys notification`, where NONE is blocked; null with notifications_error when they can't be read, as before \
+         API 33), importance (the app's, as `dumpsys notification` prints it, or null), channels: [{id, name, importance}] from \
+         `dumpsys notification` (null with channels_error when it fails)}. Sets and reads back: listener (a package/class component) with listener_access true or false \
+         (`cmd notification allow_listener|disallow_listener`); dnd_access true or false for bundle_id (`allow_dnd|disallow_dnd`); \
+         enabled true or false for bundle_id (`pm grant|revoke` android.permission.POST_NOTIFICATIONS from API 33, which the \
+         permission controller mirrors into the op; the POST_NOTIFICATION op allow or deny below it). A setting that doesn't read back is an error. \
+         Changing a channel's importance isn't possible from the shell. backend: stock is adb; native \
+         (NotificationManager from an app_process server) isn't built yet, so auto runs stock. Not on iOS",
     ),
     (
         "app_compat",
@@ -2617,6 +2680,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "act",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
+    // The software keyboard (#2436): observe frames on both, Android's dumpsys over adb.
+    "keyboard",
+    "ime_action",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
     "db_list",
     "db_tables",
@@ -2676,6 +2742,9 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // App ops and the notification policy (#2472).
+    "app_ops",
+    "notification_policy",
     // Users and system properties (#2474).
     "users",
     "getprop",
@@ -4473,6 +4542,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         .map_err(|e| crate::params::bundle_id_hint(e, &p))
                 }
             }
+        }
+        // The software keyboard (#2436): the UI reader's frames, or Android's dumpsys over adb.
+        m if crate::keyboard::is_method(m) => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            crate::keyboard::call(s, platform, &udid, m, p)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
         m if crate::observe::is_method(m) => {
@@ -7141,6 +7216,14 @@ pub(crate) mod tests {
             "takes only `device` and stops the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
         ),
         ("act", "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader"),
+        (
+            "keyboard",
+            "reads through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
+        (
+            "ime_action",
+            "acts through the device's UI reader or dumpsys, which the shared fake adb can't run: keyboard_tests.rs runs both paths on fakes",
+        ),
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",

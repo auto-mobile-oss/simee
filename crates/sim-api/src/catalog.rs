@@ -63,6 +63,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "hit_test" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
+        // The software keyboard (#2436): reads, or with `hide` hides it (`call_effect`: a read
+        // without); an editor action is input, as `act` is.
+        "keyboard" => Set,
+        "ime_action" => Act,
         // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
         // change what's running and may lose the app's unsaved state, as `kill` does.
         "app_state" | "wait_for_app_state" => Read,
@@ -224,6 +228,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "fault_state" => Read,
         // Overrides an app's compat changes (and stops it); `action: list` only reads.
         "app_compat" => Set,
+        // App ops and the notification policy (#2472): each reads back what it set; get reads
+        // (`call_effect`), and setting the same value again changes nothing more.
+        "app_ops" | "notification_policy" => Set,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -349,6 +356,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if matches!(method, "observe" | "watch") && params.get("automation").and_then(serde_json::Value::as_str) == Some("assert") {
         return Some(Effect::Set);
     }
+    // `keyboard` hides the keyboard only with `hide: true` (#2436).
+    if method == "keyboard" && params.get("hide").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Read);
+    }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
@@ -372,6 +383,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // A relative move lands somewhere else each time it is called.
     if method == "clock" && given("offset_s") {
         return Some(Effect::Act);
+    }
+    // `app_ops` reads unless it is given a mode; `notification_policy` unless it is given something to set (#2472).
+    if method == "app_ops" && !given("mode") {
+        return Some(Effect::Read);
+    }
+    if method == "notification_policy" && !["enabled", "dnd_access", "listener_access"].iter().any(|k| given(k)) {
+        return Some(Effect::Read);
     }
     // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
     if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
@@ -506,6 +524,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
         "act" | "global_action" => Input,
+        "keyboard" | "ime_action" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
@@ -538,7 +557,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" => Settings,
+        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "content" => Settings,

@@ -945,7 +945,7 @@ pub struct BootPlan {
     pub renderer_why: Option<String>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
-    /// Intel HDA as card 0 instead (API 29 and 30, #2269).
+    /// Intel HDA as card 0 instead (API 29 to 31, #2269, #2094).
     pub hda: bool,
     /// `qemud:xr_service`.
     pub xr: bool,
@@ -1029,7 +1029,7 @@ impl BootPlan {
             ram_bytes: opts.memory_mb.map_or_else(|| avd.ram_bytes(), |mb| mb << 20),
             screen: avd.lcd(),
             renderer_why: renderer.as_ref().and_then(|r| {
-                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_from_env)?;
+                let c = avd.sdk_root.as_deref().and_then(emu_sdk::renderer::choose_lenient)?;
                 (&c.lib64 == r).then_some(c.reason)
             }),
             renderer,
@@ -1302,7 +1302,8 @@ const SIMULATE_INPUT: &str = "androidboot.audio.tinyalsa.simulate_input";
 /// (`!mSource`) and restarts each time something opens the mic, about every 5 s, leaving a
 /// tombstone each time (#2094); playback already falls back to a null sink. With the card (the
 /// default, #2269) the mic is card 0's capture, as on stock. API 29's HAL is the older
-/// `audio.primary.goldfish`, which doesn't read the switch, and API 31 and later are left alone.
+/// `audio.primary.goldfish`, which doesn't read the switch; API 31 has the card, and later images
+/// virtio-snd.
 fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
     api == Some(30) && !hda
 }
@@ -1314,16 +1315,17 @@ fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
     hda && opts.allow_host_audio && !opts.no_audio
 }
 
-/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29 and 30 (its
-/// `-soundhw hda`; their kernels have no virtio-snd driver and the images don't enable
-/// `VirtioSndCard`). Only on the arm64 board and never beside virtio-snd. `EMU_INTEL_HDA=0` leaves
-/// it out, `1` adds it to any other arm64 image without virtio-snd.
+/// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29, 30 and 31 (its
+/// `-soundhw hda`; the images don't enable `VirtioSndCard`, and 29 and 30 have no virtio-snd
+/// driver). Without a card 0, API 31's ranchu audio HAL aborts (`!mSource`) and restarts each time
+/// something opens the mic (#2094). Only on the arm64 board and never beside virtio-snd.
+/// `EMU_INTEL_HDA=0` leaves it out, `1` adds it to any other arm64 image without virtio-snd.
 fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
     let fits = !avd.is_x86_64() && !virtio_snd;
     match hda_override {
         Some("0" | "off" | "no") => false,
         Some("1" | "on" | "yes") => fits,
-        _ => fits && matches!(avd.api_level(), Some(29 | 30)),
+        _ => fits && matches!(avd.api_level(), Some(29..=31)),
     }
 }
 
@@ -1534,7 +1536,7 @@ pub fn wrong_arch(avd: &Avd) -> Option<String> {
     }
     let fix = crate::provision::provision_command(&avd.sysdir.with_file_name("arm64-v8a").to_string_lossy()).map_or_else(
         || "create the AVD from an arm64-v8a image".to_owned(),
-        |c| format!("fetch an arm64 image with `{c}` and create the AVD from it"),
+        |c| format!("`{c}` tries to fetch an arm64 image (if Google publishes it), then create the AVD from it"),
     );
     Some(format!("{}: x86_64 images run in simee only on an x86_64 Linux host; this host boots arm64 images: {fix}", avd.name))
 }
@@ -1899,19 +1901,23 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware"), Some("ranchu"), "no API level or flag: taken as new");
     }
 
-    /// API 29 and 30 get Intel HDA as card 0, as on stock, so API 30's HAL records from it rather
-    /// than the generated mic of #2094; API 31 and later (and virtio-snd images) are unchanged.
+    /// API 29, 30 and 31 get Intel HDA as card 0, as on stock, so their HALs record from it
+    /// rather than aborting (`!mSource`, #2094) or using API 30's generated mic; API 32 and later
+    /// (and virtio-snd images) are unchanged.
     #[test]
-    fn api_29_and_30_get_intel_hda_and_no_simulated_mic() {
+    fn api_29_to_31_get_intel_hda_and_no_simulated_mic() {
         let s = sdk("hda");
         add_image(&s, "q", 29, "");
         add_image(&s, "r", 30, "");
         add_image(&s, "s", 31, "AndroidbootProps2 = on\n");
+        add_image(&s, "t", 33, "AndroidbootProps2 = on\nVirtioSndCard = on\n");
         add_image(&s, "u", 34, "VirtioSndCard = on\n");
         // The shell's EMU_INTEL_HDA must not reach the test: the override is injected.
         let p = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, None);
-        assert_eq!((p("q").hda, p("r").hda), (true, true));
-        for name in ["s", "u", "phone", "car", "glasses"] {
+        assert_eq!((p("q").hda, p("r").hda, p("s").hda), (true, true, true));
+        assert!(!p("s").sound, "API 31 has no VirtioSndCard: HDA alone, as stock");
+        assert_eq!(p("s").bootconfig.get(SIMULATE_INPUT), None, "API 31 records from the card");
+        for name in ["t", "u", "phone", "car", "glasses"] {
             let plan = p(name);
             assert!(!plan.hda, "{name}: unchanged");
             assert_eq!(plan.bootconfig.get(SIMULATE_INPUT), None, "{name}");
@@ -1923,7 +1929,7 @@ mod tests {
         assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
         assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
         let off = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, Some("0"));
-        assert!(!off("q").hda && !off("r").hda, "EMU_INTEL_HDA=0 leaves the card out");
+        assert!(!off("q").hda && !off("r").hda && !off("s").hda, "EMU_INTEL_HDA=0 leaves the card out");
         // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
         assert!(simulated_mic(Some(30), false) && !simulated_mic(Some(30), true));
         assert!(!simulated_mic(Some(29), false) && !simulated_mic(None, false), "no API level: taken as new");

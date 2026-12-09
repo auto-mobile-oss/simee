@@ -1,5 +1,5 @@
-//! Intel HDA (ICH6, `8086:2668`), the sound card stock gives API 29 and 30 images (`-soundhw
-//! hda`; their kernels have no virtio-snd driver), with QEMU's duplex codec
+//! Intel HDA (ICH6, `8086:2668`), the sound card stock gives API 29, 30 and 31 images
+//! (`-soundhw hda`; none enables `VirtioSndCard`), with QEMU's duplex codec
 //! ([`super::hda_codec`]) at address 0. Stock's layout and evidence: docs/reference/stock-board.md
 //! "Intel HDA".
 //!

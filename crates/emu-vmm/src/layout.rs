@@ -64,7 +64,7 @@ pub const fn pci_intx_spi(dev: u8, pin: u8) -> u32 {
     PCI_INTX_SPI_BASE + (dev as u32 + pin as u32 + 3) % 4
 }
 
-/// Intel HDA (API 29 and 30, #2269), where stock has it: 00:01.0, BAR0 at the 32-bit window's
+/// Intel HDA (API 29 to 31, #2269, #2094), where stock has it: 00:01.0, BAR0 at the 32-bit window's
 /// start, INTA (SPI 4).
 pub const HDA_DEV: u8 = 1;
 pub const HDA_REGS: u64 = PCI_MMIO32_BASE;
