@@ -4424,6 +4424,7 @@ version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "flate2",
+ "font8x8",
  "getrandom 0.4.3",
  "jpeg-encoder",
  "png 0.18.1",

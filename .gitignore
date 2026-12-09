@@ -7,6 +7,7 @@ junit.xml
 !assets/brand/**/*.png
 # Reference images tests compare renders against (`SIMEE_UPDATE_GOLDEN=1` rewrites them).
 !crates/sim-core/testdata/*.png
+!crates/sim-core/testdata/highlight/*.png
 !ondevice/android/**/*.png
 !ondevice/test/fixtures/**/*.png
 /desktop/target

@@ -32,6 +32,8 @@ pub struct Scan {
     pub blockers: std::collections::BTreeMap<String, String>,
     /// Why there's nothing to list.
     pub error: Option<String>,
+    /// No Android SDK root resolved, so no image or AVD could be found.
+    pub sdk_missing: bool,
     /// When the scan began (`None` for one not taken): a finished stop yields to a scan that
     /// began after it.
     pub began: Option<std::time::Instant>,
@@ -44,6 +46,7 @@ impl Scan {
         self.devices == other.devices
             && self.selected == other.selected
             && self.error == other.error
+            && self.sdk_missing == other.sdk_missing
             && self.running == other.running
             && self.blockers == other.blockers
             && running(self) == running(other)
@@ -60,6 +63,7 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
         },
         Err(e) => out.error = Some(e.to_owned()),
     }
+    out.sdk_missing = android.env.sdk_root.is_none();
     let listed = android.listed_devices();
     out.blockers = listed.iter().filter_map(|d| Some((d.info.udid.clone(), d.boot_blocker()?))).collect();
     let mut avds: Vec<DeviceInfo> = listed.into_iter().map(|d| d.info).collect();
@@ -79,6 +83,13 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
         out.android = Some(android.device(udid));
     }
     out
+}
+
+/// One scan with no scope and nothing selected, for tests elsewhere. Its one caller is compiled
+/// off macOS only, so on macOS this would be dead code (`-D warnings` in clippy).
+#[cfg(all(test, not(target_os = "macos")))]
+pub fn scan_for_test(ctx: Result<&Context, &str>, android: &sim_android::Android) -> Scan {
+    scan(ctx, android, &mut scope::Scope::default(), None)
 }
 
 /// What the window wants from the next scan. One lock covers both fields, so a scan that takes
@@ -108,6 +119,9 @@ pub struct Main {
     pub android_for: Option<String>,
     /// Why each AVD the last scan listed can't boot on this host, by UDID (#2615).
     pub blockers: std::collections::BTreeMap<String, String>,
+    /// The last scan's error, and whether it found no Android SDK: what the empty list says (#2385).
+    pub error: Option<String>,
+    pub sdk_missing: bool,
     /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
     pub resolve_pending: bool,
     /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected

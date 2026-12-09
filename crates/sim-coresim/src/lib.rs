@@ -15,6 +15,7 @@ pub mod axwatch;
 mod bundle;
 mod carplay;
 mod display;
+mod dtuhid;
 mod error;
 mod hid;
 mod hinge;
@@ -34,7 +35,7 @@ pub use axwatch::{Change, Watch};
 pub use bundle::Bundles;
 pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
-pub use hid::{Hid, track_sends, wait_sent};
+pub use hid::{Hid, Refusal, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
 pub use service::{
     Appearance, BootOptions, CONNECT_WITHIN, Context, Device, ExecOutput, Running, SendDevice, StateWatch, StatusBar, connect_within,
