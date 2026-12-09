@@ -25,6 +25,7 @@
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
 - `content_provider.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call checked into `content` command words, `Row:` lines read as rows, `Result: Bundle[...]` as entries, and the failures `content` prints under exit 0)
+- `ctrlproxy.rs` (CtrlProxy's WebSocket protocol, #2457: the request envelope checked against the Kotlin protocol's message types in `ctrlproxy/spec.rs`, replies, errors and push events; the transport is `sim-android`'s `ctrlproxy`)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`)
@@ -66,6 +67,7 @@
 - `logline.rs` (a recording's log lines: logcat `-v threadtime,monotonic|epoch,usec` and `log stream --style ndjson` parsed, multi-line messages joined, stamps mapped onto the recording clock with the 2 s skew rule, the tap's bounded staging queue; #1042)
 - `logview.rs` (the desktop Logs pane's line reading: level, time gutter and body of logcat and unified-log lines, and the find and rule matcher; #1468)
 - `network.rs` (the stock console's `network speed|delay` presets, parsing and `network status` report)
+- `node_text.rs` (`act`'s `set_text`, `append_text` and `clear_text` on iOS, #2434: a frame node read as a text field (placeholder as empty, secure by type), the edit's steps (focus, empty, to the end, type), the Cmd+A/Delete, Cmd+Down and per-character Delete chords, the field found again by key or focus, and the read-back check (a secure field by bullet count); tests in `node_text_tests.rs`)
 - `overlay.rs` (the desktop's dev overlays as geometry and color: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels).
 - `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard)
 - `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in `store.rs`, record manifests and their index in `record.rs`; the one module here that does file I/O; `examples/perf_bench.rs`, docs/research/perf-store.md; `live.rs`, budget rules over an in-memory head for the desktop's live alerts, #670, no file I/O)

@@ -93,6 +93,9 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+// `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod node_text;
 mod observe;
 #[cfg(target_os = "macos")]
 mod observe_ios;

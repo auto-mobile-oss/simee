@@ -1444,7 +1444,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
-         root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
+         root is Android only (an iOS simulator refuses root: true before anything runs). On Android, root: true runs it as root (adbd's own root, else `su 0`; #2474): on a device with neither (a user build) the call \
          fails before anything runs and never falls back to the shell user",
     ),
     (
@@ -1700,7 +1700,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?, expect?",
+        "device, window, key, action, args?, expect?; iOS: set?, backend?(auto|native|stock)",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -1713,7 +1713,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on \
          the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
          (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
-         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates",
+         before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
+         (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
+         the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
+         verified (false with a warning when the field holds something else after 3 s); it waits at most 10 s in all \
+         (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
+         don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
+         typing answers value: null, verified: false and a warning, and a failure partway is ambiguous. A secure field's \
+         pasted text is taken off the pasteboard after. No stock path. Its other actions answer unsupported (#2429). \
+         Android: no backend, and append_text is iOS's",
     ),
     (
         "global_action",
@@ -1728,7 +1736,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The node at a screen pixel (x, y in screen pixels, as tap takes them; display a display's id from observe, 0 by \
          default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
-         nulls when no node is there. Pass window and key to act (Android only). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
+         nulls when no node is there. Pass window and key to act (iOS: its text edits). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -2552,6 +2560,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // Node actions (#2115): Android's UiAutomation server; on iOS the text edits (#2434).
+    "act",
     // What is in front (#2447): Android's dumpsys over adb, iOS's observe helper and SpringBoard's states.
     "foreground",
     // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
@@ -2597,8 +2607,7 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // Node and global actions through the UI reader (#2115); iOS can add `act` later.
-    "act",
+    // Global actions through the UI reader (#2115).
     "global_action",
     // ART method tracing of one app (#723).
     "method_trace",
@@ -4418,6 +4427,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
+                // Text edits focus and type through HID as well as read (#2434).
+                if m == "act" && crate::node_text::is_text_edit(p) {
+                    return crate::ios::act_text(&mut s.ios, &mut *s.observe.ios, &udid, p);
+                }
             }
             crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
         }
