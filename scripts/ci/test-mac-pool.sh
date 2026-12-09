@@ -361,6 +361,11 @@ for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone 
   check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
 done
 
+mac GITHUB_EVENT_NAME=schedule HEAD_REPO= PR_AUTHOR= GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone setup
+check "setup: the nightly run on this repository is accepted" "$(is test "$status" -eq 0)"
+mac GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY=someone/simee setup
+check "setup: refuses a nightly run on another repository" "$(is test "$status" -ne 0)"
+
 kept="$work/runner-work/simee-ci.noindex/target/lint-test/release/kept"
 stale="$work/runner-work/simee-ci.noindex/target/lint-test/doc/trait.impl/core/marker/trait.Send.js"
 mkdir -p "$(dirname "$kept")" "$(dirname "$stale")"
