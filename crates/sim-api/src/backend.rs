@@ -29,9 +29,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-time` and `date`.
     ("system", Platform::Android, Support::Missing, Support::All),
     ("clock", Platform::Android, Support::Missing, Support::All),
-    // `content` (#2476). Native: the app_process server's `ContentResolver` (not built yet).
+    // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
+    // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
-    ("content", Platform::Android, Support::Missing, Support::All),
+    ("content", Platform::Android, Support::Since(30), Support::All),
     // `ime` (#2438). Native: the app_process server's `InputMethodManager` (not built yet).
     // Stock: adb's `ime` and `settings get secure default_input_method`.
     ("ime", Platform::Android, Support::Missing, Support::All),
@@ -257,6 +258,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // What each path ran: `am`'s or `pm`'s command lines, or the agent's binder calls.
         "intent" => &["command"],
         "app_links" => &["commands"],
+        // The `content` command line, or the provider call the agent made.
+        "content" => &["command"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
         "foreground" => &["orientation", "app_switcher"],
         // Timings and how many reads each took (#2485).

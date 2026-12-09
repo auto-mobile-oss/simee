@@ -1066,16 +1066,16 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_ime::run_ime(&adb, &req),
             ),
         ),
-        // A content provider's rows and calls (#2476): the same two backends, native missing.
+        // A content provider's rows and calls (#2476): stock `content` or the guest agent (#2775).
         "content" => crate::backend::run(
             "content",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
+            |_| d.api_level(&android),
             (
-                |_: &mut ()| -> Result<(), String> { Err("no native content path yet".into()) },
-                |_: &mut (), ()| -> Result<Value, String> { Err("no native content path yet".into()) },
+                |_: &mut ()| crate::android_content::native_check(&d, &android, p),
+                |_: &mut (), (req, agent)| crate::android_content::run_native(&agent, &req),
             ),
             (
                 |_: &mut ()| {
@@ -1652,6 +1652,39 @@ mod tests {
             "wait_for_app_state" => json!({"bundle_id": "com.example.app", "state": "running", "timeout_ms": 0}),
             other => panic!("{other} declares two backends: give it parameters here"),
         }
+    }
+
+    /// `content`'s native path (#2775) through the dispatcher on a fake guest agent: a row inserted
+    /// as the current user reads back, updates and deletes, each result saying native ran and the
+    /// provider call it made; a provider that isn't there is an error.
+    #[test]
+    fn content_runs_natively_through_the_guest_agent() {
+        let (mut s, root, _adb, _emulator, agent) = agent_session("content");
+        let uri = "content://settings/system";
+        let native = |s: &mut Session, p: Value| {
+            let mut p = p;
+            p["backend"] = json!("native");
+            p["uri"] = json!(uri);
+            run(s, "content", p)
+        };
+        let put = native(&mut s, json!({"action": "insert", "values": {"name": "k", "value": "one"}, "user": "current"})).expect("insert");
+        assert_eq!((put["backend_used"].as_str(), put["output"].as_str()), (Some("native"), Some("")), "{put}");
+        assert_eq!(put["command"], "IContentProvider.insert(content://settings/system)");
+        let q = native(&mut s, json!({"action": "query", "projection": ["name", "value"], "where": "name='k'"})).expect("query");
+        assert_eq!(q["rows"], json!([{"name": "k", "value": "one"}]), "{q}");
+        native(&mut s, json!({"action": "update", "values": {"value": "two"}, "where": "name='k'"})).expect("update");
+        let q = native(&mut s, json!({"action": "query", "where": "name='k'"})).expect("query");
+        assert_eq!((q["rows"][0]["value"].as_str(), q["columns"].clone()), (Some("two"), json!(["name", "value"])), "{q}");
+        native(&mut s, json!({"action": "delete", "where": "name='k'"})).expect("delete");
+        assert_eq!(native(&mut s, json!({"action": "query"})).expect("query")["count"], 0);
+        let asked = agent.requests.lock().expect("requests").clone();
+        assert!(asked.iter().any(|r| r["op"] == "content" && r["user"] == -2), "user current reaches the agent as -2: {asked:?}");
+        let mut gone = json!({"action": "query", "uri": "content://nope/x", "backend": "native"});
+        gone["device"] = json!("phone");
+        gone["platform"] = json!("android");
+        let e = call(&mut s, "content", &gone).expect_err("no provider");
+        assert!(e.contains("Could not find provider"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// `app_compat` over the stock path on a fake guest (#2589): the target's changes are listed,

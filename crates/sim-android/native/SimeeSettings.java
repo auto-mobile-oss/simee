@@ -49,6 +49,19 @@
 // "hosts":[[host,state],..]} (user 0's when none was asked),"signatures":["AB:CD:..",..],
 // "system":<a system app>,"set":<the set call's code>?}.
 //
+// And `content`'s native path (#2775), a content provider's query, insert, update, delete and call
+// through its IContentProvider, as the stock `content` command reaches it:
+//   {"v","op":"content","action":"query"|"insert"|"update"|"delete"|"call","uri",
+//    "user":<id, -2 current>,"projection":[..]|null,"where"?,"sort"?,
+//    "values":[{"key","type":"s"|"i"|"l"|"d"|"b"|"n","value"}],"method"?,"arg"?,"extras":[..]}
+// ActivityManager's getContentProviderExternal(authority, user) for the provider, then its hidden
+// query/insert/update/delete/call (an AttributionSource from API 31, a calling package and
+// attribution tag on API 30), and removeContentProviderExternal after. Replies
+// {"ok":true,"columns":[..],"rows":[[<string|null>,..],..]} (a query: each value as `content`
+// prints it, NULL as null, a blob as "BLOB"), {"ok":true,"result":<the Bundle's text|null>} (a
+// call, unparcelled first as `content` does), {"ok":true,"uri":<inserted|null>} (an insert), or
+// {"ok":true,"count":<rows>} (an update or delete).
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
@@ -373,6 +386,9 @@ public final class SimeeSettings {
         }
         if (op.equals("links")) {
             return Links.call(req);
+        }
+        if (op.equals("content")) {
+            return Content.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -936,6 +952,263 @@ public final class SimeeSettings {
                 }
                 out.put(hex.toString());
             }
+        }
+    }
+
+    // ---- content (#2775) ---------------------------------------------------------------------------
+
+    static final class Content {
+        /** `Cursor.FIELD_TYPE_*`. */
+        static final int NULL = 0, INTEGER = 1, FLOAT = 2, STRING = 3, BLOB = 4;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            String action = req.optString("action");
+            String text = Intents.str(req, "uri");
+            Uri uri = text == null ? null : Uri.parse(text);
+            String authority = uri == null ? null : uri.getAuthority();
+            if (authority == null || authority.isEmpty()) {
+                return error("bad", "the request names no content://authority uri");
+            }
+            int user = req.optInt("user", 0);
+            try {
+                if (user == -2) {
+                    // As `content --user current` would mean it: the user in the foreground.
+                    user = (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+                } else if (user >= 0 && !userExists(user)) {
+                    return error("bad", "Invalid user: " + user);
+                }
+            } catch (Exception e) {
+                return thrown(action, e);
+            }
+            Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+            IBinder token = new Binder();
+            Object provider;
+            try {
+                provider = acquire(am, authority, user, token);
+            } catch (Exception e) {
+                return thrown(action, e);
+            }
+            if (provider == null) {
+                return error("failed", action + ": Could not find provider: " + authority);
+            }
+            JSONObject out = new JSONObject();
+            try {
+                Object[] lead = lead();
+                switch (action) {
+                    case "query": {
+                        String[] projection = null;
+                        JSONArray p = req.optJSONArray("projection");
+                        if (p != null) {
+                            projection = new String[p.length()];
+                            for (int i = 0; i < projection.length; i++) projection[i] = p.getString(i);
+                        }
+                        Bundle args = sqlArgs(Intents.str(req, "where"), Intents.str(req, "sort"));
+                        Object c = providerCall(provider, "query", lead, uri, projection, args, null);
+                        rows((android.database.Cursor) c, out);
+                        break;
+                    }
+                    case "insert": {
+                        Object r = providerCall(provider, "insert", lead, uri, values(req), null);
+                        out.put("uri", r == null ? JSONObject.NULL : r.toString());
+                        break;
+                    }
+                    case "update": {
+                        Bundle args = sqlArgs(Intents.str(req, "where"), null);
+                        out.put("count", providerCall(provider, "update", lead, uri, values(req), args));
+                        break;
+                    }
+                    case "delete": {
+                        Bundle args = sqlArgs(Intents.str(req, "where"), null);
+                        out.put("count", providerCall(provider, "delete", lead, uri, args));
+                        break;
+                    }
+                    case "call": {
+                        String method = Intents.str(req, "method");
+                        if (method == null || method.isEmpty()) {
+                            return error("bad", "call needs a method");
+                        }
+                        Bundle r = (Bundle) providerCall(provider, "call", lead, authority, method, Intents.str(req, "arg"), extras(req));
+                        if (r != null) {
+                            // Unparcels it, so its text is its entries (as `content` prints it).
+                            r.size();
+                        }
+                        out.put("result", r == null ? JSONObject.NULL : r.toString());
+                        break;
+                    }
+                    default:
+                        return error("bad", "action must be query, insert, update, delete or call, not `" + action + "`");
+                }
+            } catch (Exception e) {
+                return thrown(action, e);
+            } finally {
+                release(am, authority, user, token);
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** ContentResolver's hidden `createSqlQueryBundle(where, null, sort)`: null when both are. */
+        static Bundle sqlArgs(String where, String sort) {
+            if (where == null && sort == null) {
+                return null;
+            }
+            Bundle b = new Bundle();
+            if (where != null) {
+                b.putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, where);
+            }
+            if (sort != null) {
+                b.putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sort);
+            }
+            return b;
+        }
+
+        /** `getContentProviderExternal(authority, user, token, tag).provider`, or null for none. */
+        static Object acquire(Object am, String authority, int user, IBinder token) throws Exception {
+            for (Method m : am.getClass().getMethods()) {
+                if (!m.getName().equals("getContentProviderExternal")) {
+                    continue;
+                }
+                Class<?>[] p = m.getParameterTypes();
+                Object holder;
+                if (p.length == 4 && p[0] == String.class && p[1] == int.class && p[2] == IBinder.class && p[3] == String.class) {
+                    holder = invoke(m, am, authority, user, token, "*cmd*");
+                } else if (p.length == 3 && p[0] == String.class && p[1] == int.class && p[2] == IBinder.class) {
+                    holder = invoke(m, am, authority, user, token);
+                } else {
+                    continue;
+                }
+                if (holder == null) {
+                    return null;
+                }
+                Field f = holder.getClass().getDeclaredField("provider");
+                f.setAccessible(true);
+                return f.get(holder);
+            }
+            throw new IllegalStateException("ActivityManager has no getContentProviderExternal this agent knows");
+        }
+
+        /** Gives the provider back, as `content` does when it's done; a failure only logs. */
+        static void release(Object am, String authority, int user, IBinder token) {
+            try {
+                Method asUser = null;
+                Method plain = null;
+                for (Method m : am.getClass().getMethods()) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (m.getName().equals("removeContentProviderExternalAsUser") && p.length == 3) {
+                        asUser = m;
+                    } else if (m.getName().equals("removeContentProviderExternal") && p.length == 2) {
+                        plain = m;
+                    }
+                }
+                if (asUser != null) {
+                    invoke(asUser, am, authority, token, user);
+                } else if (plain != null) {
+                    invoke(plain, am, authority, token);
+                }
+            } catch (Exception e) {
+                System.out.println("simee-settings couldn't release the provider " + authority + ": " + describe(e));
+                System.out.flush();
+            }
+        }
+
+        /** The caller's leading arguments: an AttributionSource (API 31+), or shell's package and no tag. */
+        static Object[] lead() throws Exception {
+            try {
+                Class<?> builder = Class.forName("android.content.AttributionSource$Builder");
+                Object b = builder.getConstructor(int.class).newInstance(SHELL_UID);
+                builder.getMethod("setPackageName", String.class).invoke(b, SHELL_PACKAGE);
+                return new Object[] {builder.getMethod("build").invoke(b)};
+            } catch (ClassNotFoundException e) {
+                return new Object[] {SHELL_PACKAGE, null};
+            }
+        }
+
+        /** `provider.<name>(lead.., rest..)`, the overload whose first parameter takes `lead[0]`. */
+        static Object providerCall(Object provider, String name, Object[] lead, Object... rest) throws Exception {
+            int n = lead.length + rest.length;
+            for (Method m : provider.getClass().getMethods()) {
+                Class<?>[] p = m.getParameterTypes();
+                if (!m.getName().equals(name) || p.length != n || !p[0].isInstance(lead[0])) {
+                    continue;
+                }
+                Object[] a = new Object[n];
+                System.arraycopy(lead, 0, a, 0, lead.length);
+                System.arraycopy(rest, 0, a, lead.length, rest.length);
+                return invoke(m, provider, a);
+            }
+            throw new IllegalStateException("IContentProvider has no `" + name + "` with " + n + " parameters this agent knows");
+        }
+
+        /** The rows, each value as `content query` prints it. */
+        static void rows(android.database.Cursor c, JSONObject out) throws Exception {
+            JSONArray columns = new JSONArray();
+            JSONArray rows = new JSONArray();
+            out.put("columns", columns);
+            out.put("rows", rows);
+            if (c == null) {
+                return;
+            }
+            try {
+                int n = c.getColumnCount();
+                for (int i = 0; i < n; i++) {
+                    columns.put(c.getColumnName(i));
+                }
+                while (c.moveToNext()) {
+                    JSONArray row = new JSONArray();
+                    for (int i = 0; i < n; i++) {
+                        switch (c.getType(i)) {
+                            case FLOAT: row.put(String.valueOf(c.getDouble(i))); break;
+                            case INTEGER: row.put(String.valueOf(c.getLong(i))); break;
+                            case STRING: row.put(c.getString(i)); break;
+                            case BLOB: row.put("BLOB"); break;
+                            default: row.put(JSONObject.NULL); break;
+                        }
+                    }
+                    rows.put(row);
+                }
+            } finally {
+                c.close();
+            }
+        }
+
+        static android.content.ContentValues values(JSONObject req) throws Exception {
+            android.content.ContentValues v = new android.content.ContentValues();
+            JSONArray a = req.optJSONArray("values");
+            for (int i = 0; a != null && i < a.length(); i++) {
+                JSONObject e = a.getJSONObject(i);
+                String key = e.getString("key");
+                switch (e.getString("type")) {
+                    case "s": v.put(key, e.getString("value")); break;
+                    case "i": v.put(key, e.getInt("value")); break;
+                    case "l": v.put(key, e.getLong("value")); break;
+                    case "d": v.put(key, e.getDouble("value")); break;
+                    case "b": v.put(key, e.getBoolean("value")); break;
+                    case "n": v.putNull(key); break;
+                    default: throw new IllegalArgumentException("value " + key + " has no type this agent knows: " + e.getString("type"));
+                }
+            }
+            return v;
+        }
+
+        static Bundle extras(JSONObject req) throws Exception {
+            JSONArray a = req.optJSONArray("extras");
+            if (a == null || a.length() == 0) {
+                return null;
+            }
+            Bundle b = new Bundle();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject e = a.getJSONObject(i);
+                String key = e.getString("key");
+                switch (e.getString("type")) {
+                    case "s": b.putString(key, e.getString("value")); break;
+                    case "i": b.putInt(key, e.getInt("value")); break;
+                    case "l": b.putLong(key, e.getLong("value")); break;
+                    case "d": b.putDouble(key, e.getDouble("value")); break;
+                    case "b": b.putBoolean(key, e.getBoolean("value")); break;
+                    default: throw new IllegalArgumentException("extra " + key + " has no type this agent knows: " + e.getString("type"));
+                }
+            }
+            return b;
         }
     }
 }
