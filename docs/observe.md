@@ -708,7 +708,9 @@ simulator, iOS 27.2: right after boot its "Optimizing Search and Siri" row updat
 and each update is a real change in the tree, so `watch` sends a diff for it while the screen looks
 still. Settings > General stays idle. `watch` keeps sending every real change; there is no debounce
 for progress-only rows (owner decision). An idle check (no pushes on a static screen, an idle-cost
-measure) should use another screen, such as Settings > General; #2122's idle measure already does.
+measure) should use another screen, such as Settings > General. #2122's only idle measure so far is
+Android's (`scripts/bench/ui-observe.sh`, idle pushes per minute on the Contacts new-contact form);
+its iOS arm is still to come under #2122 and should idle on such a screen.
 
 Seen on an iPhone 17 simulator, iOS 27.2, with automation mode turned on for the test only (spike
 S4's tool) and off again afterward (`with_automation_on_the_settle_actions_settle_reads_and_dont_loop`
