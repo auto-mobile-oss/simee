@@ -3262,7 +3262,7 @@ fn observe_running(s: &mut Session) {
         if let (Some(platform), Some(form_factor)) = (platform, form_factor) {
             let footprint = row["footprint_bytes"].as_u64().unwrap_or(0);
             // The rows don't say which launchd profile a device runs: the nearer seed by footprint does.
-            let profile = Profile::guess(platform, footprint);
+            let profile = Profile::guess(platform, form_factor, footprint);
             est.observe(platform, form_factor, profile, row["cpu_pct"]["1m"].as_f64(), footprint);
         }
     }
