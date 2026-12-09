@@ -174,12 +174,10 @@ impl Adb {
         };
         let line = wrap(exec_line(program, args, env)?);
         let what = format!("adb -s {} shell {program}", self.serial);
-        let mut command = std::process::Command::new(self.binary()?);
-        command.args(["-s", &self.serial, "shell", &line]);
         // stderr's cap leaves room for the pid line, which isn't the program's; what is past
         // `max_bytes` once it is taken off is cut below.
         let caps = [limits.max_bytes, limits.max_bytes.saturating_add(PID_LINE_MAX)];
-        let ran = crate::apps::capture(&mut command, None, limits.timeout, caps, &what)?;
+        let ran = self.shell_capture(&line, caps, limits.timeout, &what)?;
         let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
         let (started, mut stderr) = take_pid(&ran.stderr);
         let truncated = ran.truncated || stderr.len() > limits.max_bytes;
@@ -203,6 +201,23 @@ impl Adb {
             return Err(format!("`{program}` timed out after {:?}; stopped it", limits.timeout));
         }
         Ok(Executed { pid: Some(pid), stdout, stderr, exit_code: ran.code, truncated })
+    }
+}
+
+impl Adb {
+    /// `adb shell <line>` kept to `caps` and `limit` ([`crate::apps::capture`]): through simee's
+    /// own adb client when this device has one (#2945: a native-only `Adb` has no binary), then
+    /// the binary when that client couldn't run it and may fall back, as [`Adb::via`] does.
+    fn shell_capture(&self, line: &str, caps: [usize; 2], limit: Duration, what: &str) -> Result<crate::apps::Captured, String> {
+        if let Some(native) = &self.native {
+            match native.shell_capture(line, caps, limit) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
+        let mut command = std::process::Command::new(self.binary()?);
+        command.args(["-s", &self.serial, "shell", line]);
+        crate::apps::capture(&mut command, None, limit, caps, what)
     }
 }
 

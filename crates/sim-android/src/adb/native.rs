@@ -371,6 +371,79 @@ impl NativeAdb {
         Ok(out)
     }
 
+    /// `shell` as [`crate::apps::capture`] runs the binary's (#2945): at most `caps` bytes of
+    /// stdout and of stderr, for at most `limit`. A stream that reaches its cap (`truncated`) or a
+    /// command still running at `limit` (`timed_out`) drops the connection and is `stopped`, with
+    /// what had arrived, not an error: the caller stops what may still run in the guest. Over the
+    /// old `shell:` service everything is stdout and success is exit status 0.
+    pub(crate) fn shell_capture(&self, command: &str, caps: [usize; 2], limit: Duration) -> Result<crate::apps::Captured, OpError> {
+        let what = self.what(&format!("shell {command}"));
+        let deadline = Instant::now() + limit;
+        let v2 = std::cell::Cell::new(false);
+        let mut chan = self.open(
+            &|d: &Device| {
+                v2.set(d.has("shell_v2"));
+                wire::shell_service(command, v2.get())
+            },
+            deadline,
+            &what,
+        )?;
+        let mut ran = crate::apps::Captured::default();
+        let mut exit = None;
+        // Keeps what fits of `bytes` under its cap; whether any didn't fit.
+        let keep = |buf: &mut Vec<u8>, cap: usize, bytes: &[u8]| {
+            let room = cap.saturating_sub(buf.len());
+            buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
+            bytes.len() > room
+        };
+        let mut reader = ShellReader::default();
+        let read = (|| -> Result<bool, IoStop> {
+            if v2.get() {
+                chan.write(&ShellPacket::encode(wire::shell_id::CLOSE_STDIN, &[]))?;
+            }
+            while let Some(bytes) = chan.read()? {
+                if !v2.get() {
+                    if keep(&mut ran.stdout, caps[0], &bytes) {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                reader.feed(&bytes);
+                while let Some(p) = reader.packet() {
+                    let cut = match p.id {
+                        wire::shell_id::STDOUT => keep(&mut ran.stdout, caps[0], &p.data),
+                        wire::shell_id::STDERR => keep(&mut ran.stderr, caps[1], &p.data),
+                        wire::shell_id::EXIT => {
+                            exit = p.data.first().copied();
+                            false
+                        }
+                        _ => false,
+                    };
+                    if cut {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })();
+        match read {
+            Ok(false) => {
+                self.finish(chan);
+                ran.code = if v2.get() { exit.map(i32::from) } else { Some(0) };
+            }
+            stopped => {
+                let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                match stopped {
+                    Ok(_) => ran.truncated = true,
+                    Err(IoStop::Timeout) => ran.timed_out = true,
+                    Err(e) => return Err(self.failed(&what, limit, e)),
+                }
+                ran.stopped = true;
+            }
+        }
+        Ok(ran)
+    }
+
     /// `exec:`: the command's raw output, no shell protocol (what `adb exec-out` runs). Past
     /// `cap` bytes the stream is dropped and the call fails, so a command that prints more than
     /// was asked for never fills the host's memory.
