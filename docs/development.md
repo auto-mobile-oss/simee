@@ -129,11 +129,14 @@ host's virtualization facts and optional features, and emu-whpx's own probe, on 
    Windows 11 SDK. The C dependencies (aws-lc, blake3's C, and others) build with `cl.exe`.
    Check: from a new terminal, `cargo build -p simee-core` finishes without a linker or `cl.exe` error.
 3. **Git for Windows**, with `git config --global core.autocrlf false` so checked-out scripts and
-   fixtures keep their LF line endings. Check: `git config core.autocrlf` prints `false`.
+   fixtures keep their LF line endings. Check: `git config core.autocrlf` prints `false`, and in a
+   fresh clone `git status` is clean (a dirty tree right after cloning means CRLF conversion).
 4. **Long paths**, for the deep `target\` and Rune checkout paths:
    `git config --global core.longpaths true`, and in an elevated PowerShell
    `New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force`.
+   Check: `git config core.longpaths` prints `true` and `(Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem).LongPathsEnabled` prints `1`.
 5. **Optional:** `cargo install cargo-nextest --locked` (`cargo xtask check` uses it when present).
+   Check: `cargo nextest --version`.
 
 Build and check:
 
@@ -164,14 +167,19 @@ the release window in `desktop\target\app` (its own target directory, so a `--fe
 build in `desktop\target\release` survives), puts `simee-desktop.exe` and a `README.txt` in
 `desktop\target\app\release\simee-desktop-windows\` and prints that folder. The icon is part of
 the executable once the Windows resources land ([#2011](https://github.com/auto-mobile-oss/simee/issues/2011)).
-On macOS the same command runs `scripts/desktop-app.sh`; on Linux it says nothing packages the
-desktop there yet.
+On macOS the same command runs `scripts/desktop-app.sh`; on Linux it builds the same release
+executable in `desktop/target/app/release/simee-desktop`, prints that path and packages nothing.
 
 Debugging: open `target\debug\simee-desktop.exe` (or any crate's test binary) in Visual Studio or
 WinDbg; the dev profile keeps line tables, and `CARGO_PROFILE_DEV_DEBUG=full cargo build` gives
 full PDBs. `RUST_BACKTRACE=1` for panics. The desktop's dev overlays (grid, ruler, magnifier,
 color picker) and HUD work as on every host, and `SIMEE_FRAME_TRACE=<prefix>` keeps the frame trace ([android.md](android.md)). PIX or RenderDoc capture a DX12 frame of the window and
 its 3D view, and Accessibility Insights reads its UI Automation tree.
+
+Where things live: state, the perf store and the run directory are under `%LOCALAPPDATA%\simee`
+(or `SIMEE_STATE_DIR`; [api.md](api.md) "State directory", #2014), and an AVD's simee files are in
+`<avd>\simee\` (console.log, emu.log). The desktop logs to its console; run it from a terminal
+(`cargo run`) to see them.
 
 Not yet verified on a clean Windows 11 machine: the steps above follow what CI's Windows jobs run,
 but no one has walked them end to end, and the PIX or RenderDoc capture is untried. Record the date

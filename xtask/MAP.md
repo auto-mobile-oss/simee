@@ -6,4 +6,4 @@
 
 
 
-- `desktop_app.rs` (`cargo xtask desktop-app [--open]`: the desktop as a Windows folder, its own target directory, exe and README; `scripts/desktop-app.sh` on macOS)
+- `desktop_app.rs` (`cargo xtask desktop-app [--open]`: the release desktop built in its own target directory on every host, as a Windows folder with exe and README, a bare exe on Linux, `scripts/desktop-app.sh` on macOS; the per-host plan is pure data)
