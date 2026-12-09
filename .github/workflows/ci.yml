@@ -728,7 +728,12 @@ jobs:
           if [[ $EVENT == pull_request ]]; then
             if expr=$(python3 scripts/ci-scope.py mac-filter "${names[@]}"); then
               echo "filter: $expr"
-              filter=(-E "$expr" --no-tests=pass)
+              # A filter that selects no test never stands in for the crates' tests.
+              if cargo nextest list --locked --cargo-profile ci "${packages[@]}" -E "$expr" --message-format oneline 2>/dev/null | grep -q .; then
+                filter=(-E "$expr")
+              else
+                echo "::warning::the mac-filter selects no test: running every test"
+              fi
             else
               echo "::warning::ci-scope.py mac-filter failed: running every test"
             fi

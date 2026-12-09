@@ -749,6 +749,8 @@ def mac_selection(crate):
     why = dispatch_point(crate)
     if why:
         return why, []
+    if not macos_reasons(crate):
+        return "in the tests set only through a dependency with macOS code", []
     if crate.name in MAC_ONLY_CRATES:
         return "a macOS-only crate (MAC_ONLY_CRATES)", []
     for f in walk_files(crate.dir):
@@ -791,6 +793,10 @@ def mac_filter(crates, names):
             terms.append("package(=%s)" % n)
             why[n] = "all: " + whole
             continue
+        if not picks:  # nothing to select: never select no tests for a crate that is in the set
+            terms.append("package(=%s)" % n)
+            why[n] = "all: no module of its own differs, so nothing narrower is known"
+            continue
         mods, binaries = set(), set()
         for kind, mod, f, r, root in picks:
             if kind == "lib" and mod:
@@ -804,7 +810,7 @@ def mac_filter(crates, names):
         if mods and "binary_id(=%s)" % n not in binaries:
             terms.append("(binary_id(=%s) & test(/^(?:%s)(?:::|$)/))" % (n, "|".join(sorted(mods))))
         terms.extend(sorted(binaries))
-        why[n] = "%d file(s)" % len(picks) if picks else "none"
+        why[n] = "%d file(s)" % len(picks)
     return " | ".join(terms) or "none()", why
 
 

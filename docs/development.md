@@ -833,7 +833,7 @@ crate with no dispatch point that reaches macOS behavior through a dependency (`
 `simee-api`), or through a cfg'd `use` alias; the nightly full run catches those. `ci-scope.py
 mac-filter --explain` says why each crate is kept whole; a filter that cannot be built runs every test.
 Measured on Linux with `cargo nextest list` over three merged changes (2db45d6d, 167722f0, e52024cc), the
-filter keeps 48%, 87% and 48% of the listed crates' tests (the macOS-only modules' tests don't list on
+filter keeps 62%, 98% and 61% of the listed crates' tests (the macOS-only modules' tests don't list on
 Linux, so the real share is a little higher). No run-time saving is published until a macOS run measures
 one.
 

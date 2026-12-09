@@ -184,6 +184,11 @@ with tempfile.TemporaryDirectory() as root:
     expect("mac-filter: a macOS-only crate is kept whole: %s" % filt, filt == "package(=simee-coresim)")
     filt, why = mf(["mixed", "plain"])
     expect("mac-filter: the filter unions the crates: %s" % filt, filt.count(" | ") == 2)
+    # A crate listed only because it depends on one with macOS code keeps every test.
+    write(root, "crates/mixed/Cargo.toml", '[package]\nname = "mixed"\n[target.\'cfg(target_os = "macos")\'.dependencies]\nx = "1"\n')
+    crate("downstream", "mod a;\n", {"a.rs": "#[test] fn t() {}\n"})
+    filt, why = mf(["downstream"])
+    expect("mac-filter: a crate with no macOS code of its own keeps every test: %s" % filt, filt == "package(=downstream)")
     filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
     expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
 
@@ -193,7 +198,11 @@ with tempfile.TemporaryDirectory() as root:
 real, why = cs.mac_filter(cs.workspace(), ["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"])
 for n in ("simee-api", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"):
     expect("mac-filter: %s runs every test: %s" % (n, why[n]), "package(=%s)" % n in real)
-expect("mac-filter: simee-body has no macOS-specific test", "simee-body" not in real)
+# A change only in sim-mcp or only in sim-recording reaches no macOS code of its own: its crate (in the
+# tests set through a dependency) keeps every test, so the macOS run is never empty.
+for n in ("simee-mcp", "simee-recording", "simee-body", "simee-bundle"):
+    f, w = cs.mac_filter(cs.workspace(), [n])
+    expect("mac-filter: %s alone selects all its tests: %s" % (n, f), f == "package(=%s)" % n)
 expect("mac-filter: the tool's own output parses", real == cs.mac_filter(cs.workspace(), sorted(["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"]))[0])
 
 for f in fails:
