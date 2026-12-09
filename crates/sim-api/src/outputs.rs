@@ -257,7 +257,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "storage",
         r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, reclaimable_bytes: number}}, bytes: number, reclaimable_bytes: number,
-            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number}"#,
+            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number,
+            runtime_advice?: [{kind: string, title: string, bytes?: number, mounted_bytes?: number, estimate: boolean, overlaps?: string, ids: [string], how: string}]}"#,
     ),
     (
         "reclaim",
