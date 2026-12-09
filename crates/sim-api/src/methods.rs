@@ -1000,7 +1000,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
-         empties the focused field with key presses. Android: mode keys, paste or auto (default: pastes text the US layout can't type whole); below API 34 (no Ctrl) clear reads the field back (uiautomator, about 2 s a read) and deletes line by line while it isn't empty; a field that keeps text, or that it can't read, gets a `warning` (#1831). iOS (#2435): mode is auto only; clear is Cmd+A then Backspace (a field that ignores select-all keeps its text: `act`'s clear_text reads it back); backend: stock answers unsupported (simctl sends no keys)",
+         empties the focused field (Android below API 34 reads it back, ~2 s a read, and a field that keeps text gets a \
+         `warning`; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only",
     ),
     (
         "key",

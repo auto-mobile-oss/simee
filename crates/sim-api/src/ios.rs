@@ -6265,6 +6265,8 @@ mod tests {
             // Where a name means something else to one method.
             match *method {
                 "stylus" => p["button"] = json!(false),
+                // iOS `type` takes `mode` auto only (#2435); the shared `mode` is another method's.
+                "type" => p["mode"] = json!("auto"),
                 "pointer" => {
                     p["action"] = json!("move");
                     p["button"] = json!("primary");
