@@ -134,6 +134,77 @@ for wide in ("desktop", "streaming"):
 fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
 expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
+# `mac-filter`: the nextest filterset that keeps, on a pull request's macOS run, the tests that can
+# behave differently there. Over a synthetic workspace: one crate with a macOS-only module, one
+# with a module declared once per platform (sim-api's `ios` / `ios_unavailable`), a cfg-neutral
+# crate, and an integration test with a cfg of its own.
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+MAC_CFG = '#[cfg(target_os = "macos")]'
+NOT_MAC_CFG = '#[cfg(not(target_os = "macos"))]'
+with tempfile.TemporaryDirectory() as root:
+    write(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+    def crate(name, lib, files=None, tests=None):
+        write(root, "crates/%s/Cargo.toml" % name, '[package]\nname = "%s"\n' % name)
+        write(root, "crates/%s/src/lib.rs" % name, lib)
+        for rel, text in (files or {}).items():
+            write(root, "crates/%s/src/%s" % (name, rel), text)
+        for rel, text in (tests or {}).items():
+            write(root, "crates/%s/tests/%s" % (name, rel), text)
+    # A macOS-only module and a cfg-neutral one: only the first one's tests are kept.
+    crate("mixed", "mod plat;\nmod neutral;\nmod nested;\n",
+          {"plat.rs": '#![cfg(target_os = "macos")]\n#[test] fn t() {}\n',
+           "neutral.rs": "#[test] fn t() {}\n",
+           "nested.rs": "mod tests;\n", "nested/tests.rs": '#[test] fn t() { if cfg!(target_os = "macos") {} }\n'})
+    # sim-api's shape: `ios` is one module on macOS and another elsewhere, and a cfg-neutral
+    # module's tests call through it.
+    crate("dispatch", 'mod methods;\n%s\nmod ios;\n%s\n#[path = "ios_unavailable.rs"]\nmod ios;\n' % (MAC_CFG, NOT_MAC_CFG),
+          {"methods.rs": "#[test] fn calls_ios() {}\n", "ios.rs": "#[test] fn t() {}\n",
+           "ios_unavailable.rs": "#[test] fn t() {}\n"})
+    crate("plain", "mod a;\n", {"a.rs": "#[test] fn t() {}\n"},
+          {"cfg_free.rs": "#[test] fn t() {}\n", "differs.rs": MAC_CFG + "\n#[test] fn t() {}\n",
+           "dir/main.rs": MAC_CFG + "\nfn x() {}\n"})
+    crate("simee-coresim", '#![cfg(target_os = "macos")]\nmod a;\n', {"a.rs": "#[test] fn t() {}\n"})
+    def mf(names):
+        return cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), names))
+    filt, why = mf(["mixed"])
+    expect("mac-filter: a macOS-only module's tests are kept: %s" % filt, "plat" in filt and "nested::tests" in filt)
+    expect("mac-filter: a cfg-neutral module's tests are not: %s" % filt, "neutral" not in filt)
+    filt, why = mf(["dispatch"])
+    expect("mac-filter: a module declared once per platform keeps the whole crate: %s" % filt,
+           filt == "package(=dispatch)" and "once per platform" in why["dispatch"])
+    filt, why = mf(["plain"])
+    expect("mac-filter: an integration test with a cfg of its own is kept whole, the others are not: %s" % filt,
+           "binary_id(=plain::differs)" in filt and "binary_id(=plain::dir)" in filt and "cfg_free" not in filt and "plain::a" not in filt)
+    filt, why = mf(["simee-coresim"])
+    expect("mac-filter: a macOS-only crate is kept whole: %s" % filt, filt == "package(=simee-coresim)")
+    filt, why = mf(["mixed", "plain"])
+    expect("mac-filter: the filter unions the crates: %s" % filt, filt.count(" | ") == 2)
+    # A crate listed only because it depends on one with macOS code keeps every test.
+    write(root, "crates/mixed/Cargo.toml", '[package]\nname = "mixed"\n[target.\'cfg(target_os = "macos")\'.dependencies]\nx = "1"\n')
+    crate("downstream", "mod a;\n", {"a.rs": "#[test] fn t() {}\n"})
+    filt, why = mf(["downstream"])
+    expect("mac-filter: a crate with no macOS code of its own keeps every test: %s" % filt, filt == "package(=downstream)")
+    filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
+    expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
+
+# On this tree: sim-api's `ios::tests` (the one macOS-only failure the filter has to keep) and the
+# dispatcher tests that reach `ios.rs` instead of `ios_unavailable.rs` are in the filter; the crates
+# whose tests no macOS cfg reaches are not.
+real, why = cs.mac_filter(cs.workspace(), ["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"])
+for n in ("simee-api", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"):
+    expect("mac-filter: %s runs every test: %s" % (n, why[n]), "package(=%s)" % n in real)
+# A change only in sim-mcp or only in sim-recording reaches no macOS code of its own: its crate (in the
+# tests set through a dependency) keeps every test, so the macOS run is never empty.
+for n in ("simee-mcp", "simee-recording", "simee-body", "simee-bundle"):
+    f, w = cs.mac_filter(cs.workspace(), [n])
+    expect("mac-filter: %s alone selects all its tests: %s" % (n, f), f == "package(=%s)" % n)
+expect("mac-filter: the tool's own output parses", real == cs.mac_filter(cs.workspace(), sorted(["simee-api", "simee-body", "simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream"]))[0])
+
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)
 if fails:
