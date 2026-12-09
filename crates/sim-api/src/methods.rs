@@ -956,9 +956,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "drag_and_drop",
-        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release",
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. iOS icon_drags: true \
+         first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
+         SpringBoard once, until false or shutdown)",
     ),
     (
         "touch",
