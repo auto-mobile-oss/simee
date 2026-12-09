@@ -1,9 +1,8 @@
 # A reflection skybox for High: HDR environment cube maps and prefiltered reflections
 
 Issue #2668, under the High-tier epic #2666. Related: #1378 (environment effects), #1530 (the
-blurred backdrop), #2667 (ray tracing for High), #2638 (the scene crate). The issue's "Done when"
-names `docs/research/environment-maps.md`; this page is that document under the name the work was
-dispatched with.
+blurred backdrop), #2667 (ray tracing for High), #2638 (the scene crate). This is the
+`docs/research/environment-maps.md` the issue's "Done when" names.
 
 **Summary.** High gets one HDR cube map per environment: 256x256 per face, `Rgba16Float`, six
 mips (256 down to 8), captured on the GPU from the presets' existing WGSL and prefiltered with GGX
@@ -26,7 +25,7 @@ Read from `desktop/src/scene/` at `f7b10a6` (Rune `433601b5`):
 
 - **Bodies never see the environment.** `scene.wgsl`'s body shading takes its specular from
   `studio(mirrored, rough)` and its diffuse from `gathered(n)`, both in the camera's frame and both a
-  single grey luminance, whether or not an environment is on. A titanium frame in daylight mirrors
+  single gray luminance, whether or not an environment is on. A titanium frame in daylight mirrors
   the studio's soft boxes, not the sky; only the cabin (`cabin`) and the carbon weave add their own
   terms. The environment's light reaches only the live screen's cover glass.
 - **The glass is analytic per pixel.** `environment_glass` (`environment.wgsl`) evaluates the sky
@@ -69,11 +68,27 @@ case.
 
 **Resolution: 256x256 per face, mips 256, 128, 64, 32, 16, 8 (six levels).** A face spans 90
 degrees over 256 texels, so a texel at the face's middle subtends 2/256 = 0.0078 rad (0.45
-degrees), and less toward its corners. The sharpest thing the map must hold is the glossy glass's
-lobe: today's blur at the glass's roughness of 0.05 is 0.0225 rad, about 2.9 texels of mip 0, so
-mip 0 resolves it. The backdrop's disc (0.0194 rad of radius, 2.5 texels) also fits. 128 would put
-both under 1.5 texels and blur the glass visibly; 512 costs four times the memory and capture for
-detail no surface but a mirror would show.
+degrees), and less toward its corners.
+
+The glass's own blur doesn't set the size, because no affordable map resolves it. Its blur is
+`lobe_sigma(rough)` = 0.45 × roughness, and the glass's roughness on main is 0.02 for the glossy
+and anti-reflective coatings and 0.01 in the rain (`Coating::surface`, halved when wet in
+`environment.rs`): 0.009 rad dry (1.15 texels of a 256 mip 0) and 0.0045 rad wet (0.58 texels).
+Holding those as a filtered blur would take 512 for the dry glass (2.3 texels) and 1024 for the wet
+(1.15 texels at 512), 16 MiB and 64 MiB with mips. It doesn't need to, because nothing in the map
+is that sharp. The sources narrower than the glass's blur, the sun's disk and the two lamps, stay
+analytic at High and keep `lobe`'s blur exactly as today. The sharpest thing the glass mirrors from
+the map is the sky's horizon band (`env_sky`'s smoothstep over ±0.04 rad, about 10 texels at 256
+and 5 at 128), which today's glass draws with no angular blur at all: its roughness only mixes the
+sky toward its mean. Bilinear filtering of mip 0 adds a blur of its own, a tent of one texel whose
+sigma is 0.41 texel: 0.0032 rad at 256 and 0.0064 at 128, a fraction of the horizon band at
+either size.
+
+What sets the size is the backdrop (section 3), which samples mip 0 over its disc of 0.0194 rad of
+radius: 2.5 texels at 256, 1.24 at 128. At 128 the bilinear tent (sigma 0.0064 rad) is a third of
+the disc's radius and its neighboring taps fall within a texel of each other, so the lens's disc
+shape is lost; at 256 the tent is a sixth of it. 512 costs four times the memory and capture for
+silhouettes the backdrop then spreads over 10 texels anyway.
 
 | Map (all six faces) | Mip 0 | With the mip chain |
 | --- | --- | --- |
@@ -131,10 +146,17 @@ prefiltered environment at the reflection direction times a BRDF scale and bias 
   passes run in order, one render pass a face a mip (30 passes). 21,824 texels a face over mips 1
   to 5, 130,944 for the cube, about 4.2 million samples a prefilter.
 - **Lookup.** `textureSampleLevel(env_map, samp, dir, rough * 5.0)`: one trilinear sample. Bodies
-  use their material's roughness directly. The glass keeps today's look by choosing its level from
-  its existing blur width rather than its roughness: a table in sim-body maps each mip's GGX
-  lobe width (radians) to the level, so `0.45 * rough` radians of blur picks the mip whose lobe is
-  that wide. A Medium-to-High change then sharpens nothing and blurs nothing.
+  use their material's roughness directly. The glass chooses its level from its existing blur
+  width rather than its roughness: a table in sim-body maps each mip's GGX lobe width (radians) to
+  the level, so `0.45 * rough` radians of blur picks the mip whose lobe is that wide, and a blur
+  narrower than mip 1's lobe (GGX alpha 0.04) reads mip 0 alone, since mixing in mip 1 would add a
+  wide skirt rather than widen the core. Glossy and anti-reflective glass (0.009 rad) and wet glass
+  (0.0045 rad) therefore read mip 0, and Medium to High does change what they show: the map's sky
+  picks up the bilinear tent's 0.0032 rad of blur where today's analytic sky has none, which is
+  invisible on a horizon band 0.08 rad wide, and it gains the backdrop's scenery, which today's
+  glass doesn't mirror at all. Their sun and lamps stay analytic and look the same. Matte glass
+  (0.35, 0.16 rad of blur) reads a level past 1 and changes the most: its horizon is blurred
+  over 0.16 rad, where today it stays sharp and fades toward the sky's mean.
 - **BRDF term.** Karis's analytic fit for mobile ("Physically Based Shading on Mobile", 2014,
   `EnvBRDFApprox`): a handful of multiply-adds, no lookup texture, no bake pass, no second binding.
   The 2D LUT (RG16Float, 32x32, 4 KiB) is the fallback if the golden test below shows the fit's
@@ -210,7 +232,8 @@ them there), a new `scene/envmap.rs`, with unit tests:
   same direction, the texels' solid angles sum to 4π);
 - the mip chain: level count, sizes and bytes per format (the table above as a test);
 - the roughness of each mip, the GGX lobe width of each, and the blur-to-level map the glass uses
-  (monotonic, mip 0 is a mirror, the glass's 0.0225 rad lands between mips 0 and 1);
+  (monotonic, mip 0 is a mirror, glossy and wet glass's 0.009 and 0.0045 rad read mip 0 alone,
+  matte glass's 0.1575 rad lands between the two mips whose lobes bracket it);
 - the Hammersley sequence, GGX importance sampling and the filtered-importance-sampling level of a
   sample (a CPU prefilter of a constant map returns the constant; of a single bright texel, a lobe
   whose width matches the table);
