@@ -36,6 +36,9 @@ pub const LONG_RUNNING: &[&str] = &[
     "foreground",
     // Wakes, dismisses and waits for the keyguard to clear: about 1 to 5 s, up to timeout_s (20) (#2450).
     "wake_and_unlock",
+    // Android's `enroll` drives Settings' enroll flow: a uiautomator read (about 2 s) per step, some 20 steps, up to
+    // timeout_s (180) (#2473).
+    "biometric",
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",

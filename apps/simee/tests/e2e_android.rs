@@ -824,3 +824,57 @@ fn intents_and_app_links_reach_the_guest() {
         assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     }
 }
+
+/// `screen_lock` and `biometric` `enroll` (#2473): a PIN set makes the lock secure (asleep and
+/// woken, the keyguard is up and locked); `wake_and_unlock` with it unlocks; a fingerprint is
+/// enrolled through Settings with it (an image with no sensor says so instead); `none` with the
+/// PIN as `old` clears it, and a guard clears it if the test fails first. No result or error
+/// carries the PIN.
+#[test]
+#[ignore = "needs a running API 36 AVD; locks its screen while it runs"]
+fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
+    let Some(avd) = avd() else { return };
+    const PIN: &str = "4821";
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    struct Clear<'a>(&'a str, bool);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                sim(&["screen-lock", self.0, "--none", "--old", PIN]);
+            }
+        }
+    }
+    let set = json(&["screen-lock", &avd, "--pin", PIN]);
+    assert_eq!(set["lock"], "pin", "{set}");
+    assert!(!set.to_string().contains(PIN), "the result holds the PIN: {set}");
+    let mut guard = Clear(&avd, true);
+    ok(&["button", &avd, "power"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    ok(&["button", &avd, "power"]);
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!(
+        (&f["keyguard_showing"], &f["locked"], &f["secure"]),
+        (&serde_json::json!(true), &serde_json::json!(true), &serde_json::json!(true)),
+        "{f}"
+    );
+    let unlocked = json(&["wake-and-unlock", &avd, "--pin", PIN]);
+    assert_eq!(unlocked["unlocked"], true, "{unlocked}");
+    let enrolled = sim(&["biometric", &avd, "enroll", "--pin", PIN, "--finger-id", "2"]);
+    let (out, err) = (String::from_utf8_lossy(&enrolled.stdout), String::from_utf8_lossy(&enrolled.stderr));
+    assert!(!out.contains(PIN) && !err.contains(PIN), "the PIN was echoed: {out} {err}");
+    if enrolled.status.success() {
+        let e: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!((e["enrolled"].as_bool(), e["finger_id"].as_u64()), (Some(true), Some(2)), "{e}");
+        assert_eq!(e["enrolled_count"].as_u64(), e["enrolled_before"].as_u64().map(|n| n + 1), "{e}");
+        assert!(e["touches"].as_u64().is_some_and(|t| t > 0) && e["pin_entries"] == 1, "{e}");
+        // The enrolled finger matches now.
+        ok(&["biometric", &avd, "match", "--finger-id", "2"]);
+    } else {
+        assert!(err.contains("no fingerprint sensor"), "enroll failed: {err}");
+    }
+    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN]);
+    assert_eq!(cleared["lock"], "none", "{cleared}");
+    guard.1 = false;
+    let f = json(&["foreground", &avd, "--json"]);
+    assert_eq!(f["secure"], false, "{f}");
+}

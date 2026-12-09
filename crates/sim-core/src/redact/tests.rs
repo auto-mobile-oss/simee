@@ -134,3 +134,12 @@ fn a_wake_and_unlock_pin_leaves_as_a_size() {
     let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "wake_and_unlock", "args": args}));
     assert!(!row.to_string().contains("4821"), "the wake_and_unlock row kept the PIN: {row}");
 }
+
+#[test]
+fn a_biometric_enroll_pin_leaves_as_a_size() {
+    let args = json!({"device": "pixel", "action": "enroll", "pin": "4821", "finger_id": 2});
+    let out = redact("biometric", &args);
+    assert_eq!((&out["pin"], &out["action"], &out["finger_id"]), (&json!("[redacted] (4 bytes)"), &json!("enroll"), &json!(2)));
+    let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "biometric", "args": args}));
+    assert!(!row.to_string().contains("4821"), "the biometric row kept the PIN: {row}");
+}

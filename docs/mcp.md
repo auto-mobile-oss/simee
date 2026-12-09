@@ -857,6 +857,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `fault`
 - `foreground`
 - `wake_and_unlock`
+- `biometric`
 - `keyboard`
 - `ime_action`
 - `app_state`
