@@ -65,6 +65,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // devices simee's emu runs). Stock: the `adb` binary. Both run `svc`, `cmd connectivity` and
     // `cmd location` in the guest and read the same settings back.
     ("connectivity", Platform::Android, Support::All, Support::All),
+    // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
+    // `pm path` through its shell (no `adb` binary or server; devices simee's emu runs). Stock: `adb
+    // push`, `adb pull` and `adb shell` through the binary.
+    ("push_file", Platform::Android, Support::All, Support::All),
+    ("pull_file", Platform::Android, Support::All, Support::All),
     // `display_profile` (#2484). Stock: `cmd overlay`, `setprop` and `getprop` over the `adb` binary.
     // Native, the same over the guest channel, is missing.
     ("display_profile", Platform::Android, Support::Missing, Support::All),
@@ -212,7 +217,12 @@ mod tests {
             let source = match platform {
                 Platform::Ios => include_str!("ios.rs"),
                 Platform::Android => {
-                    concat!(include_str!("android.rs"), include_str!("android_connectivity.rs"), include_str!("android_display_profile.rs"))
+                    concat!(
+                        include_str!("android.rs"),
+                        include_str!("android_connectivity.rs"),
+                        include_str!("android_display_profile.rs"),
+                        include_str!("android_transfer.rs")
+                    )
                 }
             };
             // The arm itself, or a block in it (`wait_idle` runs its wait after the pick).

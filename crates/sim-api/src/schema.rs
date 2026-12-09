@@ -219,6 +219,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // push_file and pull_file (#2475): host and device paths, and the APK switch.
+        "host_path" | "device_path" => Str,
+        "apks" if method == "pull_file" => Bool,
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,

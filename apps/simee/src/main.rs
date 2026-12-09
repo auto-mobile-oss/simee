@@ -944,6 +944,27 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: copy a host file to the device (`adb push`): `push-file <device> <host> <device-path>`.
+    PushFile {
+        device: String,
+        host_path: String,
+        device_path: String,
+        /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: copy a device file to the host (`adb pull`): `pull-file <device> <device-path> <host>`;
+    /// with `--apks <package>` the host path is a directory that gets the installed app's APKs.
+    PullFile {
+        device: String,
+        /// The device path, or with `--apks` the package name.
+        source: String,
+        host_path: String,
+        #[arg(long)]
+        apks: bool,
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
@@ -2697,6 +2718,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
         }
+        Cmd::PushFile { device, host_path, device_path, backend } => {
+            let params = transfer_params(&device, "device_path", &device_path, &host_path, false, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("push_file", params)?)?)?;
+        }
+        Cmd::PullFile { device, source, host_path, apks, backend } => {
+            let params =
+                transfer_params(&device, if apks { "bundle_id" } else { "device_path" }, &source, &host_path, apks, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("pull_file", params)?)?)?;
+        }
         Cmd::Privacy { device, action, service, bundle_id } => {
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
@@ -3889,6 +3919,20 @@ fn rotate_params(device: &str, orientation: Option<&str>, lock: Option<bool>, us
     params
 }
 
+/// `push_file`'s and `pull_file`'s parameters: the device side under `key` (`device_path`, or
+/// `bundle_id` for APKs), the host path made absolute (the server may run in another working
+/// directory), `apks` when asked and the backend.
+fn transfer_params(device: &str, key: &str, source: &str, host_path: &str, apks: bool, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device, key: source, "host_path": absolute(host_path)});
+    if apks {
+        params["apks"] = json!(true);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 /// `display_profile`'s parameters: each string facet and `force_dark` given, and the backend.
 fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], force_dark: Option<bool>, backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -4505,6 +4549,23 @@ mod tests {
     }
 
     /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.
+    #[test]
+    fn transfers_send_the_side_each_flag_names() {
+        assert_eq!(
+            transfer_params("d", "device_path", "/sdcard/a", "a", false, None),
+            json!({"device": "d", "device_path": "/sdcard/a", "host_path": absolute("a")})
+        );
+        assert!(std::path::Path::new(&absolute("a")).is_absolute());
+        assert_eq!(
+            transfer_params("d", "bundle_id", "com.a", "out", true, Some("stock")),
+            json!({"device": "d", "bundle_id": "com.a", "host_path": absolute("out"), "apks": true, "backend": "stock"})
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["simee", "pull-file", "d", "com.a", "out", "--apks"]).map(|c| c.command),
+            Ok(Cmd::PullFile { apks: true, .. })
+        ));
+    }
+
     #[test]
     fn display_profile_and_rotate_send_only_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);

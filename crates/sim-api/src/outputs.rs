@@ -669,6 +669,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             fallback_reason?: string}"#,
     ),
     (
+        "push_file",
+        r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "pull_file",
+        r#"{device_path?: string, host_path?: string, bytes?: number, bundle_id?: string,
+            apks?: [{device_path: string, host_path: string, bytes: number}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "system",
         r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
             transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
