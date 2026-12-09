@@ -169,7 +169,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
-         blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
+         blocks, so totals are an upper bound of what deleting frees. On macOS `runtime_advice` (read-only, #2752) lists runtimes no device uses, universal runtimes on an arm64 host with an estimate of their x86_64 bytes, mounted runtime images `simctl runtime list` omits (a bundle's own mount counts as `bytes`; a volume or cryptex mount is `mounted_bytes`, the expanded filesystem and more than the image on disk) and dyld caches of a macOS build no longer running. `universal` advice carries `overlaps: \"no_devices\"` when the same runtime is also there: those bytes are not additive. A device set that couldn't be listed drops `no_devices` and adds a note. `kinds` filters: device, image, runtime, snapshot, \
          recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
          reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
          `sizes: false` in the reply)",
@@ -1097,6 +1097,33 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          resolution, physical_resolution, override_resolution, commands} as read back. Not on iOS: a simulator's screen is its \
          device type's",
     ),
+    // Android's tasks and their windowing modes (#2483).
+    (
+        "tasks",
+        "device, backend?(auto|native|stock)",
+        "Android's tasks, topmost first, from `dumpsys activity activities`: {count, resumed_task, tasks: [{id, user, package, \
+         affinity, root_activity, top_activity, mode, bounds: {left, top, right, bottom}|null, resumed, activities: [{component, \
+         index}]}]}. A task's activities run from its root (index 0) to its top. mode is the windowing mode as Android prints \
+         it (fullscreen, freeform, pinned for picture in picture, multi-window for split screen from API 32, \
+         split-screen-primary and -secondary below, undefined); API 24-27 print none, so mode is null there. bounds is the \
+         window's resolved rectangle (API 30+), else its override. backend: stock is adb; native (ActivityTaskManager's \
+         calls) isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
+        "window_mode",
+        "device, task|bundle_id, mode(fullscreen|freeform|pip|split), bounds?, side?(top|left|bottom|right), backend?(auto|native|stock)",
+        "Moves an Android task (`task`, an id from `tasks`, or `bundle_id`'s resumed or topmost task) to a windowing mode and \
+         reads the dump back: fullscreen; freeform (turns on enable_freeform_support and force_resizable_activities when they \
+         aren't 1 and returns their earlier values as settings_before and, as restore, the `settings` calls that put them back (it doesn't make them); bounds {left, top, right, bottom} resize \
+         it, and bounds the system clamps are an error); split (the WM Shell's moveToSideStage, API 32+; side picks the stage, \
+         bottom or right by default; a freeform task is made fullscreen first); pip (brings the task forward and presses Home: \
+         an app enters picture in picture only if it declares support and does so when the user leaves it). Each mode tries \
+         its candidate commands in order and stops at the first the dump shows took effect; a mode the task is already in \
+         changes nothing. Returns {task, package, mode, previous_mode, windowing_mode, bounds, changed, method, attempts: \
+         [{command, outcome(ok|failed|not_reached), detail?}]}; none reaching the mode is an error listing the attempts. \
+         backend: stock is adb; native isn't built yet, so auto runs stock. Release differences: docs/android.md \"Window \
+         modes\". Not on iOS",
+    ),
     // Android's settings provider (#2444).
     (
         "settings",
@@ -1135,6 +1162,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          timer rate and steps, not its wall time, so native isn't built yet and auto runs stock. Not on iOS",
     ),
     (
+        "ime",
+        "device, action?(list|enable|disable|set|current|reset), id?, backend?(auto|native|stock)",
+        "Android's input methods. list (the default) returns what is installed and enabled; enable and disable change the \
+         enabled set; set makes an enabled method the default; current reads the default; reset restores the image's \
+         defaults. id is `package/class` as list shows it. Each change is read back (a refusal that exits 0 is an error). \
+         Returns {action, current, enabled, installed? (list), previous? (set: the default before, to set again to restore \
+         it; null when none was set: reset is the way back), commands}. reset reads current and enabled back after it. \
+         Acts on the current user (there is no user parameter). backend: stock is adb's `ime` and `settings`; native (the app_process server's InputMethodManager) \
+         isn't built yet, so auto runs stock. Not on iOS",
+    ),
+    (
         "connectivity",
         "device, wifi?, data?, bluetooth?, nfc?, airplane?, location?, backend?(auto|native|stock)",
         "Android's connectivity toggles (#2445): set any subset of Wi-Fi (`svc wifi`), mobile data (`svc data`), Bluetooth \
@@ -1144,6 +1182,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          radio asked for beside it wins; it is the setting network_state reads as offline. A radio that doesn't read back as \
          asked is an error. With none given it only reads. backend: native runs over simee's own adb client (no adb binary; \
          devices simee's emu runs), stock through the adb binary. Not on iOS: a simulator has no such radios",
+    ),
+    (
+        "display_profile",
+        "device, cutout?(none|corner|double|hole|tall|waterfall), nav_mode?(default|gesture|threebutton|twobutton), oem?, force_dark?, backend?(auto|native|stock)",
+        "Android's display profile (#2484), each set read back: a display-cutout overlay, the navigation-bar overlay (default \
+         puts back what was in force before simee's first change to it, and does nothing if simee hasn't changed it), an OEM \
+         persona's display facets (oem: pixel-baseline, samsung-oneui, xiaomi-hyperos, oneplus-oxygenos, oppo-coloros, motorola, \
+         huawei-emui, vivo-funtouch, realme-ui, meizu-flyme, asus-zenui, sony-xperia, tecno-hios: a punch-hole cutout, One UI's \
+         three-button bar; it is the whole display, so unset facets are put back and one persona undoes the one before; cutout and \
+         nav_mode win over it) and force dark (`setprop debug.hwui.force_dark`). Returns {cutout, nav_mode, force_dark, previous: \
+         {cutout, nav_mode}, available: {cutout, nav_mode} (what the image ships), oem?, commands, backend_used}; an overlay the \
+         image lacks is an error. API 29+ (below it null). No Build props or SystemUI. None given only reads. backend: stock is \
+         `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
         "clipboard_get",
@@ -1528,7 +1579,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device; iOS: set?, automation?(assert|off)",
+        "device; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows}). Android: simee's UiAutomation server (app_process, no APK), started by the \
@@ -1542,7 +1593,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off)",
+        "device, cursor?, wait_ms?, stop?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2081,9 +2132,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "rotate",
-        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
+        "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: set?",
         "Rotate 90° clockwise, or to an orientation (iOS). An iPhone Duo turns both screens, finding its hinge pose first \
-         (can take seconds)",
+         (can take seconds). Android: lock or user_rotation (0-3 clockwise) sets the auto-rotate lock and the side it holds instead (see display_profile), read back as {locked, user_rotation}",
     ),
     (
         "fold",
@@ -2475,10 +2526,16 @@ const ANDROID_ONLY: &[&str] = &[
     "display_density",
     // The settings provider's tables (#2444).
     "settings",
+    // Tasks and their windowing modes (#2483).
+    "tasks",
+    "window_mode",
     "connectivity",
+    "display_profile",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
     "system",
     "clock",
+    // Input methods over adb (`android_ime.rs`, #2438).
+    "ime",
     // Intents and app links over adb (`android_intent.rs`, #2440).
     "intent",
     "app_links",
@@ -2918,7 +2975,7 @@ fn observe_running(s: &mut Session) {
         &ios,
         |avd| android.running_info(avd),
         |avd| android.guest_ram_resident(avd),
-        sim_core::memory::double_counts_guest_ram(std::env::consts::OS),
+        emu_proto::memory::double_counts_guest_ram(std::env::consts::OS),
         &crate::usage::host_ios_memory(&report),
     ) else {
         return;
@@ -3938,7 +3995,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
     // A watcher of the device reads after simee's own input and app calls (#2119).
-    if outcome.is_ok() && sim_core::a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
+    if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
     }
     let mut result = outcome?;
@@ -3958,7 +4015,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
 /// that device. Only a name, `booted` or an adb serial is looked up (`info`), and only while
 /// something in this process watches a device.
 fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
-    use sim_core::a11y::watch::{Cause, pokes};
+    use sim_a11y::watch::{Cause, pokes};
     let named = str_param(p, "device").unwrap_or("booted");
     if sim_core::device::is_udid(named) {
         if pokes::watched(named) {
@@ -6912,6 +6969,10 @@ pub(crate) mod tests {
         (
             "connectivity",
             "reads svc and settings in the guest, which the shared fake adb's host sh lacks: android_connectivity.rs runs it on a fake guest",
+        ),
+        (
+            "display_profile",
+            "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",
         ),
         (
             "crash_reports",

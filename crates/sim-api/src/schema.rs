@@ -78,7 +78,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "store" | "cursor" => Str,
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" || method == "watch" => Bool,
-        // observe and watch on iOS (#2180): `report` or `assert` the device's automation mode.
+        // observe and watch on iOS (#2180, #2228): `assert` or `off` (`report`, its deprecated name) the
+        // device's automation mode.
         "automation" if method == "observe" || method == "watch" => Str,
         "ops" => Objects,
         // db_* (#185); their `limit` is mem_*'s, below.
@@ -190,6 +191,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg; and JPEG's quality.
         "format" => Str,
+        // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
+        "task" if method == "window_mode" => Int,
+        "bounds" if method == "window_mode" => Obj,
+        "side" if method == "window_mode" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
@@ -211,6 +216,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // display_profile and rotate's lock (#2484).
+        "cutout" | "nav_mode" | "oem" => Str,
+        "force_dark" => Bool,
+        "lock" if method == "rotate" => Bool,
+        "user_rotation" => Int,
         "quality" => Int,
         // screenshot and contrast_check (#675): a color-vision simulation and its strength.
         "simulate" => Str,

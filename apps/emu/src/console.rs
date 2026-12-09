@@ -160,11 +160,11 @@ fn avd_snapshot(words: &[&str]) -> String {
 /// simee extension (stock has no console command for guest time; #187): `clock status`,
 /// `clock freeze`, `clock resume`, `clock step <duration>` (`1h`, `90s`, `250ms`, `1h30m`) and
 /// `clock rate <x>` (`10`, `0.5`). Each answers with the clock's status line
-/// ([`sim_core::guest_time::Status`]); a step first says how many sub-steps it took and how many
+/// ([`emu_proto::guest_time::Status`]); a step first says how many sub-steps it took and how many
 /// timer deadlines it crossed. Where no hypervisor clock drives the guest (this build has none,
 /// or software mode), a change is a `KO` that says nothing was applied and what the model says.
 fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
-    use sim_core::guest_time::{Rate, parse_duration};
+    use emu_proto::guest_time::{Rate, parse_duration};
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "guest time, host time and how far they differ"),
         ("freeze", "stop guest time"),
@@ -174,7 +174,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
         ("vtimer", "the guest counter's offset from the host's, its frequency and the host timebase"),
     ];
     const ABOUT: &str = "allows you to freeze, step and change the rate of the guest's clock (simee)";
-    let answer = |r: Result<sim_core::guest_time::Status, emu_vmm::clock::ClockError>| match r {
+    let answer = |r: Result<emu_proto::guest_time::Status, emu_vmm::clock::ClockError>| match r {
         Ok(status) => format!("{}\r\nOK", status.to_line()),
         Err(e) => format!("KO: {e}"),
     };
@@ -203,7 +203,7 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
 
 /// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
 /// hypervisor (default 1000 Hz for 10 s) and writes the raw stacks to `<avd>/simee/` when it
-/// ends (`sim_core::profile::raw`); `profile status` says `none`, `running <path>`, `done <path>
+/// ends (`sim_trace::profile::raw`); `profile status` says `none`, `running <path>`, `done <path>
 /// <numbers>` or `failed <why>`; `profile stop` ends it early and answers as `status` would once
 /// done. Symbolizing is the client's (`profile_vm`): it reads the guest's kallsyms over adb.
 fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
@@ -238,8 +238,8 @@ fn profile(info: &ConsoleInfo, words: &[&str]) -> String {
                 Ok(()) => {
                     // Keep the newest sessions, this one among them (#2141): a farm's profiles
                     // would otherwise grow by up to hundreds of MB a call.
-                    let keep = sim_core::profile::files::KEEP_SESSIONS - 1;
-                    if let Err(e) = sim_core::profile::files::prune(dir, keep, Some(&stem)) {
+                    let keep = sim_trace::profile::files::KEEP_SESSIONS - 1;
+                    if let Err(e) = sim_trace::profile::files::prune(dir, keep, Some(&stem)) {
                         eprintln!("emu: pruning old profiles in {}: {e}", dir.display());
                     }
                     format!("running {}\r\nOK", path.display())
@@ -277,7 +277,7 @@ const SNAPSHOT_RENDERER: &str = "gfxstream";
 /// `parking-brake`) or numeric ids; values are typed by the property (`drive`, `10.5`, `true`).
 /// Value lines read `property=<name> id=<hex> area=<n> status=<s> value=<text>`.
 fn car(info: &ConsoleInfo, words: &[&str]) -> String {
-    use sim_core::vhal;
+    use emu_proto::vhal;
     let Some(car) = &info.car else { return "KO: not an Automotive image: there is no vehicle HAL".into() };
     let lines = |values: &[vhal::PropValue]| values.iter().map(|v| vhal::describe(v) + "\r\n").collect::<String>() + "OK";
     let result = match words {
@@ -810,10 +810,10 @@ const FRESH_STATS_WAIT: std::time::Duration = std::time::Duration::from_millis(5
 /// simee extension: `memory` reports the emu process's resident memory, how much of that is guest RAM (measured over
 /// emu's own mapping of it, for callers that count guest RAM once) and, with `-balloon`, the
 /// balloon's size and target and the guest's latest statistics (asked for fresh first), as one
-/// `key=value` line (`sim_core::memory::Report::to_line`). `memory target <MiB>` asks the
+/// `key=value` line (`emu_proto::memory::Report::to_line`). `memory target <MiB>` asks the
 /// balloon to hold that much of the guest's memory (0 lets it all go), then reports.
 /// A target is bounded by `ram_bytes`, the guest's RAM as booted, and once the guest reports it,
-/// by its `MemTotal` (`sim_core::memory::target_refusal`). `software` names why there's no
+/// by its `MemTotal` (`emu_proto::memory::target_refusal`). `software` names why there's no
 /// balloon when there isn't one.
 fn memory(
     balloon: Option<&emu_vmm::virtio::balloon::Control>,
@@ -823,13 +823,13 @@ fn memory(
     host_rss: Option<u64>,
     guest_resident: Option<u64>,
 ) -> String {
+    use emu_proto::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
     use emu_vmm::virtio::balloon::stat;
-    use sim_core::memory::{Balloon, PAGE_BYTES, Report, target_pages, target_refusal};
     const USAGE: &str = "KO: usage: memory | memory resident | memory target <MiB>";
     // The guest RAM figure alone: one `mincore` pass, without waiting for the balloon's statistics
     // (what `devices_usage` reads for every device it lists).
     if let ["resident"] = args {
-        return format!("{}\r\nOK", sim_core::memory::resident_line(guest_resident));
+        return format!("{}\r\nOK", emu_proto::memory::resident_line(guest_resident));
     }
     let Some(b) = balloon else {
         return match args {
@@ -884,13 +884,13 @@ fn memory(
 /// answers (Windows).
 fn host_rss() -> Option<u64> {
     if cfg!(target_os = "linux") {
-        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| sim_core::memory::rss_from_proc_status(&s));
+        return std::fs::read_to_string("/proc/self/status").ok().and_then(|s| emu_proto::memory::rss_from_proc_status(&s));
     }
     if !cfg!(unix) {
         return None;
     }
     let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
-    out.status.success().then(|| sim_core::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
+    out.status.success().then(|| emu_proto::memory::rss_from_ps(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
 /// `camera list` (each camera's source) and `camera link <back|front> <source>`: a relink takes
@@ -1360,18 +1360,18 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             }
         }
         // `frames`: the frame count; `frames stats [window_s]`: the frame monitor's rollup (#665),
-        // one `key=value` line (`sim_core::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
+        // one `key=value` line (`sim_trace::frames::Rollup::to_line`). A window over `MAX_WINDOW_S` is
         // clamped to it (the ring holds 10 s); the answer's `window_s` says what it covered.
         "frames" => match (&info.display, &words[1..]) {
             (None, _) => "KO: no display".to_string(),
             (Some(d), []) => format!("{}\r\nOK", d.frames()),
             (Some(d), ["stats", rest @ ..]) if rest.len() <= 1 => {
-                match rest.first().map_or(Ok(sim_core::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
+                match rest.first().map_or(Ok(sim_trace::frames::DEFAULT_WINDOW_S), |w| w.parse::<f64>()) {
                     Ok(w) if w > 0.0 && w.is_finite() => format!("{}\r\nOK", d.frame_rollup(w).to_line()),
                     _ => format!(
                         "KO: usage: frames stats [window_s], window_s > 0, windows over {} s are clamped to {} s (the ring holds that much)",
-                        sim_core::frames::MAX_WINDOW_S,
-                        sim_core::frames::MAX_WINDOW_S
+                        sim_trace::frames::MAX_WINDOW_S,
+                        sim_trace::frames::MAX_WINDOW_S
                     ),
                 }
             }
@@ -1499,12 +1499,12 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
+    use emu_proto::vhal::{GEAR_SELECTION, Message, MsgType, PropValue};
     use emu_vmm::pipe::car::CarService;
     use emu_vmm::pipe::xr::XrService;
     use emu_vmm::pipe::{HostMsg, PipeCtx, PipeService, WorkerEvent};
     use emu_vmm::virtio::input::{EV_KEY, EV_REL, Input, InputEvent, Kind, REL_WHEEL};
     use sim_core::form_factor::FormFactor;
-    use sim_core::vhal::{GEAR_SELECTION, Message, MsgType, PropValue};
 
     use super::*;
 
@@ -2076,7 +2076,7 @@ mod tests {
 
     #[test]
     fn clock_answers_through_the_model_and_says_when_nothing_applies_it() {
-        use sim_core::guest_time::{Mode, Rate, Status};
+        use emu_proto::guest_time::{Mode, Rate, Status};
         let info = console(FormFactor::Phone);
         let status = run(&info, "clock status");
         let line = status.strip_suffix("\r\nOK").expect("a status line");
@@ -2111,7 +2111,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emu-console-profile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        let old: Vec<_> = (0..sim_core::profile::files::KEEP_SESSIONS).map(|i| dir.join(format!("profile-1-{i}.samples"))).collect();
+        let old: Vec<_> = (0..sim_trace::profile::files::KEEP_SESSIONS).map(|i| dir.join(format!("profile-1-{i}.samples"))).collect();
         for f in &old {
             std::fs::write(f, "old").expect("old session");
         }
@@ -2138,12 +2138,12 @@ mod tests {
         assert!(run(&info, "profile start").starts_with("KO: a profile is already running"));
         let stopped = run(&info, "profile stop");
         assert!(stopped.starts_with(&format!("done {path} samples=")), "{stopped}");
-        let (stats, samples) = sim_core::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
+        let (stats, samples) = sim_trace::profile::raw::parse(&std::fs::read_to_string(&path).expect("written")).expect("a profile");
         assert_eq!((stats.requested_hz, samples.len() as u64), (100, stats.rounds));
         assert!(run(&info, "profile status").starts_with(&format!("done {path}")));
         // The start kept the newest old sessions beside its own, and no other file went.
         let left = old.iter().filter(|f| f.exists()).count();
-        assert_eq!(left, sim_core::profile::files::KEEP_SESSIONS - 1);
+        assert_eq!(left, sim_trace::profile::files::KEEP_SESSIONS - 1);
         assert!(dir.join("console.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
         let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
@@ -2170,7 +2170,7 @@ mod tests {
 
     #[test]
     fn memory_reports_the_host_and_sizes_the_balloon() {
-        use sim_core::memory::{Balloon, Report};
+        use emu_proto::memory::{Balloon, Report};
         let parse = |reply: &str| Report::parse_line(reply.strip_suffix("\r\nOK").expect("OK")).expect("report");
         // Without -balloon: the host's side only, and no target to set.
         const RAM: u64 = 2 << 30;
@@ -2690,7 +2690,7 @@ mod tests {
             Message { msg_type: MsgType::GetPropertyResp as i32, status: Some(0), values: vec![value], ..Default::default() }
         });
         let reply = get.join().expect("get");
-        let reading = sim_core::vhal::Reading::parse(reply.lines().next().expect("line")).expect("reading");
+        let reading = emu_proto::vhal::Reading::parse(reply.lines().next().expect("line")).expect("reading");
         assert_eq!((reading.id, reading.area_id, reading.status.as_str()), (GEAR_SELECTION, 0, "available"));
         assert!(reply.ends_with("\r\nOK"), "{reply}");
         assert!(run(&info, "car names").contains("GEAR_SELECTION 0x11400400\r\n"));
@@ -2816,7 +2816,7 @@ mod tests {
         // The frame monitor's rollup, as `sim-android` parses it.
         let stats = run(&info, "frames stats 2");
         let line = stats.strip_suffix("\r\nOK").expect("one line and OK");
-        let r = sim_core::frames::Rollup::parse_line(line).expect("parses");
+        let r = sim_trace::frames::Rollup::parse_line(line).expect("parses");
         assert_eq!((r.total, r.frames), (1, 1));
         assert!(run(&info, "frames stats").ends_with("\r\nOK"));
         for bad in ["frames stats 0", "frames stats x", "frames stats 1 2", "frames nope"] {

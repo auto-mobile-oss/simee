@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use sim_core::environment::{Quality, Resolved, Settings};
+use sim_body::environment::{Quality, Resolved, Settings};
 
 use super::scene_with;
 use crate::State;
@@ -70,7 +70,7 @@ mod tests {
     fn the_forest_canopy_reaches_the_uniform_and_the_hud_reads_shade_and_fleck() {
         let r = resolved(forest(|_| {}));
         let d = pack_all(&r, Quality::High, 0.0);
-        let c = sim_core::environment::FOREST_CANOPY;
+        let c = sim_body::environment::FOREST_CANOPY;
         assert_eq!(d.kind(), KIND, "the shared block is the canopy's");
         assert_eq!(d.uniform[60..64], [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk], "the canopy's slot");
         assert!(d.uniform[61] > 5.0 && d.uniform[61] < 12.0, "flecks about a phone across: {}", d.uniform[61]);

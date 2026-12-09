@@ -1,5 +1,5 @@
 //! `environment` (#1378): the environment a device's 3D render is lit by: a named place and time
-//! (the glare, reflections and motion over the screen, `sim_core::environment`), with overrides.
+//! (the glare, reflections and motion over the screen, `sim_body::environment`), with overrides.
 //! It is saved per device under `<state dir>/environment/<device>.json`, which the desktop reads,
 //! so an agent or a test sets "daylight at 14:00, glossy glass, screen at 40%" and reviews the UI
 //! under it. It changes how the device is drawn in the desktop's 3D view, never the device or the
@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::environment::{Coating, Hold, OFF, PRESETS, Quality, Settings, Weather};
+use sim_body::environment::{Coating, Hold, OFF, PRESETS, Quality, Settings, Weather};
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -204,7 +204,7 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
         out["contrast_ratio"] = json!(r.contrast_at_time(0.0));
         // The night city (#1380): the screen's white against the street it is read in.
         if let Some(c) = &r.city {
-            out["surround_ratio"] = json!(sim_core::environment::city::surround_ratio(&r, c));
+            out["surround_ratio"] = json!(sim_body::environment::city::surround_ratio(&r, c));
         }
         // Under a canopy (#1381) the screen is read in the leaves' shade and in a sunfleck at once.
         if let Some((shade, fleck)) = r.dapple_contrast(r.motion.rest) {
@@ -226,10 +226,8 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("simee-env-api-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::at(dir)
+    fn temp(name: &str) -> crate::TestStore<Store> {
+        crate::TestStore::new(&format!("env-api-{name}"), Store::at)
     }
 
     #[test]

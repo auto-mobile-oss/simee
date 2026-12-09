@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use serde_json::json;
 use sim_core::clock::ClockMap;
-use sim_core::frames::SeriesSink;
 use sim_core::perf::store::{Store, Window};
 use sim_recording::recording::PerfTrack;
 use sim_recording::recording::attach::{PERF_METRICS, fill_gaps, metrics_of, unix_ms_to_t};
 use sim_recording::recording::events::{Line, Sample, encode};
 use sim_recording::recording::track::{TrackWriter, index_path};
+use sim_trace::frames::SeriesSink;
 
 use super::Recorders;
 

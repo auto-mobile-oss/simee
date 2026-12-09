@@ -176,7 +176,7 @@ pub(crate) fn end(s: &mut Session, method: &str, p: &Value, started: u64, ok: bo
 /// process, when someone does. Returns whether a recorder exists.
 pub fn note_input(device: &str, kind: &str, args: Value, t_ns: u64, d_ns: u64) -> bool {
     // A watcher of the device reads after it (#2119).
-    sim_core::a11y::watch::pokes::poke(device, sim_core::a11y::watch::Cause::simee(kind));
+    sim_a11y::watch::pokes::poke(device, sim_a11y::watch::Cause::simee(kind));
     let Some(recorders) = registry() else { return false };
     if !recorders.any_recorder() {
         return false;

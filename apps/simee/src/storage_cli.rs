@@ -178,6 +178,14 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
             writeln!(out, "  {}: simee reclaim {}", text(&s["title"]), flags(&s["rule"]))?;
         }
     }
+    let advice = r["runtime_advice"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !advice.is_empty() {
+        writeln!(out, "\nruntime advice (read-only; nothing here deletes):")?;
+        for a in advice {
+            writeln!(out, "  {}", text(&a["title"]))?;
+            writeln!(out, "    how: {}", text(&a["how"]))?;
+        }
+    }
     writeln!(out, "\nnote: {}", text(&r["note"]))?;
     for n in r["notes"].as_array().into_iter().flatten() {
         writeln!(out, "note: {}", text(n))?;
@@ -542,7 +550,9 @@ mod tests {
                     "broken": "no config", "reclaimable": true}],
             "totals": {"device": {"count": 1, "bytes": 4096, "reclaimable_bytes": 4096},
                 "runtime": {"count": 1, "bytes": 8_000_000_000u64, "reclaimable_bytes": 8_000_000_000u64}},
-            "suggestions": [{"title": "Remove 1 broken AVD stubs (4.1 kB)", "rule": {"broken": true}, "count": 1, "bytes": 4096}]});
+            "suggestions": [{"title": "Remove 1 broken AVD stubs (4.1 kB)", "rule": {"broken": true}, "count": 1, "bytes": 4096}],
+            "runtime_advice": [{"kind": "unlisted_mount", "title": "1 mounted runtime image `simctl runtime list` doesn't show (5.9 GB mounted)",
+                "estimate": false, "ids": ["/x"], "how": "outside `simctl runtime delete`"}]});
         let mut out = Vec::new();
         storage(storage_args(), &mut |_, _| Ok(reply.clone()), &mut out, None).expect("storage");
         let out = String::from_utf8(out).expect("utf8");
@@ -551,6 +561,8 @@ mod tests {
         assert!(out.contains("broken: no config") && out.contains("never"), "{out}");
         assert!(out.contains("total        2    12.0 GB  reclaimable 8.0 GB"), "{out}");
         assert!(out.contains("Remove 1 broken AVD stubs (4.1 kB): simee reclaim --broken"), "{out}");
+        assert!(out.contains("runtime advice (read-only"), "{out}");
+        assert!(out.contains("  1 mounted runtime image `simctl runtime list` doesn't show (5.9 GB mounted)\n    how: outside"), "{out}");
     }
 
     fn storage_args() -> StorageArgs {

@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use emu_proto::adb_wire::{SHA1_DIGEST_INFO, TOKEN_SIZE, public_key_line};
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use rsa::traits::PublicKeyParts;
 use rsa::{Pkcs1v15Sign, PrivateKey};
-use sim_core::adb_wire::{SHA1_DIGEST_INFO, TOKEN_SIZE, public_key_line};
 
 const BITS: usize = 2048;
 

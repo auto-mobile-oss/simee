@@ -145,9 +145,13 @@ pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
 /// without measuring any (a quick look: no directory is walked).
 fn storage(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
     let (platform, kinds, sized) = storage_options(p)?;
-    let (mut items, notes) = gather_sized(s, platform, sized)?;
+    let (mut items, mut notes) = gather_sized(s, platform, sized)?;
+    let runtime_advice = crate::storage_runtimes::for_listing(&items, platform, &kinds, sized, &mut notes);
     items.retain(|i| kinds.is_empty() || i.kind.is_some_and(|k| kinds.contains(&k)));
     let mut out = listing(&items, &notes, now());
+    if let Some(a) = runtime_advice {
+        out["runtime_advice"] = crate::storage_runtimes::to_json(&a);
+    }
     if !sized {
         without_sizes(&mut out);
     }

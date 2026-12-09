@@ -3323,6 +3323,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "simee-a11y"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "simee-core"
 version = "0.4.0"
 dependencies = [
@@ -3337,8 +3346,28 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "simee-a11y",
+ "simee-emu-proto",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "simee-emu-proto"
+version = "0.4.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]

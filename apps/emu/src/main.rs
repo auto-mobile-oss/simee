@@ -378,7 +378,7 @@ fn real_main() -> Result<ExitCode> {
     }
     // After the `__die-with-parent` wrapper, which would write a header-only trace file.
     // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
-    sim_core::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
+    emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
     // First, before any thread exists.
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.

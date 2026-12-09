@@ -157,6 +157,40 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
     }
 }
 
+/// `display_profile` (#2484) on a real guest: a cutout and navigation mode set and read back, a
+/// persona's facets applied, force dark, `rotate`'s lock; then what was there is put back. Stock
+/// only: `backend: native` is refused until the guest channel path exists.
+#[test]
+fn display_profile_sets_and_reads_back_over_stock() {
+    let Some(avd) = avd() else { return };
+    let run = |args: &[&str]| -> serde_json::Value {
+        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&a)).expect("json")
+    };
+    let before = run(&[]);
+    if before["cutout"].is_null() {
+        return; // below API 29: no overlay categories
+    }
+    assert_eq!(before["backend_used"], "stock", "{before}");
+    let tall = run(&["--cutout", "tall", "--force-dark", "true"]);
+    assert_eq!((&tall["cutout"], &tall["force_dark"]), (&serde_json::json!("tall"), &serde_json::json!(true)), "{tall}");
+    let one_ui = run(&["--oem", "samsung-oneui"]);
+    assert_eq!((&one_ui["cutout"], &one_ui["nav_mode"]), (&serde_json::json!("hole"), &serde_json::json!("threebutton")), "{one_ui}");
+    assert!(!sim(&["display-profile", &avd, "--cutout", "hole", "--backend", "native"]).status.success(), "no native path yet");
+    let locked: serde_json::Value = serde_json::from_str(&ok(&["rotate", &avd, "--lock", "true", "--user-rotation", "1"])).expect("json");
+    assert_eq!((&locked["locked"], &locked["user_rotation"]), (&serde_json::json!(true), &serde_json::json!(1)), "{locked}");
+    ok(&["rotate", &avd, "--user-rotation", "0", "--lock", "false"]);
+    run(&[
+        "--cutout",
+        before["cutout"].as_str().expect("cutout"),
+        "--nav-mode",
+        before["nav_mode"].as_str().expect("nav"),
+        "--force-dark",
+        "false",
+    ]);
+}
+
 /// `system` and `clock` (#2446): each field is set and read back through adb (auto runs stock;
 /// native is refused), and the original values are put back.
 #[test]
@@ -210,6 +244,22 @@ fn system_and_clock_set_and_read_back() {
     assert!(!sim(&["clock", &avd, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `ime` (#2438): the installed methods are listed, the default is set to an enabled one and read
+/// back with the previous one, and the original default is put back. Native is refused.
+#[test]
+fn ime_lists_and_sets_the_default() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let list = json(&["ime", &avd, "list", "--json"]);
+    assert_eq!(list["backend_used"], "stock", "{list}");
+    let Some(was) = list["current"].as_str().map(str::to_owned) else { return };
+    assert!(list["installed"].as_array().is_some_and(|i| i.iter().any(|m| m == was.as_str())), "{list}");
+    let set = json(&["ime", &avd, "set", &was, "--json"]);
+    assert_eq!((&set["current"], &set["previous"]), (&serde_json::json!(was), &serde_json::json!(was)), "{set}");
+    assert!(!sim(&["ime", &avd, "set", "no.such/.Ime"]).status.success(), "an unknown method is refused");
+    assert!(!sim(&["ime", &avd, "--backend", "native"]).status.success(), "no native path yet");
+}
+
 /// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
 /// starts with (the device's last lines) comes back as lines, and a second read answers from the
 /// same stream. The stream stops by itself when nobody reads it.
@@ -240,8 +290,8 @@ fn logs_stream_reads_the_guests_logcat() {
 fn observe_and_watch_read_every_window() {
     use std::time::{Duration, Instant};
 
+    use sim_a11y::wire::{Frame, ObserveFrame, window_hash};
     use sim_android::ui::Update;
-    use sim_core::a11y::wire::{Frame, ObserveFrame, window_hash};
 
     let Some(avd) = avd() else { return };
     let android = sim_android::Android::from_env();
@@ -366,7 +416,7 @@ fn observe_and_watch_read_every_window() {
 #[ignore = "needs a running API 36 AVD; holds UiAutomation while it runs"]
 fn settings_by_node_actions() {
     use serde_json::Value;
-    use sim_core::a11y::wire::{Node, ObserveFrame};
+    use sim_a11y::wire::{Node, ObserveFrame};
 
     let Some(avd) = avd() else { return };
     let observe = || ObserveFrame::from_value(&serde_json::from_str(&ok(&["observe", &avd])).expect("JSON")).expect("an observe frame");

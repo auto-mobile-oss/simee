@@ -257,7 +257,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "storage",
         r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, reclaimable_bytes: number}}, bytes: number, reclaimable_bytes: number,
-            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number}"#,
+            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number,
+            runtime_advice?: [{kind: string, title: string, bytes?: number, mounted_bytes?: number, estimate: boolean, overlaps?: string, ids: [string], how: string}]}"#,
     ),
     (
         "reclaim",
@@ -602,6 +603,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("apps", "[string]"),
     (
+        "tasks",
+        r#"{count: number, resumed_task: number|null, backend_used: "native"|"stock", fallback_reason?: string,
+            tasks: [{id: number, user: number|null, package: string|null, affinity: string|null, root_activity: string|null,
+            top_activity: string|null, mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null,
+            resumed: boolean, activities: [{component: string, index: number}]}]}"#,
+    ),
+    (
+        "window_mode",
+        r#"{task: number, package: string|null, mode: "fullscreen"|"freeform"|"pip"|"split", previous_mode: string|null,
+            windowing_mode: string|null, bounds: {left: number, top: number, right: number, bottom: number}|null, changed: boolean,
+            attempts: [{command: string, outcome: "ok"|"failed"|"not_reached", detail?: string}], method?: string,
+            settings_before?: {*: string|null}, restore?: [{action: "put"|"delete", namespace: "global", key: string, value?: string}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "app_info",
         r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
             install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,
@@ -647,10 +662,22 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "display_profile",
+        r#"{cutout: string|null, nav_mode: string|null, force_dark: boolean|null, oem?: string,
+            previous: {cutout: string|null, nav_mode: string|null},
+            available: {cutout: [string]|null, nav_mode: [string]|null}, commands: [string], backend_used: "native"|"stock",
+            fallback_reason?: string}"#,
+    ),
+    (
         "system",
         r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
             transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
             screen_timeout_ms: number|null, commands: [string]}"#,
+    ),
+    (
+        "ime",
+        r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
+            installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "clock",
@@ -972,7 +999,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             target_bytes: number, reported_bytes: number, released_bytes: number,
             guest: {total_bytes: number|null, free_bytes: number|null, available_bytes: number|null, caches_bytes: number|null}}"#,
     ),
-    ("rotate", "{orientation?: string, rotation?: number|null, note?: string}"),
+    ("rotate", "{orientation?: string, rotation?: number|null, note?: string, locked?: boolean|null, user_rotation?: number|null}"),
     (
         "fold",
         "{angle?: number|null, angle_source?: string, target?: number, posture?: string, springboard_posture?: string, folded?: boolean, display?: string, \
