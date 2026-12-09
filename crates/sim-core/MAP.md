@@ -106,4 +106,4 @@
 - `window_mode.rs` (`window_mode`'s request checked and its stock commands per mode, #2483: freeform and fullscreen starts, `am task resize`, the WM Shell's split commands in both registrations, picture in picture through Home; refusals read from `am`'s output and whether a read-back task reached the mode)
 - `window_place.rs` (where a desktop window reopens, #2025: a saved frame put back on the monitors there are now (the same one, the same one rearranged, the most overlapped or the nearest), its size in points across scales, inside the work area (taskbar on any edge), maximized or snapped to the same zone; `capture` saves one, `snap_zone` infers halves, quarters and Snap Layouts columns)
 - `xr.rs` (Android XR commands and the `xr_service` messages)
-- `xvfb.rs` (a private X server for the Linux DHU, #2335: whether one is needed, the free display number from `/tmp/.X11-unix` and lock files, the `Xvfb` arguments, the software-render environment, the refusals)
+- `xvfb.rs` (a private X server for the Linux DHU, #2335: whether one is needed, the `Xvfb` arguments (it picks its own display number, `-displayfd`), the software-render environment, the refusals)
