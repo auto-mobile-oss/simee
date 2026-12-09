@@ -112,9 +112,11 @@ impl Profile {
     }
 
     /// The profile a running iOS device most likely has, when nothing records it: whichever
-    /// profile's idle memory seed its footprint is nearer. Other platforms are `Default`.
-    pub fn guess(platform: Platform, footprint_bytes: u64) -> Profile {
-        if platform != Platform::Ios {
+    /// profile's idle memory seed its footprint is nearer. Only iPhones and iPads are compared: the
+    /// seeds are phone numbers, so a default-profile watch or TV idling under them would be taken
+    /// for slim. Other platforms and form factors are `Default`.
+    pub fn guess(platform: Platform, form_factor: FormFactor, footprint_bytes: u64) -> Profile {
+        if platform != Platform::Ios || !matches!(form_factor, FormFactor::Phone | FormFactor::Tablet) {
             return Profile::Default;
         }
         let slim = seed(platform, FormFactor::Phone, Profile::Slim).idle_memory_bytes;
@@ -795,7 +797,7 @@ mod tests {
 
     #[test]
     fn a_running_ios_device_is_taken_for_the_profile_its_footprint_is_nearer() {
-        let g = |p, mb: u64| Profile::guess(p, mb * MB);
+        let g = |p, mb: u64| Profile::guess(p, FormFactor::Phone, mb * MB);
         assert_eq!(g(Platform::Ios, 820), Profile::Slim);
         assert_eq!(g(Platform::Ios, 1158), Profile::Slim);
         assert_eq!(g(Platform::Ios, 2220), Profile::Default);
@@ -805,6 +807,17 @@ mod tests {
             (Profile::named(Some("slim")), Profile::named(Some("automobile")), Profile::named(None)),
             (Profile::Slim, Profile::Default, Profile::Default)
         );
+    }
+
+    #[test]
+    fn only_phones_and_tablets_are_guessed_slim() {
+        let g = |f, mb: u64| Profile::guess(Platform::Ios, f, mb * MB);
+        // A slim iPhone is still slim; a default-profile watch or TV under 2 GB is not.
+        assert_eq!(g(FormFactor::Phone, 900), Profile::Slim);
+        assert_eq!(g(FormFactor::Tablet, 900), Profile::Slim);
+        assert_eq!(g(FormFactor::Watch, 1500), Profile::Default);
+        assert_eq!(g(FormFactor::Tv, 1800), Profile::Default);
+        assert_eq!(g(FormFactor::Vision, 900), Profile::Default);
     }
 
     #[test]
