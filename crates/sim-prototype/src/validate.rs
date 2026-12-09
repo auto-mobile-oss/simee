@@ -567,6 +567,20 @@ fn string_valid(value: &Value, rule: &Rule, ctx: &Ctx<'_>) -> bool {
         && rule.pattern.as_deref().is_none_or(|p| ctx.contract.pattern_matches(p, text))
 }
 
+/// Whether the pattern behind a primitive rule hit the regex backtrack limit on this value, so
+/// the rejection says so rather than blaming the text.
+fn pattern_gave_up(value: &Value, rule: &Rule, ctx: &Ctx<'_>) -> bool {
+    let Some(text) = value.as_str() else { return false };
+    let name = match rule.kind.as_str() {
+        "string" => rule.pattern.as_deref(),
+        "key" => Some("stateKey"),
+        "boundKey" => Some("boundKey"),
+        "color" => Some("color"),
+        _ => None,
+    };
+    name.is_some_and(|name| ctx.contract.pattern_too_expensive(name, text))
+}
+
 fn primitive_valid(value: &Value, rule: &Rule, ctx: &Ctx<'_>) -> bool {
     match rule.kind.as_str() {
         "string" => string_valid(value, rule, ctx),
@@ -676,6 +690,9 @@ pub(crate) fn walk<'a>(value: &'a Value, rule: &Rule, path: &str, ctx: &mut Ctx<
                 None
             } else {
                 let shown = if kind == "boundKey" { "key" } else { kind };
+                if pattern_gave_up(value, rule, ctx) {
+                    return Some(fail(path, format!("Invalid {shown} value: pattern too expensive to check")));
+                }
                 Some(fail(path, format!("Invalid {shown} value")))
             }
         }
