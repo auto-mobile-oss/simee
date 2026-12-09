@@ -707,6 +707,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             location: boolean|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "jobs",
+        r#"{package: string|null, backend_used: "native"|"stock", fallback_reason?: string, count?: number,
+            jobs?: [{job_id: number, user_id: number, package: string, service: string, work_manager: boolean,
+            periodic: boolean, interval_ms?: number, flex_ms?: number, required_constraints: [string],
+            unsatisfied_constraints: [string], network_type?: string, earliest_run_in_ms?: number,
+            latest_run_in_ms?: number, pending: boolean, running: boolean}],
+            ran?: boolean, job_id?: number, forced?: boolean, output?: string}"#,
+    ),
+    (
+        "alarms",
+        r#"{package: string|null, count: number, alarms: [{package: string, alarm_type: string, wakeup: boolean, tag?: string,
+            trigger_in_ms?: number, window_ms?: number, repeat_interval_ms?: number, flags?: number, operation?: string}],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "display_profile",
         r#"{cutout: string|null, nav_mode: string|null, force_dark: boolean|null, oem?: string,
             previous: {cutout: string|null, nav_mode: string|null},

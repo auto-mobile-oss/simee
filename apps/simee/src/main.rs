@@ -874,6 +874,31 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Android: an app's scheduled jobs as JSON (all apps' without --bundle-id); with --run `<id>`
+    /// (and --bundle-id), start that job now.
+    Jobs {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// A job id to run now, with `cmd jobscheduler run`.
+        #[arg(long, allow_negative_numbers = true)]
+        run: Option<i64>,
+        /// With --run: run the job though its constraints aren't met.
+        #[arg(long)]
+        force: bool,
+        /// Which path runs it: `native` (not built yet), `stock` (adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Android: pending alarms as JSON (all apps' without --bundle-id).
+    Alarms {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        /// Which path reads them: `native` (not built yet), `stock` (adb) or `auto`.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// An app's state as JSON: foreground, background, suspended or terminated, with its pid.
     AppState {
         device: String,
@@ -3025,6 +3050,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
         }
+        Cmd::Jobs { device, bundle_id, run, force, backend } => {
+            let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("jobs", params)?)?)?;
+        }
+        Cmd::Alarms { device, bundle_id, backend } => {
+            let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("alarms", params)?)?)?;
+        }
         Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend } => {
             let params =
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
@@ -4406,6 +4439,24 @@ fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option
     params
 }
 
+/// `jobs`' and `alarms`' parameters: the app, the job to run, whether to force it, and the backend.
+fn work_params(device: &str, bundle_id: Option<&str>, run: Option<i64>, force: bool, backend: Option<&str>) -> Value {
+    let mut params = json!({"device": device});
+    if let Some(b) = bundle_id {
+        params["bundle_id"] = json!(b);
+    }
+    if let Some(id) = run {
+        params["run"] = json!(id);
+    }
+    if force {
+        params["force"] = json!(true);
+    }
+    if let Some(b) = backend {
+        params["backend"] = json!(b);
+    }
+    params
+}
+
 fn key_params(
     device: &str,
     key: &str,
@@ -4988,6 +5039,24 @@ mod tests {
             json!({"device": "Pixel", "wifi": false, "airplane": true, "backend": "stock"})
         );
         assert!(parse(&["connectivity", "Pixel", "--wifi", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn jobs_and_alarms_send_what_is_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let jobs = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Jobs { device, bundle_id, run, force, backend }) => {
+                work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(jobs(&["jobs", "Pixel"]), json!({"device": "Pixel"}));
+        assert_eq!(
+            jobs(&["jobs", "Pixel", "--bundle-id", "com.example.app", "--run", "7", "--force", "--backend", "stock"]),
+            json!({"device": "Pixel", "bundle_id": "com.example.app", "run": 7, "force": true, "backend": "stock"})
+        );
+        assert!(matches!(parse(&["alarms", "Pixel", "--bundle-id", "com.example.app"]), Ok(Cmd::Alarms { .. })));
+        assert!(parse(&["jobs", "Pixel", "--run", "seven"]).is_err());
     }
 
     /// #2484: `simee display-profile` and `simee rotate --lock` send only what was given.

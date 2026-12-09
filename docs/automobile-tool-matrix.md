@@ -299,7 +299,7 @@ The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon
 | `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (stock path; native missing) | #2476 |
 | `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `none` | gap | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
-| `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `none` | gap | #2513 |
+| `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs`, `alarms` | covered | stock path (adb); the native path is open on #2513 |
 | `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession, injectAudioInput | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions or audio injection | #2520 |
 | `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `none` | gap | #2523 |
 | `cmd car_service inject-vhal-event` (features/deviceCondition/vehicleProperties.ts:8) | vehicle state | `vehicle` | covered | |

@@ -129,6 +129,31 @@ fn settings_round_trip_in_each_namespace() {
     assert!(!sim(&["settings", &avd, "get", "global", &key, "--backend", "native"]).status.success(), "no native path yet");
 }
 
+/// `jobs` and `alarms` (#2513) on a real guest: the system's scheduled work lists and parses (a
+/// booted guest has some jobs and alarms of its own), one app's list is a subset of it, running a
+/// job that doesn't exist is an error rather than a success, and native is refused until it exists.
+#[test]
+fn jobs_and_alarms_list_what_the_guest_scheduled() {
+    let Some(avd) = avd() else { return };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    let jobs = json(&["jobs", avd.as_str()]);
+    assert_eq!(jobs["backend_used"], "stock", "{jobs}");
+    let all = jobs["jobs"].as_array().expect("jobs");
+    assert_eq!(jobs["count"].as_u64(), Some(all.len() as u64));
+    if let Some(first) = all.first() {
+        let package = first["package"].as_str().expect("package");
+        let mine = json(&["jobs", avd.as_str(), "--bundle-id", package]);
+        assert!(mine["jobs"].as_array().is_some_and(|j| !j.is_empty() && j.len() <= all.len()), "{mine}");
+        let missing = sim(&["jobs", avd.as_str(), "--bundle-id", package, "--run", "2147483000", "--force"]);
+        assert!(!missing.status.success(), "no such job id: {}", String::from_utf8_lossy(&missing.stdout));
+    }
+    let alarms = json(&["alarms", avd.as_str()]);
+    assert_eq!(alarms["count"].as_u64(), Some(alarms["alarms"].as_array().expect("alarms").len() as u64), "{alarms}");
+    for method in ["jobs", "alarms"] {
+        assert!(!sim(&[method, avd.as_str(), "--backend", "native"]).status.success(), "no native path yet");
+    }
+}
+
 /// `connectivity` (#2445) on a real guest, by each backend: toggles Wi-Fi, mobile data and
 /// airplane mode, reads all six back, agrees with `network_state`, and puts everything back.
 #[test]

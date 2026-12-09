@@ -1454,6 +1454,14 @@ shell)
     "dumpsys package com.example.app")
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
+    # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
+    # script (empty when absent); a job run prints what AOSP does: started, or why not.
+    "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
+    "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
+    "cmd jobscheduler run -f com.example.app "*) echo "Running job [FORCED]";;
+    "cmd jobscheduler run com.example.app 7") echo "Running job";;
+    "cmd jobscheduler run com.example.app "*) echo "Job not ready (constraints unsatisfied); use -f to force";;
+    "cmd jobscheduler run "*) echo "Package not found";;
     "dumpsys package com.missing.app") printf 'Activity Resolver Table:\n\nPackages:\n';;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     # `app_ops` (#2472): one file `appops.<OP>` beside the script per op the app has set, holding

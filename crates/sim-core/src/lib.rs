@@ -27,6 +27,7 @@ pub use sim_trace::art_trace;
 pub mod audio_tee;
 pub mod autostart;
 pub mod backend;
+pub mod background_work;
 pub mod backoff;
 pub mod boot_ready;
 pub mod boot_watch;

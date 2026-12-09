@@ -244,6 +244,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // jobs (#2513): the id of the job to run now.
+        "run" if method == "jobs" => Int,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,
