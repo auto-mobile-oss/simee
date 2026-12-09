@@ -29,7 +29,10 @@ pub(crate) fn android(adb: &sim_android::apps::Adb, package: &str) -> Result<Val
     let sources = adb.app_sources(package)?;
     let pkg = sim_core::app_info::parse_dumpsys_package(&sources.dumpsys, package)
         .ok_or_else(|| format!("`dumpsys package {package}` has no section for it"))?;
-    let signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();
+    let mut signing = sources.signing_block.as_deref().map(sim_core::apk_sign::signers).unwrap_or_default();
+    if signing.scheme.is_none() {
+        signing = sim_core::apk_sign::v1_signers(&sources.v1_signatures);
+    }
     let mut v = sim_core::app_info::android_json(&pkg, Some(&signing));
     v["apk"] = json!(sources.base_apk);
     if let Some(why) = &sources.signing_error {

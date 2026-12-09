@@ -166,6 +166,28 @@ impl GuestRam {
         Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false })
     }
 
+    /// Applies the host `madvise` hints `advice` selects to the whole mapping (Linux only: other
+    /// hosts have no such advice, and shared mappings are left alone). A hint the kernel refuses
+    /// (no THP or KSM support built in) comes back as `(name, error)` for the caller to log; it
+    /// never fails the guest.
+    pub fn advise(&self, advice: RamAdvice) -> Vec<(&'static str, std::io::Error)> {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut failed = Vec::new();
+        #[cfg(target_os = "linux")]
+        if !self.shared {
+            for (name, flag) in advice.flags() {
+                // SAFETY: `ptr..ptr + len` is our own live anonymous mapping; these hints only
+                // change how the kernel backs and merges its pages, never their contents.
+                if unsafe { libc::madvise(self.ptr.cast(), self.len as usize, flag) } != 0 {
+                    failed.push((name, std::io::Error::last_os_error()));
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = advice;
+        failed
+    }
+
     pub fn base(&self) -> u64 {
         self.base
     }
@@ -622,6 +644,36 @@ pub fn phys_footprint() -> Option<u64> {
     Some(pages * page.max(0) as u64)
 }
 
+/// Which host `madvise` hints guest RAM gets (Linux; `GuestRam::advise`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RamAdvice {
+    /// `MADV_HUGEPAGE`: transparent huge pages, for fewer stage-2 faults and TLB misses.
+    pub hugepage: bool,
+    /// `MADV_MERGEABLE`: KSM merges identical pages across guests (a farm option).
+    pub mergeable: bool,
+}
+
+impl RamAdvice {
+    /// The hints for `-thp` (`None`: auto), `-ksm` and `-balloon`. Auto turns huge pages on unless a
+    /// balloon is on, since huge pages work against its fine-grained discard; an explicit choice wins.
+    pub fn select(thp: Option<bool>, ksm: bool, balloon: bool) -> RamAdvice {
+        RamAdvice { hugepage: thp.unwrap_or(!balloon), mergeable: ksm }
+    }
+
+    /// The `(name, madvise value)` pairs to apply.
+    #[cfg(target_os = "linux")]
+    fn flags(self) -> Vec<(&'static str, libc::c_int)> {
+        let mut v = Vec::new();
+        if self.hugepage {
+            v.push(("MADV_HUGEPAGE", libc::MADV_HUGEPAGE));
+        }
+        if self.mergeable {
+            v.push(("MADV_MERGEABLE", libc::MADV_MERGEABLE));
+        }
+        v
+    }
+}
+
 impl MemError {
     fn clone_err(&self) -> MemError {
         MemError { addr: self.addr, len: self.len }
@@ -978,5 +1030,26 @@ mod tests {
             },
             |r, at| r.read_u64(at).expect("r"),
         );
+    }
+
+    #[test]
+    fn advice_selection() {
+        assert_eq!(RamAdvice::select(None, false, false), RamAdvice { hugepage: true, mergeable: false });
+        assert_eq!(RamAdvice::select(None, false, true), RamAdvice::default(), "auto: no THP with a balloon");
+        assert_eq!(RamAdvice::select(Some(false), true, false), RamAdvice { hugepage: false, mergeable: true });
+        assert!(RamAdvice::select(Some(true), false, true).hugepage, "an explicit -thp on wins");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn advice_flags_and_advise_never_panics() {
+        let both = RamAdvice { hugepage: true, mergeable: true };
+        let names: Vec<_> = both.flags().into_iter().map(|f| f.0).collect();
+        assert_eq!(names, ["MADV_HUGEPAGE", "MADV_MERGEABLE"]);
+        assert!(RamAdvice::default().flags().is_empty());
+        let ram = GuestRam::new(0x4000_0000, 4 << 20).expect("alloc");
+        // A kernel without THP or KSM reports errors; either way the RAM stays usable.
+        let _ = ram.advise(both);
+        ram.write(0x4000_0000, &[7]).expect("write");
     }
 }

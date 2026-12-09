@@ -426,6 +426,12 @@ The guards, from the research:
 - `devices` shows each simulator's `parked` and `parked_since`; `devices_usage` shows a parked
   device near 0 % of a core.
 
+Android devices on simee's emu park too (#2717): `simee park` freezes the guest's clock, so the
+guest runs nothing, and `simee unpark` resumes it, waits for adb's shell and steps the guest's
+wall clock forward by the time it was frozen. While parked, `adb shell` hangs although `adb
+devices` lists it: skip parked devices in anything that polls adb. The details are in
+[api.md](api.md#android-2717).
+
 Still to measure on a quiet host (#653's device check): 5 park and unpark cycles for the medians
 of `cont_ms`, `ready_ms` and the 60-s burst, a parked slim clone, and several parked devices at
 once.

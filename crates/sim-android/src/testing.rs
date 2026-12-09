@@ -47,6 +47,10 @@ pub struct FakeEmulator {
     pub trail: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// Every console command with when it arrived, for tests of the pauses between them.
     pub console_at: Arc<Mutex<Vec<(std::time::Instant, String)>>>,
+    /// simee's guest clock as `clock status` reports it: whether it is frozen, and its lead in
+    /// nanoseconds. `clock freeze` and `clock resume` set the first; a test moves the lead to stand
+    /// for host time passing while the guest is frozen.
+    pub clock: Arc<Mutex<(bool, i64)>>,
     /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
     _stand_in: StandIn,
 }
@@ -197,6 +201,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let console_at: Arc<Mutex<Vec<(std::time::Instant, String)>>> = Arc::default();
     let served_at = console_at.clone();
     let served_exiting = exiting.clone();
+    let clock: Arc<Mutex<(bool, i64)>> = Arc::default();
+    let served_clock = clock.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
@@ -206,7 +212,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
             let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
-            let at = served_at.clone();
+            let (at, clock) = (served_at.clone(), served_clock.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -240,6 +246,17 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                 *clipboard.lock().expect("clipboard") = rest.concat();
                                 "OK".to_owned()
                             }
+                        }
+                        ["clock", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["clock", op @ ("status" | "freeze" | "resume")] => {
+                            let mut c = clock.lock().expect("clock");
+                            match *op {
+                                "freeze" => c.0 = true,
+                                "resume" => c.0 = false,
+                                _ => {}
+                            }
+                            let state = if c.0 { "frozen" } else { "running" };
+                            format!("state={state} rate=1 guest_ns=1000 host_ns=1000 lead_ns={} applied=yes\r\nOK", c.1)
                         }
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
@@ -415,6 +432,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
         clipboard_fails_after,
         trail,
         console_at,
+        clock,
         _stand_in: StandIn(exiting),
     }
 }
@@ -1392,6 +1410,7 @@ shell)
       esac;;
     "dumpsys activity service com.google.android.gms/com.google.android.gms.wearable.service.WearableService")
       if [ -e "$d/wear.dump.$serial" ]; then cat "$d/wear.dump.$serial"; else echo "No services match"; fi;;
+    "echo ok") echo ok;;
     "pm clear "*) echo Success;;
     "am start -n "*"/.EmulatorActivity --es emulator-name "*)
       comp=${2#am start -n }; comp=${comp%%/*}
