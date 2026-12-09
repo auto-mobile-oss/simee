@@ -24,7 +24,7 @@
 //! A remote view's content (a share sheet's items, drawn by a view service) comes in that process's
 //! own space, from its own origin, though the view shows elsewhere in the window (#2838). The
 //! helper sends the remote element's own frame there (`remote_frame`), and [`parse`] moves the
-//! subtree by the host's frame minus it ([`place_remote`]), so every box is in the window's space.
+//! subtree by the host's frame minus it (`place_remote`), so every box is in the window's space.
 //! Web content's own frame is the host's, so it doesn't move. The nodes drawn by another process
 //! carry `native.remote_view` and the host `native.remote_offset`, the move in pixels.
 
