@@ -571,15 +571,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_element",
         "{source: \"ax\"|\"uiautomator\", read_ms: number, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
-    ("tap", "null"),
-    ("swipe", "null"),
+    ("tap", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
+    ("swipe", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     ("scroll", "{strokes: number, via: string}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number}"),
     ("multi_touch", "{fingers: number, finger_spacing: number, warning?: string}"),
     ("drag_path", "null"),
     ("drag_and_drop", "{hold_ms: number, duration_ms: number, release_hold_ms: number, distance: number}"),
     ("touch", "null"),
-    ("button", "null"),
+    ("button", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     ("type", "null"),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (

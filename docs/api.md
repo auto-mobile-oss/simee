@@ -244,6 +244,9 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
 | `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
+| `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
+| `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` | n/a | n/a |
+| `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | missing (ActivityTaskManager from an `app_process` server) | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
 | `foreground` | missing | one `adb shell` of `dumpsys activity activities`, `window policy`, `power` and `window displays` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |

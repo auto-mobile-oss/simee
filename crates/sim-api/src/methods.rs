@@ -923,13 +923,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, panel?, repair?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
+        "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Android native plays emu's display socket; stock is `adb shell input touchscreen tap` (a stock emulator, no emu), a held tap a zero-length swipe",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
-        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
+        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Android stock is `adb shell input touchscreen swipe` and refuses settle",
     ),
     (
         "scroll",
@@ -967,9 +967,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
-         held hold_ms (default 80; home and lock on an iPhone or iPad 10)",
+         held hold_ms (default 80; home and lock on an iPhone or iPad 10). Android native is the console's key events; stock is `adb shell input keyevent`",
     ),
     (
         "type",

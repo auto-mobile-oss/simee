@@ -88,6 +88,7 @@ pub mod http_body;
 pub mod idle;
 pub mod image_features;
 pub mod indigo;
+pub mod input;
 pub mod inspector;
 pub mod intent;
 pub mod ios_display;
