@@ -45,6 +45,7 @@ pub mod connectivity;
 pub mod console;
 pub mod content_provider;
 pub mod contrast;
+pub mod coresim_leftovers;
 pub mod db_stamp;
 pub mod debug;
 pub mod desktop_fetch;
