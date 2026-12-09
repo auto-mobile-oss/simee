@@ -5,7 +5,8 @@
 //! Ctrl+C. `observe-stop` (#2173) stops the device's reader and gives UiAutomation back (on iOS,
 //! the helper, which puts back automation mode an observe or watch turned on, #2180, #2228).
 //! `act`, `global-action` and `hit-test` (#2115) act on a node by its window and key, run a global
-//! action, and find the node at a pixel, through the same reader.
+//! action, and find the node at a pixel, through the same reader. `keyboard` and `ime-action`
+//! (#2436) read or hide the software keyboard and perform the focused field's editor action.
 
 use std::io::Write;
 
@@ -99,6 +100,32 @@ pub struct GlobalArgs {
     /// `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`...
     /// (iOS: `home`).
     pub action: String,
+}
+
+/// `simee keyboard`'s arguments.
+#[derive(clap::Args)]
+pub struct KeyboardArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Hide a shown keyboard first (Back on Android, a hardware key on iOS) and wait for it to go.
+    #[arg(long)]
+    pub hide: bool,
+    /// auto (default), native (the UI reader) or stock (Android's dumpsys input_method).
+    #[arg(long)]
+    pub backend: Option<String>,
+}
+
+/// `simee ime-action`'s arguments.
+#[derive(clap::Args)]
+pub struct ImeActionArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// The focused field's action: go, search, send, done or next.
+    pub action: String,
+    /// auto (default), native (act ime_enter, or iOS's Return key) or stock (`input keyevent KEYCODE_ENTER`).
+    #[arg(long)]
+    pub backend: Option<String>,
 }
 
 /// `simee hit-test`'s arguments.
@@ -215,6 +242,29 @@ pub fn global_action(a: GlobalArgs, call: Call<'_>, out: &mut dyn Write) -> Resu
     Ok(())
 }
 
+pub fn keyboard(a: KeyboardArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    if a.hide {
+        params["hide"] = true.into();
+    }
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("keyboard", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
+pub fn ime_action(a: ImeActionArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device, "action": a.action});
+    if let Some(b) = a.backend {
+        params["backend"] = b.into();
+    }
+    let answer = call("ime_action", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
 pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device, "x": a.x, "y": a.y});
     if let Some(d) = a.display {
@@ -255,6 +305,8 @@ mod tests {
         Act(ActArgs),
         GlobalAction(GlobalArgs),
         HitTest(HitArgs),
+        Keyboard(KeyboardArgs),
+        ImeAction(ImeActionArgs),
     }
 
     struct Script {
@@ -285,6 +337,8 @@ mod tests {
                 Sub::Act(a) => act(a, &mut call, &mut out)?,
                 Sub::GlobalAction(a) => global_action(a, &mut call, &mut out)?,
                 Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
+                Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
+                Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -418,5 +472,18 @@ mod tests {
             s.calls[0].1,
             json!({"device": "iphone", "window": 3, "key": "k", "action": "append_text", "args": {"text": "fi"}, "backend": "native"})
         );
+    }
+
+    #[test]
+    fn keyboard_and_ime_action_call_their_methods() {
+        let state = json!({"shown": true, "type": "text", "return_key": "search", "return_label": "Search", "window": 1});
+        let mut s = Script::new(vec![Ok(state.clone()), Ok(state.clone()), Ok(json!({"action": "search"}))]);
+        let (out, _) = s.run(&["keyboard"]).expect("keyboard");
+        assert_eq!(out, format!("{state}\n"));
+        assert_eq!(s.calls[0], ("keyboard".to_owned(), json!({"device": "booted"})));
+        s.run(&["keyboard", "pixel", "--hide", "--backend", "stock"]).expect("hide");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "hide": true, "backend": "stock"}));
+        s.run(&["ime-action", "pixel", "search"]).expect("ime");
+        assert_eq!(s.calls[2], ("ime_action".to_owned(), json!({"device": "pixel", "action": "search"})));
     }
 }

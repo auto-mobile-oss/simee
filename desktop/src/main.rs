@@ -554,7 +554,8 @@ impl State {
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
-        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
+        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
+        self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
         // name doesn't open with it.
@@ -2735,6 +2736,17 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         Action::View3d(c)
     } else {
+        // Typing with no control holding it goes to the shown device (#1959).
+        let shown = s.screen.is_some() || s.live.is_some();
+        let focus = match (tx.text_focused(), tx.focused()) {
+            (true, _) => keys::KeyFocus::Text,
+            (false, None) => keys::KeyFocus::Nothing,
+            (false, Some(_)) => keys::KeyFocus::Other,
+        };
+        if shown && keys::reaches_device(k, focus) && view::device_key(s, k, tx) {
+            tx.request_poll();
+            return true;
+        }
         return false;
     };
     s.actions.push(action);
@@ -3428,6 +3440,8 @@ fn main() {
 fn on_main_close(s: &mut State, tx: &mut Tx) {
     popout::on_main_close(s, tx);
     keyboard_follow::quit();
+    // The `adb logcat` of each Android log this process streams (#2844).
+    sim_api::end_android_log_streams();
 }
 
 /// The GPU backend `SIMEE_GPU_BACKEND` chooses on macOS: `metal` (Rune's native Metal backend,
@@ -6951,6 +6965,63 @@ mod tests {
             let keys: Vec<String> = lines.lock().expect("lines").iter().filter(|l| l.starts_with("key ")).cloned().collect();
             assert_eq!(keys, ["key 10", "key 3", "key 4", "key 6", "key 6", "key 6", "key 3", "key 5", "key 2", "key 9"], "{case}");
             assert_eq!(rt.state.list.search.text, if search { "iphone" } else { "" }, "{case}: the query is untouched");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// #1959, as seen on an API 36 AVD: a click on the device's row in the list (how a device is
+    /// picked) left focus on the row, and what was typed next reached nothing (Space and Return
+    /// pressed the row). Now it reaches the shown Android device from the row and with nothing
+    /// focused, while the search field still keeps what is typed into it.
+    #[test]
+    #[cfg(unix)]
+    fn typing_after_picking_the_device_in_the_list_reaches_it() {
+        for case in ["row", "nothing", "search"] {
+            let (dir, _lines) = recording_display(&format!("row-{case}"));
+            let mut rt = runtime(android_scene);
+            rt.on_key = Some(on_key);
+            rt.update(|s, _| {
+                let console = work::Worker::start(
+                    "test-console",
+                    android::lookup(sim_android::Android::default(), "pixel_9".into()),
+                    s.outbox.clone(),
+                );
+                s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            });
+            rt.frame(1.0 / 60.0);
+            match case {
+                "row" => press(&mut rt, "device-row:pixel_9"),
+                "search" => {
+                    rt.key(cmd('k'));
+                    rt.frame(1.0 / 60.0);
+                }
+                _ => {}
+            }
+            rt.state.inputs.clear();
+            let text = "9235552418 hello, World!";
+            for c in text.chars() {
+                rt.key(KeyEvent::from(Key::Text(c.to_string())));
+            }
+            rt.key(KeyEvent::from(Key::Enter));
+            rt.frame(1.0 / 60.0);
+            let typed: Vec<_> = rt
+                .state
+                .inputs
+                .iter()
+                .filter_map(|i| match i {
+                    Input::Key(KeyAction::Strokes(s)) => Some(s[0].usage),
+                    _ => None,
+                })
+                .collect();
+            if case == "search" {
+                assert!(typed.is_empty(), "{case}: {typed:?}");
+                assert_eq!(rt.state.list.search.text, text, "{case}: the query takes the typing");
+            } else {
+                let mut want: Vec<_> = text.chars().map(|c| sim_core::hid::keystroke(c).expect("US key").usage).collect();
+                want.push(sim_core::hid::KEY_RETURN);
+                assert_eq!(typed, want, "{case}: the space and Return too");
+                assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "{case}: the device stays picked");
+            }
             let _ = std::fs::remove_dir_all(dir);
         }
     }

@@ -241,6 +241,43 @@ fn foreground_native_and_stock_agree_on_ios() {
     assert!(run.stock["bundle_id"].is_string(), "stock names the front app: {}", run.stock);
 }
 
+/// `keyboard` and `ime_action` both ways (#2436) on Google Messaging's new conversation, which a
+/// Google APIs image opens with its recipient field focused and Gboard up: the same `shown` and
+/// `return_key` (dumpsys names no window or label), the same refusal of an action the field's key
+/// isn't, and each path's hide read back by the other. `type` is compared where native can tell:
+/// a Compose field gives accessibility no `inputType`, so native's is null there. Gboard must show
+/// its full keyboard: after a key from a keyboard device (`simee type` and `adb shell input`
+/// inject them) it shows a toolbar with no action key exposed, and native's `return_key` is null
+/// until Gboard's state is cleared (`pm clear com.google.android.inputmethod.latin`).
+#[test]
+#[ignore = "needs a booted Google APIs AVD (API 30+) in SIMEE_E2E_AVD"]
+fn keyboard_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    call("terminate", json!({"device": avd, "bundle_id": "com.google.android.apps.messaging"})).ok();
+    call("intent", json!({"device": avd, "action": "android.intent.action.SENDTO", "data": "smsto:"})).expect("compose");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !call("keyboard", json!({"device": avd, "backend": "stock"})).expect("read")["shown"].as_bool().unwrap_or(false) {
+        assert!(std::time::Instant::now() < deadline, "Messaging showed no keyboard");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let run = parity("keyboard", &json!({"device": avd}));
+    eprintln!("keyboard parity on {avd}: native {} stock {}", run.native, run.stock);
+    let diffs: Vec<_> = run.diffs.iter().filter(|d| !(d.starts_with("/type:") && run.native["type"].is_null())).collect();
+    assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}");
+    assert_eq!((&run.native["shown"], &run.native["return_key"]), (&json!(true), &json!("done")), "{}", run.native);
+    for backend in ["native", "stock"] {
+        let e = call("ime_action", json!({"device": avd, "action": "send", "backend": backend})).expect_err("not the field's action");
+        assert!(e.contains("`done`, not `send`"), "{backend}: {e}");
+    }
+    let hid = call("keyboard", json!({"device": avd, "hide": true, "backend": "native"})).expect("hide");
+    assert_eq!((&hid["hidden"], &hid["shown"]), (&json!(true), &json!(false)), "{hid}");
+    assert_eq!(call("keyboard", json!({"device": avd, "backend": "stock"})).expect("read")["shown"], false, "stock sees it gone");
+}
+
 /// An app's lifecycle both ways (#2442): `launch`es the app, then `app_state` reads the same state
 /// and pid both ways, a wait for `foreground` matches both ways, and each path's `crash_app`
 /// (launched again before each) crashes it and finds the report naming the crashed pid.

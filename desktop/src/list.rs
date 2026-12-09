@@ -952,9 +952,16 @@ pub fn search_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// A focused row's keys, before focus navigation and its `press_on_return`: ⌥Return selects the
 /// row's device and never boots it, whatever else has focus or is highlighted (#575, #594).
-/// Plain Return is left to the row's press, which selects and boots as a click does.
+/// Plain Return is left to the row's press, which selects and boots as a click does, except on
+/// the row of the device the stage shows: there typing goes to the device (#1959), since a click
+/// on the row picks the device and leaves focus there, and Space or Return would press the row.
 pub fn row_key(s: &mut State, udid: &str, k: &KeyEvent, tx: &mut Tx) -> bool {
     if k.key != Key::Enter || !k.mods.alt {
+        let shown = s.selected.as_deref() == Some(udid) && (s.screen.is_some() || s.live.is_some());
+        if shown && crate::keys::reaches_device(k, crate::keys::KeyFocus::SelectedRow) && crate::view::device_key(s, k, tx) {
+            tx.request_poll();
+            return true;
+        }
         return false;
     }
     activate(s, udid, true);
