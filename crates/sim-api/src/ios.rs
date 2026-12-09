@@ -2515,8 +2515,14 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     match method {
         // Points are upright pixels, as a screenshot shows them, or the panel's with `panel`
         // (`swipe` and `touch`; #943).
-        "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
-        "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
+        "tap" => {
+            crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
+            play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None)
+        }
+        "swipe" => {
+            crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
+            play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?)
+        }
         "scroll" => scroll_on(input, udid, p),
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
@@ -2546,6 +2552,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             null(input.run(udid, false, |hid, _| paced(&samples, |s| hid.remote_touch(s.point, s.phase).map_err(err))))
         }
         "button" => {
+            crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
             null(input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));

@@ -1884,6 +1884,9 @@ shell)
     "input keyevent "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
+    # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
+    # (`input` prints its failures and still exits 0).
+    "input touchscreen "*) [ -e "$here/input.error" ] && cat "$here/input.error"; true;;
     # What a no-Ctrl `clear` reads the field back from (a window dump, then the input method's
     # EditorInfo): `ui.dump` beside the script, else what uiautomator prints when it can't dump.
     "uiautomator dump "*" @simee:ime; "*)
