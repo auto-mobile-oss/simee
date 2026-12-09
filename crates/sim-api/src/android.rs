@@ -1081,6 +1081,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| input_stock_check(&d, &android, false, button_stock_command(p)), |_: &mut (), c| input_stock(&c)),
         ),
         "type" => {
+            crate::backend::refuse_on_bypass("type", p, "on Android")?;
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
             let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
@@ -1366,6 +1367,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             null(d.rotary(i32::try_from(ticks).map_err(|e| e.to_string())?))
         }
         "select" => {
+            crate::backend::refuse_on_bypass("select", p, "on Android")?;
             let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
             let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(textedit::MAX_SELECT_COUNT)) as u32;
             null(d.select_text(&android, extent, count))

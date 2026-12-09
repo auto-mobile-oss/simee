@@ -2,7 +2,7 @@
 //! `clear` (Ctrl+A, Delete) and `select` (Shift with the arrow keys), and their Alt forms for a
 //! keyboard with no Ctrl (Android before API 34, [`crate::goldfish::keyboard_has_ctrl`]). Pure:
 //! callers send the key reports.
-use crate::hid::{Direction, KEY_LEFT_SHIFT, KeyEvent};
+use crate::hid::{Direction, KEY_LEFT_GUI, KEY_LEFT_SHIFT, KeyEvent};
 use crate::paste::{self, Run};
 
 const KEY_A: u32 = 0x04;
@@ -448,6 +448,40 @@ pub fn select_events(extent: Extent, count: u32, ctrl: bool) -> Result<Vec<KeyEv
     }
     out.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
     Ok(out)
+}
+
+/// The key reports that extend the selection on an iOS device (#2435) by `count` steps of `extent`,
+/// as UIKit's text views take them from a hardware keyboard: Cmd+A selects all, Shift with an
+/// arrow extends by a character or line, Option+Shift by a word, and Cmd+Shift+Left or Right to
+/// the line's start or end (iOS has no Home or End binding). `count` is treated as
+/// [`select_events`] treats it; modifiers are held across the repeats and released last.
+pub fn ios_select_events(extent: Extent, count: u32) -> Vec<KeyEvent> {
+    let count = count.clamp(1, MAX_SELECT_COUNT);
+    let (mods, key, repeat): (&[u32], u32, u32) = match extent {
+        Extent::All => (&[KEY_LEFT_GUI], KEY_A, 1),
+        Extent::Left => (&[KEY_LEFT_SHIFT], KEY_LEFT, count),
+        Extent::Right => (&[KEY_LEFT_SHIFT], KEY_RIGHT, count),
+        Extent::Up => (&[KEY_LEFT_SHIFT], KEY_UP, count),
+        Extent::Down => (&[KEY_LEFT_SHIFT], KEY_DOWN, count),
+        Extent::WordLeft => (&[KEY_LEFT_ALT, KEY_LEFT_SHIFT], KEY_LEFT, count),
+        Extent::WordRight => (&[KEY_LEFT_ALT, KEY_LEFT_SHIFT], KEY_RIGHT, count),
+        Extent::LineStart => (&[KEY_LEFT_GUI, KEY_LEFT_SHIFT], KEY_LEFT, 1),
+        Extent::LineEnd => (&[KEY_LEFT_GUI, KEY_LEFT_SHIFT], KEY_RIGHT, 1),
+    };
+    let mut out: Vec<KeyEvent> = mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }).collect();
+    for _ in 0..repeat {
+        tap(&mut out, key);
+    }
+    out.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
+    out
+}
+
+/// Empties the focused field on an iOS device (#2435): Cmd+A, then Backspace. An empty field
+/// selects nothing and Backspace deletes nothing.
+pub fn ios_clear_events() -> Vec<KeyEvent> {
+    let mut out = ios_select_events(Extent::All, 1);
+    tap(&mut out, KEY_BACKSPACE);
+    out
 }
 
 #[cfg(test)]
@@ -918,5 +952,60 @@ mod tests {
     #[test]
     fn android_pastes_with_keycode_paste() {
         assert_eq!(android_paste_command(), "input keyevent 279");
+    }
+
+    #[test]
+    fn ios_selects_with_cmd_option_and_shift() {
+        assert_eq!(
+            shape(&ios_select_events(Extent::All, 5)),
+            [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false)],
+            "all is Cmd+A once, whatever the count"
+        );
+        assert_eq!(
+            shape(&ios_select_events(Extent::Left, 2)),
+            [(KEY_LEFT_SHIFT, true), (KEY_LEFT, true), (KEY_LEFT, false), (KEY_LEFT, true), (KEY_LEFT, false), (KEY_LEFT_SHIFT, false)]
+        );
+        assert_eq!(
+            shape(&ios_select_events(Extent::WordRight, 1)),
+            [
+                (KEY_LEFT_ALT, true),
+                (KEY_LEFT_SHIFT, true),
+                (KEY_RIGHT, true),
+                (KEY_RIGHT, false),
+                (KEY_LEFT_SHIFT, false),
+                (KEY_LEFT_ALT, false)
+            ],
+            "a word is Option+Shift, released in reverse"
+        );
+        assert_eq!(
+            shape(&ios_select_events(Extent::LineStart, 9)),
+            [
+                (KEY_LEFT_GUI, true),
+                (KEY_LEFT_SHIFT, true),
+                (KEY_LEFT, true),
+                (KEY_LEFT, false),
+                (KEY_LEFT_SHIFT, false),
+                (KEY_LEFT_GUI, false)
+            ],
+            "a line end is Cmd+Shift with the arrow, not Home or End, and ignores the count"
+        );
+        assert_eq!(shape(&ios_select_events(Extent::LineEnd, 1))[2], (KEY_RIGHT, true));
+        assert_eq!(shape(&ios_select_events(Extent::Up, 1))[1], (KEY_UP, true));
+        assert_eq!(shape(&ios_select_events(Extent::Down, 1))[1], (KEY_DOWN, true));
+        assert_eq!(ios_select_events(Extent::Right, 0).len(), 4, "a zero count is one step");
+        assert_eq!(ios_select_events(Extent::Right, 1_000_000).len(), 2 * MAX_SELECT_COUNT as usize + 2);
+        let ctrl = |e: &[KeyEvent]| e.iter().any(|k| k.usage == KEY_LEFT_CTRL || k.usage == KEY_HOME || k.usage == KEY_END);
+        for extent in ["all", "left", "right", "up", "down", "word_left", "word_right", "line_start", "line_end"] {
+            assert!(!ctrl(&ios_select_events(Extent::parse(extent).expect("extent"), 3)), "{extent}: no Ctrl, Home or End on iOS");
+        }
+    }
+
+    #[test]
+    fn ios_clears_with_cmd_a_then_backspace() {
+        assert_eq!(
+            shape(&ios_clear_events()),
+            [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false), (KEY_BACKSPACE, true), (KEY_BACKSPACE, false)]
+        );
+        assert_eq!(ios_clear_events(), crate::node_text::select_all_delete(), "the same chord act's clear_text sends");
     }
 }

@@ -147,6 +147,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
     // accessibility actions.
     ("act", Platform::Ios, Support::All, Support::Missing),
+    // `type` and `select` on iOS (#2435). Native: key reports through simee's HID (`type`'s
+    // `clear` is Cmd+A and Backspace). Stock: none; simctl sends no key input. Android's have one
+    // path (the console's keys and adb's paste) and refuse `backend`.
+    ("type", Platform::Ios, Support::All, Support::Missing),
+    ("select", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an

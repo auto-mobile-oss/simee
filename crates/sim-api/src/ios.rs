@@ -1148,6 +1148,7 @@ const INPUT_METHODS: &[&str] = &[
     "remote_swipe",
     "button",
     "type",
+    "select",
     "key",
     "pointer",
     "stylus",
@@ -2615,6 +2616,11 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
         "drag_path" => sim_core::multitouch::DRAG_PATH_MAX_TOTAL_MS,
         // Its defaults aren't parameters either.
         "drag_and_drop" => sim_core::multitouch::DRAG_AND_DROP_MAX_TOTAL_MS,
+        // A select's key reports, KEY_GAP apart (#2435): two per step and its modifiers.
+        "select" => {
+            let steps = opt_u64(p, "count").unwrap_or(1).clamp(1, u64::from(sim_core::textedit::MAX_SELECT_COUNT));
+            (steps * 2 + 4) * KEY_GAP.as_millis() as u64
+        }
         _ => 0,
     });
     let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
@@ -2673,25 +2679,59 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 hid.button(button, Direction::Up).map_err(err)
             }))
         }
-        // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121).
+        // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
+        // `clear` empties the focused field first with Cmd+A and Backspace (#2435).
         "type" => {
             let text = need_str(p, "text")?;
             sim_core::paste::check_length(text)?;
-            let android_only = str_param(p, "mode").is_some_and(|m| m != "auto") || opt_bool(p, "clear")?.unwrap_or(false);
+            if str_param(p, "mode").is_some_and(|m| m != "auto") {
+                return Err("`mode` (other than auto) is Android's: iOS types US ASCII as keys and pastes the rest by word".into());
+            }
+            let clear = opt_bool(p, "clear")?.unwrap_or(false);
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
-            let set = input.set.clone();
-            let board = paste::Simctl { set: set.as_deref(), udid };
-            let restored = input.run(udid, false, |hid, _| {
-                if android_only {
-                    return Err("`mode` (other than auto) and `clear` are Android's: iOS pastes by word and has no clear chord".into());
-                }
-                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| send_keys(hid, keys))
-            })?;
-            Ok(match restored {
-                None => Value::Null,
-                Some(r) => restore_report(&r, settle),
-            })
+            refuse_stock_keys("type", p)?;
+            crate::backend::run(
+                "type",
+                sim_core::platform::Platform::Ios,
+                p,
+                input,
+                |_| None,
+                (
+                    |_| Ok(()),
+                    |input, ()| {
+                        let set = input.set.clone();
+                        let board = paste::Simctl { set: set.as_deref(), udid };
+                        let restored = input.run(udid, false, |hid, _| {
+                            if clear {
+                                send_keys(hid, &sim_core::textedit::ios_clear_events())?;
+                            }
+                            paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| send_keys(hid, keys))
+                        })?;
+                        Ok(match restored {
+                            None => Value::Null,
+                            Some(r) => restore_report(&r, settle),
+                        })
+                    },
+                ),
+                (|_| Err(no_stock_keys("type")), |_, ()| Err(no_stock_keys("type"))),
+            )
+        }
+        // Extends the selection in the focused field with key chords (#2435).
+        "select" => {
+            let extent = sim_core::textedit::Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
+            let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(sim_core::textedit::MAX_SELECT_COUNT)) as u32;
+            let keys = sim_core::textedit::ios_select_events(extent, count);
+            refuse_stock_keys("select", p)?;
+            crate::backend::run(
+                "select",
+                sim_core::platform::Platform::Ios,
+                p,
+                input,
+                |_| None,
+                (|_| Ok(()), |input, ()| null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))),
+                (|_| Err(no_stock_keys("select")), |_, ()| Err(no_stock_keys("select"))),
+            )
         }
         "key" => {
             if p.get("android_keycode").is_some_and(|v| !v.is_null()) {
@@ -2717,6 +2757,19 @@ fn refuse_android_key_params(p: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why `method` (`type`, `select`) has no stock path on iOS: simctl sends no key input.
+fn no_stock_keys(method: &str) -> String {
+    crate::observe::coded(
+        crate::observe::code::UNSUPPORTED,
+        format!("`{method}` has no stock path on iOS: simctl sends no key input; use backend native or auto"),
+    )
+}
+
+/// `backend: stock` on a key method with no stock path answers `unsupported` before anything runs.
+fn refuse_stock_keys(method: &str, p: &Value) -> Result<(), String> {
+    if str_param(p, "backend") == Some("stock") { Err(no_stock_keys(method)) } else { Ok(()) }
 }
 
 /// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
