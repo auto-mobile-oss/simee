@@ -966,10 +966,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scroll",
-        "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
          with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
-         screen scrolls as a trackpad does instead, with the pointer moved to (x, y). Answers {strokes, via} (via: drag or wheel)",
+         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
     ),
     (
         "pinch",
@@ -4897,6 +4897,16 @@ pub(crate) mod tests {
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn scroll_takes_the_carplay_display() {
+        // The owner's 2026-12-09 decision on #2293: `scroll` drags on the car screen too.
+        let scroll = crate::schema::input_schema("scroll").expect("scroll");
+        assert_eq!(scroll["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay"]));
+        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == "scroll")).cloned().expect("scroll");
+        assert!(help.to_string().contains("display carplay (iOS) drags on the car screen in its pixels"), "{help}");
     }
 
     #[test]

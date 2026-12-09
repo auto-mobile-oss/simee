@@ -3332,13 +3332,18 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
 /// or where the pointer service can't scroll, as planned touch drags on the screen in use
 /// ([`sim_core::scroll`]): the plan needs that screen's size (upright, or the panel's with
 /// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
-/// scrolls nothing (iOS 26.5 and 27.2), so it always drags.
+/// scrolls nothing (iOS 26.5 and 27.2), so it always drags. `display: carplay` drags on the car
+/// screen in its own pixels ([`sim_core::scroll::carplay`], #2293).
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
-    if which == duo::Display::CarPlay {
-        return Err("`scroll` is for the device's own screen, not CarPlay's".into());
-    }
     let (at, dx, dy) = scroll_params(p)?;
+    if which == duo::Display::CarPlay {
+        // Planned and led in the car screen's own pixels and scale (2x, under a 3x phone), then
+        // touched through its HID service as `play_on` does (#2293).
+        let (strokes, samples) = sim_core::scroll::carplay(input.carplay_screen(udid)?, at, dx, dy)?;
+        input.run_on(udid, None, panel, |hid, _| paced(&samples, |s| hid.carplay_touch(s.point, s.phase).map_err(err)))?;
+        return Ok(json!({"strokes": strokes, "via": "drag"}));
+    }
     if which == duo::Display::Active
         && !panel
         && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
