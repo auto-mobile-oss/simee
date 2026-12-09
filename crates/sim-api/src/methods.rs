@@ -454,7 +454,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_lease",
-        "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?; iOS: set?",
+        "device, action?(acquire|renew|release|force|observe|unobserve|status), owner?, ttl_s?, persist?",
         "Who may change a device (#2461), on Android and iOS: a lease gives `owner` exclusive control of the device for `ttl_s` (default 60, at most 3600). `action` defaults to `status`; `persist` to false. While it \
          is held, another client's mutating call on the device (any method that isn't read-only) is refused with \
          `device_owned_by_other`, naming the holder and how long it has left; reads are never refused, and a device with no lease \
