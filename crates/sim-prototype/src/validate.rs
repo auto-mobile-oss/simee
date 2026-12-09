@@ -751,7 +751,10 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     if let Some(error) = crate::semantic::errors(spec, &ctx) {
         return Err(error);
     }
-    // Policy comes last: it only judges a spec that is otherwise valid.
+    if let Some(error) = crate::policy::errors(spec, &ctx, options) {
+        return Err(error);
+    }
+    // Capability policy comes last: it only judges a spec that is otherwise valid.
     if let Some(supported) = &options.supported_capabilities
         && let Some(message) = crate::capability::unsupported_error(spec, supported)
     {

@@ -7,7 +7,7 @@ part of #2427).
 
 | Piece | Module | What it does |
 | --- | --- | --- |
-| Validator | `validate`, `semantic`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
+| Validator | `validate`, `semantic`, `policy`, `contract`, `budget` | Walks the shared contract (`contract/prototype-spec-contract.json`) and reports the first error with a JSON path, in the order every host reports it. |
 | Limits | `contract`, `validate` | 1 MiB, 2000 nodes per rendered screen (10000 per spec), depth 24, and the rest of the contract's `limits`; `large_budget` selects the budget a runtime advertising `prototype_large_budget_v1` raises. |
 | Capability gates | `capability` | A gate names a capability and finds the fields that need it. `ValidationOptions::supported_capabilities` refuses a spec the renderer cannot draw: `$`: `Unsupported capabilities: a, b`. |
 | Patches | `patch` | `add`, `replace`, `remove`, `test` on `/data` and `/state`, and `replaceNode`. Pure and atomic; at most 64 ops; the first error in op order wins. |
@@ -55,7 +55,7 @@ mismatch and on a fixture that now matches but is still listed
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it
 (file names are AutoMobile's, by the corpus groups they decide):
 
-- strict policy: library and secure-value taint (`strict-*`, `secure-*`, 199 fixtures)
+- strict policy: the library and secure-storage taint is ported (`policy.rs`: 51 fixtures, plus 7 `realtime-review-secure-*` and 2 `request-upload-secure-*` that match as a side effect); the rest of `strict-*` (gates, headers, URLs, storage shape, style polish) belongs to the groups below
 - platform modules and their gates (`platform-*`, `open-*`, `permissions-*`, `camera-*`, `map-*` and the rest, about 170)
 - realtime channels (`realtime-*`, 98)
 - checks and request validation (`checks-*`, `request-*`, `set-*`, `data-*`, about 130)
