@@ -2,7 +2,7 @@
 //! says when it has nothing to list (no devices, a scan that failed, no Android SDK), and the
 //! one button that does something about it, instead of a bare "No devices".
 //!
-//! [`classify`] is pure data: the scan's facts in, a [`State`] with its cause and its [`Fix`]
+//! [`classify`] is pure data: the scan's facts in, an [`Empty`] with its cause and its [`Fix`]
 //! out, so every case is tested without a window. [`Fix::perform`] reaches the existing screens
 //! (the New device sheet, the Tooling page); nothing here installs anything itself. The New
 //! device sheet's own "no images or runtimes" states use [`Fix::OpenTooling`] too.
