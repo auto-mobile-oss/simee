@@ -5,7 +5,8 @@
 //!
 //! Processes and sockets are built from what the caller read of the kernel through libproc
 //! (`sim_coresim::procs`): this crate has no FFI, and they spawn nothing. Traffic still runs the
-//! host's `nettop`, and app containers its `plutil`. Parsers and conversions are pure and unit-tested against recorded data.
+//! host's `nettop`; app containers are named by the caller, which reads their metadata in process.
+//! Parsers and conversions are pure and unit-tested against recorded data.
 
 pub mod net;
 pub mod process;

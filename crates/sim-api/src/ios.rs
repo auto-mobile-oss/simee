@@ -46,6 +46,7 @@ mod park;
 mod paste;
 mod ready;
 mod text;
+mod trust_store;
 pub(crate) use act::{act_node, global as global_action};
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
@@ -294,54 +295,18 @@ fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
     if !db.is_file() {
         return Ok(false);
     }
-    let sql = format!(
-        "DELETE FROM tsettings WHERE hex(sha256) = '{hex}'; SELECT changes(); SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';"
-    );
-    let out = trust_store_sql(&db, false).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = text.lines().map(str::trim);
-    let (changed, left) = (lines.next().unwrap_or("0"), lines.next().unwrap_or("1"));
-    if !out.status.success() || left != "0" {
-        return Err(format!(
-            "removing the root with SHA-256 {sha256} from {}: {}",
-            db.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    let changed = trust_store::remove(&db, &hex).map_err(|e| format!("removing the root with SHA-256 {sha256}: {e}"))? > 0;
     // trustd caches the store: a restart reads it again.
-    if changed != "0" && d.state() == DeviceState::Booted {
+    if changed && d.state() == DeviceState::Booted {
         let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
     }
-    Ok(changed != "0")
-}
-
-/// How long a statement on the trust store waits for trustd's lock: a booted device's trustd holds
-/// the database open and writes to it, and without a wait a read or delete then fails with
-/// `database is locked`.
-const TRUST_STORE_BUSY_MS: u32 = 5000;
-
-/// `sqlite3` on the trust store `db` (read-only or not), waiting out trustd's lock; the SQL is the
-/// caller's next argument.
-fn trust_store_sql(db: &Path, readonly: bool) -> std::process::Command {
-    let mut cmd = std::process::Command::new("/usr/bin/sqlite3");
-    if readonly {
-        cmd.arg("-readonly");
-    }
-    cmd.arg("-cmd").arg(format!(".timeout {TRUST_STORE_BUSY_MS}")).arg(db);
-    cmd
+    Ok(changed)
 }
 
 /// Whether the device's trust store has the root with SHA-256 `sha256` now.
 fn keychain_trusts(d: &Device, sha256: &str) -> bool {
     let (Ok(hex), db) = (sha_hex(sha256), trust_store(d)) else { return false };
-    if !db.is_file() {
-        return false;
-    }
-    let sql = format!("SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';");
-    trust_store_sql(&db, true)
-        .arg(sql)
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
+    db.is_file() && trust_store::count(&db, &hex).is_ok_and(|n| n > 0)
 }
 
 /// The roots added to the device's trust store (`simctl keychain add-root-cert`, a profile, simee's
@@ -351,15 +316,8 @@ fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
     if !db.is_file() {
         return Ok(Vec::new());
     }
-    let out = trust_store_sql(&db, true).arg("SELECT hex(data) FROM tsettings;").output().map_err(|e| format!("sqlite3: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("reading {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| sim_core::cert::unhex(l.trim()))
-        .filter_map(|der| sim_core::cert::Cert::from_der(&der).ok())
-        .collect())
+    let ders = trust_store::roots(&db).map_err(|e| format!("reading {e}"))?;
+    Ok(ders.iter().filter_map(|der| sim_core::cert::Cert::from_der(der).ok()).collect())
 }
 
 /// The runtime's own roots: the certificates in its `Certificates.bundle/certsTable.data`, which
@@ -5595,8 +5553,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "ui_updates" => ui_updates(s, p),
         "containers" => {
             let root = s.device(p)?.data_path();
-            serde_json::to_value(sim_debug::storage::apps(Path::new(&root), p.get("sizes").and_then(Value::as_bool).unwrap_or(false)))
-                .map_err(err)
+            let sizes = p.get("sizes").and_then(Value::as_bool).unwrap_or(false);
+            serde_json::to_value(sim_debug::storage::apps(Path::new(&root), sizes, crate::db::container_id)).map_err(err)
         }
         "ls" => {
             let root = s.device(p)?.data_path();
@@ -6096,20 +6054,6 @@ mod tests {
         assert_eq!(super::vision_state(&gone(None)).head.yaw, 0.0);
         assert_eq!(super::vision_state(&gone(Some("/set"))).head.yaw, 0.0);
         assert_eq!(super::vision_state(&other).head.yaw, 30.0);
-    }
-
-    /// The trust store is read and written waiting out trustd's lock (a booted device holds it), and
-    /// reads open it read-only.
-    #[test]
-    fn trust_store_statements_wait_for_trustds_lock() {
-        let args = |readonly| {
-            super::trust_store_sql(std::path::Path::new("/d/TrustStore.sqlite3"), readonly)
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
-        assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
     }
 
     /// `carplay on` refuses an iPad before it builds or injects the shim its iOS 27 runtime would
