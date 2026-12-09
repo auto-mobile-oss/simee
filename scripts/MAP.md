@@ -19,6 +19,11 @@
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)
 - `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` to the owner's `simee-mac` runners (idle, or busy with a short queue) or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `mac-runner-lost.sh` warns when a job ended because its runner was stopped (#1662), `test-mac-pool.sh` tests them; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"; `ffmpeg-fetch.sh`, the pinned static ffmpeg CI's Linux jobs test with (#2631); `apt-install.sh`, every CI apt install with each download bounded and a slow Azure mirror dropped, #1716; `cache-mtimes.sh`, the Linux jobs' cached workspace crates: dates every tracked file by what changed since the commit the cache was built from, records that commit when main saves, else falls back to a full workspace build, docs/build.md "Caching the workspace crates", tested by `test-cache-mtimes.sh`, #2629)
 - `desktop-app.sh` (the desktop as `simee.app` with its icon; `--target` for release.yml)
+<<<<<<< HEAD
+=======
+- `gen-ctrlproxy-spec.py`: regenerates `sim-core`'s CtrlProxy message tables and fixtures from AutoMobile's `android/protocol` Kotlin sources (#2457)
+- `hive-repair.sh`: repairs what a Hive Snapshot restore drops (rustup's proxies, the mold linker config, `/usr/local/bin` links, the `~/.bashrc` checkout path); `--check` only reports
+>>>>>>> 8cadca3d9 (scripts: hive-repair.sh puts back what a Hive Snapshot restore drops)
 - `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
@@ -37,6 +42,7 @@
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-ci-scope.sh`: `ci-scope.py changes` on this tree: which ci.yml jobs representative paths reach (docs none, macOS-only files no `linux`), and no unresolved names
 - `test-farm-bench-ios.sh`: `farm-bench-ios.sh`'s `set_dir` and `device_dir`: the farm's device set, else the default
+- `test-hive-repair.sh`: `hive-repair.sh` on a fake restored home: what it finds, repairs once and leaves alone
 - `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
 - `test-sim-core-modules.sh`: `sim-core-modules.py` on a fixture tree: the edges, the cycle, leaves, outside crates, stable JSON
 - `test-sccache-env.sh`: `sccache-env.sh` with a fake `sccache`: what it sets and keeps, `run`, the refusal without sccache
