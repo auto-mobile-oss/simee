@@ -69,6 +69,7 @@ mod debug;
 mod device;
 mod device_menu;
 mod disk_use;
+mod empty_state;
 mod events;
 mod host_look;
 mod host_terms;
@@ -554,6 +555,8 @@ impl State {
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
+        self.scan.error = scan.error.clone();
+        self.scan.sdk_missing = scan.sdk_missing;
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
         self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
