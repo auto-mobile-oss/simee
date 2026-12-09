@@ -289,9 +289,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (launchd environment), shaped (network shaper), settle (wait for the CPU to \
-         settle, sampled from the boot call on), profile (daemons left off). Android: audio plays on the host; camera_back and camera_front link a camera first. \
-         companions also boots its linked devices, phone first, as one group. Returns `admission`: refuse fails fast unless \
+        "Boot and wait for it. iOS: env (launchd's), shaped (network shaper), settle (wait for the CPU to \
+         settle), profile (daemons left off). Android: audio plays on the host; camera_back, camera_front link a camera. \
+         companions also boots linked devices, phone first. admission: refuse fails fast unless \
          admitted, wait waits",
     ),
     (
@@ -1002,9 +1002,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?",
-        "Launch an app; returns pid (Android: and the activity). restart (default true) first terminates a running app, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root)",
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground?",
+        "Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false \
+         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; \
+         wait_foreground: 30 s at most",
     ),
     ("terminate", "device, bundle_id; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     (

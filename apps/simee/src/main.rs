@@ -807,6 +807,12 @@ enum Cmd {
         /// (Android: a userdebug image, root).
         #[arg(long)]
         malloc_stack_logging: bool,
+        /// Android: start this activity of the app (`.Main`, `com.example.app.Main` or `com.example.app/.Main`), not its launcher activity.
+        #[arg(long)]
+        activity: Option<String>,
+        /// Android: wait until the app is the one in front.
+        #[arg(long)]
+        wait_foreground: bool,
     },
     /// Terminate an app.
     Terminate { device: String, bundle_id: String },
@@ -2594,8 +2600,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging } => {
-            writeln!(out, "{}", call("launch", launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging))?["pid"])?
+        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
+            let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
+            let more = launch_intent_params(activity.as_deref(), wait_foreground);
+            for (k, v) in more {
+                params[k] = v;
+            }
+            writeln!(out, "{}", call("launch", params)?["pid"])?
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::StartupTime { device, bundle_id, kind, runs } => {
@@ -3950,6 +3961,18 @@ fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_log
     params
 }
 
+/// `simee launch`'s Android parameters: only what was given.
+fn launch_intent_params(activity: Option<&str>, wait_foreground: bool) -> Vec<(&'static str, Value)> {
+    let mut v = Vec::new();
+    if let Some(a) = activity {
+        v.push(("activity", json!(a)));
+    }
+    if wait_foreground {
+        v.push(("wait_foreground", json!(true)));
+    }
+    v
+}
+
 /// `simee multi-touch`'s action as the `multi_touch` method's (`long-press` is the API's
 /// `long_press`). The API's parser is the one source of accepted actions (`longPress` too); an
 /// unknown one is refused here with the error naming the CLI's spellings.
@@ -4509,7 +4532,7 @@ mod tests {
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) =
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) =
             parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
         else {
             panic!("launch --malloc-stack-logging didn't parse");
@@ -4518,13 +4541,28 @@ mod tests {
             launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
         );
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging }) = parse(&["launch", "Pixel", "com.example"]) else {
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) = parse(&["launch", "Pixel", "com.example"]) else {
             panic!("launch didn't parse");
         };
         assert_eq!(
             launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example"})
         );
+    }
+
+    #[test]
+    fn launch_sends_its_android_parts_only_when_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Launch { activity, wait_foreground, .. }) =
+            parse(&["launch", "Pixel", "com.example", "--activity", ".Main", "--wait-foreground"])
+        else {
+            panic!("launch didn't parse");
+        };
+        assert_eq!(
+            launch_intent_params(activity.as_deref(), wait_foreground),
+            [("activity", json!(".Main")), ("wait_foreground", json!(true))]
+        );
+        assert!(launch_intent_params(None, false).is_empty());
     }
 
     /// #1802: `simee drag-path` takes X Y pairs, at least two points, and gives every segment

@@ -125,6 +125,14 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let package = need_str(p, "bundle_id")?;
             reject_ios_params(method, p, IOS_LAUNCH_PARAMS)?;
             let restart = opt_bool(p, "restart")?.unwrap_or(true);
+            if sim_core::launch::wants_intent(p) {
+                if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
+                    return Err(
+                        "`malloc_stack_logging` starts the app's launcher activity: leave out `activity` and `wait_foreground`".into()
+                    );
+                }
+                return launch_intent(&d.adb(android)?, package, restart, p);
+            }
             if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
                 if !restart {
                     return Err(
@@ -177,6 +185,28 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             null(d.adb(android)?.open_url(url))
         }
     }
+}
+
+/// `launch` with a named activity or `wait_foreground` (#2439), over adb: `activity` (default the
+/// launcher activity) goes into the `am start -W` that `intent` builds, `restart` stops the app
+/// first (`am force-stop`), and `wait_foreground` waits up to the start deadline (30 s) for the app to be in front. The
+/// answer is `launch`'s (`pid`, `activity`) with the start's `launch_state` and `total_time_ms`.
+fn launch_intent(adb: &sim_android::apps::Adb, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
+    let wait = sim_core::launch::wait_foreground(p)?;
+    let component = match sim_core::launch::activity(p)? {
+        Some(a) => sim_core::launch::component(package, a)?,
+        None => adb.launcher_activity(package)?,
+    };
+    let intent = sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&component))?;
+    if restart {
+        adb.terminate(package)?;
+    }
+    crate::android_intent::send(adb, &intent)?;
+    let pid = adb.wait_pid(package)?;
+    if wait {
+        adb.wait_foreground(package, adb.deadlines.start)?;
+    }
+    Ok(json!({"pid": pid, "activity": component}))
 }
 
 /// The longest `exec` `timeout_s`: a day.
@@ -2075,6 +2105,52 @@ mod tests {
         // Asking for nothing is fine.
         run(&mut s, "launch", json!({"bundle_id": "com.example.app", "args": [], "env": {}, "shaped": false})).expect("empty");
         assert_eq!(adb.calls().len(), 4, "only the last call ran adb (its stale-wrap look, then the launch)");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn launch_with_an_activity_builds_one_am_start() {
+        let (mut s, root, adb, _emulator) = session("launchintent");
+        let answer = run(&mut s, "launch", json!({"bundle_id": "com.example.app", "activity": ".MainActivity"})).expect("launch");
+        assert_eq!((&answer["pid"], &answer["activity"]), (&json!(4321), &json!("com.example.app/.MainActivity")));
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c == "shell am force-stop com.example.app"), "restart stops the app first: {calls:?}");
+        let start = calls.iter().find(|c| c.contains("am start")).expect("an am start");
+        assert!(start.contains("-W") && start.contains("-n 'com.example.app/.MainActivity'"), "{start}");
+        assert!(!calls.iter().any(|c| c.contains("query-activities")), "a named activity needs no lookup: {calls:?}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn launch_with_an_intent_refuses_what_it_cannot_send() {
+        let (mut s, root, adb, _emulator) = session("launchintentbad");
+        for (extra, says) in [
+            (json!({"activity": "com.other/.Main"}), "not com.example.app"),
+            (json!({"activity": 3}), "`activity` must be a string"),
+            (json!({"activity": ".Ma in"}), "component"),
+            (json!({"wait_foreground": "yes"}), "`wait_foreground` must be true or false"),
+            (json!({"activity": ".Main", "malloc_stack_logging": true}), "malloc_stack_logging"),
+        ] {
+            let mut p = json!({"bundle_id": "com.example.app"});
+            for (k, v) in extra.as_object().expect("object") {
+                p[k] = v.clone();
+            }
+            let err = run(&mut s, "launch", p).expect_err(says);
+            assert!(err.contains(says), "{err}");
+        }
+        assert!(adb.calls().iter().all(|c| !c.contains("am start") && !c.contains("force-stop")), "{:?}", adb.calls());
+        let gone = run(&mut s, "launch", json!({"bundle_id": "com.example.crash", "activity": ".Gone"})).expect_err("no class");
+        assert!(gone.contains("does not exist"), "{gone}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn launch_waits_for_the_app_to_come_to_the_front() {
+        let (mut s, root, _adb, _emulator) = session("launchfront");
+        // The fake guest keeps Settings in front, so Settings is up at once.
+        let answer = run(&mut s, "launch", json!({"bundle_id": "com.android.settings", "activity": ".Settings", "wait_foreground": true}))
+            .expect("front");
+        assert_eq!(answer["activity"], "com.android.settings/.Settings");
         std::fs::remove_dir_all(root).ok();
     }
 
