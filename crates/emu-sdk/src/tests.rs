@@ -1997,3 +1997,23 @@ fn rollback_renderer_waits_for_the_renderer_lock() {
     });
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn retry_decision_retries_only_transient_failures() {
+    use std::time::Duration;
+    for code in [18, 28, 35, 52, 56, 92] {
+        assert!(retry_decision(Some(code), "", 0).is_some(), "curl {code}");
+    }
+    let r = retry_decision(Some(22), "curl: (22) The requested URL returned error: 503", 0).expect("5xx retries");
+    assert_eq!(r, Retry { delay: Duration::from_secs(2), http1: false });
+    assert_eq!(retry_decision(Some(92), "", 1), Some(Retry { delay: Duration::from_secs(4), http1: true }));
+    assert_eq!(retry_decision(Some(56), "", 2).map(|r| r.delay), Some(Duration::from_secs(8)));
+    // Permanent: a 404, a full disk, a resume the server refuses, a signal.
+    assert_eq!(retry_decision(Some(22), "curl: (22) The requested URL returned error: 404", 0), None);
+    for code in [23, 33, 60] {
+        assert_eq!(retry_decision(Some(code), "", 0), None, "curl {code}");
+    }
+    assert_eq!(retry_decision(None, "", 0), None);
+    // Out of retries.
+    assert_eq!(retry_decision(Some(92), "", MAX_DOWNLOAD_RETRIES), None);
+}

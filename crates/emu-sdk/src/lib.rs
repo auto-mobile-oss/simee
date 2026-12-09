@@ -712,9 +712,15 @@ impl Sdk {
             return Ok(()); // complete; verified by the caller
         }
         self.say(&format!("downloading {} ({})", d.url, format_size(d.size)));
-        for attempt in 0..2 {
+        let mut restarted = false;
+        let mut transient = 0;
+        let mut http1 = false;
+        loop {
             let mut cmd = Command::new(&self.curl);
             cmd.args(["-fL", "--retry", "3", "-C", "-", "-o"]).arg(part).arg(&d.url);
+            if http1 {
+                cmd.arg("--http1.1");
+            }
             if self.quiet {
                 cmd.arg("-sS");
             }
@@ -723,14 +729,53 @@ impl Sdk {
                 return Ok(());
             }
             // 33: the server can't resume (no byte ranges); start over once.
-            if attempt == 0 && status.code() == Some(33) {
+            if !restarted && status.code() == Some(33) {
+                restarted = true;
                 let _ = std::fs::remove_file(part);
+                continue;
+            }
+            if let Some(retry) = retry_decision(status.code(), &stderr, transient) {
+                transient += 1;
+                http1 |= retry.http1;
+                self.say(&format!(
+                    "download interrupted ({}); retrying {transient}/{MAX_DOWNLOAD_RETRIES} in {}s, resuming the partial file",
+                    status.code().map_or("signal".to_owned(), |c| format!("curl exit {c}")),
+                    retry.delay.as_secs()
+                ));
+                std::thread::sleep(retry.delay);
                 continue;
             }
             return Err(Error::Command(curl_failure("downloading", &d.url, status.code(), &stderr, self.root(), Some(d.size))));
         }
-        Ok(())
     }
+}
+
+/// How many times a transient download failure is retried before it is reported.
+const MAX_DOWNLOAD_RETRIES: u32 = 3;
+
+/// What to do after a transient download failure.
+#[derive(Debug, PartialEq, Eq)]
+struct Retry {
+    /// Wait this long first (exponential: 2 s, 4 s, 8 s).
+    delay: std::time::Duration,
+    /// Pass `--http1.1` from now on: curl 92 is an HTTP/2 stream error.
+    http1: bool,
+}
+
+/// Whether a failed curl is worth retrying: `retried` retries have been made already. Transient
+/// are connection drops and timeouts (18, 28, 35, 52, 56, 92) and a 5xx answer (exit 22 with the
+/// status in stderr); a 404, a disk error or anything else fails at once, as does running out of
+/// retries.
+fn retry_decision(code: Option<i32>, stderr: &str, retried: u32) -> Option<Retry> {
+    if retried >= MAX_DOWNLOAD_RETRIES {
+        return None;
+    }
+    let transient = match code? {
+        18 | 28 | 35 | 52 | 56 | 92 => true,
+        22 => stderr.split("returned error:").nth(1).is_some_and(|r| r.trim_start().starts_with('5')),
+        _ => false,
+    };
+    transient.then(|| Retry { delay: std::time::Duration::from_secs(2 << retried), http1: code == Some(92) })
 }
 
 /// Bytes available to a user on the volume holding `path`; `None` where that isn't known
