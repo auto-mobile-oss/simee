@@ -261,10 +261,20 @@ pub const IOS_BLANKED: &str = "com.apple.springboard.hasBlankedScreen";
 pub use crate::a11y::ios_ax::SPRINGBOARD;
 
 /// The app in front of an iOS observation whose windows are front to back
-/// ([`crate::a11y::ios_ax::AppOrder::apply`]): the first app window's process, else
-/// SpringBoard's (home screen, lock screen).
+/// ([`crate::a11y::ios_ax::AppOrder::apply`]): the first app window's process, else an app on
+/// screen whose read failed, else SpringBoard's (home screen, lock screen). The helper reads only
+/// the apps on screen, and on iOS 26.5 an app just launched answers `AX 5` for its first seconds
+/// (#2898): it is in front, though none of its windows were read.
 pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
     let app = o.windows.iter().find(|w| w.kind == WindowKind::Application && !w.bundle_id.as_deref().is_some_and(springboard_hosted));
+    if app.is_none()
+        && let Some((bundle, pid)) = o.errors.iter().find_map(|e| {
+            let bundle = e.bundle_id.as_deref().filter(|b| *b != SPRINGBOARD && !springboard_hosted(b))?;
+            Some((bundle.to_owned(), e.pid))
+        })
+    {
+        return Some((bundle, pid));
+    }
     let front = app.or_else(|| o.windows.iter().find(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)))?;
     let bundle = front.bundle_id.clone().or_else(|| app.is_none().then(|| SPRINGBOARD.to_owned()))?;
     Some((bundle, front.pid))
@@ -444,7 +454,7 @@ pub fn ios_stock(states: Option<&[(String, u64)]>, apps: Option<&LaunchdApps>, p
 mod tests {
     use super::*;
     use crate::a11y::Role;
-    use crate::a11y::ios_ax::Window;
+    use crate::a11y::ios_ax::{ProcessError, Window};
 
     fn fixture(name: &str) -> String {
         let path = format!("{}/testdata/foreground/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -618,6 +628,38 @@ mod tests {
         let springboard = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![]));
         let f = ios(Some(0), Some(0), None, Some(&observation(vec![widgets, springboard])));
         assert_eq!((f.bundle_id.as_deref(), f.pid), (Some(SPRINGBOARD), Some(40)));
+    }
+
+    /// An app just launched on iOS 26.5 (#2898): on screen, but its accessibility read failed
+    /// (`AX 5`) for the first seconds, so only SpringBoard's windows are read. The app is in
+    /// front, not SpringBoard; SpringBoard's own failed read, a widget renderer's, or one with no
+    /// bundle id isn't an app in front, and a readable app window still comes first.
+    #[test]
+    fn ios_an_app_whose_read_failed_is_in_front() {
+        let springboard = || window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![]));
+        let failed = |pid, bundle: Option<&str>| ProcessError {
+            pid,
+            bundle_id: bundle.map(str::to_owned),
+            error: "com.apple.dt.xctest.automation-support.error 5 (AX 5)".into(),
+        };
+        let mut o = observation(vec![springboard()]);
+        o.errors = vec![failed(28099, Some("com.apple.Preferences"))];
+        let f = ios(Some(0), Some(0), None, Some(&o));
+        assert_eq!((f.bundle_id.as_deref(), f.pid, f.locked), (Some("com.apple.Preferences"), Some(28099), Some(false)));
+        // Not apps in front: SpringBoard's own failure, a widget renderer's, one without a bundle id.
+        o.errors = vec![failed(40, Some(SPRINGBOARD)), failed(76417, Some("com.apple.chrono.WidgetRenderer-Default")), failed(5, None)];
+        assert_eq!(ios_front(&o), Some((SPRINGBOARD.to_owned(), 40)));
+        // A readable app window wins over a failed read.
+        let mut o = observation(vec![
+            springboard(),
+            window(812, "com.apple.mobilesafari", WindowKind::Application, node(None, (1206, 2622), vec![])),
+        ]);
+        o.errors = vec![failed(28099, Some("com.apple.Preferences"))];
+        assert_eq!(ios_front(&o), Some(("com.apple.mobilesafari".to_owned(), 812)));
+        // Only a failed app read, no SpringBoard window: the app.
+        let mut o = observation(vec![]);
+        o.errors = vec![failed(28099, Some("com.apple.Preferences"))];
+        assert_eq!(ios_front(&o), Some(("com.apple.Preferences".to_owned(), 28099)));
     }
 
     /// An app over the lock screen (Camera): the keyguard shows, but the lock screen isn't in front.
