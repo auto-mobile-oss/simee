@@ -666,8 +666,8 @@ fn shell_capture_keeps_each_stream_to_its_cap_and_stops_past_its_time() {
     assert_eq!((ran.stdout.as_slice(), ran.code, ran.truncated, ran.stopped), (&b"hello\n"[..], Some(0), false, false));
     let ran = adb.shell_capture("nope", [64, 64], LIMIT, "w").expect("ran");
     assert_eq!((ran.stderr.as_slice(), ran.code), (&b"nope: not found\n"[..], Some(127)));
-    let ran = adb.shell_capture("echo hello", [3, 64], LIMIT, "w").expect("cut");
-    assert_eq!((ran.stdout.as_slice(), ran.code, ran.truncated, ran.stopped), (&b"hel"[..], None, true, true));
+    let ran = adb.shell_capture("echo abcdef", [3, 64], LIMIT, "w").expect("cut");
+    assert_eq!((ran.stdout.as_slice(), ran.code, ran.truncated, ran.stopped), (&b"abc"[..], None, true, true));
     let ran = adb.shell_capture("sleep", [64, 64], Duration::from_millis(300), "w").expect("stopped");
     assert!(ran.timed_out && ran.stopped && ran.code.is_none(), "{ran:?}");
     assert_eq!(adb.shell("echo after", LIMIT).map(|r| r.text), Ok("after\n".into()), "a new connection after the dropped ones");
