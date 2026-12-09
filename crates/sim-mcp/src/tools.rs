@@ -34,6 +34,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "fault",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
     "foreground",
+    // Wakes, dismisses and waits for the keyguard to clear: about 1 to 5 s, up to timeout_s (20) (#2450).
+    "wake_and_unlock",
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",

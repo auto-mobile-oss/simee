@@ -39,11 +39,13 @@ use crate::pointer_mark::{self, PointerMark};
 pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
+mod act;
 mod app_state;
 mod golden;
 mod park;
 mod paste;
 mod text;
+pub(crate) use act::{act_node, global as global_action};
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
 pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
@@ -1860,6 +1862,74 @@ fn foreground_native_answer(
         return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
     }
     Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), o.ok().as_ref()).to_json())
+}
+
+/// `wake_and_unlock`'s native path on iOS (#2450): `sim_core::wake_unlock`'s plan with Home to
+/// wake the screen and a swipe up from the bottom edge to dismiss the lock screen (simulators have
+/// no passcode), each through the device's input worker as `button` and `swipe` send them, and
+/// SpringBoard's lock and blanking states read through CoreSimulator between steps.
+fn wake_and_unlock(s: &mut Session, p: &Value, device: Device) -> Result<Value, String> {
+    let plan = crate::android_wake_unlock::plan(sim_core::platform::Platform::Ios, p)?;
+    if device.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted; boot it first", device.info().name));
+    }
+    let mut target = json!({"device": device.info().udid});
+    if let Some(set) = p.get("set").filter(|v| !v.is_null()) {
+        target["set"] = set.clone();
+    }
+    let mut u = IosUnlock { s, target, device, start: Instant::now() };
+    sim_core::wake_unlock::run(&mut u, &plan).map(|o| o.to_json())
+}
+
+/// An iOS device driven by `wake_and_unlock`; `target` names it (and its set) for the input calls.
+struct IosUnlock<'a> {
+    s: &'a mut Session,
+    target: Value,
+    device: Device,
+    start: Instant,
+}
+
+impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
+    fn read(&mut self) -> Result<sim_core::foreground::Foreground, String> {
+        use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
+        let lockstate = self.device.notification_state(IOS_LOCKSTATE).map_err(|e| format!("SpringBoard's lock state: {e}"))?;
+        let blanked = self.device.notification_state(IOS_BLANKED).ok();
+        Ok(sim_core::foreground::ios(Some(lockstate), blanked, None, None))
+    }
+
+    fn wake(&mut self) -> Result<(), String> {
+        let mut p = self.target.clone();
+        p["button"] = json!("home");
+        input(self.s, "button", &p).map(drop)
+    }
+
+    fn dismiss(&mut self) -> Result<(), String> {
+        let (w, h) = screen_size(self.s, &self.target)?;
+        let (x, bottom) = (f64::from(w) / 2.0, f64::from(h.saturating_sub(1)));
+        let mut p = self.target.clone();
+        for (k, v) in [("x1", x), ("y1", bottom), ("x2", x), ("y2", f64::from(h) / 2.0)] {
+            p[k] = json!(v);
+        }
+        p["edge"] = json!("bottom");
+        p["duration_ms"] = json!(300);
+        input(self.s, "swipe", &p).map(drop)
+    }
+
+    fn pin_bouncer(&mut self) -> Result<Option<bool>, String> {
+        Err("iOS simulators have no passcode".into())
+    }
+
+    fn enter(&mut self, _: &sim_core::wake_unlock::Pin) -> Result<(), String> {
+        Err("iOS simulators have no passcode".into())
+    }
+
+    fn pause(&mut self, d: Duration) {
+        sleep(d);
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
 }
 
 /// `simctl` in `d`'s own device set.
@@ -5137,6 +5207,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             |_| None,
             (|s: &mut Session| s.device(p), |s: &mut Session, d: Device| foreground(s, &d)),
             (|s: &mut Session| foreground_stock_check(s, p), |_: &mut Session, d: Device| foreground_stock(&d)),
+        ),
+        // Wake and unlock (#2450). Native is the HID and SpringBoard's lock state; the stock tools
+        // send no input, so there is no stock path.
+        "wake_and_unlock" => crate::backend::run(
+            "wake_and_unlock",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |s: &mut Session, d: Device| wake_and_unlock(s, p, d)),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("simctl sends no input: no stock wake_and_unlock".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> { Err("simctl sends no input: no stock wake_and_unlock".into()) },
+            ),
         ),
         // An app's lifecycle (#2442). Two backends (#2428): native is libproc, `foreground`'s
         // native read, the HID and kill(2); stock is `simctl spawn`'s launchctl, the host's ps and

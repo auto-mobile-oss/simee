@@ -93,6 +93,7 @@ speedup.
 | `multi_touch` with 3-5 fingers⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_path`⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
 | `drag_and_drop` (list reorder)⁶ | not run | not run | pass⁶ | not run | not run | pass⁶ | not run |
+| `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -148,6 +149,17 @@ speedup.
    200 ms) made the list `2 3 4 1 5 6 7 8`, and Row 8 back up to the top `8 2 3 4 1 5 6 7`, on
    both runtimes; `drag-path 1057 880 1057 1300 1057 1560 --hold-ms 300` then moved Row 3 to
    seventh place (`8 2 4 1 5 6 3 7`). Not run: iOS 18, 27.0 and 27.1, and Photos.
+
+7. `act` on iOS nodes (#2429, docs/observe.md "Actions on iOS"): UIKit's accessibility action
+   numbers were read from iOS 26.5 and checked on 26.5 and 27.2 (iPhone 17 clones, 2026-12-08):
+   click, increment/decrement, scroll pages, custom actions, dismiss, activate_link, focus,
+   long_click. A runtime outside iOS 26.5 through 27.2 answers `unsupported` for them, before
+   anything is sent; `long_click` and `press_and_hold` (simee's input) still run. The hit test
+   for simee's presses was checked on iOS 27.2 (24B8117, iPhone 17 Pro, 2026-12-08) in Settings: a
+   row under the keyboard and one under the floating search field were refused naming them, with
+   nothing sent; a row clear of both was pressed at its center; a row whose center was under the
+   search field was pressed at a point of it showing above (it opened); a refused `click`
+   (-25200) and a refused `focus` were tapped after a read showed them unchanged.
 
 ## Safe areas and the sensor housing (#1511)
 

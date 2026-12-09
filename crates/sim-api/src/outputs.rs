@@ -229,7 +229,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string}]"),
     (
         "tooling_inventory",
-        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+        r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
@@ -885,8 +885,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, backend_used?: string}"),
-    ("global_action", "{accepted: boolean, action: string}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string}"),
+    ("global_action", "{accepted: boolean, action: string, via?: string}"),
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
@@ -903,6 +903,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{bundle_id: string|null, pid: number|null, activity: string|null, task_id: number|null, user: number|null,
             screen_on: boolean|null, locked: boolean|null, keyguard_showing: boolean|null, secure: boolean|null,
             rotation: number|null, orientation: string|null, app_switcher: boolean|null, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "wake_and_unlock",
+        r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
     (

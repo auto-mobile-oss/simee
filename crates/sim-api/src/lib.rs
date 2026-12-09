@@ -48,6 +48,7 @@ mod android_system;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
+mod android_wake_unlock;
 mod app_bundle;
 mod app_info;
 mod app_state;

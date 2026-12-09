@@ -127,9 +127,72 @@ Bad parameters are the API's usual refusal and carry no code.
   because the reader may have performed it before it closed (another client's `observe_stop`, a
   restart, a crash before its answer). That error has the code `ambiguous` (`ambiguous: the action may or may not have run: ...`):
   observe the screen before sending it again.
+- iOS (#2429): see [Actions on iOS](#actions-on-ios).
 - The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON] [--expect JSON]`, `simee
   global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing
   the method's answer as one JSON line.
+
+### Actions on iOS
+
+iOS's `act` (#2429) runs in the device's accessibility helper (`axserver`, the one `observe` keeps),
+with simee's HID input where UIKit has no accessibility action. Each call reads the screen first, finds
+the node by window `id` and `key` exactly as that read's frame keys it, checks `expect`, and performs
+the action on the node's AX element from that same read, so nothing is acted on that the read didn't
+show; a window or key that is gone is `stale`. The names are Android's where iOS has the same action
+(`sim_a11y::ios_act`), and the numbers are UIKit's (UIAccessibility's
+`_iosAccessibilityPerformAction:withValue:fencePort:`, read from iOS 26.5 and checked on 26.5 and 27.2):
+
+| `action` | What runs |
+| --- | --- |
+| `click` | `accessibilityActivate` (2010). When the app refuses it (some table rows answer -25200), a tap on the node, as XCUITest's `tap()` does (see below) |
+| `long_click`, `press_and_hold {duration_ms?}` | A press held on the node through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
+| `increment`, `decrement` | 2004, 2005 (a slider, a stepper, anything adjustable) |
+| `show_on_screen` | Scroll to visible (2003); an element already on screen may answer `accepted: false` |
+| `scroll_forward`, `scroll_down`, `page_down` / `scroll_backward`, `scroll_up`, `page_up` / `scroll_right`, `page_right` / `scroll_left`, `page_left` | A page of a scroll view or list (2006 / 2007 / 2008 / 2009): forward moves the content toward its end |
+| `dismiss` | Escape (2013): closes a menu, sheet or popover |
+| `focus` | Native focus (2044); a tap on the node when refused, as for `click` |
+| `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
+| `activate_link {text?, occurrence?}` | The node itself when it is a link; else the `occurrence`-th link (from 0, in reading order) under it whose label is `text`, case ignored (a WebKit `<a>` and the link inside it count once), activated with 2010. The answer's `link` names it; no match answers `accepted: false, offered: false` |
+| `set_text`, `append_text`, `clear_text` | Text edits through HID (#2434) |
+
+The answer is Android's `{accepted, offered, window, key, action}` plus `via` (`ax` or `hid`),
+`ax_error` (the action's AX error; 0 when accepted) and `backend_used` (`native`; simctl has no element
+actions, so `backend: stock` answers `unsupported`). `accepted` is the app's answer to the action, not
+proof the screen changed: observe after it.
+
+simee's presses land only where the node is what a finger touches (`sim_a11y::ios_act::press_point`):
+the node's center, else the point of its visible part nearest the center, where in the same read no
+window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
+no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
+node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
+a banner, Control Center). Elements whose box spans their whole window are UIKit's containers and
+cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
+where a touch dismisses the sheet. Points are in the display's pixels as the interface is turned (a
+landscape iPhone's 2622x1206), the space of the helper's boxes and of `tap`. A node drawn by another
+process inside the window (a remote view: the share sheet's items, whose boxes the helper reads in
+the sheet's own space) is never pressed. Overlap within a window is judged by sibling order, later
+on top, which a table's pinned section header can break, and the read is a few milliseconds old when
+the press lands. A node with no such point gets no press: a long press is refused with an error
+naming what covers it (its window, role, label and key), saying it is off screen (`show_on_screen` or
+scroll first) or that a remote view draws it, and nothing is sent.
+
+The tap after a refused `click` or `focus` is a second attempt, so `via: hid` means two: the AX
+action that answered a failure, then the tap. An action can run and still answer a failure (a web
+field takes focus and answers -25200), so the tap needs a read after the refusal in which the node is
+still there and unchanged (label, value, checked, selected, focused, enabled, and its window's
+element count); a node that changed or went away, or one covered as above, is not tapped, and the
+answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An action is sent once:
+a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
+numbers above are ever sent, and the helper itself refuses any other number from any client: others
+can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value
+isn't a point). The numbers were read from iOS 26.5 and checked on 26.5 and 27.2, so the actions
+they carry answer `unsupported` on a runtime outside iOS 26.5 through 27.2 (`long_click` and
+`press_and_hold`, simee's input, still run there).
+
+`global_action` on iOS runs `home` (the Home button, `via: hid`). iOS has no back, and the App
+Switcher, Notification Center and Control Center have no accessibility call a simulator process may
+make (AXSpringBoardServer's `openAppSwitcher`, `showNotificationCenter` and `showControlCenter:` do
+nothing from one), so those answer `unsupported`: swipe from the screen's edge instead.
 
 ## The envelope
 
@@ -293,7 +356,11 @@ each when not empty. A client that needs both reads them there.
 `native.base_class` its class and its UIKit base class. The others, when the helper read them:
 `placeholder`, `view_controller`, `view_controller_title`, `url`, `window_context`,
 `window_display`, `native_focus`, `user_interaction_enabled`, `pid` (content another process
-draws, under a remote element), `remote` and `remote_error`.
+draws, under a remote element), `remote` and `remote_error`. A remote view's content (a share
+sheet's items, drawn by a view service) is read in that process's own space and moved into the
+window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
+`remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
+space).
 
 Actions are Android's names in snake case (`click`, `scroll_forward`, `set_text`). A custom action is
 `custom:<label>`, or `custom:<id>` with the action's numeric id when it has no label.
@@ -998,6 +1065,11 @@ the read in which a process first failed; one that first fails later starts the 
    (`sim_core::a11y::watch::keep_failed`), so a failed read is not reported as the app's windows
    going away and coming back; `observe` leaves them out, and says them in the frame's `errors`, as does
    every diff in which the list changed.
-7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Actions are
-   Android's only: iOS's `act` and `global_action` answer `unsupported`, and what `act` does there
-   is undecided. `hit_test` reads an observe frame, so it works on iOS as it does on Android.
+7. The reader has five ops (`observe`, `watch`, `unwatch`, `ping`, `release`). Decided for iOS
+   (#2429): `act` runs the accessibility helper's actions (`AXUIElementPerformAction` on the element
+   the call's own read found) and simee's HID input where UIKit has none ([Actions on
+   iOS](#actions-on-ios)); an element AX refuses is tapped for `click` and `focus`, and the
+   simee-installed XCTest runner (#2458) is not a fallback yet. Custom actions aren't listed in a
+   node's `actions` (reading them for every node would slow every read): `act` with `custom:<name>`
+   answers the names. `global_action` is `home` only. `hit_test` reads an observe frame, so it works
+   on iOS as it does on Android.

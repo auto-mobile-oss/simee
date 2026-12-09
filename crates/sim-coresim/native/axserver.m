@@ -15,6 +15,9 @@
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
 //                      "prior_app_accessibility":bool,"turned_off":bool} (Automation mode, below)
+//   {"op":"act","ax":<identity>,"action":<n>[,"value":v][,"custom":<name>]}
+//                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
+//                     (Acting, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     frames until the client closes the connection (Watching, below)
@@ -100,6 +103,19 @@
 // --switches` alone only prints them.
 // Every observe answer says whether automation mode was on ("automation").
 //
+// Acting (#2429; sim_a11y::ios_act). `act` performs one accessibility action on an element the last
+// `observe` read, named by its identity ("ax", as that read gave it): AXUIElementPerformAction, or
+// AXUIElementPerformActionWithValue with "value". The elements of the last read are kept (only
+// until the next one), so the element is the one the host located in that read: an identity the
+// last read didn't hold answers {"t":"error","code":"stale"}. The action numbers are UIKit's
+// (UIAccessibility's _iosAccessibilityPerformAction:withValue:fencePort:, iOS 26.5 and 27.2):
+// 2003 scroll to visible, 2004/2005 increment/decrement, 2006-2009 a page down/up/right/left,
+// 2010 activate, 2013 escape, 2021 a custom action by its identifier, 2044 native focus. With
+// "custom", the element's custom actions (attribute 2036) are read and the one whose name is
+// "custom" is performed by its identifier (2021); "offered" says whether there was one, and
+// "custom_actions" lists their names. "accepted" is whether the action's AX error was 0
+// ("ax_error"); it is the app's answer to the action, not proof the screen changed.
+//
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
@@ -107,6 +123,7 @@
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
+//          "remote_frame":[x,y,w,h] (a read remote element's own frame in its own process's space),
 //          "remote_error","children":[node]}
 //   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
 //   frame that isn't finite does.
@@ -138,6 +155,12 @@ static int (*ObserverAdd)(AXObserverRef, AXUIElementRef, int, void *);
 static CFRunLoopSourceRef (*ObserverSource)(AXObserverRef);
 static AXUIElementRef (*SystemWide)(void);
 static int (*PerformAction)(AXUIElementRef, int);
+// Acting's: optional, so a runtime without them still observes (`act` answers unavailable).
+static int (*PerformActionWithValue)(AXUIElementRef, int, CFTypeRef);
+static int (*CopyAttributeValue)(AXUIElementRef, int, CFTypeRef *);
+// The elements the last observe read, by identity (only `observe` and `act` touch it, under
+// gRequestLock).
+static NSMutableDictionary<NSString *, id> *gElements;
 static Boolean (*AutomationEnabled)(void);
 static void (*SetAutomationEnabled)(Boolean);
 static id gFramework;
@@ -202,6 +225,8 @@ static NSString *load(void) {
     ObserverSource = dlsym(RTLD_DEFAULT, "AXObserverGetRunLoopSource");
     SystemWide = dlsym(RTLD_DEFAULT, "AXUIElementCreateSystemWide");
     PerformAction = dlsym(RTLD_DEFAULT, "AXUIElementPerformAction");
+    PerformActionWithValue = dlsym(RTLD_DEFAULT, "AXUIElementPerformActionWithValue");
+    CopyAttributeValue = dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
     AutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSAutomationEnabled");
     SetAutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSSetAutomationEnabled");
     if (!CreateAppElement) return @"_AXUIElementCreateAppElementWithPid";
@@ -335,6 +360,11 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
         return;
     }
     // The remote root is the element itself, seen from its own process: its children hang here.
+    // Its frame there is in that process's space (a share sheet's view service has its own origin,
+    // #2838): the host maps the subtree by where the element is here (sim_core's ios_ax).
+    id subAttrs = sub[@"UIAccessibilitySnapshotKeyAttributes"];
+    NSArray *own = [subAttrs isKindOfClass:NSDictionary.class] ? frame(attr(subAttrs, A_FRAME)) : nil;
+    if (own) node[@"remote_frame"] = own;
     NSMutableArray *kids = node[@"children"];
     id children = sub[@"UIAccessibilitySnapshotKeyChildren"];
     if ([children isKindOfClass:NSArray.class])
@@ -352,7 +382,9 @@ static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NS
     pid_t pid = 0;
     if (el) {
         PidOf(el, &pid);
-        node[@"ax"] = identity(el);
+        NSString *ax = identity(el);
+        node[@"ax"] = ax;
+        if (gElements && !gElements[ax]) gElements[ax] = (__bridge id)el;
     }
     node[@"pid"] = @(pid ? pid : owner);
     NSDictionary *attrs = snap[@"UIAccessibilitySnapshotKeyAttributes"];
@@ -482,6 +514,7 @@ static NSDictionary *observe(NSDictionary *req) {
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
     reassert();
     BOOL enabledNow = ensureEnabled();
+    gElements = [NSMutableDictionary dictionary];
     NSMutableArray *processes = [NSMutableArray array];
     NSMutableSet *done = [NSMutableSet set];
     NSNumber *sb = number(req[@"springboard"]);
@@ -497,6 +530,55 @@ static NSDictionary *observe(NSDictionary *req) {
     }
     return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
+}
+
+// ---- Acting --------------------------------------------------------------------------------
+
+static const int ACTION_CUSTOM = 2021, ATTRIBUTE_CUSTOM_ACTIONS = 2036;
+
+// The action numbers this helper performs (sim_a11y::ios_act::ax, checked on iOS 26.5 and 27.2):
+// scroll to visible through page left (2003-2010), escape (2013) and native focus (2044); custom
+// actions go by name through 2021. Any other number is refused for every client: some abort the
+// app that receives them (2014, scroll to a point, aborts SpringBoard without a point).
+static BOOL allowedAction(int n) {
+    return (n >= 2003 && n <= 2010) || n == 2013 || n == 2044;
+}
+
+static NSDictionary *act(NSDictionary *req) {
+    if (!PerformAction || !PerformActionWithValue || !CopyAttributeValue)
+        return @{@"t": @"error", @"code": @"unavailable", @"message": @"AXUIElementPerformActionWithValue"};
+    NSString *ax = [req[@"ax"] isKindOfClass:NSString.class] ? req[@"ax"] : nil;
+    NSNumber *action = number(req[@"action"]);
+    NSString *custom = [req[@"custom"] isKindOfClass:NSString.class] ? req[@"custom"] : nil;
+    if (!ax || (!action && !custom)) return @{@"t": @"error", @"code": @"bad_request", @"message": @"act needs ax and action or custom"};
+    if (!custom && !allowedAction(action.intValue))
+        return @{@"t": @"error", @"code": @"bad_request", @"message": [NSString stringWithFormat:@"action %d isn't one this helper performs", action.intValue]};
+    id el = gElements[ax];
+    if (!el) return @{@"t": @"error", @"code": @"stale", @"message": @"the last read holds no such element: observe again"};
+    AXUIElementRef ref = (__bridge AXUIElementRef)el;
+    if (custom) {
+        CFTypeRef v = NULL;
+        NSMutableArray *names = [NSMutableArray array];
+        id identifier = nil;
+        if (CopyAttributeValue(ref, ATTRIBUTE_CUSTOM_ACTIONS, &v) == 0 && v) {
+            id list = CFBridgingRelease(v);
+            for (id a in [list isKindOfClass:NSArray.class] ? list : @[]) {
+                if (![a isKindOfClass:NSDictionary.class]) continue;
+                NSString *name = text(a[@"CustomActionName"]);
+                if (!name) continue;
+                [names addObject:name];
+                if (!identifier && [name isEqualToString:custom]) identifier = a[@"CustomActionIdentifier"];
+            }
+        }
+        if (!identifier)
+            return @{@"t": @"acted", @"accepted": @NO, @"ax_error": @0, @"offered": @NO, @"custom_actions": names};
+        int rc = PerformActionWithValue(ref, ACTION_CUSTOM, (__bridge CFTypeRef)identifier);
+        return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc), @"offered": @YES, @"custom_actions": names};
+    }
+    id value = req[@"value"];
+    int rc = value && value != NSNull.null ? PerformActionWithValue(ref, action.intValue, (__bridge CFTypeRef)value)
+                                           : PerformAction(ref, action.intValue);
+    return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc)};
 }
 
 // ---- Watching ------------------------------------------------------------------------------
@@ -1013,6 +1095,7 @@ static void serve(int fd) {
             else if ([op isEqual:@"observe"]) msg = observe(req);
             else if ([op isEqual:@"settle"]) msg = settle(req);
             else if ([op isEqual:@"automation"]) msg = automation(req);
+            else if ([op isEqual:@"act"]) msg = act(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;

@@ -6,6 +6,10 @@ use super::*;
 const KEYBOARD: &str = include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json");
 const ALERT: &str = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
 const WEB: &str = include_str!("../testdata/a11y-axserver-web-ios27.2.json");
+// Safari's share sheet (#2838, iOS 27.2), portrait and turned to landscape right: its items are
+// drawn by a view service (another process) and read in that view's own space, from its origin.
+const SHARE: &str = include_str!("../testdata/a11y-axserver-share-ios27.2.json");
+const SHARE_LANDSCAPE: &str = include_str!("../testdata/a11y-axserver-share-landscape-ios27.2.json");
 
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 
@@ -562,4 +566,93 @@ fn only_a_read_the_helper_didnt_answer_goes_on_to_stock_defaults() {
     assert_eq!(after_unanswered(&argv(&["read", "d"])), Fallback::Stock);
     assert_eq!(after_unanswered(&argv(&["write", "d", "k", "-string", "v"])), Fallback::Fail);
     assert_eq!(after_unanswered(&argv(&["delete", "d", "k"])), Fallback::Fail);
+}
+
+/// The share sheet's host (the `AXRemoteElement` its view service draws in) in Safari's window.
+fn share_host(o: &Observation) -> (&Window, &A11yNode) {
+    o.windows
+        .iter()
+        .find_map(|w| all(&w.root).into_iter().find(|n| n.native.get("remote_offset").is_some_and(|v| v != &json!([0, 0]))).map(|n| (w, n)))
+        .expect("the share sheet's host")
+}
+
+#[test]
+fn a_share_sheets_items_are_placed_where_the_sheet_shows() {
+    // The sheet shows at the bottom of the screen, at (27, 1441) pixels; its service puts its items
+    // from its own origin (News at 59, 387 pixels there).
+    let o = observe(SHARE);
+    let (safari, host) = share_host(&o);
+    assert_eq!(host.bounds, Some(Bounds { x: 27, y: 1441, width: 1152, height: 1154 }));
+    assert_eq!(host.native["remote_offset"], json!([27, 1441]));
+    let news = all(&safari.root).into_iter().find(|n| n.label.as_deref() == Some("News") && n.role == Role::ListItem).expect("News");
+    assert_eq!(news.bounds, Some(Bounds { x: 86, y: 1828, width: 246, height: 361 }));
+    assert_eq!(news.native.get("remote_view"), Some(&json!(true)));
+    // The service's root view spans the sheet, and every item of it is inside the sheet.
+    let toolbar = labeled(safari, "Toolbar").expect("the service's toolbar");
+    assert_eq!(toolbar.bounds, host.bounds);
+    let sheet = host.bounds.expect("bounds");
+    for n in all(host).into_iter().skip(1) {
+        assert_eq!(n.native.get("remote_view"), Some(&json!(true)), "{}", key(n));
+        if let Some(b) = n.bounds.filter(|b| b.width > 0 && b.height > 0) {
+            assert!(b.x >= sheet.x && b.y >= sheet.y && b.x + b.width <= sheet.x + sheet.width, "{} at {b:?} outside {sheet:?}", key(n));
+        }
+    }
+    // The host itself is Safari's, not the service's.
+    assert_eq!(host.native.get("remote_view"), None);
+}
+
+#[test]
+fn a_share_sheet_in_landscape_is_placed_in_the_turned_interfaces_space() {
+    // Landscape right: the window is 874 x 402 points and the sheet shows from x 87 points; the
+    // helper's frames are already in the interface's space, so only the host's offset applies.
+    let o = observe(SHARE_LANDSCAPE);
+    let (safari, host) = share_host(&o);
+    assert_eq!(safari.bounds, Some(Bounds { x: 0, y: 0, width: 2622, height: 1206 }));
+    assert_eq!(host.bounds, Some(Bounds { x: 261, y: 3, width: 2098, height: 1203 }));
+    assert_eq!(host.native["remote_offset"], json!([261, 3]));
+    let news = all(&safari.root).into_iter().find(|n| n.label.as_deref() == Some("News") && n.role == Role::ListItem).expect("News");
+    assert_eq!(news.bounds, Some(Bounds { x: 380, y: 449, width: 246, height: 361 }));
+}
+
+#[test]
+fn web_content_shares_its_hosts_space_and_stays_put() {
+    // The web view's own frame in WebContent is the host's, so its page doesn't move; it is still
+    // content another process draws.
+    let o = observe(SHARE);
+    let safari = o.windows.iter().find(|w| w.class.as_deref() == Some("MobileSafariWindow")).expect("Safari's window");
+    let web_host =
+        all(&safari.root).into_iter().find(|n| n.native.get("remote_offset") == Some(&json!([0, 0]))).expect("the web view's host");
+    let link = all(web_host).into_iter().find(|n| n.label.as_deref() == Some("Learn more")).expect("the link");
+    assert_eq!(link.native.get("remote_view"), Some(&json!(true)));
+    assert_eq!(link.bounds.map(|b| (b.x, b.width, b.height)), Some((480, 246, 63)));
+}
+
+#[test]
+fn a_remote_view_in_a_remote_view_moves_by_both_and_an_older_helpers_answer_by_neither() {
+    // Outer host at (10, 20) points, its service's root at its own origin; in it, an inner host at
+    // (5, 5) whose own process puts its root at (100, 100) and a leaf there.
+    let leaf = json!({"class": "UIView", "label": "leaf", "frame": [100.0, 100.0, 2.0, 2.0]});
+    let inner = json!({"class": "AXRemoteElement", "pid": 3, "frame": [5.0, 5.0, 2.0, 2.0], "remote_frame": [100.0, 100.0, 2.0, 2.0], "children": [leaf]});
+    let outer = json!({"class": "AXRemoteElement", "pid": 2, "frame": [10.0, 20.0, 50.0, 50.0], "remote_frame": [0.0, 0.0, 50.0, 50.0], "children": [inner]});
+    let answer = |host: Value| {
+        json!({"t": "observe", "v": 1, "processes": [{"pid": 1, "bundle": "a.b", "role": "app", "tree": {
+            "class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0.0, 0.0, 402.0, 874.0], "children": [host]}]}}]})
+    };
+    let read = |v: Value| match parse(v.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => unreachable!(),
+    };
+    let o = read(answer(outer.clone()));
+    let leaf_of = |o: &Observation| labeled(&o.windows[0], "leaf").and_then(|n| n.bounds);
+    // (100, 100) + (15 - 100, 25 - 100) = (15, 25) points: on the inner host, at 3x.
+    assert_eq!(leaf_of(&o), Some(Bounds { x: 45, y: 75, width: 6, height: 6 }));
+    let inner_host = &o.windows[0].root.children[0].children[0];
+    assert_eq!((inner_host.bounds.map(|b| (b.x, b.y)), &inner_host.native["remote_offset"]), (Some((45, 75)), &json!([-255, -225])));
+    // An answer without `remote_frame` (a helper before #2838) is read as it was.
+    let mut old = outer;
+    old.as_object_mut().expect("object").remove("remote_frame");
+    old["children"][0].as_object_mut().expect("object").remove("remote_frame");
+    let o = read(answer(old));
+    assert_eq!(leaf_of(&o), Some(Bounds { x: 300, y: 300, width: 6, height: 6 }));
+    assert!(all(&o.windows[0].root).iter().all(|n| !n.native.contains_key("remote_offset") && !n.native.contains_key("remote_view")));
 }

@@ -140,6 +140,16 @@ conflict. Don't put tables, headings or text that depends on order here.
   benchmark exists (`scripts/bench/environment.sh`, "The environment benchmark" above) and has not
   been run on a Mac; only the Linux lavapipe smoke runs above exist, and they can't show a
   shader's cost (see their notes). 4 and 9 devices (`--devices "4 9"`) are unmeasured too.
+  A loaded-host smoke run on an Apple M3 Max (not an M1; 2026-12-09, simee 7142e35fc, 1-minute
+  load 54-59 on 16 CPUs from other lanes' builds and devices, `--no-quiet-gate`, NOT PUBLISHABLE:
+  `scripts/bench/environment.sh --environments "off daylight" --frames 300 --rounds 3
+  --no-quiet-gate`, 1 device, the default window, medians of 3 rounds). GPU time p50 / p95: off
+  2.35 / 2.40 ms, daylight low 2.55 / 2.63 ms, medium 2.76 / 4.06 ms, high 3.14 / 5.69 ms, auto
+  2.59 / 5.68 ms (it ended at high in 2 of 3 rounds). No frame's GPU time was over 16.7 ms at any
+  level; the governor stepped only once (auto, round 1, ending at low). The levels' order shows here
+  where the 2026-12-04 M3 Max smoke (#1440's comments) saw daylight's levels within 0.01 ms of each
+  other; the GPU was shared with other lanes' devices, so read this as the levels' order, not their
+  cost. The quiet-host M1 run is still the row to publish.
 - Jogging at 60 fps or more (#1383): the `jogging-moving` scene (the trail backdrop, 1, 4 or 8
   samples by quality, and the glass) on an Apple M1 at the default window, frame time and GPU time
   p50 and p95 at each quality level, under the quiet-host protocol (`scripts/bench/environment.sh
