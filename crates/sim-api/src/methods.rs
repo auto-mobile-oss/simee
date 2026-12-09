@@ -1251,6 +1251,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
+        "screen_lock",
+        "device, pin?, password?, none?, old?, backend?(auto|native|stock)",
+        "Android's screen lock (#2473): set a PIN (digits, 4+) or a password (printable ASCII, 4+), or clear the lock with \
+         none: true; exactly one of the three. old is the credential in force now, which the framework needs to change or \
+         clear a lock that is set. `locksettings` exits 0 on failure, so its output is read. A credential is a secret: it is \
+         never logged or echoed, and `commands` shows it as ***. Returns {lock: pin|password|none, commands, backend_used}. \
+         backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -2622,6 +2631,7 @@ const ANDROID_ONLY: &[&str] = &[
     "window_mode",
     "connectivity",
     "display_profile",
+    "screen_lock",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -7069,6 +7079,10 @@ pub(crate) mod tests {
         ),
         ("push_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "screen_lock",
+            "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",
+        ),
         (
             "display_profile",
             "reads overlays in the guest, which the shared fake adb's host sh lacks: android_display_profile.rs runs it on a fake guest",

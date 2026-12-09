@@ -30,7 +30,7 @@ for command in gh jq timeout; do
 done
 
 endpoint="/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100"
-remedy='Is a simee-mac runner online (gh api repos/kaeawc/simee/actions/runners)? Both may be busy with other runs. To send every macOS job to hosted runners, set the SIMEE_MAC_POOL_ENABLED variable to false and use "Re-run all jobs" (re-running only failed jobs keeps the old route; docs/development.md "Self-hosted macOS runners").'
+remedy='Is a simee-mac runner online (gh api repos/auto-mobile-oss/simee/actions/runners)? Both may be busy with other runs. To send every macOS job to hosted runners, set the SIMEE_MAC_POOL_ENABLED variable to false and use "Re-run all jobs" (re-running only failed jobs keeps the old route; docs/development.md "Self-hosted macOS runners").'
 start="$("$now_cmd" +%s)"
 deadline=$((start + threshold + 2 * interval))
 first=1

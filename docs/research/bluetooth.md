@@ -3,7 +3,7 @@
 How the stock emulator gives an Android guest a Bluetooth controller and a UWB chip, what the
 guest needs from them, and what emu does. Evidence: the API 36 `google_apis` arm64 image, booted
 on emu and on the stock emulator 37.2.13 (build 16740729) on 2026-11-25, plus the AOSP sources
-named below. Issue [#31](https://github.com/kaeawc/simee/issues/31).
+named below. Issue [#31](https://github.com/auto-mobile-oss/simee/issues/31).
 
 ## What the guest does
 
