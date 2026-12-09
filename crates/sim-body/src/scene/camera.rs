@@ -9,6 +9,16 @@
 //! and two values blend (the desktop's `Lerp`): every change of view is a motion of it.
 //! [`Camera::solve`] turns it into matrices for one frame against that frame's [`Framing`].
 //! [`Turn`] is the device's own flip and spin in the scene, blended the same way.
+//!
+//! The camera has a lens (#2156): a focal length ([`Camera::lens_mm`], a full-frame equivalent:
+//! the vertical field of view is that of a 24 mm-high sensor behind it), where it focuses
+//! ([`Focus`]: the live screen, the body or a distance) and how wide it opens ([`Camera::aperture`],
+//! one over the f-number). The world is in real millimeters and the eye stands at a real distance,
+//! so the lens is a physical one: its entrance pupil is `lens_mm / f_number` wide. A pinhole (the
+//! default) draws everything sharp; an open lens is drawn by aperture accumulation
+//! ([`Camera::solve_lens`]: the eye moved across the pupil, the view re-aimed so the focus plane
+//! holds still, and the draws averaged). The center of the pupil is the pinhole's view, so a pick
+//! or a locate through [`Camera::solve`] lands exactly where the sharp parts of the picture are.
 
 use std::f32::consts::{PI, TAU};
 
@@ -115,9 +125,24 @@ pub fn nearest_turn(angle: f32, from: f32) -> f32 {
     angle + ((from - angle) / TAU).round() * TAU
 }
 
-/// The vertical field of view, radians. One lens for every view: face-on, the screen's plane is
-/// square to it, so perspective maps it to the window by a uniform scale (1:1 is exact).
+/// The default lens's vertical field of view, radians. Face-on, the screen's plane is square to
+/// the view, so perspective maps it to the window by a uniform scale (1:1 is exact) with any lens.
 pub const FOVY: f32 = 24.0 * PI / 180.0;
+/// The height of the sensor a focal length is measured against, mm: full frame.
+pub const SENSOR_H_MM: f32 = 24.0;
+/// The focal length whose field of view is [`FOVY`] (`12 / tan 12°`): the default lens.
+pub const DEFAULT_LENS_MM: f32 = 56.455_563;
+/// The shortest and longest focal lengths, mm.
+pub const LENS_MIN_MM: f32 = 10.0;
+pub const LENS_MAX_MM: f32 = 400.0;
+/// The widest and narrowest an open lens's f-number goes.
+pub const F_NUMBER_MIN: f32 = 1.0;
+pub const F_NUMBER_MAX: f32 = 64.0;
+/// The nearest and farthest a focus distance goes, mm from the eye.
+pub const FOCUS_MIN_MM: f32 = 1.0;
+pub const FOCUS_MAX_MM: f32 = 1_000_000.0;
+/// How many draws an open lens averages for a picture: points spread evenly over its pupil.
+pub const LENS_SAMPLES: usize = 16;
 /// What the fitted framing fills of the slot's height (or width, if narrower): every corner of
 /// the body's box inside it from wherever the camera looks, so an orbit keeps the body whole
 /// (the distance follows the angle continuously; it never jumps).
@@ -136,8 +161,81 @@ pub const PAN_LIMIT: f32 = super::PAN_LIMIT_Y;
 /// Orbit per point dragged, radians: a drag across a 400-point stage turns the body ~230°.
 pub const ORBIT_PER_POINT: f32 = 0.01;
 
+/// The vertical field of view of a `lens_mm` lens, radians: exactly [`FOVY`] for the default.
+pub fn fovy_of(lens_mm: f32) -> f32 {
+    if lens_mm == DEFAULT_LENS_MM { FOVY } else { 2.0 * (SENSOR_H_MM / 2.0 / lens_mm.max(1e-3)).atan() }
+}
+
+/// Where a lens focuses: a blend of the live screen's plane, the body's center and a distance,
+/// each as its depth from the eye along the view, so a focus pull between any two is a straight
+/// blend of the distances. A named target is one of them whole: [`Focus::SCREEN`] (the default),
+/// [`Focus::DEVICE`], [`Focus::at_mm`]. A target follows the camera: focused on the screen, an
+/// orbit or a zoom keeps the screen sharp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Focus {
+    /// The share of the screen's depth.
+    pub screen: f32,
+    /// The share of the body's center's depth.
+    pub device: f32,
+    /// Millimeters added: a distance's share times the distance.
+    pub mm: f32,
+}
+
+impl Focus {
+    pub const SCREEN: Focus = Focus { screen: 1.0, device: 0.0, mm: 0.0 };
+    pub const DEVICE: Focus = Focus { screen: 0.0, device: 1.0, mm: 0.0 };
+
+    /// `mm` from the eye, within [`FOCUS_MIN_MM`] and [`FOCUS_MAX_MM`].
+    pub fn at_mm(mm: f32) -> Focus {
+        Focus { screen: 0.0, device: 0.0, mm: mm.clamp(FOCUS_MIN_MM, FOCUS_MAX_MM) }
+    }
+
+    /// `a` at `t` 0, `b` at 1: the distance moves straight between theirs.
+    pub fn lerp(a: Focus, b: Focus, t: f32) -> Focus {
+        Focus { screen: mix(a.screen, b.screen, t), device: mix(a.device, b.device, t), mm: mix(a.mm, b.mm, t) }
+    }
+
+    /// The distance it focuses at, mm from the eye, with the screen `screen` and the body's center
+    /// `device` mm deep.
+    pub fn distance(self, screen: f32, device: f32) -> f32 {
+        (self.screen * screen + self.device * device + self.mm).clamp(FOCUS_MIN_MM, FOCUS_MAX_MM)
+    }
+}
+
+impl Default for Focus {
+    fn default() -> Focus {
+        Focus::SCREEN
+    }
+}
+
+/// `n` points spread evenly over the unit disc (a Vogel spiral: equal area each, no two on a
+/// line), the first nearest the center: where an open lens's draws stand on its pupil.
+pub fn lens_samples(n: usize) -> Vec<[f32; 2]> {
+    let golden = PI * (3.0 - 5f32.sqrt());
+    (0..n)
+        .map(|i| {
+            let r = ((i as f32 + 0.5) / n as f32).sqrt();
+            let (s, c) = (i as f32 * golden).sin_cos();
+            [r * c, r * s]
+        })
+        .collect()
+}
+
+/// One draw of a camera solved for a slot: what [`Camera::solve_lens`] gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solution {
+    /// Projection times view.
+    pub view_proj: Mat4,
+    /// The eye, world mm (on the pupil, for a draw off its center).
+    pub eye: [f32; 3],
+    /// Where the lens focuses, mm from the eye along the view.
+    pub focus_mm: f32,
+    /// How wide the entrance pupil is, mm (0 for a pinhole).
+    pub pupil_mm: f32,
+}
+
 /// A camera pose (see the module docs). All of it blends, so any two views have a path between.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     /// About the vertical, radians: positive moves the camera to the right. Unbounded (an orbit
     /// can go round and round); motions take the short way ([`nearest_turn`]).
@@ -153,6 +251,29 @@ pub struct Camera {
     /// lands exactly where the flat view draws it, one backdrop pixel per window pixel; between
     /// blends the two, so face-on and any 3D view move into each other smoothly.
     pub one_to_one: f32,
+    /// The focal length, mm (full-frame equivalent), within [`LENS_MIN_MM`] and [`LENS_MAX_MM`]:
+    /// a longer lens frames from farther away, so a lens change at a fixed framing is a dolly zoom.
+    pub lens_mm: f32,
+    /// Where the lens focuses.
+    pub focus: Focus,
+    /// One over the f-number: 0 is a pinhole (all sharp), 0.5 is f/2. It blends straight, as the
+    /// pupil's width does.
+    pub aperture: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Camera {
+        Camera {
+            yaw: 0.0,
+            pitch: 0.0,
+            zoom: 0.0,
+            pan: [0.0; 2],
+            one_to_one: 0.0,
+            lens_mm: DEFAULT_LENS_MM,
+            focus: Focus::SCREEN,
+            aperture: 0.0,
+        }
+    }
 }
 
 impl Camera {
@@ -191,6 +312,11 @@ impl Camera {
         Camera { zoom: (self.zoom + stops).clamp(-ZOOM_LIMIT, ZOOM_LIMIT), ..self }
     }
 
+    /// The vertical field of view, radians.
+    pub fn fovy(&self) -> f32 {
+        fovy_of(self.lens_mm)
+    }
+
     /// The camera's turn, world to view (without the pull-back along z), looking at the back
     /// instead when `back`.
     fn rotation(&self, back: bool) -> Mat4 {
@@ -216,9 +342,20 @@ impl Camera {
     /// [`Camera::solve`] for a slot of `size` in any unit (the framing's `flat` in the same one):
     /// the picture is the same in points as in the device pixels the compositor draws.
     pub fn solve_in(&self, f: &Framing, size: (f32, f32), back: bool) -> (Mat4, [f32; 3]) {
+        let s = self.solve_lens(f, size, back, [0.0; 2]);
+        (s.view_proj, s.eye)
+    }
+
+    /// [`Camera::solve_in`] seen from `sample` of the lens's pupil (a point of the unit disc,
+    /// [`lens_samples`]): the eye moved that far across it and the view sheared back so the focus
+    /// plane draws where the pupil's center draws it. Points nearer or farther move apart in
+    /// proportion to their distance from that plane, so the mean of the draws over the pupil is
+    /// the lens's depth of field. The center, and any sample of a pinhole, is [`Camera::solve_in`].
+    pub fn solve_lens(&self, f: &Framing, size: (f32, f32), back: bool, sample: [f32; 2]) -> Solution {
         let (w, h) = (size.0.max(1.0), size.1.max(1.0));
         let aspect = w / h;
-        let t = (FOVY / 2.0).tan();
+        let fovy = self.fovy();
+        let t = (fovy / 2.0).tan();
         let rotation = self.rotation(back);
         // How far back from the box's center every corner is inside FILL of the slot.
         let fit = {
@@ -237,20 +374,36 @@ impl Camera {
         // leaves room for it (`super::screen_rect`), so this backs off only where that room is
         // short (a slot laid out without it, a body spun across it), and only as far as keeps
         // the whole body inside the slot.
-        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(edge(f, &rotation, blend, (w, h)));
+        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(edge(f, &rotation, blend, (w, h), t));
         // Pans and the flat screen's offset from the slot's center, as world mm at the target.
         let per_height = 2.0 * base * t;
         let px = (self.pan[0] + blend * f.flat[0] / h) * per_height;
         let py = (self.pan[1] + blend * f.flat[1] / h) * per_height;
         let right = self.world([1.0, 0.0, 0.0], back);
         let up = self.world([0.0, 1.0, 0.0], back);
+        let toward = self.world([0.0, 0.0, 1.0], back);
         let target = add(add(lerp3(f.center, f.screen, blend), scale(right, -px)), scale(up, py));
-        let d = (base / self.zoom.exp2()).max(outside(f, target, self.world([0.0, 0.0, 1.0], back)));
+        let d = (base / self.zoom.exp2()).max(outside(f, target, toward));
         let reach = (length(f.half) + length(add(target, scale(f.center, -1.0)))) * 1.05;
         let (near, far) = ((d - reach).max(d * 0.02).max(0.1), d + reach.max(1.0));
         let view = mul(&mul(&translate([0.0, 0.0, -d]), &self.rotation(back)), &translate(target.map(|c| -c)));
-        let eye = add(target, self.world([0.0, 0.0, d], back));
-        (mul(&perspective(FOVY, aspect, near, far), &view), eye)
+        let eye = add(target, scale(toward, d));
+        // Depth from the eye along the view.
+        let depth = |p: [f32; 3]| (0..3).map(|k| (eye[k] - p[k]) * toward[k]).sum::<f32>();
+        let focus_mm = self.focus.distance(depth(f.screen), depth(f.center));
+        let pupil_mm = if self.aperture > 0.0 { self.lens_mm * self.aperture.min(1.0 / F_NUMBER_MIN) } else { 0.0 };
+        let mut proj = perspective(fovy, aspect, near, far);
+        let [ox, oy] = sample.map(|v| v * pupil_mm / 2.0);
+        if ox == 0.0 && oy == 0.0 {
+            return Solution { view_proj: mul(&proj, &view), eye, focus_mm, pupil_mm };
+        }
+        // Moved across the pupil, sheared so a point `focus_mm` deep lands where it did: x in
+        // clip space is `fx (x - ox)` plus `fx ox` times its depth over the focus distance.
+        proj[2][0] -= proj[0][0] * ox / focus_mm;
+        proj[2][1] -= proj[1][1] * oy / focus_mm;
+        let view = mul(&translate([-ox, -oy, 0.0]), &view);
+        let eye = add(eye, add(scale(right, ox), scale(up, oy)));
+        Solution { view_proj: mul(&proj, &view), eye, focus_mm, pupil_mm }
     }
 }
 
@@ -259,10 +412,10 @@ impl Camera {
 /// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's center
 /// counts: the pan it adds grows with the distance. Each corner bounds the distance from below
 /// at each of the slot's four edges (in view a corner is `x + a d` across with `(d - z) tan` of
-/// room, linear in `d`). Measured from where the camera looks, not from the box's center, it backs
-/// off exactly when the body would cross an edge, never earlier.
-fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
-    let ty = (FOVY / 2.0).tan();
+/// room, linear in `d`; `ty` is the tangent of half the field of view). Measured from where the
+/// camera looks, not from the box's center, it backs off exactly when the body would cross an
+/// edge, never earlier.
+fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32), ty: f32) -> f32 {
     let tx = ty * w / h;
     let aim = lerp3(f.center, f.screen, blend);
     // The flat screen's offset as view units per unit of distance: `px` and `py` in `solve`.
@@ -592,6 +745,92 @@ mod tests {
         // Spun clockwise a quarter, the top edge points right.
         let m = cw.matrix([0.0; 3]);
         assert!(close(apply(&m, [0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn the_default_lens_is_the_old_field_of_view_and_a_lens_sets_its_own() {
+        assert_eq!(Camera::default().fovy(), FOVY);
+        assert!((fovy_of(DEFAULT_LENS_MM + 1e-3) - FOVY).abs() < 1e-4, "the default is 12 / tan 12° to the hundredth of a mm");
+        // A 24 mm-high sensor behind a 24 mm lens sees 2 atan(1/2), a wider view than a 100 mm one.
+        assert!((fovy_of(24.0) - 2.0 * 0.5f32.atan()).abs() < 1e-6);
+        assert!(fovy_of(100.0) < FOVY && FOVY < fovy_of(24.0));
+    }
+
+    #[test]
+    fn a_lens_change_face_on_is_a_dolly_zoom_and_every_lens_fits_the_body() {
+        let size = (1600, 1200);
+        let f = phone(FLAT);
+        let mut eyes = Vec::new();
+        for lens_mm in [24.0, DEFAULT_LENS_MM, 135.0] {
+            let cam = Camera { lens_mm, ..Camera::preset(View::Face) };
+            let (vp, eye) = cam.solve(&f, size, false);
+            // The screen keeps its flat pixels whatever the lens: the eye moves instead.
+            let top = pixel(&vp, [0.0, 70.0, 4.0], size);
+            let bottom = pixel(&vp, [0.0, -70.0, 4.0], size);
+            assert!((bottom[1] - top[1] - 1000.0).abs() < 0.05, "{lens_mm}: {top:?} {bottom:?}");
+            eyes.push(eye[2]);
+            for preset in [View::ThreeQuarter, View::Side] {
+                fits(Camera { lens_mm, ..Camera::preset(preset) }, [36.0, 75.0, 4.0], size, false);
+            }
+        }
+        assert!(eyes[0] < eyes[1] && eyes[1] < eyes[2], "a longer lens stands farther back: {eyes:?}");
+    }
+
+    #[test]
+    fn the_focus_follows_its_target_and_a_pull_moves_the_distance_straight() {
+        let f = Framing { center: [0.0, 0.0, -20.0], ..phone(FLAT) };
+        let at = |focus: Focus| Camera { focus, ..Camera::preset(View::Front) }.solve_lens(&f, (1600.0, 1200.0), false, [0.0; 2]);
+        let screen = at(Focus::SCREEN);
+        let eye = screen.eye[2];
+        assert!((screen.focus_mm - (eye - 4.0)).abs() < 1e-2, "the screen's plane: {screen:?}");
+        assert!((at(Focus::DEVICE).focus_mm - (eye + 20.0)).abs() < 1e-2, "the body's center, behind it");
+        assert_eq!(at(Focus::at_mm(300.0)).focus_mm, 300.0);
+        let mid = at(Focus::lerp(Focus::SCREEN, Focus::at_mm(300.0), 0.25)).focus_mm;
+        assert!((mid - (0.75 * (eye - 4.0) + 0.25 * 300.0)).abs() < 1e-2, "{mid}");
+        assert_eq!(Focus::at_mm(-5.0).mm, FOCUS_MIN_MM);
+        assert_eq!((screen.pupil_mm, at(Focus::SCREEN).view_proj), (0.0, Camera::preset(View::Front).solve(&f, (1600, 1200), false).0));
+    }
+
+    #[test]
+    fn across_the_pupil_the_focus_plane_holds_still_and_the_rest_spreads_with_its_distance_from_it() {
+        let size = (1000, 1000);
+        let slot = (1000.0, 1000.0);
+        let f = phone([0.0, 0.0, 500.0]);
+        let cam = Camera { aperture: 0.5, ..Camera::preset(View::Front) };
+        let center = cam.solve_lens(&f, slot, false, [0.0; 2]);
+        assert_eq!((center.view_proj, center.eye), cam.solve(&f, size, false), "the pupil's center is the pinhole's view");
+        assert!((center.pupil_mm - DEFAULT_LENS_MM / 2.0).abs() < 1e-3, "f/2: the pupil is half the focal length");
+        let depth = center.eye[2];
+        // A point on the focus plane (the screen, 4 mm in front of the center), one 40 mm behind it
+        // and one 80 mm behind.
+        let on = [10.0, 20.0, 4.0];
+        let behind = |mm: f32| [10.0, 20.0, 4.0 - mm];
+        let mut spreads = [0.0f32; 2];
+        for sample in lens_samples(LENS_SAMPLES) {
+            let s = cam.solve_lens(&f, slot, false, sample);
+            assert!((s.eye[2] - depth).abs() < 1e-3 && (s.eye[0] - sample[0] * s.pupil_mm / 2.0).abs() < 1e-3, "{sample:?}: {s:?}");
+            let a = pixel(&s.view_proj, on, size);
+            let b = pixel(&center.view_proj, on, size);
+            assert!((a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01, "in focus at {sample:?}: {a:?} vs {b:?}");
+            for (k, mm) in [40.0, 80.0].into_iter().enumerate() {
+                let (a, b) = (pixel(&s.view_proj, behind(mm), size), pixel(&center.view_proj, behind(mm), size));
+                spreads[k] = spreads[k].max((a[0] - b[0]).hypot(a[1] - b[1]));
+            }
+        }
+        assert!(spreads[0] > 2.0 && spreads[1] > 1.5 * spreads[0], "out of focus spreads, more the farther: {spreads:?}");
+        // A pinhole has no pupil: every sample is its one view.
+        let pinhole = Camera::preset(View::Front);
+        assert_eq!(pinhole.solve_lens(&f, slot, false, [0.7, -0.3]).view_proj, pinhole.solve(&f, size, false).0);
+    }
+
+    #[test]
+    fn lens_samples_cover_the_pupil_evenly() {
+        let s = lens_samples(LENS_SAMPLES);
+        assert_eq!(s.len(), LENS_SAMPLES);
+        assert!(s.iter().all(|p| p[0].hypot(p[1]) <= 1.0));
+        let mean = s.iter().fold([0.0f32; 2], |m, p| [m[0] + p[0] / s.len() as f32, m[1] + p[1] / s.len() as f32]);
+        assert!(mean[0].hypot(mean[1]) < 0.1, "centered: {mean:?}");
+        assert!(s.iter().any(|p| p[0].hypot(p[1]) > 0.9), "out to the rim");
     }
 
     #[test]

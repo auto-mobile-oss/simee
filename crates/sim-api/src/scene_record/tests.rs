@@ -132,6 +132,31 @@ fn a_take_is_a_png_per_frame_the_same_every_time_and_ends_on_the_scenes_render()
 }
 
 #[test]
+fn a_take_pulls_focus_while_the_camera_holds_still_and_ends_on_the_scenes_render() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-focus");
+    let script = json!([
+        {"view": "front", "lens_mm": 135, "f_number": 1.4, "focus": "screen", "duration_ms": 0},
+        {"focus_mm": 100, "duration_ms": 500, "ease": "linear"},
+    ]);
+    let dir = root.join("take");
+    let out = call_with(&mut s, json!({"script": script, "output": small(&dir)})).expect("record");
+    assert_eq!((out["state"].as_str(), out["frames"].as_u64()), (Some("finished"), Some(6)), "{out}");
+    let frames: Vec<_> = pngs(&dir.join("frames")).iter().map(|f| std::fs::read(f).expect("png")).collect();
+    assert_ne!(frames[0], frames[5], "the focus moves off the screen: it blurs");
+    assert_ne!(frames[2], frames[5], "and is still moving halfway");
+    // The last frame is what `scene_render` draws of the scene the pull ended on.
+    dispatch(&mut s, "scene_set", &json!({"view": "front", "lens_mm": 135, "f_number": 1.4, "focus_mm": 100})).expect("set");
+    let render =
+        dispatch(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "width": 160, "height": 100, "frame": false}))
+            .expect("render");
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.decode(render["png"].as_str().expect("png")).expect("base64");
+    assert_eq!(sim_core::frame::decode_png(&frames[5]), sim_core::frame::decode_png(&png), "the take ends where the scene would");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn a_take_starts_from_the_scene_that_is_set_and_other_devices_are_warned_about() {
     let _g = fresh();
     let (mut s, root) = session("rec-start");

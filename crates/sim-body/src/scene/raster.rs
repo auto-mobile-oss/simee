@@ -12,6 +12,11 @@
 //! for Polygon Rasterization", 1988), back faces culled (the mesh is wound counter-clockwise from
 //! outside), depth compared on 1/w (view depth, so a cutout 0.05 mm over its screen stays in
 //! front), and the screen's UV interpolated perspective-correct (u/w, v/w and 1/w, then divided).
+//!
+//! An open lens (#2156) is drawn by aperture accumulation: [`render_through`] draws the scene once
+//! from each point of the pupil the camera gives (`Camera::solve_lens`) and averages the draws,
+//! premultiplied, so what lies off the focus plane spreads by its circle of confusion with no
+//! blur pass and nothing bleeding across a depth edge.
 
 use super::camera;
 use super::frame::{Shot, frame_uv};
@@ -239,7 +244,36 @@ pub fn clamp_size((w, h): (u32, u32)) -> (u32, u32) {
 /// Renders the body `mesh` as `shot` places it (solved for a slot of `size`, the size drawn) in
 /// `look`. Opaque on a stage color, or transparent around the body with none.
 pub fn render(mesh: &Mesh, shot: &Shot, size: (u32, u32), look: &Look) -> Frame {
+    render_through(mesh, std::slice::from_ref(shot), size, look)
+}
+
+/// [`render`] through each of `shots` (an open lens's draws across its pupil), averaged: each
+/// pixel the mean of the draws' colors weighted by what each covered, its alpha their mean cover.
+/// One shot is [`render`].
+pub fn render_through(mesh: &Mesh, shots: &[Shot], size: (u32, u32), look: &Look) -> Frame {
     let (w, h) = clamp_size(size);
+    // Premultiplied color (sRGB levels times cover) and cover, summed over the draws.
+    let mut sum = vec![[0.0f32; 4]; (w * h) as usize];
+    for shot in shots {
+        draw(&mut sum, mesh, shot, (w, h), look);
+    }
+    let n = shots.len().max(1) as f32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&sum) {
+        let cover = p[3] / n;
+        if cover <= 0.0 {
+            continue;
+        }
+        for k in 0..3 {
+            o[k] = (p[k] / p[3] + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        o[3] = (cover * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+    Frame { width: w, height: h, rgba }
+}
+
+/// One draw of `shot` added to `sum` (a `w` by `h` buffer of premultiplied color and cover).
+fn draw(out: &mut [[f32; 4]], mesh: &Mesh, shot: &Shot, (w, h): (u32, u32), look: &Look) {
     let ss = if u64::from(w) * u64::from(h) * u64::from(SUPERSAMPLE * SUPERSAMPLE) <= MAX_SAMPLES { SUPERSAMPLE } else { 1 };
     let (sw, sh) = (w * ss, h * ss);
     let mut color = vec![[0.0f32; 3]; (sw * sh) as usize];
@@ -280,36 +314,31 @@ pub fn render(mesh: &Mesh, shot: &Shot, size: (u32, u32), look: &Look) -> Frame 
     // Down to the output size: each pixel the mean of its samples, the stage behind those the body
     // didn't cover (or transparent, its alpha the share it did).
     let bg = look.background.map(|c| c.map(f32::from));
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
     let n = (ss * ss) as f32;
     for y in 0..h {
         for x in 0..w {
-            let (mut sum, mut hits) = ([0.0f32; 3], 0u32);
+            let (mut px, mut hits) = ([0.0f32; 3], 0u32);
             for dy in 0..ss {
                 for dx in 0..ss {
                     let i = ((y * ss + dy) * sw + x * ss + dx) as usize;
                     if covered[i] {
                         let c = color[i];
-                        sum = std::array::from_fn(|k| sum[k] + c[k]);
+                        px = std::array::from_fn(|k| px[k] + c[k]);
                         hits += 1;
                     } else if let Some(bg) = bg {
-                        sum = std::array::from_fn(|k| sum[k] + bg[k]);
+                        px = std::array::from_fn(|k| px[k] + bg[k]);
                     }
                 }
             }
-            let o = ((y * w + x) * 4) as usize;
-            let (div, alpha) = match bg {
-                Some(_) => (n, 255),
-                None if hits == 0 => (1.0, 0),
-                None => (hits as f32, (hits as f32 / n * 255.0 + 0.5) as u8),
-            };
+            // With a stage every sample is covered (by the body or the stage behind it).
+            let cover = if bg.is_some() { 1.0 } else { hits as f32 / n };
+            let o = &mut out[(y * w + x) as usize];
             for k in 0..3 {
-                rgba[o + k] = (sum[k] / div + 0.5).clamp(0.0, 255.0) as u8;
+                o[k] += px[k] / n;
             }
-            rgba[o + 3] = alpha;
+            o[3] += cover;
         }
     }
-    Frame { width: w, height: h, rgba }
 }
 
 /// Fills one triangle into the sample buffers (colors as sRGB 0..255 floats).
@@ -450,7 +479,7 @@ mod tests {
         let look = Look { finish: Finish::GRAPHITE, live: Display::Main, quarters: 0, screen: None, background: None };
         for (back, seen) in [(false, true), (true, false)] {
             let (view_proj, eye) = Camera::preset(View::Front).solve(&framing, (32, 32), back);
-            let shot = Shot { view_proj, eye, models: [camera::IDENTITY; 2], framing, back, screen: None };
+            let shot = Shot { view_proj, eye, models: [camera::IDENTITY; 2], framing, back, screen: None, focus_mm: 1.0, pupil_mm: 0.0 };
             let f = render(&mesh, &shot, (32, 32), &look);
             assert_eq!(px(&f, 16, 16)[3] == 255, seen, "back {back}");
         }

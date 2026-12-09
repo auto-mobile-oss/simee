@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::camera::{self, Camera, FOVY};
+use super::camera::{self, Camera};
 use super::frame::{self, Placement, Shot, Subject};
 use super::pick::{Pick, Solid, Target};
 use super::raster::{self, Look};
@@ -48,6 +48,9 @@ pub struct Solved {
     /// The flat screen's rect in the slot (`[x, y, w, h]`): where face on at 1:1 puts the screen.
     pub flat: [f32; 4],
     pub shot: Shot,
+    /// An open lens's draws across its pupil ([`Camera::solve_lens`]), what a picture averages;
+    /// empty for a pinhole, which draws `shot` alone.
+    pub lens: Vec<Shot>,
 }
 
 /// The size a client asked for: each side `raster::MIN_SIDE..=raster::MAX_SIDE`, the default's
@@ -76,9 +79,18 @@ pub fn hinge(body: &Body, angle: Option<f64>) -> Result<Option<f32>, String> {
     Ok(Some(a as f32))
 }
 
-/// The scene's camera pose as the camera (degrees to radians).
+/// The scene's camera pose as the camera (degrees to radians, the f-number to its inverse).
 pub fn camera_of(p: CameraPose) -> Camera {
-    Camera { yaw: p.yaw.to_radians(), pitch: p.pitch.to_radians(), zoom: p.zoom, pan: p.pan, one_to_one: p.one_to_one }
+    Camera {
+        yaw: p.yaw.to_radians(),
+        pitch: p.pitch.to_radians(),
+        zoom: p.zoom,
+        pan: p.pan,
+        one_to_one: p.one_to_one,
+        lens_mm: p.lens_mm,
+        focus: p.focus,
+        aperture: p.f_number.map_or(0.0, |n| 1.0 / n),
+    }
 }
 
 /// The scene's turn as the renderer's angles.
@@ -107,7 +119,15 @@ pub fn solve_with(a: &Ask, camera: Camera, turn: camera::Turn) -> Result<Solved,
     let aspect = shown.0 as f32 / shown.1.max(1) as f32;
     let flat = frame::stage(&s, size, aspect);
     let shot = frame::solve_staged(&s, &camera, turn, size, aspect);
-    Ok(Solved { mesh: mesh.clone(), placement, hinge, flat, shot })
+    let lens = if shot.pupil_mm > 0.0 {
+        camera::lens_samples(camera::LENS_SAMPLES)
+            .into_iter()
+            .map(|at| frame::solve_staged_lens(&s, &camera, turn, size, aspect, at))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Solved { mesh: mesh.clone(), placement, hinge, flat, shot, lens })
 }
 
 pub fn display_name(d: Display) -> &'static str {
@@ -203,7 +223,11 @@ pub fn describe(a: &Ask, s: &Solved) -> Value {
         "screens": screens,
         "slot": {"width": a.size.0, "height": a.size.1},
         "projection": {
-            "fovy_deg": r3(FOVY.to_degrees()),
+            "fovy_deg": r3(camera_of(a.pose).fovy().to_degrees()),
+            // Where the lens focuses, mm from the eye along the view, and its pupil's width (0, a
+            // pinhole: all sharp).
+            "focus_mm": r3(shot.focus_mm),
+            "pupil_mm": r3(shot.pupil_mm),
             "eye_mm": shot.eye.map(r3),
             "target_mm": shot.framing.center.map(r3),
             "from_behind": shot.back,
@@ -219,7 +243,8 @@ pub fn describe(a: &Ask, s: &Solved) -> Value {
 }
 
 /// `scene_render`'s picture of `a`, solved as `s`: the live screen showing `screen` (dark glass
-/// without), on the stage's color or transparent.
+/// without), on the stage's color or transparent. An open lens averages its draws across the
+/// pupil: what lies off the focus plane blurs by its circle of confusion.
 pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) -> Frame {
     let look = Look {
         finish: a.finish,
@@ -228,7 +253,8 @@ pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) ->
         screen,
         background: (!transparent).then_some(raster::STAGE),
     };
-    raster::render(&s.mesh, &s.shot, a.size, &look)
+    let shots = if s.lens.is_empty() { std::slice::from_ref(&s.shot) } else { &s.lens[..] };
+    raster::render_through(&s.mesh, shots, a.size, &look)
 }
 
 /// Where slot point `at` (pixels from the slot's top-left) lands on `a`'s live screen, solved as
@@ -373,6 +399,71 @@ mod tests {
         }
         let zoomed = Ask { pose: CameraPose { zoom: 1.5, pan: [0.2, -0.1], ..CameraPose::default() }, ..ask("pixel_9") };
         round_trips(&zoomed, "zoomed and panned");
+    }
+
+    #[test]
+    fn through_any_lens_open_or_not_a_point_lands_on_its_pixel() {
+        for (lens_mm, f_number) in [(24.0, None), (135.0, Some(1.4)), (50.0, Some(8.0))] {
+            let pose =
+                CameraPose { yaw: 35.0, pitch: 15.0, lens_mm, f_number, focus: crate::scene::Focus::DEVICE, ..CameraPose::default() };
+            let a = Ask { pose, ..ask("iPhone-17-Pro") };
+            round_trips(&a, &format!("{lens_mm} mm at {f_number:?}"));
+        }
+    }
+
+    #[test]
+    fn a_description_reports_the_lens() {
+        let pose = CameraPose { lens_mm: 85.0, f_number: Some(2.0), ..CameraPose::preset(View::Face) };
+        let a = Ask { pose, ..ask("pixel_9") };
+        let s = solve(&a).expect("solved");
+        assert_eq!(s.lens.len(), camera::LENS_SAMPLES);
+        let d = describe(&a, &s);
+        assert_eq!(
+            (d["camera"]["lens_mm"].clone(), d["camera"]["focus"].clone(), d["camera"]["f_number"].clone()),
+            (json!(85.0), json!("screen"), json!(2.0))
+        );
+        let fovy = d["projection"]["fovy_deg"].as_f64().expect("fovy");
+        assert!((fovy - 2.0 * (12.0f64 / 85.0).atan().to_degrees()).abs() < 1e-2, "{fovy}");
+        assert!((d["projection"]["pupil_mm"].as_f64().expect("pupil") - 42.5).abs() < 1e-3);
+        // Focused on the screen: its plane's distance from the eye.
+        let eye = &d["projection"]["eye_mm"];
+        let to_screen = (eye[2].as_f64().expect("z") - f64::from(a.body.size[2]) / 2.0).abs();
+        assert!((d["projection"]["focus_mm"].as_f64().expect("focus") - to_screen).abs() < 1.0, "{d}");
+        assert!(solve(&ask("pixel_9")).expect("solved").lens.is_empty(), "a pinhole draws once");
+    }
+
+    /// How sharp a picture is: the mean step between neighboring pixels.
+    fn sharpness(f: &Frame) -> f64 {
+        let at = |x: u32, y: u32, k: usize| f64::from(f.rgba[((y * f.width + x) * 4) as usize + k]);
+        let mut sum = 0.0;
+        for y in 0..f.height - 1 {
+            for x in 0..f.width - 1 {
+                sum += (0..3).map(|k| (at(x + 1, y, k) - at(x, y, k)).abs() + (at(x, y + 1, k) - at(x, y, k)).abs()).sum::<f64>();
+            }
+        }
+        sum / f64::from(f.width * f.height)
+    }
+
+    #[test]
+    fn an_open_lens_blurs_what_is_off_its_focus_and_keeps_what_is_on_it() {
+        // A checkerboard on the screen: sharp edges everywhere it is in focus.
+        let (w, h) = (64u32, 128u32);
+        let rgba = (0..h)
+            .flat_map(|y| (0..w).flat_map(move |x| if (x / 8 + y / 8) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }))
+            .collect();
+        let board = Frame { width: w, height: h, rgba };
+        let draw = |f_number: Option<f32>, focus: crate::scene::Focus| {
+            let pose = CameraPose { lens_mm: 135.0, f_number, focus, ..CameraPose::preset(View::Face) };
+            let a = Ask { pose, size: (120, 200), ..ask("pixel_9") };
+            render(&a, &solve(&a).expect("solved"), Some(&board), false)
+        };
+        let pinhole = draw(None, crate::scene::Focus::SCREEN);
+        let focused = draw(Some(1.4), crate::scene::Focus::SCREEN);
+        let near = draw(Some(1.4), crate::scene::Focus::at_mm(100.0));
+        let (p, f, n) = (sharpness(&pinhole), sharpness(&focused), sharpness(&near));
+        assert!((f - p).abs() < 0.1 * p, "focused on the screen, it is as sharp as a pinhole: {f} vs {p}");
+        assert!(n < 0.6 * p, "focused well in front of it, the screen blurs: {n} vs {p}");
+        assert_eq!(draw(Some(1.4), crate::scene::Focus::at_mm(100.0)), near, "the same every time");
     }
 
     #[test]

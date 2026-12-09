@@ -235,6 +235,11 @@ fn edit_of(p: &Value) -> Edit {
         pan_x: num("pan_x"),
         pan_y: num("pan_y"),
         one_to_one: num("one_to_one"),
+        lens_mm: num("lens_mm"),
+        focus: sim_body::scene::parse_focus(p.get("focus").and_then(Value::as_str), p.get("focus_mm").and_then(Value::as_f64))
+            .ok()
+            .flatten(),
+        f_number: num("f_number"),
         device: p.get("device").and_then(Value::as_str).map(str::to_owned),
         flip: p.get("flip").and_then(Value::as_bool),
         spin: p.get("spin").and_then(Value::as_i64),
