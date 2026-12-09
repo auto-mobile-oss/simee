@@ -34,7 +34,8 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      bench_opt "$@"; shift "$BENCH_SHIFT"
+      bench_opt "$@"
+      shift "$BENCH_SHIFT"
       ;;
   esac
 done
