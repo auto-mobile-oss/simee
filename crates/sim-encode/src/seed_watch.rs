@@ -7,6 +7,9 @@
 //!   at [`RECHECK`] (1, 1, 2, 4, 8, 16 ms) so a late seed isn't a frame lost or an old one encoded.
 //! - No callback registered, or callbacks that stop matching seed changes
 //!   ([`Pacing::misses`] in a row), mean polling the seed at [`sim_core::pacing`]'s pace.
+//! - `SIMEE_ENCODE_NO_CALLBACK=1` (a test switch, read once, when the first iOS capture source starts; see [`no_callback`]) makes
+//!   `IosSource` register no frame callback at all, so a device whose runtime does fire them can
+//!   run the polling path live. Unset, empty, `0`, `false`, `no` and `off` leave callbacks on.
 
 use std::time::{Duration, Instant};
 
@@ -22,6 +25,22 @@ pub const RECHECK: [Duration; 6] = [
     Duration::from_millis(8),
     Duration::from_millis(16),
 ];
+
+/// Whether a value of `SIMEE_ENCODE_NO_CALLBACK` turns frame callbacks off: anything set except
+/// empty, `0`, `false`, `no` and `off` (case and surrounding blanks ignored).
+pub fn parse_no_callback(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        !(v.is_empty() || ["0", "false", "no", "off"].iter().any(|f| v.eq_ignore_ascii_case(f)))
+    })
+}
+
+/// Whether `SIMEE_ENCODE_NO_CALLBACK` asks the encoder to ignore frame callbacks. Read once, on
+/// first use, so a stream's behavior can't change under it.
+pub fn no_callback() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| parse_no_callback(std::env::var("SIMEE_ENCODE_NO_CALLBACK").ok().as_deref()))
+}
 
 /// What a [`SeedWatcher`] looks at.
 pub trait Probe {
@@ -186,6 +205,17 @@ mod tests {
                 None => return out,
             }
         }
+    }
+
+    #[test]
+    fn the_no_callback_switch_parses_like_a_flag() {
+        for on in ["1", "true", "yes", "on", " 1 ", "anything"] {
+            assert!(parse_no_callback(Some(on)), "{on:?}");
+        }
+        for off in ["", "0", "false", "FALSE", "no", "off", " Off "] {
+            assert!(!parse_no_callback(Some(off)), "{off:?}");
+        }
+        assert!(!parse_no_callback(None));
     }
 
     #[test]
