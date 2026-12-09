@@ -37,9 +37,17 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",
+    // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
+    // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
+    "app_state",
+    "wait_for_app_state",
+    "background_app",
+    "crash_app",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // iOS `icon_drags`: the first call restarts SpringBoard, about 13 s, up to 33 s (#2814).
+    "drag_and_drop",
     // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
     "repair_input",
     // iOS: 0.3 s for the bridge to reread, the switch, then 3 s for apps to follow: about 3.5 s, about 7 s

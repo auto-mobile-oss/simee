@@ -371,6 +371,14 @@ mod tests {
         assert_eq!(call(&mut b, "device_lease", &json!({"device": d})).expect("status")["held"], false);
     }
 
+    /// A session whose Android side has no AVDs and no running emulators, whatever this host has:
+    /// names and `booted` resolve against the fake simulators alone.
+    fn no_avds(root: &std::path::Path) -> Session {
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        Session::with_android(android)
+    }
+
     fn simulator(udid: &str, name: &str) -> sim_core::device::DeviceInfo {
         sim_core::device::DeviceInfo {
             udid: udid.to_owned(),
@@ -392,7 +400,8 @@ mod tests {
     fn an_ios_lease_holds_whatever_name_reaches_the_simulator() {
         let d = udid(10);
         SIMULATORS.with(|s| *s.borrow_mut() = vec![simulator(&d.to_uppercase(), "Lease Phone")]);
-        let (mut a, mut b) = (Session::default(), Session::default());
+        let root = std::env::temp_dir().join(format!("sa-lease-noavd-{}", std::process::id()));
+        let (mut a, mut b) = (no_avds(&root), no_avds(&root));
         let got = lease(&mut a, "Lease Phone", "acquire", "alice").expect("acquire by name");
         assert_eq!(got["device"], json!(d));
         for query in [d.clone(), d.to_uppercase(), "booted".to_owned(), "Lease Phone".to_owned()] {
@@ -405,6 +414,7 @@ mod tests {
         lease(&mut a, &d, "acquire", "alice").expect("acquire by udid");
         assert!(tap(&mut b, "Lease Phone", None).starts_with("device_owned_by_other:"));
         lease(&mut a, &d, "release", "alice").expect("release");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The owner that named the holder is not a parameter of the method it reaches: `reclaim`

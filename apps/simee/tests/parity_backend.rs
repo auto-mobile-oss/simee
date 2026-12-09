@@ -277,3 +277,48 @@ fn keyboard_native_and_stock_agree_on_android() {
     assert_eq!((&hid["hidden"], &hid["shown"]), (&json!(true), &json!(false)), "{hid}");
     assert_eq!(call("keyboard", json!({"device": avd, "backend": "stock"})).expect("read")["shown"], false, "stock sees it gone");
 }
+
+/// An app's lifecycle both ways (#2442): `launch`es the app, then `app_state` reads the same state
+/// and pid both ways, a wait for `foreground` matches both ways, and each path's `crash_app`
+/// (launched again before each) crashes it and finds the report naming the crashed pid.
+fn app_lifecycle_parity(device: &str, app: &str) {
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    call("launch", json!({"device": device, "bundle_id": app}));
+    let run = parity("app_state", &json!({"device": device, "bundle_id": app}));
+    eprintln!("app_state parity on {device}: native {} stock {}", run.native, run.stock);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert_eq!(run.native["state"], "foreground", "{}", run.native);
+    let run = parity("wait_for_app_state", &json!({"device": device, "bundle_id": app, "state": "foreground"}));
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert_eq!(run.native["matched"], true, "{}", run.native);
+    for backend in ["native", "stock"] {
+        call("launch", json!({"device": device, "bundle_id": app}));
+        // The longest wait: the host's ReportCrash took about two minutes on a loaded Mac (iOS 27.2).
+        let crashed = call("crash_app", json!({"device": device, "bundle_id": app, "backend": backend, "timeout_ms": 180_000}));
+        let first = crashed["report"].as_str().and_then(|r| r.lines().next()).unwrap_or("none");
+        eprintln!("crash_app {backend} on {device}: pid {}, report {first}", crashed["pid"]);
+        assert_eq!((&crashed["crashed"], &crashed["backend_used"]), (&json!(true), &json!(backend)), "{crashed}");
+        assert!(crashed["report"].is_string(), "{backend} found the report: {crashed}");
+    }
+}
+
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn app_lifecycle_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.google.android.deskclock".to_owned());
+    app_lifecycle_parity(&avd, &app);
+}
+
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn app_lifecycle_native_and_stock_agree_on_ios() {
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.apple.reminders".to_owned());
+    app_lifecycle_parity(&udid, &app);
+}

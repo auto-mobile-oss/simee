@@ -14,7 +14,8 @@
 //! `stale` promises nothing ran, so it is answered only before a key reaches the device. After
 //! that a failure partway is `ambiguous`, and a field that can't be read back once every step ran
 //! (gone from the screen, or the read failed) answers `value: null`, `verified: false` and a
-//! warning: a client that resent the edit would type it twice.
+//! warning: a client that resent the edit would type it twice. A read-back that fails because the
+//! device is gone (`not_booted`) is that error, with a note that keys may have been sent.
 
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,15 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
     });
     let (verified, read) = match read {
         Ok(read) => read,
+        // The device went down: not a field that vanished. It is the device's error, never
+        // success and never `stale`, and says the keys may have reached it.
+        Err(e) if sent && e.strip_prefix(code::NOT_BOOTED).is_some_and(|r| r.starts_with(": ")) => {
+            return Err(format!(
+                "{}: the device went away while the edit was read back (keys may have been sent before: {}): observe before sending it again",
+                code::NOT_BOOTED,
+                uncoded(&e)
+            ));
+        }
         Err(e) if sent => return Ok(unread(req, &here, &field, &format!("reading it back failed: {}", uncoded(&e)))),
         Err(e) => return Err(e),
     };

@@ -48,6 +48,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
+        // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
+        "state" if method == "wait_for_app_state" => Str,
+        "signal" if method == "crash_app" => Str,
+        "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
         // drag_and_drop's press and target are {x, y}.
@@ -1006,6 +1010,14 @@ mod tests {
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
             (_, "wait_idle") => text(crate::idle::options(p)),
+            (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
+                let mut p = p.clone();
+                p["bundle_id"] = json!("com.example.app");
+                if p.get("state").is_none() {
+                    p["state"] = json!("running");
+                }
+                text(crate::app_state::Request::parse(method, &p))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history") => text(Ok(crate::ios::mem_deadline(p))),
             _ => None,

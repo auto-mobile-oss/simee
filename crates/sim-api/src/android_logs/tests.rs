@@ -182,6 +182,13 @@ impl GuestRig {
         std::fs::write(self.root.join(name), text).expect("guest file");
     }
 
+    /// Adds a program to the fake guest: `body` runs after the line that logs its argv, with `$d`
+    /// the guest's directory.
+    pub(crate) fn guest_program(&self, name: &str, body: &str) {
+        let log = "d=$(dirname \"$0\"); echo \"$(basename \"$0\") $*\" >> \"$d/../guest.log\"\n";
+        sim_android::testing::write_script(&self.root.join("guest").join(name), &format!("{log}{body}"));
+    }
+
     /// Each guest program run, `<name> <args>`, in order.
     pub(crate) fn guest_calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.root.join("guest.log")).unwrap_or_default().lines().map(str::to_owned).collect()
