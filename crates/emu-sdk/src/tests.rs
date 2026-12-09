@@ -1803,6 +1803,41 @@ fn install_new_rechecks_right_after_the_lock() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
+/// Two concurrent installs of a missing package share one download: the second waits on the lock,
+/// finds the package installed and fetches nothing.
+#[cfg(unix)]
+#[test]
+fn concurrent_installs_of_a_missing_package_download_once() {
+    if !have_tools("concurrent_installs_of_a_missing_package_download_once", &["curl", "unzip"]) {
+        return;
+    }
+    let work = scratch("new-once");
+    let d = platform_tools(&work, "37.0.3");
+    let sdk = Sdk::new(work.join("sdk")).expect("sdk");
+    let fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = fetches.clone();
+    let counting = Sdk {
+        hooks: Hooks {
+            canceled: None,
+            progress: Some(std::sync::Arc::new(move |m: &str| {
+                if m.starts_with("downloading") {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })),
+        },
+        ..sdk.clone()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| counting.install_new(&d));
+        let b = s.spawn(|| counting.install_new(&d));
+        (a.join().expect("thread").expect("a"), b.join().expect("thread").expect("b"))
+    });
+    assert_eq!(a.is_some() as u8 + b.is_some() as u8, 1, "exactly one run installs");
+    assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1, "one download");
+    assert!(sdk.is_installed(Path::new("platform-tools")));
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 #[test]
 fn install_renderer_new_skips_when_present_under_the_lock() {
     let work = scratch("renderer-recheck");

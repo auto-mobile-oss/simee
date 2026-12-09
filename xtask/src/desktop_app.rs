@@ -54,7 +54,7 @@ pub fn readme(version: &str) -> String {
          Run simee-desktop.exe. It needs no installer.\r\n\
          The Android devices it shows come from `emu` and the Android SDK; iOS devices need macOS.\r\n\
          State lives in %LOCALAPPDATA%\\simee (SIMEE_STATE_DIR names another folder).\r\n\
-         Docs: https://github.com/kaeawc/simee/blob/main/docs/development.md#developing-on-windows\r\n"
+         Docs: https://github.com/auto-mobile-oss/simee/blob/main/docs/development.md#developing-on-windows\r\n"
     )
 }
 

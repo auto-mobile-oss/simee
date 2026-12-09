@@ -1,7 +1,7 @@
 Keep the soft TLB and the jump cache of up to 8 x86 PCIDs across CR3 writes in QEMU's TCG.
 
-Software mode's patched QEMU (kaeawc/simee#1654, built by scripts/qemu-build.sh; first a research
-prototype, kaeawc/simee#227, see docs/research/tcg-context-switch.md and tcg-jump-cache.md). Not
+Software mode's patched QEMU (auto-mobile-oss/simee#1654, built by scripts/qemu-build.sh; first a research
+prototype, auto-mobile-oss/simee#227, see docs/research/tcg-context-switch.md and tcg-jump-cache.md). Not
 for upstream as it stands: no INVPCID, no CR4.PCIDE checks beyond what TCG did, x86 only.
 
 Applies to the QEMU 11.1.3 release tarball (patch -p1). The guest then sees CPUID.PCID and its

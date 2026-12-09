@@ -171,9 +171,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
-        | "app_info" | "tasks" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports"
-        | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check"
-        | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du"
+        | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle"
+        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -228,8 +228,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         "connectivity" => Set,
         // The cutout and navigation overlays, force dark (#2484): reads back what it set; repeating it changes nothing more.
         "display_profile" => Set,
+        // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
+        "push_file" | "pull_file" => Destroy,
         // Device-wide state (#2446): each setting is read back, and setting it again changes nothing more.
         "system" | "clock" => Set,
+        // A provider's rows (#2476): a query reads; the rest change a provider's data or run its code.
+        "content" => Act,
         // Input methods (#2438): each change is read back, and repeating it changes nothing more.
         "ime" => Set,
         // App links (#2440): get reads; set, verify and reset change what the system routes to the app.
@@ -334,6 +338,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
+    }
+    // `content` query only reads (#2476).
+    if method == "content" && params.get("action").and_then(serde_json::Value::as_str) == Some("query") {
         return Some(Effect::Read);
     }
     // `system` and `clock` only read when no field or time is given (#2446).
@@ -487,6 +495,8 @@ pub fn group(method: &str) -> Option<Group> {
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "app_info" | "tasks" | "window_mode" | "intent" | "app_links" => Apps,
+        // Android's users and system properties (#2474).
+        "users" | "getprop" => Settings,
         "appearance"
         | "location"
         | "status_bar"
@@ -516,6 +526,7 @@ pub fn group(method: &str) -> Option<Group> {
         "fault" | "fault_state" | "app_compat" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
+        "content" => Settings,
         "connectivity" => Settings,
         "display_profile" => Settings,
         // Beside `type`, which pastes through the same clipboard.
@@ -524,8 +535,8 @@ pub fn group(method: &str) -> Option<Group> {
         "add_media" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "mem_alloc_sites" | "hang_watch" | "memory" | "crash_reports" | "console" => Debug,
-        "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
-        | "reset_keychain" | "app_export" | "app_import" => Files,
+        "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "push_file" | "pull_file" | "defaults_read"
+        | "defaults_write" | "reset_keychain" | "app_export" | "app_import" => Files,
         // An app's databases are files in its containers, reached as `ls` and `read` reach them.
         "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,

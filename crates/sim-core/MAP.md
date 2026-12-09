@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `android_users.rs` (`users`, #2474: `pm list users`' rows (id, name, flags, running) and `am get-current-user`; an output with no row is an error, since `pm` exits 0 on failure)
 - `apk_sign.rs` (an APK's v2/v3 signing block read from three small ranges of the file, #2443: the end of central directory record's directory offset, the block's footer and size, and each signer's certificates as SHA-256 of their DER; `testing` builds small APKs)
 - `app_info.rs` (`app_info`'s answers, #2443: `dumpsys package`'s versions, SDK levels, `DEBUGGABLE`, install times and the Activity Resolver Table's filters of one package, launcher activities and deep links on Android; an `Info.plist`'s versions and URL schemes, the entitlements' associated domains and `get-task-allow`, and the signature on iOS)
 - `app_links.rs` (Android app links, #2440: `app_links`' request checked, the `pm get-app-links|set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links` commands, and `get-app-links`' report read into domains and per-user selections; the native path's agent request and its reply read into the same report, #2617)
@@ -22,10 +23,12 @@
 - `console.rs` (what console commands end or delete, whose names emu's console parser shares)
 - device/runtime models (labeled with platform and form factor) and selection
 - `desktop_fetch.rs` (`simee ui`, #2082: the host's release target, the desktop asset's name and URL, where a desktop is looked for (beside the CLI, the Homebrew prefix, `/Applications` and `~/Applications`, then `<state dir>/desktop/<version>/`), an app's bundle version and the note when it differs, the `.sha256` parser and streamed hash, the launch command and the download's approval)
+- `content_provider.rs` (`content` on Android, #2476: a content provider's query, insert, update, delete and call checked into `content` command words, `Row:` lines read as rows, `Result: Bundle[...]` as entries, and the failures `content` prints under exit 0)
 - `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More)
 - `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's create-device window)
 - `device_ime.rs` (Android input methods behind `ime`, #2438: the action and id checked, the `ime enable|disable|set|reset` commands, the ids read from `ime list -s` and the default from `default_input_method`)
 - `device_system.rs` (Android device-wide state behind `system` and `clock`, #2446: do not disturb, animation scales, brightness and screen timeout checked and turned into settings puts, `zen_mode` read, and the guest clock's request, `date`/`cmd alarm set-time` commands and output)
+- `device_path.rs` (Android device paths for `push_file` and `pull_file`: the rules a path must meet, `pm path`'s command (quoted) and the reading of its output)
 - `device_stuck.rs` (iOS devices stuck in Creating, Shutting Down or Unknown, #2381: `boot`'s first step by state, its wait for a Shutting Down device, `delete`'s refusal naming the state, `shutdown`'s advice and `--force`'s last-resort message, each naming a way out (with `--set` for a custom set), and which of a device's `launchd_sim` tree `--force` records and later kills, by pid and start time)
 - `diff/` (differential testing, #2585 and #2587: `spec.rs`, the matrix spec parsed from YAML with line-precise errors (cells as broker requirements, held settings, repeats, engines, masks, per-platform baselines); `report.rs`, the report model with severities, the A/A noise floor, flaky cells with their unstable places, per-cell baselines and the `inconclusive`/`incomplete` outcomes; tests in `spec_tests.rs` and `report_tests.rs`; design in docs/research/differential-testing.md; `diff/tree.rs`: match and diff two devices' observe frames, #2585: windows paired by kind and app, nodes by identifier or resource id, then unique (role, label), then parents and children, never by runtime key; reports added, missing, changed and moved nodes and window-level differences; tests in `diff/tree/tests.rs`)
 - `display_profile.rs` (Android's display profile: the cutout and navigation-bar overlays (`cmd overlay`), OEM personas' display facets as data, force dark and the rotation lock; the commands and the reading of what they print)
@@ -40,6 +43,7 @@
 - `generated.rs` (generated blocks in hand-written docs, #1764: the text between `<!-- generated:NAME -->` and `<!-- /generated -->` spliced, read back and escaped for a table cell; pure text, the caller does the file I/O)
 - geometry
 - gesture planning
+- `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
 - `gym.rs`, `gym/task.rs` (the agent gym's task file, #2562: YAML parsed and validated with line and column errors, seeded parameters and goal rendering, fixture, budget, reset rung and the `db`, `prefs`, `file`, `observe`, `foreground`, `log`, `network`, `answer` and `judge` checks; `docs/gym.md`)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
@@ -49,6 +53,7 @@
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)
 - `inspector.rs` (what the desktop's device inspector offers a device: tools, Tools sections and panes by (platform, form factor), each hidden one with its reason; #1350)
 - `intent.rs` (Android intents, #2440: the request checked, every extra type by its `am` flag, flags by name, the shell-quoted `am start|broadcast|startservice` command and the reading of what `am` printed; the native path's typed agent request and its reply read with `am`'s words, #2617)
+- `launch.rs` (`launch` on Android with an intent's parts, #2439: the activity of the package as a component, the launcher intent's parameters for the shared intent builder)
 - `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101)
 - `ivf.rs` (the IVF container's file and frame headers: how the player's decoder frames each unit for ffmpeg; #1054)
 - `kernel/` (what a guest kernel's image file says about itself, read on the host with no guest, #2576, docs/research/vm-introspection.md: `image.rs`: the arm64 `Image` header, GNU build id and version banner; `ikconfig.rs`: the embedded config; `btf.rs`: BTF types and member offsets by path, with a writer for tests; `kallsyms_image.rs`: the compressed kallsyms tables found in a raw image; `layout.rs`: the offsets, symbols and config a reader needs, cached as JSON per build id; not built for wasm)
@@ -68,6 +73,7 @@
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `relaunch.rs` (which of a running emulator's own flags a reboot simee makes carries over (never a `-qemu` tail), its advertised `cmdline` parsed, and the refusal when `emu -dry-run` rejects the relaunch line; #1265)
+- `root_access.rs` (`exec {root: true}`, #2474: whether adbd is root or `su 0` runs a command as it, the refusal for a user build, and the `su 0 sh -c` wrapper)
 - `runtime_advice.rs` (read-only advice on simulator runtimes for `storage`, #2752: runtimes no device uses, universal runtimes on an arm64 host with their x86_64 bytes, mounted runtime images `simctl runtime list -j` omits, dyld caches of a macOS build no longer running; parses `mount` and `df -k`; the runtime list parses in apple_runtime)
 - `runtime_why.rs` (why an Apple runtime is installed but unavailable, #2379: Apple's reason classified (no profile, this macOS, the disk image), `simctl list runtimes -j` parsed, the installed Xcode that runs it, the fix for `create`'s error and the desktop's empty state)
 - `screen_events.rs` (what SimulatorKit's screen callbacks recorded, #1242: frames, properties changed, the surface pair attached or `(nil, nil)` detached; drained by the consumer)
