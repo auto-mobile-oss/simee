@@ -66,6 +66,15 @@ const SET_WITHIN: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 /// The directory under simee's state directory that holds the assert markers.
 const MARKER_DIR: &str = "ios-automation";
+/// An assert's refusal ([`Error::Invalid`]) where there is no state directory for its marker (no
+/// `HOME` and no `SIMEE_STATE_DIR`); [`needs_state_dir`] tells it.
+pub const NO_STATE_DIR: &str = "asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)";
+
+/// Whether `e` is an assert's refusal for want of a state directory for its marker
+/// ([`NO_STATE_DIR`]): a caller that reads without asserting then can tell it from other errors.
+pub fn needs_state_dir(e: &Error) -> bool {
+    matches!(e, Error::Invalid(message) if message == NO_STATE_DIR)
+}
 
 /// Runs the helper as a one-shot setter on the device (after the helper exited): the switches it
 /// left. Given `None` it only reads them. A test's stand-in records instead.
@@ -250,6 +259,13 @@ impl AxServer {
     /// assert puts back is what they are now), claims the device and turns automation mode on.
     /// Nothing happens when it already asserts. Refused as `start_with` refuses an assert; a
     /// refusal leaves it reporting.
+    ///
+    /// The device's marker is looked at first, as `start_with` does: a live holder's refuses it
+    /// (`busy: ...`) without asking the helper anything, and one whose owner is gone or released
+    /// is undone (a marker that can't be is refused, not `busy`: no holder will let it go). A
+    /// holder removes its marker only once its switches are back, so with none there the prior
+    /// read next is the device's own, never a holder's on that this assert would then put back
+    /// at its stop.
     pub fn assert_automation(&mut self) -> Result<()> {
         let marker = self.udid.as_deref().and_then(marker_path);
         self.assert_automation_at(marker)
@@ -260,14 +276,16 @@ impl AxServer {
         if self.automation.mode == AutomationMode::Assert {
             return Ok(());
         }
-        if self.automation.restorer.is_none() {
+        let Some(restorer) = self.automation.restorer.as_mut() else {
             return Err(automation_error("this runtime's helper can't say whether automation mode is on, so it can't assert it"));
-        }
+        };
+        let path = marker.ok_or_else(|| Error::Invalid(NO_STATE_DIR.into()))?;
+        recover(&path, self.udid.as_deref().unwrap_or_default(), AutomationMode::Assert, restorer)?;
         let body = self.request_raw(&ios_automation::request(AutomationMode::Report), Duration::ZERO)?;
         let answer = ios_automation::parse_answer(&body).map_err(|e| automation_error(&e))?;
         self.automation.prior = Some(answer.prior);
         self.automation.last = Some(answer.now.automation);
-        self.assert_with(marker)
+        self.assert_with(Some(path))
     }
 
     /// The assert half of [`AxServer::begin_automation`], once the prior is known.
@@ -276,9 +294,7 @@ impl AxServer {
         let Some(prior) = self.automation.prior else {
             return Err(automation_error("the device's switches weren't read, so an assert couldn't put them back"));
         };
-        let path = marker.ok_or_else(|| {
-            Error::Invalid("asserting automation mode needs simee's state directory for its marker (set SIMEE_STATE_DIR)".into())
-        })?;
+        let path = marker.ok_or_else(|| Error::Invalid(NO_STATE_DIR.into()))?;
         let me = owner();
         let token = format!("{}-{}-{}", me.0, me.1, NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
         let marker = Marker { udid: udid.clone(), owner_pid: me.0, owner_start_ns: me.1, token: token.clone(), prior, turned_off: false };
@@ -981,6 +997,80 @@ mod tests {
         assert_eq!(asserts, 1, "one assert request");
         assert_eq!(*asked.lock().expect("lock"), [OFF], "the switches as they were before the assert");
         assert!(!marker.0.exists(), "released");
+    }
+
+    #[test]
+    fn a_turn_to_assert_refuses_a_live_holder_before_asking_the_helper() {
+        let marker = TempMarker::new("held-first");
+        let me = owner();
+        // Another claim of a live process (this one, another token): a holder's marker.
+        let held = Marker { udid: "AB-CD".into(), owner_pid: me.0, owner_start_ns: me.1, token: "h".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &held, "AB-CD").expect("claims");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        let refused = server.assert_automation_at(Some(marker.0.clone()));
+        assert!(matches!(&refused, Err(Error::Service { message, .. }) if message.starts_with("busy: ")), "{refused:?}");
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        drop(server);
+        let seen = helper.join().expect("helper");
+        // Only `begin_automation`'s read: the held marker answered before the helper was asked,
+        // so a prior read while the holder's switches are on never happens.
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(asked.lock().expect("lock").is_empty());
+        let left = Marker::from_json(&std::fs::read_to_string(&marker.0).expect("marker")).expect("reads");
+        assert_eq!(left, held, "the holder's marker is left as it was");
+    }
+
+    #[test]
+    fn a_turn_to_assert_undoes_a_stale_marker_and_asserts() {
+        let marker = TempMarker::new("stale-first");
+        // Its owner is gone (simee and helper both killed): no one will ever remove it.
+        let gone =
+            Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, owner_start_ns: 1, token: "x".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &gone, "AB-CD").expect("writes");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, asked) = recording(true);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        server.assert_automation_at(Some(marker.0.clone())).expect("the stale marker gave way");
+        assert_eq!(server.automation_mode(), AutomationMode::Assert);
+        assert_eq!(*asked.lock().expect("lock"), [ON], "the gone owner's prior put back first");
+        drop(server);
+        helper.join().expect("helper");
+        assert_eq!(*asked.lock().expect("lock"), [ON, OFF], "then this assert's own prior at its stop");
+        assert!(!marker.0.exists());
+    }
+
+    #[test]
+    fn a_stale_marker_that_cant_be_undone_is_refused_but_not_busy() {
+        let marker = TempMarker::new("stale-stuck");
+        let gone =
+            Marker { udid: "AB-CD".into(), owner_pid: i32::MAX as u32, owner_start_ns: 1, token: "x".into(), prior: ON, turned_off: false };
+        claim(&marker.0, &gone, "AB-CD").expect("writes");
+        let (mut server, helper) = stand_in(automation_device);
+        let (restorer, _) = recording(false);
+        server.begin_automation(AutomationMode::Report, None, restorer).expect("reads");
+        match server.assert_automation_at(Some(marker.0.clone())) {
+            // Not `busy`: no holder will ever let it go, so a caller shouldn't wait for one.
+            Err(Error::Service { op: "automation", message }) => assert!(!message.starts_with("busy: "), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(server.automation_mode(), AutomationMode::Report);
+        drop(server);
+        helper.join().expect("helper");
+        assert!(marker.0.exists(), "left for the next start that can undo it");
+    }
+
+    #[test]
+    fn an_assert_without_a_state_directory_says_so_by_its_kind() {
+        let (mut server, helper) = stand_in(automation_device);
+        server.begin_automation(AutomationMode::Report, None, recording(true).0).expect("reads");
+        let refused = server.assert_automation_at(None).expect_err("no marker path");
+        assert!(needs_state_dir(&refused), "{refused:?}");
+        assert!(!needs_state_dir(&Error::Invalid("thread: no".into())));
+        assert!(!needs_state_dir(&automation_error(NO_STATE_DIR)), "another kind with the same words");
+        drop(server);
+        helper.join().expect("helper");
     }
 
     #[test]
