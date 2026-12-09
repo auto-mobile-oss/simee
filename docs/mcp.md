@@ -843,6 +843,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `foreground`
 - `park`
 - `unpark`
+- `drag_and_drop`
 - `repair_input`
 - `keyboard_layout`
 - `create`
