@@ -1,6 +1,6 @@
 //! Writes simee's brand assets (`simee_body::mark::assets::all`) under a directory, by default the
 //! repository's `assets/brand/`: `scripts/brand.sh`, or
-//! `cargo run --release -p simee-core --example brand [-- <dir>]`.
+//! `cargo run --release -p simee-body --example brand [-- <dir>]`.
 
 use std::path::PathBuf;
 
