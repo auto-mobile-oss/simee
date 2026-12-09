@@ -224,6 +224,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "fault_state" => Read,
         // Overrides an app's compat changes (and stops it); `action: list` only reads.
         "app_compat" => Set,
+        // App ops and the notification policy (#2472): each reads back what it set; get reads
+        // (`call_effect`), and setting the same value again changes nothing more.
+        "app_ops" | "notification_policy" => Set,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
         // The settings provider (#2444): get and list read (`call_effect`); put and delete read back
@@ -372,6 +375,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // A relative move lands somewhere else each time it is called.
     if method == "clock" && given("offset_s") {
         return Some(Effect::Act);
+    }
+    // `app_ops` reads unless it is given a mode; `notification_policy` unless it is given something to set (#2472).
+    if method == "app_ops" && !given("mode") {
+        return Some(Effect::Read);
+    }
+    if method == "notification_policy" && !["enabled", "dnd_access", "listener_access"].iter().any(|k| given(k)) {
+        return Some(Effect::Read);
     }
     // `app_compat` changes an app's overrides with enable, disable and reset; list only reads.
     if method == "app_compat" && params.get("action").and_then(serde_json::Value::as_str) == Some("list") {
@@ -538,7 +548,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "device_finish"
         | "location_route" => Settings,
         // Simulated conditions (#165).
-        "fault" | "fault_state" | "app_compat" => Settings,
+        "fault" | "fault_state" | "app_compat" | "app_ops" | "notification_policy" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,
         "content" => Settings,
