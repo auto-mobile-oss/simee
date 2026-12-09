@@ -714,13 +714,19 @@ ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the
 `website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
 tool (`MISSING` marks a gap). `SIMEE_SETUP_WARM=0` skips the warm build.
 
-**Hive environment** (`.hive/environment.yml`). Hive runs that script once on a fresh worker VM,
-saves the machine as a Snapshot and starts every later simee worker from it; a change to the file
-rebuilds it (Settings → Computers → Repository environments, where **Build environment** builds it
-ahead of a worker). A Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and
-`/var/lib` but never the checkout, so the file puts the toolchain under `/root`, skips the warm
-build and fetches the three workspaces' crates into `$CARGO_HOME` instead. Workers still build under
-the low-disk mode: the Snapshot saves setup time, not disk.
+**Hive environment** (`.hive/environment.yml`). Hive's docs say it runs that setup once on a fresh
+worker VM and saves the machine as a Snapshot, but for simee it has never run (no environment row,
+no launch notice; reported to Hive on 2026-12-09). Until it does, the Snapshot is built by hand: a
+worker launched on the plain base runs the file's `setup` by hand and prints each tool's version,
+`hive_create_snapshot` captures it as `simee-<date>`, and Settings → Computers → Snapshots →
+**Repositories…** sets it to start every `auto-mobile-oss/simee` worker (the account default stays
+the plain base). A fresh worker launched without `environmentSnapshotId` then has the toolchain and
+builds `simee-core` offline. Rebuild it when the setup file or the pinned toolchain changes. A restore is not always whole: on 2026-12-09 restored workers lacked rustup's proxies (`cargo`, `rustc`), `$CARGO_HOME/config.toml` or the `/usr/local/bin` links, no hard link survived, and the `~/.bashrc` block named the source worker's checkout. `scripts/hive-repair.sh` puts those back in about a second, so a worker runs it before its first build. A
+Hive Snapshot keeps `/usr`, `/opt`, `/etc`, `/root`, `/home`, `/srv` and `/var/lib` but never the
+checkout, so the file puts the toolchain under `/root`, skips the warm build and fetches the three
+workspaces' crates into `$CARGO_HOME` instead. Workers still build under the low-disk mode: the
+Snapshot saves setup time, not disk. Each task gets a fresh worker from the Snapshot, archived when
+it finishes; an idle worker is never handed new work.
 
 ## Recovering a corrupted target dir
 
