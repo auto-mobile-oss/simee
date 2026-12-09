@@ -5,12 +5,13 @@
 //! drives, request and platform status keys, and validation checks with their portable patterns.
 //!
 //! Inside a `repeat` template a node or action whose state keys hold placeholders is checked once
-//! per item with its keys bound (`repeatKeyInstances`), and its errors name the item. Keys bound
-//! from a route, or from a repeat's `derive`, are bound only on the device and are skipped, as is
-//! a template over a `derived` source, whose rows the host does not compute here.
+//! per item with its keys bound (`repeatKeyInstances`), and its errors name the item; a template
+//! over a `derived` source binds the rows `derive` computes. Keys bound from a route, or from a
+//! repeat's `derive`, are bound only on the device and are skipped.
 
 use crate::json::utf16_len;
-use crate::pointer::resolve_pointer;
+use crate::repeat::{RepeatData, Scope, applicable, key_scopes};
+use crate::template::{bind_text, field_references, has_placeholder, render_scalar, route_binding};
 use crate::validate::{Ctx, Failure, Located, ValidationError, fail};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -28,9 +29,9 @@ struct Bound<'a> {
 }
 
 /// The first state type error over the walked nodes and actions.
-pub(crate) fn state_type_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+pub(crate) fn state_type_errors(spec: &Value, ctx: &Ctx<'_>, data: &RepeatData<'_>) -> Failure {
     let (nodes, actions) = rendered(ctx);
-    let scopes = key_scopes(spec);
+    let scopes = key_scopes(spec, data);
     let nodes: Vec<Bound<'_>> = key_instances(&scopes, &nodes).into_iter().filter(|b| !route_bound_keys(&b.value)).collect();
     let actions: Vec<Bound<'_>> = key_instances(&scopes, &actions).into_iter().filter(|b| !route_bound_keys(&b.value)).collect();
     let empty = Raw::new();
@@ -604,103 +605,6 @@ fn check_errors(nodes: &[Bound<'_>], actions: &[Bound<'_>], state: &Raw) -> Fail
 
 // ---- Repeat key instances (`prototypeRepeat.ts`, `prototypeTemplate.ts`) ----
 
-/// The placeholders a repeat binds: `{alias.field}`, `{index}`, and inside a nested repeat
-/// `{outerAlias.field}` and `{outerIndex}`.
-struct Binding {
-    alias: String,
-    index: bool,
-    outer_alias: Option<String>,
-}
-
-enum Segment {
-    Literal(char),
-    Index,
-    Field(String),
-}
-
-fn state_key(name: &str) -> bool {
-    crate::contract::contract().pattern_matches("stateKey", name)
-}
-
-fn token(inner: &str, binding: &Binding) -> Option<Segment> {
-    if binding.index && inner == "index" {
-        return Some(Segment::Index);
-    }
-    if let Some(outer) = &binding.outer_alias {
-        if inner == "outerIndex" {
-            return Some(Segment::Field("$outerIndex".into()));
-        }
-        if let Some(name) = inner.strip_prefix(outer.as_str()).and_then(|rest| rest.strip_prefix('.')) {
-            return state_key(name).then(|| Segment::Field(format!("outer.{name}")));
-        }
-    }
-    let name = inner.strip_prefix(binding.alias.as_str())?.strip_prefix('.')?;
-    let fits = if binding.alias == "route" { crate::contract::contract().pattern_matches("pathKey", name) } else { state_key(name) };
-    fits.then(|| Segment::Field(name.to_owned()))
-}
-
-/// The text's placeholders by the plain scan every host uses; other characters stay literal.
-fn segments(text: &str, binding: &Binding) -> Vec<Segment> {
-    let mut out = Vec::new();
-    let mut cursor = 0;
-    while let Some(c) = text[cursor..].chars().next() {
-        if c == '{'
-            && let Some(close) = text[cursor + 1..].find('}')
-            && let Some(found) = token(&text[cursor + 1..cursor + 1 + close], binding)
-        {
-            out.push(found);
-            cursor += close + 2;
-            continue;
-        }
-        out.push(Segment::Literal(c));
-        cursor += c.len_utf8();
-    }
-    out
-}
-
-fn has_placeholder(text: &str, binding: &Binding) -> bool {
-    segments(text, binding).iter().any(|s| !matches!(s, Segment::Literal(_)))
-}
-
-fn field_references(text: &str, binding: &Binding) -> Vec<String> {
-    segments(text, binding).into_iter().filter_map(|s| if let Segment::Field(name) = s { Some(name) } else { None }).collect()
-}
-
-fn route_binding() -> Binding {
-    Binding { alias: "route".into(), index: false, outer_alias: None }
-}
-
-/// JavaScript's `String(x)`, with integers written out in full as devices render them.
-fn render_scalar(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => b.to_string(),
-        Value::Null => "null".into(),
-        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
-            (Some(i), _, _) => i.to_string(),
-            (_, Some(u), _) => u.to_string(),
-            (_, _, Some(f)) if f.fract() == 0.0 => format!("{f:.0}"),
-            _ => n.to_string(),
-        },
-        Value::Array(items) => {
-            items.iter().map(|v| if v.is_null() { String::new() } else { render_scalar(v) }).collect::<Vec<_>>().join(",")
-        }
-        Value::Object(_) => "[object Object]".into(),
-    }
-}
-
-/// The text with one item's placeholders bound; unknown fields stay as written.
-fn bind_text(text: &str, scope: &Scope, item: &Raw, index: usize) -> String {
-    segments(text, &scope.binding)
-        .into_iter()
-        .map(|segment| match segment {
-            Segment::Literal(c) => c.to_string(),
-            Segment::Index => index.to_string(),
-            Segment::Field(name) => item.get(&name).map_or_else(|| format!("{{{}.{name}}}", scope.binding.alias), render_scalar),
-        })
-        .collect()
-}
-
 /// One step into a JSON value.
 #[derive(Clone)]
 enum Step {
@@ -988,7 +892,7 @@ fn bind_checked_keys(value: &Raw, scope: &Scope, item: &Raw, index: usize) -> Ra
     let mut copy = Value::Object(value.clone());
     let bind = |v: &mut Value| {
         if let Value::String(s) = v {
-            *s = bind_text(s, scope, item, index);
+            *s = bind_text(s, &scope.binding, item, index);
         }
     };
     for location in key_locations(value) {
@@ -1025,156 +929,6 @@ fn route_bound_keys(value: &Raw) -> bool {
     top.chain(nested).any(|key| key.as_str().is_some_and(|k| !field_references(k, &route).is_empty()))
 }
 
-/// One repeat template's binding and rows. `rows` is `None` over a `derived` source.
-struct Scope {
-    path: String,
-    binding: Binding,
-    rows: Option<Vec<Raw>>,
-    source_rows: Option<Vec<Value>>,
-    derived_fields: BTreeSet<String>,
-}
-
-fn project(item: &Raw) -> Raw {
-    item.iter()
-        .filter(|(key, member)| state_key(key) && (member.is_string() || member.is_boolean() || member.is_number()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
-}
-
-/// Validation sees a repeat's derived fields as empty strings: only the device formats them.
-fn with_derived(items: Vec<Raw>, derive: Option<&Value>) -> Vec<Raw> {
-    let Some(names) = derive.and_then(Value::as_object).filter(|d| !d.is_empty()) else { return items };
-    items
-        .into_iter()
-        .map(|mut item| {
-            for name in names.keys() {
-                item.insert(name.clone(), Value::String(String::new()));
-            }
-            item
-        })
-        .collect()
-}
-
-fn derive_names(repeat: &Raw) -> BTreeSet<String> {
-    repeat.get("derive").and_then(Value::as_object).map(|d| d.keys().cloned().collect()).unwrap_or_default()
-}
-
-fn scope_of(node: &Raw, path: &str, data: Option<&Value>) -> Option<Scope> {
-    let repeat = node.get("repeat").and_then(Value::as_object)?;
-    let alias = text(repeat, "as")?;
-    let source = repeat.get("items").and_then(Value::as_object);
-    let (rows, source_rows) = if let Some(pointer) = source.and_then(|s| text(s, "path")) {
-        let raw = data.and_then(|d| resolve_pointer(d, pointer)).and_then(Value::as_array);
-        let rows = raw.map(|items| items.iter().filter_map(Value::as_object).map(project).collect()).unwrap_or_default();
-        (Some(rows), raw.cloned())
-    } else if source.is_some_and(|s| s.get("derived").is_some_and(Value::is_string)) {
-        (None, None)
-    } else {
-        let items = repeat.get("items").and_then(Value::as_array);
-        (Some(items.map(|items| items.iter().filter_map(Value::as_object).cloned().collect()).unwrap_or_default()), None)
-    };
-    Some(Scope {
-        path: path.to_owned(),
-        binding: Binding { alias: alias.to_owned(), index: true, outer_alias: None },
-        rows: rows.map(|rows| with_derived(rows, repeat.get("derive"))),
-        source_rows,
-        derived_fields: derive_names(repeat),
-    })
-}
-
-/// A nested repeat's rows for one outer item: its field's rows plus the outer item's fields.
-fn inner_scope(node: &Raw, path: &str, outer: &Scope, index: usize) -> Scope {
-    let empty = Raw::new();
-    let repeat = node.get("repeat").and_then(Value::as_object).unwrap_or(&empty);
-    let field = key_name(repeat.get("items").and_then(|i| i.get("field")));
-    let alias = key_name(repeat.get("as"));
-    let mut derived_fields = derive_names(repeat);
-    derived_fields.extend(outer.derived_fields.iter().map(|name| format!("outer.{name}")));
-    let binding = Binding { alias, index: true, outer_alias: Some(outer.binding.alias.clone()) };
-    let Some(outer_rows) = &outer.rows else {
-        return Scope { path: path.to_owned(), binding, rows: None, source_rows: None, derived_fields };
-    };
-    let outer_item = outer_rows.get(index);
-    let source = match &outer.source_rows {
-        Some(raw) => raw.get(index).and_then(|row| row.get(&field)),
-        None => outer_item.and_then(|row| row.get(&field)),
-    };
-    let raw: Vec<Value> =
-        source.and_then(Value::as_array).map(|rows| rows.iter().filter(|r| r.is_object()).cloned().collect()).unwrap_or_default();
-    let projected = raw.iter().filter_map(Value::as_object).map(project).collect();
-    let rows = with_derived(projected, repeat.get("derive"))
-        .into_iter()
-        .map(|mut row| {
-            for (key, value) in outer_item.into_iter().flatten() {
-                row.insert(format!("outer.{key}"), value.clone());
-            }
-            row.insert("$outerIndex".into(), Value::from(index));
-            row
-        })
-        .collect();
-    Scope { path: path.to_owned(), binding, rows: Some(rows), source_rows: Some(raw), derived_fields }
-}
-
-/// A node's children in field order, as `prototypeNodeChildren` lists them.
-fn children(node: &Raw, path: &str) -> Vec<(String, Raw)> {
-    let mut out = Vec::new();
-    let adaptive = kind(node) == "adaptive";
-    let list = kind(node) == "list";
-    for (key, value) in node {
-        if (adaptive && ADAPTIVE_SLOTS.contains(&key.as_str())) || key == "child" || (list && matches!(key.as_str(), "header" | "footer")) {
-            out.extend(value.as_object().map(|child| (format!("{path}.{key}"), child.clone())));
-        }
-        if key == "children"
-            && let Value::Array(items) = value
-        {
-            out.extend(items.iter().enumerate().filter_map(|(i, c)| c.as_object().map(|c| (format!("{path}.children[{i}]"), c.clone()))));
-        }
-        if key == "screens"
-            && let Value::Object(screens) = value
-        {
-            out.extend(screens.iter().filter_map(|(name, c)| {
-                c.as_object().map(|c| (format!("{path}.screens[{}]", crate::json::stringify(&Value::String(name.clone()))), c.clone()))
-            }));
-        }
-    }
-    out
-}
-
-fn collect_scopes(node: &Raw, path: &str, scopes: &mut Vec<Scope>, data: Option<&Value>, outer: Option<usize>) {
-    let nested = node.get("repeat").and_then(|r| r.get("items")).and_then(|i| i.get("field")).is_some_and(Value::is_string);
-    let own: Vec<Option<Scope>> = match outer {
-        Some(outer) if nested => {
-            let count = scopes[outer].rows.as_ref().map_or(1, |rows| rows.len().max(1));
-            (0..count).map(|index| Some(inner_scope(node, path, &scopes[outer], index))).collect()
-        }
-        _ => vec![scope_of(node, path, data)],
-    };
-    for scope in own {
-        let inner = scope.map(|scope| {
-            scopes.push(scope);
-            scopes.len() - 1
-        });
-        for (child_path, child) in children(node, path) {
-            collect_scopes(&child, &child_path, scopes, data, inner.or(outer));
-        }
-    }
-}
-
-fn key_scopes(spec: &Value) -> Vec<Scope> {
-    let mut scopes = Vec::new();
-    if let Some(root) = spec.get("root").and_then(Value::as_object) {
-        collect_scopes(root, "root", &mut scopes, spec.get("data"), None);
-    }
-    scopes
-}
-
-/// The innermost repeat scopes whose template holds `path`.
-fn applicable<'s>(scopes: &'s [Scope], path: &str) -> Vec<&'s Scope> {
-    let matches: Vec<&Scope> = scopes.iter().filter(|s| path.starts_with(&format!("{}.children[", s.path))).collect();
-    let deepest = matches.iter().map(|s| s.path.len()).max().unwrap_or(0);
-    matches.into_iter().filter(|s| s.path.len() == deepest).collect()
-}
-
 /// The per-item views of each node or action (`repeatKeyInstances`).
 fn key_instances<'a>(scopes: &[Scope], located: &[&'a Located<'_>]) -> Vec<Bound<'a>> {
     let route = route_binding();
@@ -1201,7 +955,7 @@ fn key_instances<'a>(scopes: &[Scope], located: &[&'a Located<'_>]) -> Vec<Bound
                 out.push(Bound { value: Cow::Borrowed(value), path, item: None, operand_templated });
                 continue;
             }
-            for (index, item) in scope.rows.iter().flatten().enumerate() {
+            for (index, item) in scope.items.iter().enumerate() {
                 let bound = bind_checked_keys(value, scope, item, index);
                 out.push(Bound { value: Cow::Owned(bound), path, item: Some(index), operand_templated });
             }

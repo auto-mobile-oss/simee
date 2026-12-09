@@ -805,6 +805,11 @@ fn feature_message_android(fields: &[String], r: Option<Renderer>, capability: &
 /// `dataPlaceholderSpans`: each `{<prefix>/pointer}` placeholder as (pointer, start, end), by a
 /// plain scan in UTF-16 units bounded by the pointer length limit.
 pub(crate) fn placeholder_spans(text: &str, prefix: &str) -> Vec<(String, usize, usize)> {
+    placeholder_spans_where(text, prefix, crate::pointer::is_data_pointer)
+}
+
+/// `dataPlaceholderSpans` with its own validity test (`{derived:name}` takes a state key).
+pub(crate) fn placeholder_spans_where(text: &str, prefix: &str, valid: impl Fn(&str) -> bool) -> Vec<(String, usize, usize)> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let prefix: Vec<u16> = prefix.encode_utf16().collect();
     let limit = crate::contract::contract().limits.count("MAX_PROTOTYPE_DATA_POINTER_LENGTH");
@@ -821,7 +826,7 @@ pub(crate) fn placeholder_spans(text: &str, prefix: &str) -> Vec<(String, usize,
             close += 1;
         }
         let pointer = if close < end { String::from_utf16_lossy(&units[cursor + 1 + prefix.len()..close]) } else { String::new() };
-        if crate::pointer::is_data_pointer(&pointer) {
+        if valid(&pointer) {
             spans.push((pointer, cursor, close + 1));
             cursor = close + 1;
         } else {

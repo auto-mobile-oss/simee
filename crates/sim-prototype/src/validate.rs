@@ -194,7 +194,7 @@ pub(crate) fn image_slot_uses(value: Option<&Value>) -> usize {
     }
 }
 
-fn node_image_uses(node: &Map<String, Value>) -> usize {
+pub(crate) fn node_image_uses(node: &Map<String, Value>) -> usize {
     let slot = |key: &str| image_slot_uses(node.get(key).and_then(|v| v.get("asset")));
     match node.get("type").and_then(Value::as_str) {
         Some("image") => {
@@ -206,7 +206,7 @@ fn node_image_uses(node: &Map<String, Value>) -> usize {
     }
 }
 
-fn effect_uses(node: &Map<String, Value>, contract: &Contract) -> (usize, usize) {
+pub(crate) fn effect_uses(node: &Map<String, Value>, contract: &Contract) -> (usize, usize) {
     let max_per_list = contract
         .definition("style")
         .and_then(|style| style.fields.get("effects"))
@@ -758,12 +758,13 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
     // The platform checks run after the layout checks and before the node references: the root
     // blocks (secure storage among them), then each platform call, then the secure storage
     // action rules.
-    let semantic = crate::semantic::layout_errors(spec, &ctx)
+    let repeats = crate::repeat::RepeatData::new(spec, limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
+    let semantic = crate::semantic::layout_errors(spec, &ctx, &repeats)
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::call_errors(spec))
         .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx))
         .or_else(|| crate::semantic::reference_errors(&ctx))
-        .or_else(|| crate::state_types::state_type_errors(spec, &ctx));
+        .or_else(|| crate::state_types::state_type_errors(spec, &ctx, &repeats));
     if let Some(error) = semantic {
         return Err(error);
     }

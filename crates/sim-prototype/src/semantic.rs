@@ -6,16 +6,19 @@
 use crate::contract::Limits;
 use crate::json::key_path;
 use crate::pointer::resolve_pointer;
+use crate::repeat::RepeatData;
 use crate::validate::{Ctx, Failure, Located, fail};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// The layout checks over the whole tree (grid spans, swipe actions, pager keys, repeat sources).
-pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+/// The layout checks over the whole tree (grid spans, swipe actions, derived values, pager keys,
+/// repeats).
+pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>, repeats: &RepeatData<'_>) -> Failure {
     grid_span_errors(ctx)
         .or_else(|| swipe_actions_errors(ctx))
+        .or_else(|| crate::derive::derived_errors(spec, ctx, &repeats.derived))
         .or_else(|| pager_state_key_errors(ctx))
-        .or_else(|| repeat_source_errors(spec, ctx))
+        .or_else(|| crate::repeat::repeat_errors(spec, repeats))
 }
 
 /// The node reference checks (pagers, stacks): AutoMobile runs these after its platform checks
@@ -212,36 +215,4 @@ pub(crate) fn list_limit_error(spec: &Value, limits: &Limits) -> Failure {
         let items = resolve_pointer(spec.get("data")?, pointer)?.as_array()?;
         (items.len() > max).then(|| fail(format!("{path}.repeat.items.path"), format!("Repeat path resolves to more than {max} items")))
     })
-}
-
-/// A top-level repeat reads an array of objects from `/data`.
-fn repeat_source_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    let max_items = ctx
-        .contract
-        .definition("repeat")
-        .and_then(|r| r.fields.get("items"))
-        .and_then(|f| f.rule.options.iter().find(|o| o.kind == "array"))
-        .and_then(|o| o.max)
-        .map_or(usize::MAX, |m| m as usize);
-    let list_items = ctx.limits.count("MAX_PROTOTYPE_LIST_ITEMS");
-    for Located { value, path } in &ctx.nodes {
-        let Some(pointer) = value.get("repeat").and_then(|r| r.get("items")).and_then(|i| i.get("path")).and_then(Value::as_str) else {
-            continue;
-        };
-        let at = format!("{path}.repeat.items.path");
-        let Some(items) = spec.get("data").and_then(|d| resolve_pointer(d, pointer)).and_then(Value::as_array) else {
-            return Some(fail(at, "Repeat path does not resolve to an array"));
-        };
-        let maximum = if is_type(value, "list") { list_items } else { max_items };
-        if items.len() > maximum {
-            return Some(fail(at, format!("Repeat path resolves to more than {maximum} items")));
-        }
-        if is_type(value, "list") && value.get("maxItems").and_then(Value::as_f64).is_some_and(|m| items.len() as f64 > m) {
-            return Some(fail(at, "List data has more items than maxItems"));
-        }
-        if let Some(bad) = items.iter().position(|item| !item.is_object()) {
-            return Some(fail(at, format!("Repeat path item {bad} is not an object")));
-        }
-    }
-    None
 }
