@@ -25,21 +25,12 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`
 # in ci.yml): that nearly halves the time the waiting kind takes and stretches these, whose
-# slowest take 10 to 20 s unoptimized and are killed at 30 (on a macOS runner at two and three
-# tests per CPU, every run lost one to three of them). So of these, one per CPU at most; with
-# nextest's default of one test per CPU this changes nothing.
+# slowest take 2 to 5 s instrumented (10 to 20 s before #2632) and were once killed at 30 (on a
+# macOS runner at two and three tests per CPU, every run lost one to three of them). So of these,
+# one per CPU at most; with nextest's default of one test per CPU this changes nothing.
 [[profile.default.overrides]]
 filter = 'package(simee-core) | package(simee-body)'
 test-group = 'compute'
-
-# The two heaviest of them (body meshes and sculpts) run their cases on four threads, which cuts the
-# time but not the CPU they use: on a loaded runner (the coverage job, a 3-core hosted macOS) they
-# can still approach the default profile's 30 s. A minute before they count as slow, like the WHEP
-# tests. Can go once CI shows both well under 30 s instrumented. Overrides in the default profile
-# apply to every profile.
-[[profile.default.overrides]]
-filter = '(package(simee-core) | package(simee-body)) & (test(=body::tests::meshes_are_well_formed) | test(=body::tests::every_sculpt_is_closed_and_faces_out))'
-slow-timeout = { period = "60s", terminate-after = 3 }
 
 # The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
 # clang and lld, and under `cargo llvm-cov` on a loaded runner it passed the default profile's 30 s
