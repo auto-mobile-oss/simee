@@ -1,0 +1,143 @@
+import com.android.build.api.dsl.LibraryExtension
+import com.vanniktech.maven.publish.AndroidMultiVariantLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import dev.jasonpearson.automobile.buildlogic.apisignature.ApiSignatureCheckTask
+import dev.jasonpearson.automobile.buildlogic.apisignature.ApiSignatureDumpTask
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
+plugins {
+  id("automobile.android-library")
+  id("automobile.robolectric-sdk-pin")
+  alias(libs.plugins.compose.compiler)
+  alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.mavenPublish)
+  id("automobile.published-library")
+  alias(libs.plugins.dokka)
+}
+
+android {
+  namespace = "dev.jasonpearson.automobile.sdk"
+
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
+
+  // Compile the same signature implementation for JVM tests without shipping it in the SDK.
+  // Use the new DSL type to avoid AGP's legacy AndroidLibrarySourceSet cast.
+  (this as LibraryExtension)
+    .sourceSets
+    .getByName("test")
+    .kotlin
+    .directories
+    .add("../build-logic/src/main/kotlin/dev/jasonpearson/automobile/buildlogic/api")
+
+  buildFeatures { compose = true }
+}
+
+// Version comes from root project's gradle.properties (VERSION_NAME)
+
+dependencies {
+  // Protocol module for type-safe event serialization
+  implementation(project(":protocol"))
+
+  // Android core libraries
+  implementation(libs.androidx.core)
+  implementation(libs.androidx.appcompat)
+  implementation(libs.androidx.lifecycle.runtime)
+  implementation(libs.androidx.lifecycle.process)
+
+  // Kotlin coroutines
+  implementation(libs.kotlinx.coroutines)
+
+  // Kotlin serialization (for NetworkMockRuleStore broadcast parsing)
+  implementation(libs.kotlinx.serialization)
+
+  // OkHttp — compileOnly so consumers must bring their own dependency
+  compileOnly(libs.okhttp)
+
+  // Compose runtime for @Composable support
+  implementation(platform(libs.compose.bom))
+  implementation("androidx.compose.runtime:runtime")
+  implementation(libs.bundles.compose.sdk)
+
+  // Navigation3 support for Compose navigation tracking
+  implementation(libs.navigation3.runtime)
+
+  // Optional CircuitX support. Consumers provide CircuitX when using this integration.
+  compileOnly(libs.circuitx.navigation)
+
+  // Optional Car App Library template snapshots (#16751). Car apps already depend on it.
+  compileOnly(libs.androidx.car.app)
+
+  // Test dependencies
+  testImplementation(libs.kotlin.test)
+  testImplementation(libs.junit)
+  testImplementation(libs.bundles.unit.test)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.okhttp)
+  testImplementation(libs.circuit.test)
+  testImplementation(libs.circuitx.navigation)
+  testImplementation(libs.androidx.car.app)
+  testImplementation(libs.androidx.car.app.testing)
+}
+
+// Configure Kotlin compilation options
+tasks.withType<KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(
+      org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(libs.versions.build.java.target.get()),
+    )
+    languageVersion.set(
+      KotlinVersion.valueOf(
+        "KOTLIN_${libs.versions.build.kotlin.language.get().replace(".", "_")}",
+      ),
+    )
+  }
+}
+
+// --- API surface tracking ---
+// BCV (binary-compatibility-validator) is incompatible with AGP 9 because AGP 9 no longer
+// applies the "kotlin-android" plugin ID that BCV's withPlugin callback relies on.
+// These custom tasks use javap -public -constants to track declarations and inlined constant
+// values from compiled release classes. Only public declarations with public enclosing classes
+// are included; anonymous/local/lambda classes are excluded. apiDump generates the baseline
+// and apiCheck verifies it hasn't changed.
+
+val sdkApiFile = layout.projectDirectory.file("api/auto-mobile-sdk.api")
+val kotlinReleaseClassesDir =
+  layout.buildDirectory.dir("intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes")
+
+tasks.register<ApiSignatureDumpTask>("apiDump") {
+  description = "Generate public API signature file from release classes"
+  group = "verification"
+  dependsOn("compileReleaseKotlin")
+  releaseClasses.from(kotlinReleaseClassesDir)
+  apiFile.set(sdkApiFile)
+}
+
+tasks.register<ApiSignatureCheckTask>("apiCheck") {
+  description = "Check that public API matches the checked-in signature file"
+  group = "verification"
+  dependsOn("compileReleaseKotlin")
+  releaseClasses.from(kotlinReleaseClassesDir)
+  baselineFiles.from(sdkApiFile)
+  dumpCommand.set("cd android && ./gradlew :auto-mobile-sdk:apiDump")
+}
+
+mavenPublishing {
+  // Publish BOTH the release and debug variants (#5714). The storage-inspection
+  // ContentProviders and their manifest entries live in `src/debug` only, so a
+  // single-variant (release) publication left Maven consumers unable to install
+  // database / shared-preference inspection endpoints even in a debug build.
+  // AndroidMultiVariantLibrary publishes the debug AAR (with those providers) and
+  // release AAR under Gradle Module Metadata, so a consumer's debug build resolves
+  // the provider-bearing debug variant while its release build resolves the release
+  // variant that carries no exported inspection components.
+  //
+  // Publish an empty (Central-compliant) Javadoc jar instead of the ~1.78 MB Dokka
+  // HTML site (#4852). Maven Central requires a -javadoc.jar to exist, but we do
+  // not ship HTML API docs. The remaining defaults keep the real sources jar, and
+  // Dokka stays applied for local/hosted doc generation.
+  configure(AndroidMultiVariantLibrary(javadocJar = JavadocJar.Empty()))
+}

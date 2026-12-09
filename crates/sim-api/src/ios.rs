@@ -44,7 +44,7 @@ mod park;
 mod paste;
 #[cfg(test)]
 pub(crate) use golden::options_text as golden_options_text;
-pub(crate) use golden::{clones_for_boot, discard_clones, registry_or_empty as golden_registry};
+pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
@@ -1538,53 +1538,97 @@ impl Input {
     }
 }
 
+/// An in-device `notifyutil` waiting for SpringBoard's start notification
+/// ([`sim_core::dtuhidd::SPRINGBOARD_STARTED`]); started before a restart so the post isn't
+/// missed, and killed if the wait stops early.
+struct SpringBoardWatch(Option<(i32, std::sync::mpsc::Receiver<()>)>);
+
+impl SpringBoardWatch {
+    fn start(device: &Device) -> Result<Self, String> {
+        let args = ["-1".to_owned(), sim_core::dtuhidd::SPRINGBOARD_STARTED.to_owned()];
+        let (pid, mut reader) = device.exec_stream("notifyutil", &args, &[]).map_err(err)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            let _ = tx.send(());
+        });
+        // notifyutil registers for the notification as it starts; give it that moment.
+        sleep(Duration::from_millis(300));
+        Ok(Self(Some((pid, rx))))
+    }
+
+    /// Waits for the notification (at most [`sim_core::dtuhidd::REPAIR_TIMEOUT`]), then
+    /// [`sim_core::dtuhidd::REPAIR_SETTLE`] so the next touch isn't lost; `what` was restarted.
+    fn settle(mut self, what: &str) -> Result<(), String> {
+        use sim_core::dtuhidd::{REPAIR_SETTLE, REPAIR_TIMEOUT};
+        if let Some((pid, rx)) = self.0.take()
+            && rx.recv_timeout(REPAIR_TIMEOUT).is_err()
+        {
+            sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+            let secs = REPAIR_TIMEOUT.as_secs();
+            return Err(format!("{what} was restarted, but SpringBoard didn't say it had started within {secs} s"));
+        }
+        sleep(REPAIR_SETTLE);
+        Ok(())
+    }
+}
+
+impl Drop for SpringBoardWatch {
+    fn drop(&mut self) {
+        if let Some((pid, _)) = self.0.take() {
+            sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+        }
+    }
+}
+
 /// Repairs a device whose input switched to `dtuhidd` ([`sim_core::dtuhidd::REPAIR`]): clears and
 /// posts the flag, restarts `backboardd` (SpringBoard restarts with it) and waits for SpringBoard
 /// to say it has started, so the next touch isn't lost.
 fn repair_input(device: &Device) -> Result<(), String> {
     use sim_core::dtuhidd::{self, Step};
-    /// The in-device `notifyutil` watching for SpringBoard: killed if the repair stops early.
-    struct Watcher(Option<(i32, std::sync::mpsc::Receiver<()>)>);
-    impl Drop for Watcher {
-        fn drop(&mut self) {
-            if let Some((pid, _)) = self.0.take() {
-                sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
-            }
-        }
-    }
-    let mut started = Watcher(None);
+    let mut started = None;
     for step in dtuhidd::REPAIR {
         match step {
             Step::Clear => device.set_notification_state(dtuhidd::ACTIVE, 0).map_err(err)?,
             Step::Post => device.post_notification(dtuhidd::ACTIVE).map_err(err)?,
-            Step::Watch => {
-                let args = ["-1".to_owned(), dtuhidd::SPRINGBOARD_STARTED.to_owned()];
-                let (pid, mut reader) = device.exec_stream("notifyutil", &args, &[]).map_err(err)?;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
-                    let _ = tx.send(());
-                });
-                started.0 = Some((pid, rx));
-                // notifyutil registers for the notification as it starts; give it that moment.
-                sleep(Duration::from_millis(300));
-            }
+            Step::Watch => started = Some(SpringBoardWatch::start(device)?),
             Step::Restart => {
                 device.exec_within("launchctl", &dtuhidd::restart_args(), &[], Duration::from_secs(10)).map_err(err)?;
             }
-            Step::Settle => {
-                if let Some((pid, rx)) = started.0.take()
-                    && rx.recv_timeout(dtuhidd::REPAIR_TIMEOUT).is_err()
-                {
-                    sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
-                    let secs = dtuhidd::REPAIR_TIMEOUT.as_secs();
-                    return Err(format!("backboardd was restarted, but SpringBoard didn't say it had started within {secs} s"));
-                }
-                sleep(dtuhidd::REPAIR_SETTLE);
-            }
+            Step::Settle => match started.take() {
+                Some(watch) => watch.settle("backboardd")?,
+                None => sleep(dtuhidd::REPAIR_SETTLE),
+            },
         }
     }
     Ok(())
+}
+
+/// `drag_and_drop`'s `icon_drags` (#1841): puts the icon drag shim ([`crate::icon_drag_shim`]) into
+/// the device, or takes it out, holding the device's launchd environment lock, and restarts
+/// SpringBoard when that changed launchd's environment (so SpringBoard starts with it, or without
+/// it), waiting until SpringBoard says it has started.
+fn icon_drags(device: &Device, on: bool) -> Result<(), String> {
+    use crate::icon_drag_shim as shim;
+    let data = device.data_path();
+    let data = Path::new(&data);
+    let staged = if on {
+        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        Some(shim::stage(data, &built)?)
+    } else {
+        None
+    };
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    let changed = crate::launchd_env::locked(&device.info().udid, data, || shim::set(&mut launchctl, data, staged.as_deref()))?;
+    if !changed {
+        return Ok(());
+    }
+    let watch = SpringBoardWatch::start(device)?;
+    let args = ["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.SpringBoard".to_owned()];
+    device.exec_within("launchctl", &args, &[], Duration::from_secs(10)).map_err(err)?;
+    watch.settle("SpringBoard")
 }
 
 /// A worker's connection: through its session's `open` on `set`, else to the service.
@@ -2477,6 +2521,12 @@ pub(crate) fn link_unpair(s: &mut Session, id: &str) -> Result<(), String> {
 
 /// Runs an input method on its device's worker.
 fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // Before the drag, and off the input worker: a SpringBoard restart can take seconds (#1841).
+    if method == "drag_and_drop"
+        && let Some(on) = opt_bool(p, "icon_drags")?
+    {
+        icon_drags(&s.device(p)?, on)?;
+    }
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
     let extra = input_allowance(method, p);
@@ -2628,6 +2678,82 @@ fn clipboard_set(board: &dyn paste::Pasteboard, text: &str) -> Result<Value, Str
     Ok(Value::Null)
 }
 
+/// Devices whose accessibility helper couldn't be had for `defaults` (#2744), by device set and
+/// UDID, with when and whether it lasts ([`retries_helper`]): their `defaults` runs as the stock
+/// tool meanwhile, without paying for another start.
+static NO_DEFAULTS_HELPER: std::sync::Mutex<Vec<NoHelper>> = std::sync::Mutex::new(Vec::new());
+
+/// A device set, a UDID, when its helper failed to start, and whether that lasts.
+type NoHelper = (Option<String>, String, std::time::Instant, bool);
+
+/// How long the helper gets to answer a `defaults` before the call goes on without it: well under
+/// the 10 s a stock spawn is allowed, so a stuck call stays near that.
+const DEFAULTS_HELPER_WITHIN: Duration = Duration::from_secs(4);
+/// The least a stock `defaults` after the helper is given when the caller set a limit.
+const DEFAULTS_STOCK_AT_LEAST: Duration = Duration::from_secs(2);
+/// How long a helper that failed to start (not for a lasting reason) is left alone.
+const DEFAULTS_HELPER_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+/// Whether a start failure `e` (coded) lasts: a runtime the helper isn't built for, or one it
+/// can't be built for, stays so. Anything else (not booted, a helper slow to listen on a loaded
+/// host) is tried again after [`DEFAULTS_HELPER_RETRY_AFTER`].
+fn start_failure_lasts(e: &str) -> bool {
+    [crate::observe::code::UNSUPPORTED, crate::observe::code::NOT_BUILT].iter().any(|code| e.starts_with(&format!("{code}: ")))
+}
+
+/// Whether to ask the helper again after a start failure `since` ago that `lasts` or not.
+fn retries_helper(lasts: bool, since: Duration) -> bool {
+    !lasts && since >= DEFAULTS_HELPER_RETRY_AFTER
+}
+
+/// The device's `defaults` with `args`: stdout and stderr (#2744). In a process that keeps the
+/// device's accessibility helper across calls (a server: `crate::holds_across_calls`) the helper
+/// answers what `defaults` prints through CFPreferences, one socket round trip instead of a spawn
+/// (100 to 240 ms), within [`DEFAULTS_HELPER_WITHIN`]; the first call starts the helper. A one-shot
+/// call, a form the helper leaves to the stock tool (`ios_ax::defaults_left_to_stock`, or its own
+/// answer), a device whose helper couldn't be had, and a read it didn't answer run the device's own
+/// `defaults`, given what is left of `within` when there is a limit. A write or delete it was sent
+/// and didn't answer fails instead: it could still land after the stock tool's.
+fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
+    use crate::observe_ios::DefaultsFailure;
+    use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
+    let started = std::time::Instant::now();
+    let udid = d.udid();
+    let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    skipped.retain(|(_, _, at, lasts)| !retries_helper(*lasts, at.elapsed()));
+    let skip = skipped.iter().any(|(s, u, ..)| s.as_deref() == set && *u == udid);
+    drop(skipped);
+    if crate::holds_across_calls() && !skip && ios_ax::defaults_left_to_stock(args).is_none() {
+        let budget = within.map_or(DEFAULTS_HELPER_WITHIN, |w| w.min(DEFAULTS_HELPER_WITHIN));
+        match crate::observe_ios::defaults(set.map(str::to_owned), &udid, args, budget) {
+            Ok(Defaults::Printed { out, err }) => return Ok((out, err)),
+            Ok(Defaults::Stock(_)) | Err(DefaultsFailure::Untouched(_)) => {}
+            Err(DefaultsFailure::Start(e)) => {
+                eprintln!("simee: {udid}'s defaults run as the stock tool: {e}");
+                let lasts = start_failure_lasts(&e);
+                let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                skipped.push((set.map(str::to_owned), udid.clone(), std::time::Instant::now(), lasts));
+            }
+            Err(DefaultsFailure::Unanswered(e)) => match ios_ax::after_unanswered(args) {
+                Fallback::Stock => {}
+                Fallback::Fail => {
+                    return Err(format!(
+                        "the device's accessibility helper took the `defaults {}` and didn't answer: {e}; the stock tool wasn't run, \
+                         since the helper's change could still land after it",
+                        args.first().map_or("", String::as_str)
+                    ));
+                }
+            },
+        }
+    }
+    let out = match within {
+        Some(t) => d.exec_within("defaults", args, &[], t.saturating_sub(started.elapsed()).max(DEFAULTS_STOCK_AT_LEAST)),
+        None => d.exec("defaults", args, &[]),
+    }
+    .map_err(err)?;
+    Ok((out.stdout, out.stderr))
+}
+
 /// Where `locale` keeps what the device's global domain held before its first set (#164), so a
 /// reset can write it back: in the device's own data directory, gone with the device.
 fn locale_saved_path(d: &Device) -> std::path::PathBuf {
@@ -2637,7 +2763,7 @@ fn locale_saved_path(d: &Device) -> std::path::PathBuf {
 /// `locale` (#164): the device's languages, region format, an app's languages, the time zone and
 /// right-to-left, through the device's own `defaults` and `launchctl`, each read back
 /// (`sim_core::locale::ios_apply`). Apps pick each up when they launch.
-fn locale(d: &Device, p: &Value) -> Result<Value, String> {
+fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::locale::{Change, Request, Wanted};
     let reset = opt_bool(p, "reset")?.unwrap_or(false);
     let req = Request::new(sim_core::platform::Platform::Ios, need_str(p, "setting")?, p.get("value"), reset, str_param(p, "bundle_id"))?;
@@ -2654,6 +2780,9 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
     }
     let path = locale_saved_path(d);
     let mut run = |program: &str, args: &[String]| {
+        if program == "defaults" {
+            return run_defaults(set, d, args, Some(Duration::from_secs(10)));
+        }
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     // Held across the read, the device's defaults and the write, so a concurrent call can't drop
@@ -2667,9 +2796,9 @@ fn locale(d: &Device, p: &Value) -> Result<Value, String> {
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
 /// `InvertColorsEnabled` in the device's `com.apple.Accessibility` domain, through its own
 /// `defaults`; every other field answers unavailable with its reason.
-fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
+fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
-    struct Defaults<'a>(&'a Device);
+    struct Defaults<'a>(Option<&'a str>, &'a Device);
     impl a::Exec for Defaults<'_> {
         fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
             let out = self.read(argv)?;
@@ -2678,8 +2807,13 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
 
         fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
             let (program, args) = argv.split_first().ok_or("an empty command")?;
-            let out = self.0.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
-            Ok(format!("{}{}", out.stdout, out.stderr))
+            let (out, stderr) = if program == "defaults" {
+                run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
+            } else {
+                let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+                (o.stdout, o.stderr)
+            };
+            Ok(format!("{out}{stderr}"))
         }
     }
     if let Some(req) = &req {
@@ -2689,7 +2823,7 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `accessibility` runs the device's own defaults".into());
     }
-    let mut sh = Defaults(d);
+    let mut sh = Defaults(set, d);
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
@@ -2703,7 +2837,7 @@ fn accessibility(d: &Device, req: Option<sim_core::accessibility::Request>) -> R
 /// what makes keys type it. `host` follows the Mac's current keyboard input source. A set with
 /// `save: false` keeps nothing for a plain `restore`, and a `restore` given `restore_to` (a read's)
 /// writes exactly that back, leaving the saved state alone: the desktop's follow (#1244).
-fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
+fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     use sim_core::keyboard_layout as kl;
     let wanted = kl::wanted(str_param(p, "layout"), || {
         let out = std::process::Command::new("defaults")
@@ -2725,6 +2859,9 @@ fn keyboard_layout(d: &Device, p: &Value) -> Result<Value, String> {
     }
     let path = Path::new(&d.data_path()).join("simee").join("keyboard-layout-saved.json");
     let mut run = |program: &str, args: &[String]| {
+        if program == "defaults" {
+            return run_defaults(set, d, args, Some(Duration::from_secs(10)));
+        }
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     let note = kl::note(wanted);
@@ -2934,8 +3071,14 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
     if device.state() == DeviceState::Shutdown {
         return Ok(json!({"swept": 0, "killed": 0}));
     }
-    if device.state() == DeviceState::Booted {
-        carplay_before_shutdown(device);
+    if device.state() == DeviceState::Booted && !carplay_before_force(device) {
+        eprintln!(
+            "simee: forced shutdown of {} ({}): CarPlay's detach didn't answer within {} s (is its launchd_sim stopped?); \
+             going on without it",
+            info.name,
+            info.udid,
+            sim_core::device_stuck::FORCE_BEFORE_SWEEP.as_secs()
+        );
     }
     let root = sim_coresim::procs::launchd_sim(&info.udid);
     let forced = sim_core::device_stuck::force_stop(&mut ForceIos(device), root);
@@ -2972,6 +3115,19 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
         );
     }
     Err(e)
+}
+
+/// `shutdown --force`'s CarPlay detach ([`carplay_before_shutdown`]) on its own thread, bounded by
+/// [`sim_core::device_stuck::FORCE_BEFORE_SWEEP`] (#2800): it calls into the device, and a stopped
+/// or wedged `launchd_sim` never answers, so the sweep that stops it would never run. Whether it
+/// answered in time; one that didn't is left on its thread and fails once the sweep stops the
+/// `launchd_sim` it waits on.
+fn carplay_before_force(device: &Device) -> bool {
+    let device = device.sendable();
+    sim_core::device_stuck::bounded(sim_core::device_stuck::FORCE_BEFORE_SWEEP, move || {
+        carplay_before_shutdown(&device.into_device());
+    })
+    .is_some()
 }
 
 /// `shutdown --force`'s host for an iOS device: the simulator service's calls and the host's
@@ -4436,8 +4592,17 @@ type SetOpener = (Option<String>, Opener);
 
 /// Boots `udids` with at most `concurrency` boots (and settle waits) in flight; one result per
 /// device, in order: the `boot_device` timings, or `{device, error}`. `hook` is asked before each
-/// device starts (one it stops gets its reason as the error) and told as each finishes.
-fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn crate::progress::BootHook, on: &SetOpener) -> Vec<Value> {
+/// device starts (one it stops gets its reason as the error) and told as each finishes. With
+/// `clones`, `udids` are its reserved names and each slot makes its clone just before booting it
+/// (#2733), so clones overlap boots instead of all preceding them.
+fn boot_many(
+    udids: &[String],
+    concurrency: usize,
+    plan: &BootPlan,
+    hook: &dyn crate::progress::BootHook,
+    on: &SetOpener,
+    clones: Option<&ClonePlan>,
+) -> Vec<Value> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(vec![Value::Null; udids.len()]);
     let start = std::time::Instant::now();
@@ -4451,12 +4616,27 @@ fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn c
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(udid) = udids.get(i) else { break };
                     if let Err(why) = hook.start(i) {
+                        if let Some(c) = clones {
+                            c.skip(udid);
+                        }
                         results.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = json!({"device": udid, "error": why});
                         continue;
                     }
                     let queued_s = start.elapsed().as_secs_f64();
                     let result = sim_coresim::autoreleasepool(|| {
-                        let device = ctx.as_ref().map_err(Clone::clone)?.device(udid).map_err(err)?;
+                        let ctx = match ctx.as_ref() {
+                            Ok(ctx) => ctx,
+                            Err(e) => {
+                                if let Some(c) = clones {
+                                    c.skip(udid);
+                                }
+                                return Err(e.clone());
+                            }
+                        };
+                        let device = match clones {
+                            Some(c) => c.make(ctx, udid)?,
+                            None => ctx.device(udid).map_err(err)?,
+                        };
                         boot_device(&device, plan, &|| hook.launching(i))
                     });
                     let mut value = result.unwrap_or_else(|e| json!({"device": udid, "error": e}));
@@ -4474,6 +4654,26 @@ fn boot_many(udids: &[String], concurrency: usize, plan: &BootPlan, hook: &dyn c
 /// `boot_many` of `p`'s `devices`, with `hook` asked before each device starts and told as each
 /// finishes.
 pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::BootHook) -> Result<Value, String> {
+    boot_many_planned(s, p, hook, None)
+}
+
+/// [`boot_many_hooked`] of `clones`' planned clones (#2733): `p`'s `devices` are its reserved
+/// names (some or all of them), and each boot slot makes its clone before it boots it.
+pub(crate) fn boot_many_cloning(
+    s: &mut Session,
+    p: &Value,
+    hook: &dyn crate::progress::BootHook,
+    clones: &ClonePlan,
+) -> Result<Value, String> {
+    boot_many_planned(s, p, hook, Some(clones))
+}
+
+fn boot_many_planned(
+    s: &mut Session,
+    p: &Value,
+    hook: &dyn crate::progress::BootHook,
+    clones: Option<&ClonePlan>,
+) -> Result<Value, String> {
     let udids = strings(p, "devices");
     if udids.is_empty() {
         return Err("give `devices`: a list of UDIDs or names".into());
@@ -4489,6 +4689,15 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
     let mut runtimes = Vec::with_capacity(udids.len());
     let mut named = Vec::with_capacity(udids.len());
     for q in &udids {
+        // A planned clone doesn't exist yet: its slot makes it, from the golden's runtime.
+        if let Some(c) = clones {
+            if !c.planned(q) {
+                return Err(format!("`{q}` isn't one of this call's planned clones"));
+            }
+            exact.push(q.clone());
+            runtimes.push(c.runtime_id().to_owned());
+            continue;
+        }
         let (_, info) = s.ctx()?.resolve(q).map_err(err)?;
         named.push((info.udid.clone(), info.name));
         exact.push(info.udid);
@@ -4503,7 +4712,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         return Err("park_spare parks devices once they settle: leave settle on".into());
     }
     let start = std::time::Instant::now();
-    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
+    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()), clones);
     let failed = results.iter().filter(|r| r.get("error").is_some()).count();
     let unsettled = results.iter().filter(|r| r["settled"] == json!(false)).count();
     let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
@@ -5114,19 +5323,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             clipboard_set(&paste::Simctl { set: set.as_deref(), udid: &udid }, need_str(p, "text")?)
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
-        "locale" => locale(&s.device(p)?, p),
+        "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         // The display accommodations by one set of names on both platforms (#674).
-        "accessibility" => accessibility(&s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
-        "accessibility_reset" => accessibility(&s.device(p)?, None),
+        "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
+        "accessibility_reset" => accessibility(s.set()?.as_deref(), &s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
         "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),
         "hardware_keyboard" => ok(s.device(p)?.set_hardware_keyboard(need_bool(p, "on")?)),
         // The hardware keyboard's layout, the host's by default (#1244).
-        "keyboard_layout" => keyboard_layout(&s.device(p)?, p),
+        "keyboard_layout" => keyboard_layout(s.set()?.as_deref(), &s.device(p)?, p),
         "ca_debug" => {
             let option =
                 p.get("option").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `option`")?;
@@ -5229,8 +5438,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"bytes": sim_debug::storage::size(&path)}))
         }
         "defaults_read" => {
-            let out = s.device(p)?.exec("defaults", &["read".to_owned(), need_str(p, "domain")?.to_owned()], &[]).map_err(err)?;
-            if out.stdout.is_empty() { Err(out.stderr.trim().to_owned()) } else { Ok(Value::String(out.stdout)) }
+            let args = ["read".to_owned(), need_str(p, "domain")?.to_owned()];
+            let (out, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+            if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
             let ty = match str_param(p, "type").unwrap_or("string") {
@@ -5243,8 +5453,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let value =
                 p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
-            let out = s.device(p)?.exec("defaults", &args, &[]).map_err(err)?;
-            if out.stderr.trim().is_empty() || !out.stderr.contains("rror") { Ok(Value::Null) } else { Err(out.stderr.trim().to_owned()) }
+            let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+            if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
         }
         "crash_reports" => serde_json::to_value(sim_debug::storage::crash_reports(&s.device(p)?.info().udid)).map_err(err),
         "info" => {
@@ -5568,6 +5778,22 @@ mod tests {
             assert!(e.contains(name) && e.contains("Android only"), "{e}");
         }
         assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
+    #[test]
+    fn a_helper_start_failure_for_the_runtime_lasts_and_any_other_is_retried_later() {
+        // #2744: a runtime the helper isn't built for stays stock; a helper slow to listen on a
+        // loaded host, or a device not booted yet, is left alone for a while, then asked again.
+        assert!(super::start_failure_lasts("unsupported: iOS 15.0 has no simulator SDK"));
+        assert!(super::start_failure_lasts("not_built: the accessibility helper can't be built: clang"));
+        assert!(!super::start_failure_lasts("extract: accessibility helper: the helper wasn't listening in 10s"));
+        assert!(!super::start_failure_lasts("not_booted: iPhone 17 isn't booted; boot it first"));
+        assert!(!super::retries_helper(true, std::time::Duration::from_secs(86_400)));
+        assert!(!super::retries_helper(false, std::time::Duration::from_secs(10)));
+        assert!(!super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER - std::time::Duration::from_secs(1)));
+        assert!(super::retries_helper(false, super::DEFAULTS_HELPER_RETRY_AFTER));
+        // The helper's budget leaves the stock tool most of a locale call's 10 s.
+        assert!(super::DEFAULTS_HELPER_WITHIN + super::DEFAULTS_STOCK_AT_LEAST <= std::time::Duration::from_secs(10));
     }
 
     /// `foreground`'s native path (#2627): one failed read nulls its own fields and the call

@@ -1,0 +1,423 @@
+Compiled from "PrototypeClipboard.kt"
+public final class dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard implements dev.jasonpearson.automobile.prototype.PrototypeClipboard {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(android.content.Context, dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus);
+  public dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(android.content.Context, dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public void copy(java.lang.String, boolean, java.lang.String);
+  public java.lang.Object paste(kotlin.coroutines.Continuation<? super java.lang.String>);
+  public java.lang.Object hasText(kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+}
+Compiled from "AutoMobilePrototypeCapabilities.kt"
+public final class dev.jasonpearson.automobile.prototype.AutoMobilePrototype {
+  public static final dev.jasonpearson.automobile.prototype.AutoMobilePrototype INSTANCE;
+  public static final int $stable;
+  public final java.util.Set<java.lang.String> getCapabilities();
+  public final java.util.Set<java.lang.String> capabilities(dev.jasonpearson.automobile.prototype.PrototypePlatform);
+  public final java.util.Set<java.lang.String> capabilitiesForSdk$prototype_compose(int);
+}
+Compiled from "AutoMobilePrototype.kt"
+public final class dev.jasonpearson.automobile.prototype.AutoMobilePrototypeKt {
+  public static final void AutoMobilePrototype(java.lang.String, androidx.compose.ui.Modifier, dev.jasonpearson.automobile.prototype.PrototypeAssets, dev.jasonpearson.automobile.prototype.PrototypeStorage, dev.jasonpearson.automobile.prototype.PrototypeNetwork, dev.jasonpearson.automobile.prototype.PrototypePlatform, kotlin.jvm.functions.Function1<? super dev.jasonpearson.automobile.protocol.PrototypeEvent, kotlin.Unit>, kotlin.jvm.functions.Function1<? super dev.jasonpearson.automobile.prototype.PrototypeDismissReason, kotlin.Unit>, boolean, kotlin.jvm.functions.Function3<? super dev.jasonpearson.automobile.prototype.PrototypeLoadError, ? super androidx.compose.runtime.Composer, ? super java.lang.Integer, kotlin.Unit>, androidx.compose.runtime.Composer, int, int);
+  public static final androidx.compose.runtime.ProvidableCompositionLocal<dev.jasonpearson.automobile.prototype.EmbeddedPrototypeEnvironment> getLocalEmbeddedPrototypeEnvironment();
+  public static final dev.jasonpearson.automobile.prototype.EmbeddedCallbacks access$EmbeddedPrototype$lambda$2(androidx.compose.runtime.State);
+  public static final java.util.List access$EmbeddedPrototype$lambda$1(androidx.compose.runtime.State);
+}
+Compiled from "PrototypeAssets.kt"
+public final class dev.jasonpearson.automobile.prototype.EmbeddedPrototypeAssets implements dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetSource {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeAssets(dev.jasonpearson.automobile.prototype.PrototypeAssets);
+  public final void prepareFonts(dev.jasonpearson.automobile.protocol.PrototypeSpec, java.io.File);
+  public dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetInfo lookup(java.lang.String);
+  public byte[] read(java.lang.String);
+  public dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetInfo lookup(java.lang.String, boolean);
+  public byte[] read(java.lang.String, boolean);
+  public java.io.File file(java.lang.String);
+  public void setChangeListener(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetChangeListener);
+  public final void close();
+}
+Compiled from "AutoMobilePrototype.kt"
+public final class dev.jasonpearson.automobile.prototype.EmbeddedPrototypeEnvironment {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeEnvironment(kotlinx.coroutines.CoroutineDispatcher, kotlin.jvm.functions.Function0<java.lang.Long>, kotlinx.coroutines.CoroutineScope, kotlin.jvm.functions.Function0<java.lang.String>, dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost);
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeEnvironment(kotlinx.coroutines.CoroutineDispatcher, kotlin.jvm.functions.Function0, kotlinx.coroutines.CoroutineScope, kotlin.jvm.functions.Function0, dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final kotlinx.coroutines.CoroutineDispatcher getIo();
+  public final kotlin.jvm.functions.Function0<java.lang.Long> getClock();
+  public final kotlinx.coroutines.CoroutineScope getScope();
+  public final kotlin.jvm.functions.Function0<java.lang.String> getRequestId();
+  public final dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost getHost();
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeEnvironment();
+}
+Compiled from "EmbeddedPrototypeHost.kt"
+public final class dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost(kotlinx.coroutines.CoroutineScope, kotlinx.coroutines.sync.Mutex, kotlinx.coroutines.CoroutineDispatcher);
+  public dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost(kotlinx.coroutines.CoroutineScope, kotlinx.coroutines.sync.Mutex, kotlinx.coroutines.CoroutineDispatcher, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final kotlinx.coroutines.CoroutineScope getScope();
+  public final kotlinx.coroutines.sync.Mutex getInteractions();
+  public final kotlinx.coroutines.CoroutineDispatcher getIo();
+  public final kotlin.jvm.functions.Function0<java.lang.Long> getClock();
+  public final void setClock(kotlin.jvm.functions.Function0<java.lang.Long>);
+  public final kotlin.jvm.functions.Function1<java.lang.String, java.lang.Long> getNextSequence();
+  public final void setNextSequence(kotlin.jvm.functions.Function1<? super java.lang.String, java.lang.Long>);
+  public final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStorageSessionRegistry getStorageRegistry();
+  public final void setStorageRegistry(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStorageSessionRegistry);
+  public final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRealtimeConfig getRealtime();
+  public final void setRealtime(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRealtimeConfig);
+  public final kotlinx.coroutines.CoroutineScope getFlushScope();
+  public final void setFlushScope(kotlinx.coroutines.CoroutineScope);
+  public final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink getEventSink();
+  public final void setEventSink(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink);
+  public final kotlin.jvm.functions.Function1<kotlin.coroutines.Continuation<? super java.lang.Boolean>, java.lang.Object> getRequestDismiss();
+  public final void setRequestDismiss(kotlin.jvm.functions.Function1<? super kotlin.coroutines.Continuation<? super java.lang.Boolean>, ? extends java.lang.Object>);
+  public final kotlin.jvm.functions.Function0<java.lang.Boolean> isCurrent();
+  public final void setCurrent(kotlin.jvm.functions.Function0<java.lang.Boolean>);
+  public final kotlin.jvm.functions.Function2<dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, kotlin.coroutines.Continuation<? super kotlin.Unit>, java.lang.Object> getInitializeRuntime();
+  public final void setInitializeRuntime(kotlin.jvm.functions.Function2<? super dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, ? super kotlin.coroutines.Continuation<? super kotlin.Unit>, ? extends java.lang.Object>);
+  public final kotlin.jvm.functions.Function1<dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, kotlin.Unit> getOnRuntime();
+  public final void setOnRuntime(kotlin.jvm.functions.Function1<? super dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, kotlin.Unit>);
+  public final kotlin.jvm.functions.Function0<kotlin.Unit> getOnReady();
+  public final void setOnReady(kotlin.jvm.functions.Function0<kotlin.Unit>);
+  public final kotlin.jvm.functions.Function3<dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInteraction, dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, kotlin.coroutines.Continuation<? super kotlin.Unit>, java.lang.Object> getOnInteraction();
+  public final void setOnInteraction(kotlin.jvm.functions.Function3<? super dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInteraction, ? super dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime, ? super kotlin.coroutines.Continuation<? super kotlin.Unit>, ? extends java.lang.Object>);
+}
+Compiled from "EmbeddedPrototypeHost.kt"
+public final class dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHostKt {
+  public static final void ProvideEmbeddedPrototypeHost(dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost, kotlin.jvm.functions.Function2<? super androidx.compose.runtime.Composer, ? super java.lang.Integer, kotlin.Unit>, androidx.compose.runtime.Composer, int);
+}
+Compiled from "PrototypeClipboard.kt"
+public final class dev.jasonpearson.automobile.prototype.FakePrototypeClipboard implements dev.jasonpearson.automobile.prototype.PrototypeClipboard {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.FakePrototypeClipboard(java.lang.String, boolean);
+  public dev.jasonpearson.automobile.prototype.FakePrototypeClipboard(java.lang.String, boolean, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.String getText();
+  public final void setText(java.lang.String);
+  public final boolean getDenied();
+  public final void setDenied(boolean);
+  public final java.util.List<kotlinx.serialization.json.JsonObject> getPlatformCalls();
+  public final boolean getSensitive();
+  public final java.lang.String getLabel();
+  public void copy(java.lang.String, boolean, java.lang.String);
+  public java.lang.Object paste(kotlin.coroutines.Continuation<? super java.lang.String>);
+  public java.lang.Object hasText(kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public dev.jasonpearson.automobile.prototype.FakePrototypeClipboard();
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformAvailability$NeedsPermission implements dev.jasonpearson.automobile.prototype.PlatformAvailability {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformAvailability$NeedsPermission(java.util.Set<java.lang.String>);
+  public final java.util.Set<java.lang.String> getNames();
+  public final java.util.Set<java.lang.String> component1();
+  public final dev.jasonpearson.automobile.prototype.PlatformAvailability$NeedsPermission copy(java.util.Set<java.lang.String>);
+  public static dev.jasonpearson.automobile.prototype.PlatformAvailability$NeedsPermission copy$default(dev.jasonpearson.automobile.prototype.PlatformAvailability$NeedsPermission, java.util.Set, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformAvailability$Ready implements dev.jasonpearson.automobile.prototype.PlatformAvailability {
+  public static final dev.jasonpearson.automobile.prototype.PlatformAvailability$Ready INSTANCE;
+  public static final int $stable;
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformAvailability$Unavailable implements dev.jasonpearson.automobile.prototype.PlatformAvailability {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformAvailability$Unavailable(java.lang.String);
+  public final java.lang.String getReason();
+  public final java.lang.String component1();
+  public final dev.jasonpearson.automobile.prototype.PlatformAvailability$Unavailable copy(java.lang.String);
+  public static dev.jasonpearson.automobile.prototype.PlatformAvailability$Unavailable copy$default(dev.jasonpearson.automobile.prototype.PlatformAvailability$Unavailable, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public interface dev.jasonpearson.automobile.prototype.PlatformAvailability {
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformCall {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformCall(java.lang.String, java.lang.String, kotlinx.serialization.json.JsonObject);
+  public final java.lang.String getCallId();
+  public final java.lang.String getCall();
+  public final kotlinx.serialization.json.JsonObject getArgs();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final kotlinx.serialization.json.JsonObject component3();
+  public final dev.jasonpearson.automobile.prototype.PlatformCall copy(java.lang.String, java.lang.String, kotlinx.serialization.json.JsonObject);
+  public static dev.jasonpearson.automobile.prototype.PlatformCall copy$default(dev.jasonpearson.automobile.prototype.PlatformCall, java.lang.String, java.lang.String, kotlinx.serialization.json.JsonObject, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformCallResult$Failure implements dev.jasonpearson.automobile.prototype.PlatformCallResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformCallResult$Failure(dev.jasonpearson.automobile.prototype.PlatformError);
+  public final dev.jasonpearson.automobile.prototype.PlatformError getError();
+  public final dev.jasonpearson.automobile.prototype.PlatformError component1();
+  public final dev.jasonpearson.automobile.prototype.PlatformCallResult$Failure copy(dev.jasonpearson.automobile.prototype.PlatformError);
+  public static dev.jasonpearson.automobile.prototype.PlatformCallResult$Failure copy$default(dev.jasonpearson.automobile.prototype.PlatformCallResult$Failure, dev.jasonpearson.automobile.prototype.PlatformError, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformCallResult$Success implements dev.jasonpearson.automobile.prototype.PlatformCallResult {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformCallResult$Success(kotlinx.serialization.json.JsonElement);
+  public final kotlinx.serialization.json.JsonElement getValue();
+  public final kotlinx.serialization.json.JsonElement component1();
+  public final dev.jasonpearson.automobile.prototype.PlatformCallResult$Success copy(kotlinx.serialization.json.JsonElement);
+  public static dev.jasonpearson.automobile.prototype.PlatformCallResult$Success copy$default(dev.jasonpearson.automobile.prototype.PlatformCallResult$Success, kotlinx.serialization.json.JsonElement, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public interface dev.jasonpearson.automobile.prototype.PlatformCallResult {
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformError(dev.jasonpearson.automobile.prototype.PlatformErrorCode, java.lang.String, java.lang.String);
+  public dev.jasonpearson.automobile.prototype.PlatformError(dev.jasonpearson.automobile.prototype.PlatformErrorCode, java.lang.String, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final dev.jasonpearson.automobile.prototype.PlatformErrorCode getCode();
+  public final java.lang.String getMessage();
+  public final java.lang.String getReason();
+  public final dev.jasonpearson.automobile.prototype.PlatformErrorCode component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final dev.jasonpearson.automobile.prototype.PlatformError copy(dev.jasonpearson.automobile.prototype.PlatformErrorCode, java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.prototype.PlatformError copy$default(dev.jasonpearson.automobile.prototype.PlatformError, dev.jasonpearson.automobile.prototype.PlatformErrorCode, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformErrorCode extends java.lang.Enum<dev.jasonpearson.automobile.prototype.PlatformErrorCode> {
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode UNSUPPORTED;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode UNAVAILABLE;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode PERMISSION_DENIED;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode INVALID_ARGS;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode CANCELLED;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode TIMEOUT;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode TOO_MANY_IN_FLIGHT;
+  public static final dev.jasonpearson.automobile.prototype.PlatformErrorCode PLATFORM_ERROR;
+  public final java.lang.String getWireValue();
+  public static dev.jasonpearson.automobile.prototype.PlatformErrorCode[] values();
+  public static dev.jasonpearson.automobile.prototype.PlatformErrorCode valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.prototype.PlatformErrorCode> getEntries();
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PlatformEvent {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PlatformEvent(java.lang.String, kotlinx.serialization.json.JsonObject);
+  public final java.lang.String getName();
+  public final kotlinx.serialization.json.JsonObject getData();
+  public final java.lang.String component1();
+  public final kotlinx.serialization.json.JsonObject component2();
+  public final dev.jasonpearson.automobile.prototype.PlatformEvent copy(java.lang.String, kotlinx.serialization.json.JsonObject);
+  public static dev.jasonpearson.automobile.prototype.PlatformEvent copy$default(dev.jasonpearson.automobile.prototype.PlatformEvent, java.lang.String, kotlinx.serialization.json.JsonObject, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypeAssets.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeAssets$Companion {
+  public final dev.jasonpearson.automobile.prototype.PrototypeAssets getNone();
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "PrototypeAssets.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeAssets {
+  public static final dev.jasonpearson.automobile.prototype.PrototypeAssets$Companion Companion;
+  public static final int $stable;
+  public final kotlin.jvm.functions.Function1<java.lang.String, java.io.File> getUploadFile$prototype_compose();
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets(java.util.Map<java.lang.String, byte[]>, java.util.Map<java.lang.String, byte[]>, kotlin.jvm.functions.Function1<? super java.lang.String, byte[]>, kotlin.jvm.functions.Function1<? super java.lang.String, byte[]>);
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets(java.util.Map, java.util.Map, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function1, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final dev.jasonpearson.automobile.prototype.PrototypeAssets withShaders(java.util.Map<java.lang.String, byte[]>, kotlin.jvm.functions.Function1<? super java.lang.String, byte[]>);
+  public static dev.jasonpearson.automobile.prototype.PrototypeAssets withShaders$default(dev.jasonpearson.automobile.prototype.PrototypeAssets, java.util.Map, kotlin.jvm.functions.Function1, int, java.lang.Object);
+  public final dev.jasonpearson.automobile.prototype.PrototypeAssets withUploadFiles(kotlin.jvm.functions.Function1<? super java.lang.String, ? extends java.io.File>);
+  public final byte[] imageBytes$prototype_compose(java.lang.String);
+  public final byte[] fontBytes$prototype_compose(java.lang.String);
+  public final byte[] shaderBytes$prototype_compose(java.lang.String);
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets(java.util.Map<java.lang.String, byte[]>, java.util.Map<java.lang.String, byte[]>, kotlin.jvm.functions.Function1<? super java.lang.String, byte[]>);
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets(java.util.Map<java.lang.String, byte[]>, java.util.Map<java.lang.String, byte[]>);
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets(java.util.Map<java.lang.String, byte[]>);
+  public dev.jasonpearson.automobile.prototype.PrototypeAssets();
+  public static final dev.jasonpearson.automobile.prototype.PrototypeAssets access$getNone$cp();
+}
+Compiled from "PrototypeAssets.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeAssetsKt {
+  public static final java.util.List access$fontIds(kotlinx.serialization.json.JsonElement);
+}
+Compiled from "PrototypeClipboard.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypeClipboard {
+  public abstract void copy(java.lang.String, boolean, java.lang.String);
+  public abstract java.lang.Object paste(kotlin.coroutines.Continuation<? super java.lang.String>);
+  public abstract java.lang.Object hasText(kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+}
+Compiled from "PrototypeClipboard.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus {
+  public abstract <T> java.lang.Object read(kotlin.jvm.functions.Function0<? extends T>, kotlin.coroutines.Continuation<? super T>);
+}
+Compiled from "PrototypeClipboard.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeClipboardKt {
+  public static final int MAX_PROTOTYPE_CLIPBOARD_TEXT_BYTES = 65536;
+}
+Compiled from "PrototypeClipboard.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeClipboardModule implements dev.jasonpearson.automobile.prototype.PrototypePlatformModule {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypeClipboardModule(dev.jasonpearson.automobile.prototype.PrototypeClipboard);
+  public java.lang.String getName();
+  public java.lang.String getCapability();
+  public kotlinx.coroutines.flow.Flow<dev.jasonpearson.automobile.prototype.PlatformEvent> getEvents();
+  public kotlinx.coroutines.flow.StateFlow<kotlinx.serialization.json.JsonObject> getState();
+  public dev.jasonpearson.automobile.prototype.PlatformAvailability$Ready availability();
+  public void close();
+  public java.lang.Object call(dev.jasonpearson.automobile.prototype.PlatformCall, kotlin.coroutines.Continuation<? super dev.jasonpearson.automobile.prototype.PlatformCallResult>);
+  public java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public boolean getSupportsSimulation();
+  public dev.jasonpearson.automobile.prototype.PlatformAvailability availability();
+}
+Compiled from "PrototypeLoadError.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeDismissReason extends java.lang.Enum<dev.jasonpearson.automobile.prototype.PrototypeDismissReason> {
+  public static final dev.jasonpearson.automobile.prototype.PrototypeDismissReason USER;
+  public static dev.jasonpearson.automobile.prototype.PrototypeDismissReason[] values();
+  public static dev.jasonpearson.automobile.prototype.PrototypeDismissReason valueOf(java.lang.String);
+  public static kotlin.enums.EnumEntries<dev.jasonpearson.automobile.prototype.PrototypeDismissReason> getEntries();
+}
+Compiled from "PrototypeNetwork.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypeHttpClient {
+  public abstract java.lang.Object execute(dev.jasonpearson.automobile.prototype.PrototypeHttpRequest, kotlin.coroutines.Continuation<? super dev.jasonpearson.automobile.protocol.PrototypeRequestResponse>);
+}
+Compiled from "PrototypeNetwork.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeHttpRequest {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypeHttpRequest(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpRequest);
+  public final java.lang.String getRequestId();
+  public final java.lang.String getPrototypeId();
+  public final java.lang.String getMethod();
+  public final java.lang.String getUrl();
+  public final java.util.Map<java.lang.String, java.lang.String> getHeaders();
+  public final kotlinx.serialization.json.JsonElement getBody();
+  public final int getTimeoutMs();
+  public final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeUploadBody getUploadBody();
+  public static void getUploadBody$annotations();
+  public final kotlin.jvm.functions.Function1<java.lang.Integer, kotlin.Unit> getOnUploadProgress();
+}
+Compiled from "PrototypeLoadError.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeLoadError$Invalid implements dev.jasonpearson.automobile.prototype.PrototypeLoadError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypeLoadError$Invalid(java.lang.String, java.lang.String);
+  public final java.lang.String getPath();
+  public final java.lang.String getMessage();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final dev.jasonpearson.automobile.prototype.PrototypeLoadError$Invalid copy(java.lang.String, java.lang.String);
+  public static dev.jasonpearson.automobile.prototype.PrototypeLoadError$Invalid copy$default(dev.jasonpearson.automobile.prototype.PrototypeLoadError$Invalid, java.lang.String, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypeLoadError.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeLoadError$Storage implements dev.jasonpearson.automobile.prototype.PrototypeLoadError {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypeLoadError$Storage(java.lang.String);
+  public final java.lang.String getMessage();
+  public final java.lang.String component1();
+  public final dev.jasonpearson.automobile.prototype.PrototypeLoadError$Storage copy(java.lang.String);
+  public static dev.jasonpearson.automobile.prototype.PrototypeLoadError$Storage copy$default(dev.jasonpearson.automobile.prototype.PrototypeLoadError$Storage, java.lang.String, int, java.lang.Object);
+  public java.lang.String toString();
+  public int hashCode();
+  public boolean equals(java.lang.Object);
+}
+Compiled from "PrototypeLoadError.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypeLoadError {
+}
+Compiled from "PrototypeLoadError.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeLoadErrorKt {
+  public static final void DefaultPrototypeError(dev.jasonpearson.automobile.prototype.PrototypeLoadError, androidx.compose.runtime.Composer, int);
+}
+Compiled from "PrototypeNetwork.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeNetwork {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypeNetwork(dev.jasonpearson.automobile.prototype.PrototypeHttpClient, dev.jasonpearson.automobile.prototype.PrototypeHttpClient);
+  public dev.jasonpearson.automobile.prototype.PrototypeNetwork(dev.jasonpearson.automobile.prototype.PrototypeHttpClient, dev.jasonpearson.automobile.prototype.PrototypeHttpClient, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final dev.jasonpearson.automobile.prototype.PrototypeHttpClient getDevice();
+  public final dev.jasonpearson.automobile.prototype.PrototypeHttpClient getHostHandler();
+  public final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClients clients$prototype_compose();
+  public dev.jasonpearson.automobile.prototype.PrototypeNetwork();
+}
+Compiled from "PrototypeNetwork.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeNetworkKt {
+  public static final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClient access$adapt(dev.jasonpearson.automobile.prototype.PrototypeHttpClient);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypePlatform$Companion {
+  public final dev.jasonpearson.automobile.prototype.PrototypePlatform getNone();
+  public dev.jasonpearson.automobile.prototype.PrototypePlatform$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypePlatform {
+  public static final dev.jasonpearson.automobile.prototype.PrototypePlatform$Companion Companion;
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypePlatform(dev.jasonpearson.automobile.prototype.PrototypePlatformRegistry);
+  public final dev.jasonpearson.automobile.prototype.PrototypePlatformRegistry getRegistry();
+  public dev.jasonpearson.automobile.prototype.PrototypePlatform(java.util.List<? extends dev.jasonpearson.automobile.prototype.PrototypePlatformModule>);
+  public final java.util.Set<java.lang.String> getCapabilities();
+  public static final dev.jasonpearson.automobile.prototype.PrototypePlatform access$getNone$cp();
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypePlatformModule$DefaultImpls {
+  public static java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PrototypePlatformModule, dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public static boolean getSupportsSimulation(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
+}
+Compiled from "PrototypePlatform.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypePlatformModule {
+  public abstract java.lang.String getName();
+  public abstract java.lang.String getCapability();
+  public abstract dev.jasonpearson.automobile.prototype.PlatformAvailability availability();
+  public abstract java.lang.Object call(dev.jasonpearson.automobile.prototype.PlatformCall, kotlin.coroutines.Continuation<? super dev.jasonpearson.automobile.prototype.PlatformCallResult>);
+  public default java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public static java.lang.Object simulate$suspendImpl(dev.jasonpearson.automobile.prototype.PrototypePlatformModule, dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public default boolean getSupportsSimulation();
+  public abstract kotlinx.coroutines.flow.Flow<dev.jasonpearson.automobile.prototype.PlatformEvent> getEvents();
+  public abstract kotlinx.coroutines.flow.StateFlow<kotlinx.serialization.json.JsonObject> getState();
+  public abstract void close();
+  public static java.lang.Object access$simulate$jd(dev.jasonpearson.automobile.prototype.PrototypePlatformModule, dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation);
+  public static boolean access$getSupportsSimulation$jd(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
+}
+Compiled from "PrototypePlatform.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypePlatformRegistry {
+  public static final int $stable;
+  public dev.jasonpearson.automobile.prototype.PrototypePlatformRegistry(java.util.List<? extends dev.jasonpearson.automobile.prototype.PrototypePlatformModule>);
+  public final java.util.List<dev.jasonpearson.automobile.prototype.PrototypePlatformModule> getModules();
+  public final java.util.Set<java.lang.String> getCapabilities();
+  public final dev.jasonpearson.automobile.prototype.PrototypePlatformModule module$prototype_compose(java.lang.String);
+}
+Compiled from "PrototypeStorage.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeStorage$Companion {
+  public final dev.jasonpearson.automobile.prototype.PrototypeStorage getNone();
+  public final dev.jasonpearson.automobile.prototype.PrototypeStorage fileBacked(android.content.Context);
+}
+Compiled from "PrototypeStorage.kt"
+public interface dev.jasonpearson.automobile.prototype.PrototypeStorage {
+  public static final dev.jasonpearson.automobile.prototype.PrototypeStorage$Companion Companion;
+  public abstract dev.jasonpearson.automobile.protocol.PrototypeStoredValues load(java.lang.String);
+  public abstract void save(java.lang.String, dev.jasonpearson.automobile.protocol.PrototypeStoredValues);
+  public abstract void delete(java.lang.String);
+}
+Compiled from "PrototypeStorage.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeStorageKt {
+  public static final dev.jasonpearson.automobile.prototype.PrototypeStorage prototypeHostStorage(dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStorageStore);
+  public static final dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStorageStore adapt(dev.jasonpearson.automobile.prototype.PrototypeStorage);
+}
+Compiled from "AutoMobilePrototype.kt"
+public final class dev.jasonpearson.automobile.prototype.PrototypeTimerLifecycle {
+  public static final dev.jasonpearson.automobile.prototype.PrototypeTimerLifecycle INSTANCE;
+  public static final int $stable;
+  public final androidx.lifecycle.LifecycleEventObserver observer(kotlinx.coroutines.CoroutineScope, kotlinx.coroutines.sync.Mutex, kotlin.jvm.functions.Function0<dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntime>);
+}

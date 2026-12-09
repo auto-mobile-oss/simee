@@ -72,6 +72,104 @@ pub fn ping_request() -> Vec<u8> {
     br#"{"op":"ping"}"#.to_vec()
 }
 
+/// The `defaults` request (#2744): what the device's `defaults` would do with `args` (its arguments,
+/// `read <domain> <key>` and the like), answered by the helper through CFPreferences.
+pub fn defaults_request(args: &[String]) -> Vec<u8> {
+    json!({"op": "defaults", "argv": args}).to_string().into_bytes()
+}
+
+/// What the device's `defaults` printed, as the helper answers it for a `defaults` request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Defaults {
+    /// Its stdout and stderr.
+    Printed { out: String, err: String },
+    /// A form the helper leaves to the device's own `defaults` (it says why): run that instead.
+    Stock(String),
+}
+
+/// Parses the helper's answer to a `defaults` request. An `error` answer (a helper that doesn't
+/// know the request) is an error.
+pub fn parse_defaults(body: &[u8]) -> Result<Defaults, String> {
+    #[derive(Deserialize)]
+    struct DefaultsAnswer {
+        t: String,
+        #[serde(default)]
+        stock: bool,
+        why: Option<String>,
+        out: Option<String>,
+        err: Option<String>,
+        code: Option<String>,
+        message: Option<String>,
+    }
+    let a: DefaultsAnswer = serde_json::from_slice(body).map_err(|e| format!("the helper's answer isn't its JSON: {e}"))?;
+    match a.t.as_str() {
+        "defaults" if a.stock => Ok(Defaults::Stock(a.why.unwrap_or_default())),
+        "defaults" => Ok(Defaults::Printed { out: a.out.unwrap_or_default(), err: a.err.unwrap_or_default() }),
+        "error" => Err(format!(
+            "the helper refused the request ({}): {}",
+            a.code.as_deref().unwrap_or("error"),
+            a.message.as_deref().unwrap_or("no message")
+        )),
+        other => Err(format!("the helper answered `{other}` to defaults")),
+    }
+}
+
+/// Why `args` go to the device's own `defaults` without asking the helper (#2744), or `None` for a
+/// form the helper answers as stock `defaults` would: `read <domain> [<key>]`, `delete <domain>
+/// <key>` and `write <domain> <key> -string|-int|-integer|-float|-bool|-boolean|-array <value...>`,
+/// the domain a name or `-g`/`-globalDomain`/`NSGlobalDomain`. A boolean is one stock takes (yes,
+/// no, true or false in any case; it refuses 1 and 0 with its usage text), and an `-array` element
+/// one stock keeps as a string ([`plain_array_element`]). The helper checks again (a number that
+/// doesn't parse whole, an element whose plist parse isn't itself), so this only spares a round
+/// trip and keeps the rules testable.
+pub fn defaults_left_to_stock(args: &[String]) -> Option<&'static str> {
+    let (Some(verb), Some(domain)) = (args.first(), args.get(1)) else { return Some("not a form the helper answers") };
+    let global = matches!(domain.as_str(), "-g" | "-globalDomain" | "NSGlobalDomain");
+    if !global && (domain.is_empty() || domain.starts_with(['-', '/', '~'])) {
+        return Some("a domain the helper doesn't name");
+    }
+    match (verb.as_str(), args.len()) {
+        ("read", 2 | 3) | ("delete", 3) => None,
+        ("write", 5..) => {
+            let values = &args[4..];
+            match args[3].as_str() {
+                "-array" if values.iter().all(|e| plain_array_element(e)) => None,
+                "-array" => Some("an -array element stock defaults reads as a plist value"),
+                _ if values.len() != 1 => Some("not a form the helper answers"),
+                "-string" | "-int" | "-integer" | "-float" => None,
+                "-bool" | "-boolean" if ["yes", "no", "true", "false"].iter().any(|b| values[0].eq_ignore_ascii_case(b)) => None,
+                "-bool" | "-boolean" => Some("a boolean stock defaults refuses"),
+                _ => Some("a type the helper leaves to defaults"),
+            }
+        }
+        _ => Some("not a form the helper answers"),
+    }
+}
+
+/// Whether stock `defaults write ... -array` keeps `e` as the string it is: it parses each element
+/// as a plist value first, so one that opens like a plist (`(`, `{`, `<`, `"`, after any leading
+/// whitespace) can become an array, a dictionary, a number, data or an unquoted string. One that
+/// starts with `-` reads as a flag.
+pub fn plain_array_element(e: &str) -> bool {
+    !e.starts_with(|c: char| c.is_whitespace() || matches!(c, '(' | '{' | '<' | '"' | '-'))
+}
+
+/// What a `defaults` the helper got no answer to goes on to (#2744).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// The device's own `defaults`.
+    Stock,
+    /// An error: the request went out, and a write the helper may still finish could land after
+    /// the stock tool's and undo it.
+    Fail,
+}
+
+/// [`Fallback`] for `args` the helper was sent and didn't answer: a read goes on to stock
+/// `defaults`; a write or delete fails.
+pub fn after_unanswered(args: &[String]) -> Fallback {
+    if args.first().is_some_and(|v| v == "read") { Fallback::Stock } else { Fallback::Fail }
+}
+
 // ---- The helper's answer ---------------------------------------------------------------------
 
 /// Any answer: `observe`, `pong` or `error`.

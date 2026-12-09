@@ -24,7 +24,13 @@
 //! not two; once the holder lets go, the next read that finds the mode off (a default `observe`
 //! or the feed's), or an idle feed's probe, takes the mode (#2706). The helper is built for the device's simulator SDK on first use and
 //! cached (`sim_netshape::objc_tool`).
+//!
+//! The same kept helper answers the device's `defaults` for `locale`, `accessibility`,
+//! `keyboard_layout` and `defaults_read`/`defaults_write` ([`defaults`], #2744), started reporting
+//! when no read started it, so a preference is a socket round trip instead of an in-device spawn.
+//! It asks on a connection of its own ([`PREFS`]), so it doesn't queue behind a read.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,7 +43,9 @@ use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
-use sim_coresim::{AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Watch, axserver};
+use sim_coresim::{
+    AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, Watch, axserver,
+};
 
 use crate::observe::{Automation, Change, Conns, Reader, Stream, code, coded};
 
@@ -163,6 +171,7 @@ static IOS_CONNS: Conns<Helper> = Conns::new(crate::holds_across_calls);
 
 /// Stops every kept helper (a long-lived process's shutdown), each putting back what it asserted.
 pub(crate) fn close_kept() {
+    PREFS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     IOS_CONNS.close_all();
 }
 
@@ -269,6 +278,67 @@ pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, 
         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
         Ok(Ok(o))
     })
+}
+
+/// Each device's connection of its own to its kept helper for preferences (#2744), apart from
+/// [`IOS_CONNS`]'s slot, so a preference never waits for an `observe` (its settle), a watch setup
+/// or a restart holding that slot or the helper's lock: the helper serves each connection on its
+/// own thread and answers `defaults` without its request lock. The device's lock here only orders
+/// preferences among themselves.
+static PREFS: Mutex<BTreeMap<String, Arc<Mutex<Option<Prefs>>>>> = Mutex::new(BTreeMap::new());
+
+/// Why the helper gave no answer to a `defaults` ([`defaults`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DefaultsFailure {
+    /// The device's helper couldn't be had (a coded error, as `observe` gives it).
+    Start(String),
+    /// Nothing reached the helper, or it refused the request: nothing changed.
+    Untouched(String),
+    /// The request went out and no answer came within the budget: the helper may still carry it out.
+    Unanswered(String),
+}
+
+/// What `udid`'s own `defaults` prints for `args` (#2744: `locale`, `accessibility`,
+/// `keyboard_layout`, `defaults_read` and `defaults_write`), answered within `within` by the
+/// device's helper through CFPreferences on a connection of its own ([`PREFS`]):
+/// `Defaults::Stock` for a form it leaves to the device's `defaults`. The first call, or one whose
+/// helper has gone, finds the kept helper (started reporting when no read started it, restarted
+/// when it doesn't answer a ping) through [`IOS_CONNS`] as a read does; a request a cached
+/// connection couldn't send tries a fresh one once.
+pub(crate) fn defaults(
+    set: Option<String>,
+    udid: &str,
+    args: &[String],
+    within: Duration,
+) -> Result<sim_a11y::ios_ax::Defaults, DefaultsFailure> {
+    let slot = PREFS.lock().unwrap_or_else(PoisonError::into_inner).entry(udid.to_owned()).or_default().clone();
+    let mut conn = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let reader = IosReader { set };
+    for fresh in [conn.is_none(), true] {
+        if fresh {
+            *conn = None;
+            let socket = reader
+                .with(udid, Automation::Off, |_, server| {
+                    server.ping().map_err(ios_error)?;
+                    Ok(Ok(server.socket().to_path_buf()))
+                })
+                .map_err(DefaultsFailure::Start)?;
+            *conn = Some(Prefs::connect(&socket).map_err(|e| DefaultsFailure::Untouched(e.to_string()))?);
+        }
+        let Some(prefs) = conn.as_mut() else { continue };
+        match prefs.defaults(args, within) {
+            Ok(answer) => return Ok(answer),
+            Err(e) => {
+                *conn = None;
+                match e {
+                    PrefsError::Unanswered(e) => return Err(DefaultsFailure::Unanswered(e.to_string())),
+                    PrefsError::Untouched(e) if fresh => return Err(DefaultsFailure::Untouched(e.to_string())),
+                    PrefsError::Untouched(_) => {}
+                }
+            }
+        }
+    }
+    Err(DefaultsFailure::Untouched("the helper's connection went".into()))
 }
 
 /// How a restarted helper asserts: as the one it replaces wanted to (a feed's assert outlives a

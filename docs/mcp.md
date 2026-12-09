@@ -360,6 +360,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `ime`
   - `connectivity`
   - `display_profile`
+  - `screen_lock`
   - `locale`
   - `add_media`
   - `increase_contrast`

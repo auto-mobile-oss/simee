@@ -190,7 +190,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
 /// `launch` with a named activity or `wait_foreground` (#2439), over adb: `activity` (default the
 /// launcher activity) goes into the `am start -W` that `intent` builds, `restart` stops the app
 /// first (`am force-stop`), and `wait_foreground` waits up to the start deadline (30 s) for the app to be in front. The
-/// answer is `launch`'s (`pid`, `activity`) with the start's `launch_state` and `total_time_ms`.
+/// answer is `launch`'s: `pid` and `activity`.
 fn launch_intent(adb: &sim_android::apps::Adb, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
     let wait = sim_core::launch::wait_foreground(p)?;
     let component = match sim_core::launch::activity(p)? {
@@ -1118,6 +1118,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_display_profile::METHODS.contains(&m) => crate::android_display_profile::call(&android, &d, p),
         // Wake and unlock (#2450): `sim_core::wake_unlock`'s plan over simee's adb client or the `adb` binary.
         m if crate::android_wake_unlock::METHODS.contains(&m) => crate::android_wake_unlock::call(&android, &d, p),
+        m if crate::android_screen_lock::METHODS.contains(&m) => crate::android_screen_lock::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.
         "app_compat" => crate::backend::run(
             "app_compat",
@@ -1426,6 +1427,7 @@ mod tests {
             "window_mode" => json!({"task": 12, "mode": "fullscreen"}),
             "wait_idle" => json!({"quiet_ms": 50}),
             "connectivity" | "display_profile" | "wake_and_unlock" => json!({}),
+            "screen_lock" => json!({"none": true}),
             "push_file" | "pull_file" => json!({"host_path": "/tmp/x", "device_path": "/sdcard/x"}),
             "app_compat" => json!({"action": "list"}),
             "intent" => json!({"kind": "service", "component": "com.example.app/.Sync"}),
@@ -1469,7 +1471,10 @@ mod tests {
             // `android_display_profile.rs`; `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`.
             if *platform != sim_core::platform::Platform::Android
-                || matches!(*method, "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file" | "wake_and_unlock")
+                || matches!(
+                    *method,
+                    "connectivity" | "app_info" | "display_profile" | "push_file" | "pull_file" | "wake_and_unlock" | "screen_lock"
+                )
             {
                 continue;
             }
