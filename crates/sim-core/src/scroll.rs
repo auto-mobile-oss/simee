@@ -57,6 +57,16 @@ const HOLD: Duration = Duration::from_millis(150);
 /// touch, so a stroke loses that sample's distance; [`samples`] moves the whole stroke on by it.
 pub const IOS_TOUCH_SLOP_PT: f64 = 12.0;
 
+/// How far past the touch a stroke's first move goes on iOS, in pixels: [`IOS_TOUCH_SLOP_PT`] at
+/// the touched screen's own pixels per point (`screen_scale`, what its display mode says) where
+/// that is a positive number, else at the main screen's (`main_scale`, the device type's), so a
+/// scroll on a screen of another scale leads by that screen's slop (#2293). No slop when neither
+/// is a positive number.
+pub fn ios_slop(screen_scale: Option<f64>, main_scale: f64) -> f64 {
+    let usable = |s: f64| s.is_finite() && s > 0.0;
+    screen_scale.filter(|s| usable(*s)).or_else(|| usable(main_scale).then_some(main_scale)).map_or(0.0, |s| IOS_TOUCH_SLOP_PT * s)
+}
+
 /// Android's touch slop, in dp: `ViewConfiguration`'s `config_viewConfigurationTouchSlop`.
 pub const ANDROID_TOUCH_SLOP_DP: f64 = 8.0;
 
@@ -624,6 +634,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_ios_slop_takes_the_touched_screens_scale_over_the_main_ones() {
+        // A 2x screen on a 3x device (an external or CarPlay screen): that screen's 24 px, not 36.
+        assert_eq!(ios_slop(Some(2.0), 3.0), 24.0);
+        // The screen says the main scale (an iPhone Duo's inner screen at 3x): the same 36 px.
+        assert_eq!(ios_slop(Some(3.0), 3.0), 36.0);
+        // The screen says nothing usable: the main screen's, as before.
+        for screen in [None, Some(0.0), Some(-1.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(ios_slop(screen, 3.0), 36.0, "{screen:?}");
+        }
+        // Neither says: no slop.
+        assert_eq!(ios_slop(None, 0.0), 0.0);
+        assert_eq!(ios_slop(Some(0.0), f64::NAN), 0.0);
     }
 
     #[test]

@@ -603,6 +603,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("apps", "[string]"),
     (
+        "users",
+        r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",
+            flags: number, flag_names: [string], running: boolean, current: boolean}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "getprop",
+        r#"{count: number, properties: {*: string|null}, missing?: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "tasks",
         r#"{count: number, resumed_task: number|null, backend_used: "native"|"stock", fallback_reason?: string,
             tasks: [{id: number, user: number|null, package: string|null, affinity: string|null, root_activity: string|null,
@@ -669,10 +678,30 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             fallback_reason?: string}"#,
     ),
     (
+        "push_file",
+        r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "pull_file",
+        r#"{device_path?: string, host_path?: string, bytes?: number, bundle_id?: string,
+            apks?: [{device_path: string, host_path: string, bytes: number}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "system",
         r#"{dnd: "off"|"priority"|"alarms"|"none"|null, animation_scale: number|null, animation_scales: {window: number|null,
             transition: number|null, animator: number|null}, brightness: number|null, brightness_auto: boolean|null,
             screen_timeout_ms: number|null, commands: [string]}"#,
+    ),
+    (
+        "content",
+        r#"{action: "query"|"insert"|"update"|"delete"|"call", uri: string, command: string, backend_used: "native"|"stock", fallback_reason?: string,
+            columns?: [string], count?: number, rows?: [{*: string|null}], output?: string,
+            result?: string|null, bundle?: {*: string|null}|null}"#,
+    ),
+    (
+        "ime",
+        r#"{action: "list"|"enable"|"disable"|"set"|"current"|"reset", current: string|null, enabled: [string],
+            installed?: [string], previous?: string|null, commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "clock",

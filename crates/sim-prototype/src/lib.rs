@@ -1,0 +1,19 @@
+//! Prototype specs: validation against the shared contract, the revision store, the patch
+//! protocol with its conflict answers, and per-prototype event buffers. Pure logic, no device
+//! code.
+
+#![forbid(unsafe_code)]
+
+pub mod budget;
+pub mod capability;
+pub mod conflict;
+pub mod contract;
+pub mod events;
+pub mod json;
+pub mod patch;
+pub mod pointer;
+pub mod revisions;
+mod semantic;
+pub mod validate;
+
+pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};

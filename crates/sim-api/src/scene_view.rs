@@ -3,15 +3,15 @@
 //! as the device pixel it lands on. They read what the scene is made of (the device's body
 //! as `device_finish` resolves it, its saved finish and environment, this process's scene: the
 //! camera and the device's turn, and the device's screen when it runs) and hand the rest to
-//! `sim_core::scene::describe`, which places and solves it with the desktop's own camera and casts
+//! `sim_body::scene::describe`, which places and solves it with the desktop's own camera and casts
 //! a point through the desktop's own picker.
 
 use serde_json::{Value, json};
-use sim_core::finish::{self, Choice};
+use sim_body::finish::{self, Choice};
+use sim_body::scene::describe::{self, Ask};
+use sim_body::scene::pick;
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
-use sim_core::scene::describe::{self, Ask};
-use sim_core::scene::pick;
 
 use crate::methods::Session;
 use crate::params::{need_f64, opt_bool, opt_u64, png_result};

@@ -774,8 +774,8 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
         "instruments" => {
             let tool = crate::xctrace::Xctrace::default();
-            let runtime = sim_core::xctrace::runtime_version(&info.runtime_id);
-            if let Some(why) = sim_core::xctrace::refusal(tool.version(), runtime, default_set) {
+            let runtime = sim_trace::xctrace::runtime_version(&info.runtime_id);
+            if let Some(why) = sim_trace::xctrace::refusal(tool.version(), runtime, default_set) {
                 return Err(why);
             }
             let seconds = window.as_secs_f64().ceil() as u64;
@@ -1201,6 +1201,9 @@ struct Screens {
     /// 1206x2622 in all four orientations on an iPhone 17 Pro, iOS 27.2), and these displays are
     /// found again, `updateIOPorts` and all, in every new boot.
     sizes: [std::cell::Cell<Option<SizeAt>>; 2],
+    /// Each one's own pixels per point (main, inner) once read ([`Display::scale`]): a screen's
+    /// mode stays put for the boot, so it is read once, on the first input to it.
+    scales: [std::cell::OnceCell<Option<f64>>; 2],
     /// The last screenshot of each (#114): answered again while the surface's seed (or, where the
     /// seed ticks on a still screen, its contents' hash) stays the same. Kept for this boot only,
     /// beside the displays, and dropped with them; shared with the caller, which encodes a miss off
@@ -1231,6 +1234,9 @@ struct Touched {
     ui: Option<Orientation>,
     id: Option<u32>,
     turn: Rotation,
+    /// The screen's own pixels per point, where its display says ([`Screens::scale`]): `None`
+    /// takes the main screen's ([`Hid::scale`]).
+    scale: Option<f64>,
 }
 
 impl Touched {
@@ -1263,7 +1269,13 @@ fn inner_for<T>(device_type_id: &str, second: Option<T>) -> Option<T> {
 impl Screens {
     fn open(device: &Device) -> Result<Self, String> {
         let (main, inner) = device.builtin_displays().map_err(err)?;
-        Ok(Self { main, inner: inner_for(&device.info().device_type_id, inner), sizes: Default::default(), shots: Shots::default() })
+        Ok(Self {
+            main,
+            inner: inner_for(&device.info().device_type_id, inner),
+            sizes: Default::default(),
+            scales: Default::default(),
+            shots: Shots::default(),
+        })
     }
 
     /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
@@ -1280,6 +1292,11 @@ impl Screens {
     /// fold ([`TURNS`]) or a change of interface orientation, whoever made it. A display with no surface yet is an error, and nothing is kept.
     fn size(&self, display: &Display) -> Result<(u32, u32), String> {
         self.size_under(display, display.ui_orientation())
+    }
+
+    /// The pixels per point of `display`, one of these ([`Display::scale`]): read once, then kept.
+    fn scale(&self, display: &Display) -> Option<f64> {
+        *self.scales[usize::from(!std::ptr::eq(display, &self.main))].get_or_init(|| display.scale())
     }
 
     /// [`Screens::size`] with the interface orientation `ui` the caller just read.
@@ -1511,7 +1528,8 @@ impl Input {
                     // Panel input reads no interface orientation (#948): its points are the framebuffer's own.
                     let ui = if panel { None } else { display.ui_orientation() };
                     let raw = s.size_under(display, ui)?;
-                    Ok(Touched { raw, ui, id, turn: sim_core::pointing::input_turn(panel, || upright_turn_under(device, raw, ui)) })
+                    let turn = sim_core::pointing::input_turn(panel, || upright_turn_under(device, raw, ui));
+                    Ok(Touched { raw, ui, id, turn, scale: s.scale(display) })
                 },
             )?),
             None => None,
@@ -1665,7 +1683,7 @@ fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
         Some(row) => sim_core::safe_area::SafeArea::ios(row, raw, turn),
-        None => sim_core::body::safe_area_model(&info, raw, turn, None)
+        None => sim_body::body::safe_area_model(&info, raw, turn, None)
             .ok_or_else(|| format!("{}: simee has no screen model for {}", info.name, info.device_type_id))?,
     };
     let mut v = area.to_json();
@@ -1761,10 +1779,22 @@ fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
     let interface =
         sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
     let o = s.set().and_then(|set| crate::observe_ios::on_screen(set, &info.udid));
+    foreground_native_answer(lockstate, blanked, interface.as_str(), o)
+}
+
+/// `foreground`'s native answer from its reads: a failed one nulls its own fields (the lock state:
+/// `locked` and `keyguard_showing`; the apps: `bundle_id`, `pid` and `app_switcher`), and only both
+/// failing fails the call.
+fn foreground_native_answer(
+    lockstate: Result<u64, String>,
+    blanked: Option<u64>,
+    interface: &str,
+    o: Result<sim_a11y::ios_ax::Observation, String>,
+) -> Result<Value, String> {
     if let (Err(lock), Err(apps)) = (&lockstate, &o) {
         return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
     }
-    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface.as_str()), o.ok().as_ref()).to_json())
+    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), o.ok().as_ref()).to_json())
 }
 
 /// `simctl` in `d`'s own device set.
@@ -2231,7 +2261,7 @@ pub(crate) fn record_frames(
     unix_ms: u64,
     window_s: f64,
     only: Option<&[String]>,
-    sink: &dyn sim_core::frames::SeriesSink,
+    sink: &dyn sim_trace::frames::SeriesSink,
 ) -> usize {
     let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
     let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
@@ -3003,8 +3033,9 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
         let screen = screen.ok_or("no screen size")?.facing(panel);
         let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
         strokes = plan.len();
-        // A scroll view follows the finger only past UIKit's pan threshold: lead past it.
-        let slop = sim_core::scroll::IOS_TOUCH_SLOP_PT * hid.scale();
+        // A scroll view follows the finger only past UIKit's pan threshold: lead past it, in the
+        // touched screen's pixels (#2293).
+        let slop = sim_core::scroll::ios_slop(screen.scale, hid.scale());
         play(hid, screen, &sim_core::scroll::samples(&plan, slop), None)
     })?;
     Ok(json!({"strokes": strokes, "via": "drag"}))
@@ -3536,7 +3567,7 @@ struct BootPlan {
 pub struct Profile {
     pub name: &'static str,
     /// launchd labels (in the device's `system` domain) disabled and stopped: the labels of the
-    /// profile's table in `sim_core::launchd_profiles`, in order.
+    /// profile's table in `sim_trace::launchd_profiles`, in order.
     pub disabled: &'static [&'static str],
 }
 
@@ -3558,7 +3589,7 @@ pub struct Profile {
 /// The profile disables nanoregistrylaunchd itself, and the ones that run once enabled.
 ///
 /// What each profile turns off, why, what it was measured to save and what breaks without it, and
-/// what is kept on purpose, is data: `sim_core::launchd_profiles` (docs/ios.md, "Launchd job
+/// what is kept on purpose, is data: `sim_trace::launchd_profiles` (docs/ios.md, "Launchd job
 /// profiles").
 ///
 /// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
@@ -3567,11 +3598,11 @@ pub struct Profile {
 pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
 
 /// The `slim` profile's labels, from its table.
-const SLIM: [&str; sim_core::launchd_profiles::SLIM.len()] = sim_core::launchd_profiles::labels(sim_core::launchd_profiles::SLIM);
+const SLIM: [&str; sim_trace::launchd_profiles::SLIM.len()] = sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::SLIM);
 
 /// The `automobile` profile's labels, from its table.
-const AUTOMOBILE: [&str; sim_core::launchd_profiles::AUTOMOBILE.len()] =
-    sim_core::launchd_profiles::labels(sim_core::launchd_profiles::AUTOMOBILE);
+const AUTOMOBILE: [&str; sim_trace::launchd_profiles::AUTOMOBILE.len()] =
+    sim_trace::launchd_profiles::labels(sim_trace::launchd_profiles::AUTOMOBILE);
 
 /// `profile` of `create` and `boot`: absent or null for none, else a profile's name (anything
 /// else is refused, as Android refuses any value).
@@ -3769,6 +3800,8 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         result["profile"] = r;
     }
     if let Some((rule, gate, wait)) = settling {
+        // On the wait's clock: from here on it may answer (`settle_trace` replays from here).
+        let open_s = start.elapsed().as_secs_f64();
         gate.open();
         let Settled { at, settler } = wait.join().map_err(|_| "the settle wait panicked".to_owned())?;
         if let Some(at) = at {
@@ -3782,7 +3815,7 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         }
         put_load(&mut result, &settler);
         if plan.settle_trace {
-            crate::settle::put_trace(&mut result, &settler, rule);
+            crate::settle::put_trace(&mut result, &settler, rule, open_s);
         }
     }
     Ok(result)
@@ -4709,7 +4742,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let mut result = json!({"settle_s": round(settle_s)});
             put_load(&mut result, &settler);
             if traced {
-                crate::settle::put_trace(&mut result, &settler, rule);
+                crate::settle::put_trace(&mut result, &settler, rule, 0.0);
             }
             Ok(result)
         }
@@ -4838,7 +4871,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             sim_core::platform::Platform::Ios,
             p,
             s,
-            |s| s.device(p).ok().and_then(|d| sim_core::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
+            |s| s.device(p).ok().and_then(|d| sim_trace::xctrace::runtime_version(&d.info().runtime_id)).map(|(major, _)| major),
             (|_: &mut Session| Ok(()), |s: &mut Session, ()| screenshot(s, p)),
             (|s: &mut Session| screenshot_stock_check(s, p), |_: &mut Session, d: Device| screenshot_stock(&d, p)),
         ),
@@ -4925,6 +4958,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             let bundle = need_str(p, "bundle_id")?;
             refuse_being_updated(&d, bundle)?;
+            if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+                return Err(format!(
+                    "`launch` takes `{key}` for Android devices only (an Android app starts from an intent: see `intent`)"
+                ));
+            }
             let mut env = pairs(p, "env");
             if p.get("shaped").and_then(Value::as_bool).unwrap_or(false) {
                 env.extend(shaper_env(&d)?);
@@ -5454,6 +5492,51 @@ mod tests {
         assert!(super::refuse_android_key_params(&serde_json::json!({"usage": 4, "hold_ms": null})).is_ok());
     }
 
+    /// `foreground`'s native path (#2627): one failed read nulls its own fields and the call
+    /// answers; only both failing fails it (so `auto` can fall back to stock).
+    #[test]
+    fn foreground_one_failed_read_nulls_its_fields() {
+        use sim_a11y::ios_ax::{Observation, Window, WindowKind};
+        use sim_a11y::{A11yNode, Role};
+        let app = Window {
+            pid: 812,
+            bundle_id: Some("com.apple.Preferences".into()),
+            kind: WindowKind::Application,
+            class: None,
+            bounds: None,
+            focused: false,
+            root: A11yNode::new(Role::Other),
+        };
+        let o = || Observation {
+            windows: vec![app.clone()],
+            focus: None,
+            errors: vec![],
+            enabled_app_accessibility: false,
+            automation: None,
+            helper_ms: 0.0,
+        };
+        let failed = || Err::<Observation, String>("the helper didn't start".into());
+        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Ok(o())).expect("both read");
+        assert_eq!(
+            (f["bundle_id"].as_str(), f["pid"].as_i64(), f["locked"].as_bool()),
+            (Some("com.apple.Preferences"), Some(812), Some(false))
+        );
+        // The apps failed: their fields are null, the lock state stands.
+        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", failed()).expect("lock state read");
+        assert!(f["bundle_id"].is_null() && f["pid"].is_null() && f["app_switcher"].is_null(), "{f}");
+        assert_eq!(
+            (f["keyguard_showing"].as_bool(), f["locked"].as_bool(), f["screen_on"].as_bool()),
+            (Some(true), Some(true), Some(true))
+        );
+        // The lock state failed: locked and keyguard_showing are null, the front app stands.
+        let f = super::foreground_native_answer(Err("notify".into()), None, "portrait", Ok(o())).expect("apps read");
+        assert!(f["locked"].is_null() && f["keyguard_showing"].is_null() && f["screen_on"].is_null(), "{f}");
+        assert_eq!((f["bundle_id"].as_str(), f["orientation"].as_str()), (Some("com.apple.Preferences"), Some("portrait")));
+        // Both failed: the call fails, naming both.
+        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", failed()).expect_err("both failed");
+        assert!(e.contains("lock state: notify") && e.contains("didn't start"), "{e}");
+    }
+
     use std::time::Duration;
 
     #[test]
@@ -5626,7 +5709,7 @@ mod tests {
         ];
         for (o, size, corner) in cases {
             let turn = ios_upright(iphone, phone, raw, Some(o), || o);
-            let screen = super::Touched { raw, ui: None, id: None, turn };
+            let screen = super::Touched { raw, ui: None, id: None, turn, scale: None };
             assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
             assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
             // The panel's own pixels, whatever the orientation.
@@ -5639,7 +5722,7 @@ mod tests {
         }
         // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
         // on the panel it is near the left edge, low down.
-        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90 };
+        let landscape = super::Touched { raw, ui: None, id: None, turn: Rotation::Deg90, scale: None };
         let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
         assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
         assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
@@ -5647,7 +5730,7 @@ mod tests {
         let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
         let inner = sim_core::duo::INNER_PX;
         let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
-        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn };
+        let screen = super::Touched { raw: inner, ui: None, id: Some(2), turn, scale: None };
         assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
         assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }
@@ -7067,12 +7150,12 @@ mod tests {
     #[test]
     fn the_table_drives_the_slim_profile() {
         let slim = profile("slim").expect("slim");
-        let table: Vec<&str> = sim_core::launchd_profiles::SLIM.iter().map(|j| j.label).collect();
+        let table: Vec<&str> = sim_trace::launchd_profiles::SLIM.iter().map(|j| j.label).collect();
         assert_eq!(slim.disabled, table, "the table's labels, in its order");
         // Every job a simee method reaches is on the keep list the table is checked against.
         for (method, jobs) in NEEDED_BY_METHODS {
             for job in *jobs {
-                assert!(sim_core::launchd_profiles::KEPT.iter().any(|k| k.label == *job), "`{method}` needs {job}: kept");
+                assert!(sim_trace::launchd_profiles::KEPT.iter().any(|k| k.label == *job), "`{method}` needs {job}: kept");
             }
         }
     }
@@ -7398,7 +7481,7 @@ mod tests {
     #[test]
     fn the_ios_profile_names_are_the_ones_android_knows_of() {
         let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
-        assert_eq!(names, sim_core::launchd_profiles::IOS_PROFILES);
+        assert_eq!(names, sim_trace::launchd_profiles::IOS_PROFILES);
     }
 
     #[test]

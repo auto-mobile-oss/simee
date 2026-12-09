@@ -248,6 +248,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -903,6 +918,17 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -1876,6 +1902,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand 0.10.4",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "qrcodegen"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1947,6 +1989,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "raw-cpuid"
@@ -2458,6 +2509,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "simee-a11y",
+ "simee-body",
  "simee-bundle",
  "simee-core",
  "simee-coresim",
@@ -2466,6 +2518,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-host",
  "simee-hostclock",
+ "simee-trace",
  "simee-winpipe",
 ]
 
@@ -2483,6 +2536,7 @@ dependencies = [
  "simee-android",
  "simee-apple-tooling",
  "simee-audio",
+ "simee-body",
  "simee-bundle",
  "simee-camera",
  "simee-core",
@@ -2498,6 +2552,7 @@ dependencies = [
  "simee-netshape",
  "simee-recording",
  "simee-rtc",
+ "simee-trace",
  "simee-whep-tests",
  "simee-winpipe",
 ]
@@ -2519,6 +2574,17 @@ dependencies = [
  "serde",
  "serde_json",
  "simee-apple-tooling",
+ "simee-core",
+]
+
+[[package]]
+name = "simee-body"
+version = "0.4.0"
+dependencies = [
+ "allocation-counter",
+ "png",
+ "serde",
+ "serde_json",
  "simee-core",
 ]
 
@@ -2578,6 +2644,7 @@ dependencies = [
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-trace",
  "toml_edit",
  "unicode-segmentation",
 ]
@@ -2626,6 +2693,7 @@ dependencies = [
  "simee-emu-sdk",
  "simee-emu-vmm",
  "simee-hostclock",
+ "simee-trace",
 ]
 
 [[package]]
@@ -2753,6 +2821,7 @@ dependencies = [
  "simee-emu-sparse",
  "simee-emu-whpx",
  "simee-hostclock",
+ "simee-trace",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2832,6 +2901,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-prototype"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "fancy-regex",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-recording"
 version = "0.4.0"
 dependencies = [
@@ -2845,6 +2925,14 @@ name = "simee-rtc"
 version = "0.4.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-trace"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde",
 ]
 
 [[package]]
@@ -3239,6 +3327,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unicode-ident"
@@ -3682,7 +3776,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

@@ -1,6 +1,6 @@
 // Jogging on a trail (#1383). The view rides with the eye held on the screen, so the device stays
 // put (taps and overlays stay exact) and the world behind it moves: `jog_backdrop` draws the trail
-// shifted, rolled and streaked by the gait (sim_core::environment::jog), before the body, with no
+// shifted, rolled and streaked by the gait (sim_body::environment::jog), before the body, with no
 // depth (environment.wgsl's `fs_backdrop` calls it), and the screen is never blurred. What each
 // level costs: low draws one sharp sample of the trail with flat ground and foliage; medium
 // averages 4 samples along the frame's streak and adds the foliage's and the ground's texture and

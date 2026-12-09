@@ -11,7 +11,7 @@ extend-exclude = [
   "crates/emu-sdk/testdata/",
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
-  "crates/sim-core/testdata/xctrace-*.xml",
+  "crates/sim-trace/testdata/xctrace-*.xml",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
@@ -20,6 +20,10 @@ extend-exclude = [
   "crates/sim-a11y/testdata/a11y-axserver-*.json",
   # An API 36 guest's settings tables as `settings list` prints them (Android's own key names).
   "crates/sim-core/testdata/settings-list-*.txt",
+  # AutoMobile's prototype contract and shared corpus, copied unchanged (the fixtures spell "colour" and
+  # name misspelled keys on purpose): both projects must run the same bytes.
+  "crates/sim-prototype/contract/",
+  "crates/sim-prototype/testdata/prototype-spec/",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
 ]

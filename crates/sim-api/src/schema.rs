@@ -198,6 +198,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         "enabled" | "dnd_access" | "listener_access" => Bool,
+        // getprop (#2474): the property names to read.
+        "keys" if method == "getprop" => Strings,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
@@ -206,19 +208,30 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" => Str,
+        "user" if method == "settings" || method == "content" => Str,
+        // content (#2476): the provider's URI, its query's columns, selection and order, a call's
+        // method and argument, and an insert or update's column values.
+        "uri" | "where" | "sort" | "method" | "arg" => Str,
+        "projection" => Strings,
+        "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
         "android_keycode" => Str,
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
+        // launch on Android (#2439): an activity of the package; whether to wait until the app is in front.
+        "activity" => Str,
+        "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
         // connectivity (#2445): each toggle is on or off. `data` is a string for `cellular`'s registration.
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
+        // push_file and pull_file (#2475): host and device paths, and the APK switch.
+        "host_path" | "device_path" => Str,
+        "apks" if method == "pull_file" => Bool,
         // display_profile and rotate's lock (#2484).
         "cutout" | "nav_mode" | "oem" => Str,
         "force_dark" => Bool,
@@ -651,6 +664,8 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
         Some(Ty::Strings) => json!({"type": "array", "items": {"type": "string"}}),
         Some(Ty::Numbers) => json!({"type": "array", "items": {"type": "number"}}),
+        // An intent's flags and user take a name or a number: no example (the rule lines below are a budget's).
+        Some(Ty::Doc) if matches!(param.name.as_str(), "flags" | "user") => json!({"type": ["string", "object", "array"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),

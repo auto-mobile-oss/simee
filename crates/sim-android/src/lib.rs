@@ -46,6 +46,7 @@ pub mod tasks;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod ui;
+pub mod users;
 pub mod vm_profile;
 pub mod wear;
 pub mod wear_debug;
@@ -1449,12 +1450,12 @@ impl Device {
     }
 
     /// What its AVD tells its 3D body: its profile and its own hinge (an unlisted foldable folds
-    /// the way `hw.sensor.hinge.*` says). Read through [`sim_core::body::for_listed`], by the
+    /// the way `hw.sensor.hinge.*` says). Read through [`sim_body::body::for_listed`], by the
     /// desktop's 3D view and `device_finish` alike (#1515).
-    pub fn body_live(&self) -> Result<sim_core::body::Live, String> {
+    pub fn body_live(&self) -> Result<sim_body::body::Live, String> {
         let avd = self.avd()?;
         let hinge = sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned));
-        Ok(sim_core::body::Live { profile: avd.profile(), hinge })
+        Ok(sim_body::body::Live { profile: avd.profile(), hinge })
     }
 
     /// Sends console commands in one session; returns the reply lines.
@@ -1473,7 +1474,7 @@ impl Device {
     /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
     /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
     /// adb and nothing in the guest. The stock emulator keeps no such counters.
-    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_core::frames::Rollup, String> {
+    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_trace::frames::Rollup, String> {
         let port = self.running_simee("the frame monitor")?.console_port;
         let lines = console::send(port, &[format!("frames stats {window_s}")])?;
         let line = lines.first().ok_or("emu's `frames stats` answered nothing")?;
@@ -1481,7 +1482,7 @@ impl Device {
         if line.trim().parse::<u64>().is_ok() {
             return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
         }
-        sim_core::frames::Rollup::parse_line(line)
+        sim_trace::frames::Rollup::parse_line(line)
     }
 
     /// The device's memory as emu sees it (#776): the emu process's resident memory and, when

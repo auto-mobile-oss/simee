@@ -1340,7 +1340,7 @@ shell)
       if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
       else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
     "su 0 id -u")
-      if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      if [ -e "$d/wear.noroot.$serial" ] || [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     # sim_android::vm_profile: kallsyms read as root with kptr_restrict lowered for the read.
@@ -1493,6 +1493,19 @@ shell)
         "        NotificationChannel{mId='alerts', mName=Alerts, mDescription=null, mImportance=4, mBypassDnd=false}" \
         '      AppSettings: com.other.app (10170) importance=DEFAULT userSet=false' \
         "        NotificationChannel{mId='other', mName=Other, mImportance=3}";;
+    # `users` and `getprop` (#2474): `users.list` beside the script is `pm list users`' answer (user 0 and
+    # a work profile without it), `users.current` the current user (0), `users.broken` makes `pm` print
+    # an error on a zero exit and `users.nocurrent` makes `am` print its usage; `getprop` lists a few
+    # properties, an `ro.build.type` of `user` with `noroot` beside the script.
+    "pm list users")
+      if [ -e "$d/users.broken" ]; then echo "Error: java.lang.IllegalStateException: system server is dead"; exit 0; fi
+      if [ -e "$d/users.list" ]; then cat "$d/users.list"; else printf 'Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Work:1030}\n'; fi;;
+    "am get-current-user")
+      if [ -e "$d/users.nocurrent" ]; then printf 'usage: am [subcommand] [options]\n'; exit 0; fi
+      cat "$d/users.current" 2>/dev/null || echo 0;;
+    "getprop")
+      t=userdebug; dbg=1; if [ -e "$d/noroot" ]; then t=user; dbg=0; fi
+      printf '[dalvik.vm.heapsize]: [512m]\n[persist.sys.empty]: []\n[ro.build.type]: [%s]\n[ro.build.version.sdk]: [36]\n[ro.debuggable]: [%s]\n' "$t" "$dbg";;
     # `tasks` and `window_mode` (#2483): `activities.dump` beside the script is the task list (a
     # fullscreen task 12 of com.example.app, resumed, without it). A command that changes the
     # windowing state copies the file named for it over the dump when there is one:
@@ -1859,6 +1872,11 @@ shell)
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
     "settings put "*) ;;
+    # sim_api's `ime` (#2438): one installed, enabled and default method; `settings get secure
+    # default_input_method` below says the same.
+    "ime 'list' '-s'"|"ime 'list' '-a' '-s'") echo com.example.ime/.Service;;
+    "ime 'set' 'com.example.ime/.Service'"|"ime 'enable' 'com.example.ime/.Service'") echo "Input method com.example.ime/.Service: done";;
+    "settings get secure default_input_method") echo com.example.ime/.Service;;
     # sim_api's `system` reads keys no test set: no row.
     "settings get "*) echo null;;
     # sim_android::settings (#2444): any table lists two rows; a bad namespace is refused as the
@@ -1896,8 +1914,23 @@ shell)
     "r='simee_start() "*)
       [ -e "$(dirname "$0")/exec.slow" ] && sleep 1
       /bin/sh -c "$2" & wait $!; exit $?;;
+    # `exec {root: true}` (#2474): the same line under `su 0 sh -c`, logged as `root.log` beside the
+    # script (the stop line too), and run as the shell would run what `su` hands it.
+    "su 0 sh -c "*"simee_start() "*)
+      echo "$2" >> "$(dirname "$0")/root.log"
+      /bin/sh -c "${2#su 0 }" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # sim_api's `content` (#2476): a settings query lists two rows, any other provider is empty; a
+    # write prints nothing; a call answers a Bundle; a provider the shell can't open throws (exit 0,
+    # as the real command does).
+    "'content' 'query' '--uri' 'content://secret'"*)
+      printf 'java.lang.SecurityException: Permission Denial: opening provider\n\tat android.os.Binder.execTransact(Binder.java:1)\n';;
+    "'content' 'query' '--uri' 'content://settings/system'"*)
+      printf 'Row: 0 name=accelerometer_rotation, value=1\nRow: 1 name=font_scale, value=NULL\n';;
+    "'content' 'query'"*) echo "No result found.";;
+    "'content' 'call'"*) echo 'Result: Bundle[{success=true, result=[]}]';;
+    "'content' "*) ;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
