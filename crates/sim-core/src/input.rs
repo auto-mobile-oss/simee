@@ -94,32 +94,35 @@ mod tests {
 
     #[test]
     fn taps_round_to_whole_pixels() {
-        assert_eq!(tap_command(10.4, 20.6, None).unwrap(), "input touchscreen tap 10 21");
-        assert_eq!(tap_command(5.0, 6.0, Some(Duration::from_millis(600))).unwrap(), "input touchscreen swipe 5 6 5 6 600");
+        assert_eq!(tap_command(10.4, 20.6, None).expect("command"), "input touchscreen tap 10 21");
+        assert_eq!(tap_command(5.0, 6.0, Some(Duration::from_millis(600))).expect("command"), "input touchscreen swipe 5 6 5 6 600");
     }
 
     #[test]
     fn swipes_name_both_ends_and_the_duration() {
-        let c = swipe_command((300.0, 900.0), (300.0, 300.0), Duration::from_millis(200)).unwrap();
+        let c = swipe_command((300.0, 900.0), (300.0, 300.0), Duration::from_millis(200)).expect("command");
         assert_eq!(c, "input touchscreen swipe 300 900 300 300 200");
     }
 
     #[test]
     fn coordinates_that_aren_t_pixels_are_refused() {
         for bad in [-1.0, f64::NAN, f64::INFINITY, 1e9] {
-            let e = tap_command(bad, 1.0, None).unwrap_err();
+            let e = tap_command(bad, 1.0, None).expect_err("refused");
             assert!(e.contains("`x`"), "{e}");
-            assert!(swipe_command((1.0, 1.0), (1.0, bad), Duration::ZERO).unwrap_err().contains("`y2`"));
+            assert!(swipe_command((1.0, 1.0), (1.0, bad), Duration::ZERO).expect_err("refused").contains("`y2`"));
         }
-        assert!(swipe_command((0.0, 0.0), (1.0, 1.0), Duration::from_secs(61)).unwrap_err().contains("61000 ms"));
+        assert!(swipe_command((0.0, 0.0), (1.0, 1.0), Duration::from_secs(61)).expect_err("refused").contains("61000 ms"));
     }
 
     #[test]
     fn buttons_are_keycodes_and_apple_only_ones_have_none() {
-        assert_eq!(button_command(Button::Home, None).unwrap(), "input keyevent 3");
-        assert_eq!(button_command(Button::Lock, None).unwrap(), "input keyevent 26");
-        assert_eq!(button_command(Button::Recents, Some(Duration::from_millis(500))).unwrap(), "input keyevent --duration 500 187");
-        assert!(button_command(Button::Siri, None).unwrap_err().contains("doesn't exist on Android"));
+        assert_eq!(button_command(Button::Home, None).expect("command"), "input keyevent 3");
+        assert_eq!(button_command(Button::Lock, None).expect("command"), "input keyevent 26");
+        assert_eq!(
+            button_command(Button::Recents, Some(Duration::from_millis(500))).expect("command"),
+            "input keyevent --duration 500 187"
+        );
+        assert!(button_command(Button::Siri, None).expect_err("refused").contains("doesn't exist on Android"));
         // The console path's table and this one name the same buttons.
         for b in Button::ALL {
             assert_eq!(b.android_key().is_some(), button_keycode(b).is_some(), "{b:?}");
@@ -130,11 +133,11 @@ mod tests {
     #[test]
     fn input_failures_are_read_from_its_output() {
         assert_eq!(check_output("input keyevent 3", ""), Ok(()));
-        let e = check_output("input touchscreen tap 1 2", "java.lang.SecurityException: Injecting input events requires the caller (or the source of the instrumentation) to have the INJECT_EVENTS permission.\n").unwrap_err();
+        let e = check_output("input touchscreen tap 1 2", "java.lang.SecurityException: Injecting input events requires the caller (or the source of the instrumentation) to have the INJECT_EVENTS permission.\n").expect_err("refused");
         assert!(e.contains("INJECT_EVENTS"), "{e}");
-        let e = check_output("input touchscreen tap 1", "Error: Invalid arguments for command: tap\n").unwrap_err();
+        let e = check_output("input touchscreen tap 1", "Error: Invalid arguments for command: tap\n").expect_err("refused");
         assert!(e.contains("Invalid arguments"), "{e}");
-        let e = check_output("input bogus", "Usage: input [<source>] <command> [<arg>...]\n").unwrap_err();
+        let e = check_output("input bogus", "Usage: input [<source>] <command> [<arg>...]\n").expect_err("refused");
         assert!(e.contains("usage"), "{e}");
     }
 }

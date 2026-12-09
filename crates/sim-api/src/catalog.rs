@@ -37,9 +37,9 @@ impl Effect {
     /// One sentence for a description an agent reads.
     pub fn sentence(self) -> &'static str {
         match self {
-            Effect::Read => "Read-only: changes nothing.",
+            Effect::Read => "Read-only.",
             Effect::Set => "Sets a value; repeating it changes nothing more.",
-            Effect::Act => "Acts on the device each time it is called.",
+            Effect::Act => "Acts on the device.",
             Effect::Danger => "Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.",
             Effect::Destroy => "Destructive: deletes, stops or overwrites something; deleted data is not recovered.",
         }
