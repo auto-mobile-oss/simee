@@ -371,13 +371,18 @@ impl NativeAdb {
         Ok(out)
     }
 
-    /// `shell` as [`crate::apps::capture`] runs the binary's (#2945): at most `caps` bytes of
+    /// `shell` as [`crate::apps::capture`] runs the binary's (#2945), its errors naming `what`: at most `caps` bytes of
     /// stdout and of stderr, for at most `limit`. A stream that reaches its cap (`truncated`) or a
     /// command still running at `limit` (`timed_out`) drops the connection and is `stopped`, with
     /// what had arrived, not an error: the caller stops what may still run in the guest. Over the
     /// old `shell:` service everything is stdout and success is exit status 0.
-    pub(crate) fn shell_capture(&self, command: &str, caps: [usize; 2], limit: Duration) -> Result<crate::apps::Captured, OpError> {
-        let what = self.what(&format!("shell {command}"));
+    pub(crate) fn shell_capture(
+        &self,
+        command: &str,
+        caps: [usize; 2],
+        limit: Duration,
+        what: &str,
+    ) -> Result<crate::apps::Captured, OpError> {
         let deadline = Instant::now() + limit;
         let v2 = std::cell::Cell::new(false);
         let mut chan = self.open(
@@ -386,7 +391,7 @@ impl NativeAdb {
                 wire::shell_service(command, v2.get())
             },
             deadline,
-            &what,
+            what,
         )?;
         let mut ran = crate::apps::Captured::default();
         let mut exit = None;
@@ -429,6 +434,10 @@ impl NativeAdb {
         match read {
             Ok(false) => {
                 self.finish(chan);
+                if v2.get() && exit.is_none() {
+                    // adbd went away mid-command: what ran, and how it ended, are unknown.
+                    return Err(OpError::Failed(format!("`{what}`: adbd closed the shell without an exit status")));
+                }
                 ran.code = if v2.get() { exit.map(i32::from) } else { Some(0) };
             }
             stopped => {
@@ -436,7 +445,7 @@ impl NativeAdb {
                 match stopped {
                     Ok(_) => ran.truncated = true,
                     Err(IoStop::Timeout) => ran.timed_out = true,
-                    Err(e) => return Err(self.failed(&what, limit, e)),
+                    Err(e) => return Err(self.failed(what, limit, e)),
                 }
                 ran.stopped = true;
             }

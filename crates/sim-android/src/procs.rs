@@ -210,7 +210,7 @@ impl Adb {
     /// the binary when that client couldn't run it and may fall back, as [`Adb::via`] does.
     fn shell_capture(&self, line: &str, caps: [usize; 2], limit: Duration, what: &str) -> Result<crate::apps::Captured, String> {
         if let Some(native) = &self.native {
-            match native.shell_capture(line, caps, limit) {
+            match native.shell_capture(line, caps, limit, what) {
                 Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
                 done => return done.map_err(crate::adb::OpError::message),
             }

@@ -35,8 +35,8 @@ pub struct Adb {
     pub pid_wait: Duration,
     /// How long each kind of adb call may take before it is stopped and reported.
     pub deadlines: Deadlines,
-    /// simee's own adb client for this device (`crate::adb`, `SIMEE_ADB`): `shell`, `push`,
-    /// `pull` and `install` go through it first; `None` runs everything through `adb`.
+    /// simee's own adb client for this device (`crate::adb`, `SIMEE_ADB`): `shell` (and so `exec`),
+    /// `push`, `pull` and `install` go through it first; `None` runs everything through `adb`.
     pub native: Option<crate::adb::native::NativeAdb>,
 }
 
