@@ -141,6 +141,9 @@ mod tests {
         let launcher = front("com.google.android.apps.nexuslauncher").replace('\n', "\\n");
         rig.guest_program("input", &format!("printf '{launcher}' > \"$d/../dropbox.activity\"\n"));
         rig.guest_program("am", "rm -f \"$d/../pid\"\n");
+        // The guest has no cgroup freezer. Its `sed` finds no cgroup line, rather than reading the
+        // host's `/proc/<pid>/cgroup` when a host process happens to have the guest's pid.
+        rig.guest_program("sed", "exit 1\n");
         rig
     }
 
@@ -176,6 +179,16 @@ mod tests {
         let got = run(&rig, "app_state", json!({})).expect("state");
         assert_eq!(got, json!({"bundle_id": "com.example.app", "state": "foreground", "running": true, "pid": 4321, "suspended": null}));
         assert_eq!(rig.adb_calls().len(), 1, "{:?}", rig.adb_calls());
+    }
+
+    #[test]
+    fn a_host_process_with_the_guests_pid_is_not_read_as_its_freezer() {
+        let rig = guest("host-pid");
+        // This test's own pid is a live host process with a cgroup, as pid 4321 can be on a busy host.
+        rig.guest_file("pid", &format!("{}\n", std::process::id()));
+        let got = run(&rig, "app_state", json!({})).expect("state");
+        assert_eq!(got["suspended"], json!(null), "{got}");
+        assert_eq!(got["state"], json!("foreground"), "{got}");
     }
 
     #[test]
