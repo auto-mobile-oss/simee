@@ -82,16 +82,25 @@ mod tests {
 
     use crate::methods::{Session, call};
 
+    /// A fake emulator with the directory its AVD lives in, which goes when it does.
+    struct Emulator(FakeEmulator, #[allow(dead_code)] sim_core::scratch::Scratch);
+
+    impl std::ops::Deref for Emulator {
+        type Target = FakeEmulator;
+        fn deref(&self) -> &FakeEmulator {
+            &self.0
+        }
+    }
+
     /// A running AVD `phone` under a fake emulator `start` makes. Keep the emulator: it answers
     /// the console for as long as it lives.
-    fn session(tag: &str, start: fn(&sim_android::Android, &str) -> FakeEmulator) -> (Session, FakeEmulator) {
+    fn session(tag: &str, start: fn(&sim_android::Android, &str) -> FakeEmulator) -> (Session, Emulator) {
         let (android, emulator) = avd(tag, start);
         (Session::with_android(android), emulator)
     }
 
-    fn avd(tag: &str, start: fn(&sim_android::Android, &str) -> FakeEmulator) -> (sim_android::Android, FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-clip-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn avd(tag: &str, start: fn(&sim_android::Android, &str) -> FakeEmulator) -> (sim_android::Android, Emulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-clip-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -100,7 +109,7 @@ mod tests {
         android.running_dir = Some(root.join("running"));
         android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
         let emulator = start(&android, "phone");
-        (android, emulator)
+        (android, Emulator(emulator, root))
     }
 
     fn run(s: &mut Session, method: &str, p: Value) -> Result<Value, String> {

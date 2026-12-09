@@ -14,7 +14,7 @@ use super::*;
 type Delete = Box<dyn Fn(&str) -> Result<(), String>>;
 
 struct World {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     state: PathBuf,
     inventory: RefCell<Value>,
     deleted: Rc<RefCell<Vec<String>>>,
@@ -28,8 +28,7 @@ fn write(path: &Path, bytes: usize) {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("simee-cleanup-ios-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new(&format!("simee-cleanup-ios-{name}"));
         let state = root.join("state");
         fs::create_dir_all(&state).expect("state");
         let deleted = Rc::new(RefCell::new(Vec::new()));
@@ -72,12 +71,6 @@ impl World {
             minute: None,
             now: SystemTime::now(),
         }
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

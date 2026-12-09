@@ -142,9 +142,8 @@ mod tests {
 
     /// A device data directory under a fresh temp dir holding one bundle container (`UUID-1`)
     /// with `Demo.app`: (the data directory, the app).
-    fn bundle(tag: &str, info: &Plist, exe: &[u8]) -> (PathBuf, PathBuf) {
-        let data = std::env::temp_dir().join(format!("sim-api-app-info-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
+    fn bundle(tag: &str, info: &Plist, exe: &[u8]) -> (sim_core::scratch::Scratch, PathBuf) {
+        let data = sim_core::scratch::Scratch::new(&format!("sim-api-app-info-{tag}"));
         let container = data.join("Containers/Bundle/Application/UUID-1");
         let app = container.join("Demo.app");
         std::fs::create_dir_all(&app).expect("dirs");

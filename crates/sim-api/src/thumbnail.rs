@@ -193,10 +193,8 @@ pub(crate) fn forget(path: Option<PathBuf>) {
 mod tests {
     use super::*;
 
-    fn tmp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-thumb-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn tmp(tag: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-thumb-{tag}"))
     }
 
     #[test]
@@ -223,9 +221,8 @@ mod tests {
 
     /// An Android session over a fake SDK under `/tmp` (the fake display socket's path must fit a
     /// unix socket address), with one AVD, `name`.
-    fn android(tag: &str, name: &str) -> (Session, PathBuf, sim_android::Android) {
-        let root = PathBuf::from("/tmp").join(format!("sa-thumb-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn android(tag: &str, name: &str) -> (Session, sim_core::scratch::Scratch, sim_android::Android) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-thumb-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

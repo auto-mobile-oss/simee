@@ -278,8 +278,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_running_avd_that_cant_be_read_answers_the_read_error() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-scene-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::short("sa-scene");
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -297,6 +296,5 @@ mod tests {
             let e = call(&mut s, method, &p).expect_err("unreadable");
             assert!(e.contains("can't be read") && !e.contains("no 3D body"), "{method}: {e}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

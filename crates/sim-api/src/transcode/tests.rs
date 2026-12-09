@@ -6,20 +6,11 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 
-struct Temp(PathBuf);
+struct Temp(sim_core::scratch::Scratch);
 
 impl Temp {
     fn new() -> Temp {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!("simee-transcode-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        fs::create_dir_all(&dir).unwrap();
-        Temp(dir)
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Temp(sim_core::scratch::Scratch::new("simee-transcode"))
     }
 }
 

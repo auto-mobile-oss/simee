@@ -240,9 +240,8 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-transfer-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn scratch(name: &str) -> sim_core::scratch::Scratch {
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-transfer-{name}"));
         std::fs::create_dir_all(&dir).expect("dir");
         dir
     }
@@ -336,11 +335,11 @@ mod tests {
     fn push_refuses_what_is_not_a_file_and_pull_a_missing_file_says_why() {
         let dir = scratch("refuse");
         let guest = Guest::default();
-        assert!(Request::Push { host: dir.clone(), device: "/sdcard/a".into() }.run(&guest).is_err());
+        assert!(Request::Push { host: dir.to_path_buf(), device: "/sdcard/a".into() }.run(&guest).is_err());
         assert!(Request::Push { host: dir.join("none"), device: "/sdcard/a".into() }.run(&guest).is_err());
         let e = Request::Pull { device: "/sdcard/none".into(), host: dir.join("x") }.run(&guest).expect_err("a missing file is an error");
         assert!(e.contains("No such file"), "{e}");
-        assert!(Request::Pull { device: "/sdcard/a".into(), host: dir.clone() }.run(&guest).is_err());
+        assert!(Request::Pull { device: "/sdcard/a".into(), host: dir.to_path_buf() }.run(&guest).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

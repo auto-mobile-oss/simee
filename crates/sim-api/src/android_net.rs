@@ -1014,7 +1014,7 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    fn session(tag: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_as(tag, Emu::Simee)
     }
 
@@ -1027,13 +1027,13 @@ mod tests {
     }
 
     /// A session whose device runs under simee's emu, the stock emulator or an older simee emu.
-    fn session_as(tag: &str, emu: Emu) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn session_as(tag: &str, emu: Emu) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_named(tag, emu, "phone")
     }
 
     /// A session whose AVD is `name`: the proxies are the process's, keyed by AVD name, so tests
     /// that inspect use a name no other test clears.
-    fn session_named(tag: &str, emu: Emu, name: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
+    fn session_named(tag: &str, emu: Emu, name: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         session_with(tag, emu, name, None)
     }
 
@@ -1047,8 +1047,8 @@ mod tests {
         Erofs,
     }
 
-    fn session_with(tag: &str, emu: Emu, name: &str, sys: Option<Sys>) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-net-{tag}-{}", std::process::id()));
+    fn session_with(tag: &str, emu: Emu, name: &str, sys: Option<Sys>) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-net-{tag}"));
         let abi = if sys.is_some() { "arm64-v8a" } else { "x86_64" };
         let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
         std::fs::create_dir_all(&image).expect("image dir");
@@ -1554,7 +1554,7 @@ mod tests {
     /// null, and deleting the AVD clears the record with its directory.
     #[test]
     fn port_reverse_on_a_stopped_device_records_for_the_next_boot_and_delete_clears_it() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-net-reverse-stopped-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-net-reverse-stopped");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -1575,7 +1575,6 @@ mod tests {
         android.create("stopped", id, None).expect("create again");
         let list = reverse_call(&mut s, "stopped", json!({})).expect("list");
         assert_eq!(list, json!({"running": false, "reverses": []}), "the record went with the AVD");
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

@@ -381,9 +381,8 @@ wpI3ow==
 ";
 
     /// A session with one google_apis AVD, `avd`, running under a fake emu and adb.
-    fn session(tag: &str, avd: &str) -> (Session, std::path::PathBuf, FakeAdb, FakeEmulator) {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-certs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn session(tag: &str, avd: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-certs-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

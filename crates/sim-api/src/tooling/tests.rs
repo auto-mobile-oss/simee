@@ -5,9 +5,8 @@ use serde_json::Value;
 
 use super::*;
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("simee-tooling-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
+fn tmp(name: &str) -> sim_core::scratch::Scratch {
+    let d = sim_core::scratch::Scratch::new(&format!("simee-tooling-{name}"));
     fs::create_dir_all(&d).expect("tmp");
     d
 }
@@ -23,7 +22,7 @@ const IMAGE_35: &str = "system-images/android-35/default/arm64-v8a";
 /// An SDK, two AVD homes (the second known only from the registry), a golden, an orphan and one
 /// running emu: what a host with a few lanes has.
 struct Fixture {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     sdk: PathBuf,
     home: PathBuf,
     lane: PathBuf,
@@ -94,12 +93,6 @@ impl Fixture {
             exe: |_| None,
             ffmpeg: sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() },
         }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -594,7 +587,7 @@ mod check_tests {
     const XR: &str = "system-images;android-34;google-xr;arm64-v8a";
 
     struct World {
-        root: PathBuf,
+        _root: sim_core::scratch::Scratch,
         sdk: PathBuf,
         state: PathBuf,
     }
@@ -629,7 +622,7 @@ mod check_tests {
                     include_str!("../../../emu-sdk/testdata/sys-img-google_xr.xml"),
                 );
             }
-            World { root, sdk, state }
+            World { _root: root, sdk, state }
         }
 
         fn check(&self, opts: &check::Options) -> Value {
@@ -645,12 +638,6 @@ mod check_tests {
             };
             let inv = inventory(&scan, None).expect("inventory");
             check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")
-        }
-    }
-
-    impl Drop for World {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 

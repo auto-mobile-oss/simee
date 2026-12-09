@@ -145,20 +145,14 @@ mod tests {
 
     struct Fixture {
         s: Session,
-        root: std::path::PathBuf,
+        _root: sim_core::scratch::Scratch,
         adb: FakeAdb,
         emulator: FakeEmulator,
     }
 
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
     /// A session over a running AVD `phone` whose adb is the fake.
     fn fixture(tag: &str) -> Fixture {
-        let dir = std::path::PathBuf::from("/tmp").join(format!("sa-anotify-{tag}-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::short(&format!("sa-anotify-{tag}"));
         let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -168,7 +162,7 @@ mod tests {
         android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let adb = fake_adb(&android);
         let emulator = fake_emulator(&android, "phone");
-        Fixture { s: Session::with_android(android), root: dir, adb, emulator }
+        Fixture { s: Session::with_android(android), _root: dir, adb, emulator }
     }
 
     fn run(f: &mut Fixture, method: &str, p: Value) -> Result<Value, String> {

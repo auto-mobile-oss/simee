@@ -383,9 +383,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-launchd-env-{name}-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
+    fn scratch(name: &str) -> sim_core::scratch::Scratch {
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-launchd-env-{name}"));
         std::fs::create_dir_all(&dir).expect("dir");
         dir
     }

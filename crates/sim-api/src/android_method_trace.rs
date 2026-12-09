@@ -129,7 +129,7 @@ fn result(app: &str, pid: u32, profile: &Profile, bytes: u64, cut: bool, top: us
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sim_android::testing::{FAKE_METHOD_TRACE_ADB, FakeEmulator, fake_emulator, write_script};
 
@@ -137,15 +137,14 @@ mod tests {
 
     /// A running AVD whose adb is the method-trace fake, answering with the tiny synthetic trace.
     struct Rig {
-        root: PathBuf,
+        root: sim_core::scratch::Scratch,
         android: Android,
         _emulator: FakeEmulator,
     }
 
     impl Rig {
         fn new(tag: &str) -> Rig {
-            let root = PathBuf::from("/tmp").join(format!("sa-mtrace-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let root = sim_core::scratch::Scratch::short(&format!("sa-mtrace-{tag}"));
             let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
             std::fs::create_dir_all(&image).expect("image dir");
             std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -165,12 +164,6 @@ mod tests {
 
         fn run(&self, p: Value) -> Result<Value, String> {
             call(&self.android, &self.android.device("phone")?, &p)
-        }
-    }
-
-    impl Drop for Rig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

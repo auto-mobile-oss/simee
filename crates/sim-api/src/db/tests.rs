@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
@@ -443,20 +443,11 @@ fn with_key(p: &Value, key: &str, value: Value) -> Value {
 }
 
 /// A fresh directory under the system's temp dir, removed on drop.
-struct Dir(PathBuf);
+struct Dir(sim_core::scratch::Scratch);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("simee-db-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Dir(sim_core::scratch::Scratch::new(&format!("simee-db-test-{tag}")))
     }
 }
 
@@ -502,7 +493,7 @@ fn ios_tree(data: &Path) {
 fn a_listed_path_locates_back_to_its_container_on_every_host() {
     let dir = Dir::new("ios-roundtrip");
     ios_tree(&dir.0);
-    let mut host = IosHost::new(dir.0.clone());
+    let mut host = IosHost::new(dir.0.to_path_buf());
     let listed = host.list("com.example.app").expect("list");
     assert_eq!(listed.len(), 2);
     for db in listed {
@@ -523,7 +514,7 @@ fn a_listed_path_locates_back_to_its_container_on_every_host() {
 fn ios_lists_the_apps_and_its_groups_databases() {
     let dir = Dir::new("ios-list");
     ios_tree(&dir.0);
-    let mut host = IosHost::new(dir.0.clone());
+    let mut host = IosHost::new(dir.0.to_path_buf());
     assert_eq!(
         host.list("com.example.app"),
         Ok(vec![
@@ -637,9 +628,9 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
     );
     // The app's connection: its rows since are only in the WAL while it is open.
     let mut app = Writer::open(&db, "INSERT INTO note(body) VALUES ('it''s\nsecond'); INSERT INTO note(body) VALUES ('third');");
-    assert!(std::fs::metadata(PathBuf::from(format!("{}-wal", db.display()))).is_ok_and(|m| m.len() > 0), "rows in the WAL");
+    assert!(std::fs::metadata(std::path::PathBuf::from(format!("{}-wal", db.display()))).is_ok_and(|m| m.len() > 0), "rows in the WAL");
 
-    let mut host = IosHost::new(dir.0.clone());
+    let mut host = IosHost::new(dir.0.to_path_buf());
     let path = "Containers/Data/Application/AAAA/Library/Application Support/Live.sqlite";
     let listed = host.list("com.example.app").expect("list");
     assert!(listed.iter().any(|d| d.path == path && d.wal_bytes.is_some_and(|w| w > 0)), "{listed:?}");
@@ -673,7 +664,7 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
     let poll = with_key(&count, "if_changed", json!(token));
     assert_eq!(answer(&mut host, "db_query", &poll), Ok(json!({"unchanged": true, "token": token})));
     // A coarse mtime clock can't hide it: the append grows the WAL.
-    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    let wal = std::path::PathBuf::from(format!("{}-wal", db.display()));
     let before = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
     app.send("INSERT INTO note(body) VALUES ('from the app');");
     assert!(std::fs::metadata(&wal).is_ok_and(|m| m.len() > before), "the commit is in the WAL");

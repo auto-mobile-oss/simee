@@ -2096,7 +2096,7 @@ pub(crate) mod tests {
     /// what connects to the simulator service: an Android stream's device is still found.
     #[test]
     fn an_unusable_device_set_still_finds_an_android_device_to_stream() {
-        let root = std::path::PathBuf::from("/tmp").join(format!("sa-stream-set-{}", std::process::id()));
+        let root = sim_core::scratch::Scratch::short("sa-stream-set");
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -2115,7 +2115,6 @@ pub(crate) mod tests {
         if cfg!(target_os = "macos") {
             assert!(err.contains("absolute"), "{err}");
         }
-        std::fs::remove_dir_all(&root).ok();
     }
 
     fn stage_names(status: &Value) -> Vec<String> {
@@ -3035,7 +3034,7 @@ mod linux_media {
     /// A display socket in a fresh AVD directory that sends `frames` different solid frames, then
     /// holds the connection open (a static screen) until dropped.
     struct FakeDisplay {
-        dir: PathBuf,
+        dir: sim_core::scratch::Scratch,
         done: Option<std::sync::mpsc::Sender<()>>,
         /// The client's `hello` lines.
         hellos: Arc<Mutex<Vec<String>>>,
@@ -3051,8 +3050,7 @@ mod linux_media {
         fn honoring(frames: u8, honors: bool) -> FakeDisplay {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             // Not under TMPDIR: a socket path has to fit in SUN_LEN.
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir = PathBuf::from("/tmp").join(format!("simee-api-{}-{n}", std::process::id()));
+            let dir = sim_core::scratch::Scratch::short("simee-api");
             let state = emu_avd::state_dir(&dir);
             std::fs::create_dir_all(&state).expect("state dir");
             let listener = UnixListener::bind(state.join("display.sock")).expect("bind");
@@ -3121,7 +3119,6 @@ mod linux_media {
             // reached (a connection it reads as closed at once), so no thread outlives the test.
             self.done.take();
             let _ = std::os::unix::net::UnixStream::connect(emu_avd::state_dir(&self.dir).join("display.sock"));
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 

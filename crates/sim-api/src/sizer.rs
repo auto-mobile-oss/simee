@@ -255,9 +255,8 @@ mod tests {
     use super::*;
     use crate::tooling::allocated;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("simee-sizer-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+    fn tmp(name: &str) -> sim_core::scratch::Scratch {
+        let d = sim_core::scratch::Scratch::new(&format!("simee-sizer-{name}"));
         std::fs::create_dir_all(&d).expect("tmp");
         d
     }
@@ -352,7 +351,7 @@ mod tests {
         let root = tmp("cancel");
         tree(&root, 20, 6);
         let mut told = 0;
-        assert_eq!(sizes(std::slice::from_ref(&root), 2, &mut |_, _, _| told += 1, &|| true), None);
+        assert_eq!(sizes(&[root.to_path_buf()], 2, &mut |_, _, _| told += 1, &|| true), None);
         assert_eq!(told, 0, "a call canceled already measures nothing");
         // Canceled while walking: the workers stop and nothing is returned.
         let looks = std::cell::Cell::new(0);
@@ -360,7 +359,7 @@ mod tests {
             looks.set(looks.get() + 1);
             looks.get() > 1
         };
-        let r = sizes(std::slice::from_ref(&root), 1, &mut |_, _, _| {}, &later);
+        let r = sizes(&[root.to_path_buf()], 1, &mut |_, _, _| {}, &later);
         assert!(r.is_none() || looks.get() == 1, "either the walk ended inside 50 ms or it was stopped: {r:?}");
         let _ = std::fs::remove_dir_all(&root);
     }

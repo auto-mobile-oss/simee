@@ -393,7 +393,6 @@ pub mod ios {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
     use crate::Session;
@@ -402,11 +401,10 @@ mod tests {
 
     /// A session over one AVD `phone` in a fresh SDK under /tmp (a unix socket's path must fit),
     /// with `fake` standing in for its emulator.
-    fn phone(tag: &str, fake: Fake) -> (Session, PathBuf, sim_android::testing::FakeEmulator) {
-        let root = PathBuf::from("/tmp").join(format!("sa-frames-{tag}-{}", std::process::id()));
+    fn phone(tag: &str, fake: Fake) -> (Session, sim_core::scratch::Scratch, sim_android::testing::FakeEmulator) {
+        let root = sim_core::scratch::Scratch::short(&format!("sa-frames-{tag}"));
         // A self-hosted runner keeps /tmp: an earlier run whose process had this pid may have left
         // its SDK, AVDs and running-instance files here (#1256).
-        let _ = std::fs::remove_dir_all(&root);
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

@@ -18,7 +18,7 @@ const SPARE: &str = "system-images;android-35;default;arm64-v8a";
 const SPARE_DIR: &str = "system-images/android-35/default/arm64-v8a";
 
 struct World {
-    root: PathBuf,
+    root: sim_core::scratch::Scratch,
     sdk: Sdk,
     home: PathBuf,
     /// A second AVD home, empty until a test fills it.
@@ -33,8 +33,7 @@ fn write(path: &Path, body: &[u8]) {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("simee-cleanup-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new(&format!("simee-cleanup-{name}"));
         let (sdk_dir, home, state) = (root.join("sdk"), root.join("avd"), root.join("state"));
         // An image an AVD uses, and a spare one nothing uses.
         for dir in ["system-images/android-36/google_apis/arm64-v8a", SPARE_DIR] {
@@ -99,12 +98,6 @@ impl World {
 
     fn spare(&self) -> PathBuf {
         self.sdk.root().join(SPARE_DIR)
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
