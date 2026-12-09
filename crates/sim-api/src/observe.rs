@@ -171,11 +171,38 @@ pub trait Reader: Send {
         let _ = (device, act);
         Err(coded(code::UNSUPPORTED, "node actions aren't on this platform's devices yet"))
     }
+    /// Runs a node action on an iOS device (#2429): reads the screen, finds the node and performs
+    /// the action through the accessibility helper, or (a long press) answers where simee's input
+    /// presses. Only macOS's `ios/act.rs` calls it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn act_ios(&mut self, device: &str, act: &sim_a11y::ios_act::IosAct) -> Result<IosActed, String> {
+        let _ = (device, act);
+        Err(coded(code::UNSUPPORTED, "iOS node actions run in the iOS accessibility helper"))
+    }
     /// Runs a global action (#2115).
     fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
         let _ = (device, global);
         Err(coded(code::UNSUPPORTED, "global actions aren't on this platform's devices yet"))
     }
+}
+
+/// What an iOS node action did (#2429), before any input simee adds.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct IosActed {
+    /// Whether the app took the accessibility action (false for one simee's input runs).
+    pub accepted: bool,
+    /// Whether the node lists the action (a custom action: whether the element has it).
+    pub offered: bool,
+    /// The accessibility error the action answered, when the helper ran one.
+    pub ax_error: Option<i64>,
+    /// A custom action's: the names the element lists.
+    pub custom_actions: Option<Vec<String>>,
+    /// The node's (or, for `activate_link`, the link's) center in screen pixels: where a press
+    /// lands.
+    pub center: Option<(i32, i32)>,
+    /// The link `activate_link` activated: its label.
+    pub link: Option<String>,
 }
 
 /// A running watch.
@@ -214,6 +241,10 @@ impl Reader for Unavailable {
     }
 
     fn act(&mut self, _: &str, _: &Act) -> Result<Acted, String> {
+        Err(coded(code::UNSUPPORTED, self.why))
+    }
+
+    fn act_ios(&mut self, _: &str, _: &sim_a11y::ios_act::IosAct) -> Result<IosActed, String> {
         Err(coded(code::UNSUPPORTED, self.why))
     }
 
@@ -689,7 +720,7 @@ fn call_with(
         }
         "act" => {
             reader.available()?;
-            // Only iOS's text edits have a choice of path (`ios::act_text`, #2434).
+            // Only iOS has a choice of path (`ios::act_text`, #2434; `ios::act_node`, #2429).
             crate::backend::refuse_on_bypass(
                 "act",
                 p,

@@ -1421,10 +1421,10 @@ enum Cmd {
     ObserveStop(observe_cli::StopArgs),
     /// Run an accessibility action on one node, addressed by its window id and key from observe
     /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
-    /// that is gone is refused as `stale`. iOS: the text edits only (docs/observe.md "Actions")
+    /// that is gone is refused as `stale`. Both platforms; iOS's names in docs/observe.md "Actions"
     Act(observe_cli::ActArgs),
     /// Run a global action through the UI reader: back, home, recents, notifications,
-    /// quick_settings, power_dialog, lock_screen... Android only for now
+    /// quick_settings, power_dialog, lock_screen...; iOS: home
     GlobalAction(observe_cli::GlobalArgs),
     /// The node at a screen pixel, from one observe read: its window, key and fields
     HitTest(observe_cli::HitArgs),

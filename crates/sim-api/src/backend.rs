@@ -97,8 +97,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // set-app-links|set-app-links-user-selection|verify-app-links|reset-app-links`.
     ("intent", Platform::Android, Support::Since(30), Support::All),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
-    // `act`'s text edits on iOS (#2434). Native: a tap, key chords and typing through simee's HID,
-    // read back through observe's accessibility helper. Stock: none; simctl can't edit a node.
+    // `act` on iOS: its text edits (#2434; native: a tap, key chords and typing through simee's HID,
+    // read back through observe's accessibility helper) and its node actions (#2429; native: the
+    // accessibility helper's actions, a long press through HID). Stock: none; simctl has no
+    // accessibility actions.
     ("act", Platform::Ios, Support::All, Support::Missing),
 ];
 

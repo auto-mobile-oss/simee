@@ -94,6 +94,122 @@ fn foreground_names_the_front_app() {
     assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
 
+/// The window id and key of the first node an observe frame of `udid` shows that `matches`.
+fn node_key(udid: &str, matches: impl Fn(&serde_json::Value) -> bool) -> Option<(i64, String, serde_json::Value)> {
+    fn find<'a>(n: &'a serde_json::Value, matches: &dyn Fn(&serde_json::Value) -> bool) -> Option<&'a serde_json::Value> {
+        if matches(n) {
+            return Some(n);
+        }
+        n["children"].as_array()?.iter().find_map(|c| find(c, matches))
+    }
+    let frame: serde_json::Value = serde_json::from_str(&ok(&["observe", udid])).expect("json");
+    frame["windows"].as_array()?.iter().find_map(|w| {
+        let n = find(&w["root"], &matches)?;
+        Some((w["id"].as_i64()?, n["key"].as_str()?.to_owned(), n.clone()))
+    })
+}
+
+/// [`node_key`], read again for up to 10 s: an app just launched answers once its accessibility
+/// server has loaded.
+fn wait_node(udid: &str, matches: impl Fn(&serde_json::Value) -> bool) -> Option<(i64, String, serde_json::Value)> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let found = node_key(udid, &matches);
+        if found.is_some() || std::time::Instant::now() >= until {
+            return found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Whether an observe node's box is on an iPhone 17's screen (1206x2622 pixels).
+fn on_screen(n: &serde_json::Value) -> bool {
+    let b = &n["bounds"];
+    let (x, y, w, h) = (b["x"].as_i64(), b["y"].as_i64(), b["width"].as_i64(), b["height"].as_i64());
+    matches!((x, y, w, h), (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 && x + w / 2 >= 0 && x + w / 2 < 1206 && y + h / 2 >= 0 && y + h / 2 < 2622)
+}
+
+/// `act` on the first on-screen node that `matches`, found again while the screen is still settling
+/// (an app just launched rebuilds its tree, and a key read before that answers `stale`), for up to
+/// 10 s.
+fn act_until(udid: &str, matches: impl Fn(&serde_json::Value) -> bool, action: &str) -> serde_json::Value {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let found = node_key(udid, |n| on_screen(n) && matches(n));
+        if let Some((window, key, _)) = &found {
+            let out = sim(&["act", udid, &window.to_string(), key, action]);
+            if out.status.success() {
+                return serde_json::from_slice(&out.stdout).expect("json");
+            }
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("stale"), "act {action}: {err}");
+        }
+        assert!(std::time::Instant::now() < until, "no node to {action}: {found:?}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// `act` on iOS (#2429): Settings' General row by its key (`click`; `expect` guards it), the Text Size
+/// slider stepped up and back (`increment`, `decrement`), back with `dismiss`, `stock` refused, a
+/// stale key refused, and a custom action read off a home screen icon.
+#[test]
+fn act_runs_accessibility_actions_on_ios_nodes() {
+    let Some(udid) = udid() else { return };
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&ok(args)).expect("json") };
+    sim(&["terminate", &udid, "com.apple.Preferences"]);
+    ok(&["launch", &udid, "com.apple.Preferences"]);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    // iOS 27.2's Settings reopens on the page it was on: `dismiss` back to its root.
+    let general = |n: &serde_json::Value| on_screen(n) && n["role"] == "button" && n["label"] == "General";
+    for _ in 0..5 {
+        if wait_node(&udid, general).is_some() {
+            break;
+        }
+        act_until(&udid, |n| n["role"] == "button" && n["label"].is_string(), "dismiss");
+        wait();
+    }
+    let (window, key, _) = wait_node(&udid, general).expect("General");
+    let stock = sim(&["act", &udid, &window.to_string(), &key, "click", "--backend", "stock"]);
+    assert!(String::from_utf8_lossy(&stock.stderr).contains("unsupported"), "{stock:?}");
+    let guarded = sim(&["act", &udid, &window.to_string(), &key, "click", "--expect", r#"{"label":"Privacy"}"#]);
+    assert!(String::from_utf8_lossy(&guarded.stderr).contains("stale"), "expect guards the row: {guarded:?}");
+    let acted = act_until(&udid, |n| n["role"] == "button" && n["label"] == "General", "click");
+    assert_eq!((&acted["accepted"], &acted["backend_used"]), (&serde_json::json!(true), &serde_json::json!("native")), "{acted}");
+    wait();
+    assert!(wait_node(&udid, |n| n["label"] == "About").is_some(), "General opened");
+    let gone = sim(&["act", &udid, &window.to_string(), &key, "click"]);
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("stale"), "{gone:?}");
+    // `dismiss` (escape) goes back (a relaunch wouldn't: iOS 27.2's Settings reopens where it was).
+    let back = act_until(&udid, |n| n["role"] == "button" && n["label"] == "About", "dismiss");
+    assert_eq!(back["accepted"], true, "{back}");
+    wait();
+    // Accessibility > Display & Text Size > Larger Text, then its slider.
+    for label in ["Accessibility", "Display & Text Size", "Larger Text"] {
+        let acted = act_until(&udid, |n| n["label"] == label, "click");
+        assert_eq!(acted["accepted"], true, "{label}: {acted}");
+        wait();
+    }
+    let slider = |udid: &str| wait_node(udid, |n| n["role"] == "slider" && n["label"].is_null()).expect("the text size slider");
+    let (window, key, before) = slider(&udid);
+    let up = json(&["act", &udid, &window.to_string(), &key, "increment"]);
+    assert_eq!((&up["accepted"], &up["via"]), (&serde_json::json!(true), &serde_json::json!("ax")), "{up}");
+    wait();
+    let (_, _, after) = slider(&udid);
+    assert_ne!(before["value"], after["value"], "increment moved the slider");
+    json(&["act", &udid, &window.to_string(), &key, "decrement"]);
+    wait();
+    assert_eq!(slider(&udid).2["value"], before["value"], "decrement moved it back");
+    // SpringBoard's icons list custom actions.
+    ok(&["button", &udid, "home"]);
+    wait();
+    let (window, key, _) = wait_node(&udid, |n| n["role"] == "button" && n["label"] == "Settings").expect("the Settings icon");
+    let custom = json(&["act", &udid, &window.to_string(), &key, "custom:no such action"]);
+    assert_eq!((&custom["accepted"], &custom["offered"]), (&serde_json::json!(false), &serde_json::json!(false)), "{custom}");
+    assert!(custom["custom_actions"].as_array().is_some_and(|a| a.iter().any(|n| n == "Edit mode")), "{custom}");
+    assert_eq!(json(&["global-action", &udid, "home"])["accepted"], true);
+}
+
 #[test]
 fn unknown_device_fails_cleanly() {
     let out = sim(&["tap", "no-such-device", "1", "1"]);

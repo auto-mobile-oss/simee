@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use sim_core::a11y::ios_act;
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
 use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
@@ -53,6 +54,8 @@ pub const AXSERVER_ENTITLEMENTS: &str = include_str!("../native/axserver.entitle
 const READY_WITHIN: Duration = Duration::from_secs(10);
 /// How long a request may take to go out.
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
+/// How long an `act` waits for the app's answer (plus [`ANSWER_SLACK`]).
+const ACT_WITHIN: Duration = Duration::from_secs(5);
 /// How long an answer may take beyond the helper's own retry wait: a first read after an app
 /// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
 const ANSWER_SLACK: Duration = Duration::from_secs(30);
@@ -369,6 +372,22 @@ impl AxServer {
             }
             Reply::Pong => Err(service("the helper answered pong to observe".into())),
         }
+    }
+
+    /// Performs one accessibility action on an element the last [`AxServer::observe`] read, named
+    /// by its identity (`native.ax_id`): `body` is `sim_a11y::ios_act::request`'s JSON (#2429). A helper
+    /// whose last read no longer holds it answers `stale: ...`; a runtime without the action calls
+    /// `unsupported: ...`. The action may have run when the answer is lost: the error says so.
+    pub fn act(&mut self, body: &[u8]) -> Result<ios_act::Acted> {
+        // A connection that broke earlier sends nothing: that error is the plain one.
+        let sent = self.broken.is_none();
+        let answer = self.request_raw(body, ACT_WITHIN).map_err(|e| match e {
+            Error::Service { op, message } if sent => {
+                Error::Service { op, message: format!("ambiguous: the action may or may not have run: {message}") }
+            }
+            e => e,
+        })?;
+        ios_act::parse_acted(&answer).map_err(|message| Error::Service { op: "act", message })
     }
 
     /// Breaks the connection to the helper, as a request that timed out does: the drop then sends

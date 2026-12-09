@@ -70,21 +70,62 @@ pub fn window_id(key: &str) -> i64 {
     i64::try_from(wire::fnv1a64(key.as_bytes()) & 0x7fff_ffff).unwrap_or(0)
 }
 
-/// `o`, read from a `screen`, as an observe frame.
-pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
+/// `o`'s windows topmost first, each as its index in `o.windows` and the `id` the frame gives it.
+fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
     order.sort_by_key(|&i| stacking(o.windows[i].kind));
-    let count = order.len();
     let mut ids: HashSet<i64> = HashSet::new();
+    order
+        .into_iter()
+        .map(|i| {
+            let w = &o.windows[i];
+            let window_key = w.root.native.get("key").and_then(Value::as_str).map_or_else(|| format!("window{i}"), str::to_string);
+            let mut id = window_id(&window_key);
+            while !ids.insert(id) {
+                id = (id + 1) & 0x7fff_ffff;
+            }
+            (i, id)
+        })
+        .collect()
+}
+
+/// The node an observe frame of `o` sends as `key` in the window `window` (its `id`), with its
+/// window: what `act` acts on (#2429). Keys are given as [`observe_frame`] gives them, so a key
+/// suffixed `#n` there names the same node here. `None` when the window or the key is gone.
+pub fn locate<'a>(o: &'a Observation, window: i64, key: &str) -> Option<(&'a super::ios_ax::Window, &'a A11yNode)> {
+    let (i, _) = window_ids(o).into_iter().find(|&(_, id)| id == window)?;
+    let w = &o.windows[i];
+    let mut keys = HashSet::new();
+    find_keyed(&w.root, key, &mut keys).map(|n| (w, n))
+}
+
+/// The node of `n`'s subtree whose key, given in [`node`]'s order (`keys` holding those taken), is
+/// `want`.
+fn find_keyed<'a>(n: &'a A11yNode, want: &str, keys: &mut HashSet<String>) -> Option<&'a A11yNode> {
+    let base = match n.native.get("key") {
+        Some(Value::String(k)) => k.clone(),
+        _ => format!("p{}", n.id),
+    };
+    let mut key = base.clone();
+    let mut again = 0;
+    while !keys.insert(key.clone()) {
+        again += 1;
+        key = format!("{base}#{again}");
+    }
+    if key == want {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_keyed(c, want, keys))
+}
+
+/// `o`, read from a `screen`, as an observe frame.
+pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
+    let order = window_ids(o);
+    let count = order.len();
     let mut focus = Value::Null;
     let mut windows = Vec::with_capacity(count);
-    for (place, &i) in order.iter().enumerate() {
+    for (place, &(i, id)) in order.iter().enumerate() {
         let w = &o.windows[i];
-        let window_key = w.root.native.get("key").and_then(Value::as_str).map_or_else(|| format!("window{i}"), str::to_string);
-        let mut id = window_id(&window_key);
-        while !ids.insert(id) {
-            id = (id + 1) & 0x7fff_ffff;
-        }
         let mut keys = HashSet::new();
         let root = node(&w.root, &mut keys);
         if let Some(f) = o.focus.as_ref().filter(|f| f.window == i)

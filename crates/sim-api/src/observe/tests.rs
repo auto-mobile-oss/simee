@@ -758,9 +758,8 @@ fn the_api_routes_each_method_to_the_devices_reader() {
 #[test]
 fn every_method_is_listed_for_its_platforms() {
     for method in METHODS {
-        // Global actions are Android's until iOS adds them (#2115); iOS's `act` edits text (#2434).
-        let want: &[Platform] = if *method == "global_action" { &[Platform::Android] } else { &Platform::ALL };
-        assert_eq!(crate::platforms(method), want, "{method}");
+        // iOS's `act` runs node actions and text edits (#2429, #2434), its `global_action` home.
+        assert_eq!(crate::platforms(method), Platform::ALL, "{method}");
         assert!(crate::METHODS.iter().any(|(m, ..)| m == method), "{method} is in the method table");
     }
 }
