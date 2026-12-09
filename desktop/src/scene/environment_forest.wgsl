@@ -41,7 +41,7 @@ fn forest_noise(p: vec2f) -> f32 {
     return mix(a, b, u.y);
 }
 
-// A phone's front stack's diffuse reflectance (sim_core::environment::SCREEN_DIFFUSE).
+// A phone's front stack's diffuse reflectance (sim_body::environment::SCREEN_DIFFUSE).
 const SCREEN_DIFFUSE: f32 = 0.01;
 // The screen the pattern lands on, meters (a phone's): the flecks' size is physical.
 const FOREST_SCREEN_M: vec2f = vec2f(0.07, 0.15);

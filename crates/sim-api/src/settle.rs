@@ -165,8 +165,11 @@ const REPLAY_WINDOWS: [u64; 3] = [3, 5, 10];
 /// each one ends (the first: `[t, null, null]`), on the sampler's clock (iOS: seconds from the boot
 /// call, like `settle_s`; Android `settle`: the guest's uptime, not `settle_s`'s clock), and
 /// the rule replayed at [`REPLAY_WINDOWS`] and its own window: where each would have settled,
-/// and when a whole window of that length read busy again after that (a false settle).
-pub(crate) fn put_trace(result: &mut Value, settler: &Settler, rule: Rule) {
+/// and when a whole window of that length read busy again after that (a false settle). `open_s`
+/// is when the wait could first answer, on the same clock (a boot's: once the boot and its
+/// profile returned; 0 for `settle`), so each replay's `settled_s` is what a wait with that
+/// window would have reported.
+pub(crate) fn put_trace(result: &mut Value, settler: &Settler, rule: Rule, open_s: f64) {
     let trace = settler.trace();
     let mut prev: Option<f64> = None;
     let samples: Vec<Value> = trace
@@ -187,11 +190,11 @@ pub(crate) fn put_trace(result: &mut Value, settler: &Settler, rule: Rule) {
     let replays: Vec<Value> = windows
         .into_iter()
         .map(|w| {
-            let r = replay(trace, Rule { window: Duration::from_secs(w), ..rule });
+            let r = replay(trace, Rule { window: Duration::from_secs(w), ..rule }, open_s);
             json!({"window_s": w, "settled_s": r.settled_s.map(round), "unsettled_s": r.unsettled_s.map(round)})
         })
         .collect();
-    result["trace"] = json!({"samples": samples, "replay": replays});
+    result["trace"] = json!({"samples": samples, "open_s": round(open_s), "replay": replays});
 }
 
 #[cfg(test)]
@@ -403,7 +406,7 @@ mod tests {
         let (settled, _) = gated(2.0, 5.0..6.0, 60);
         let rule = Rule { cpu_pct: 10.0, window: Duration::from_secs(10), foreground: true };
         let mut r = json!({});
-        put_trace(&mut r, &settled.settler, rule);
+        put_trace(&mut r, &settled.settler, rule, 2.0);
         assert_eq!(r["trace"]["samples"][0], json!([0.0, null, null]));
         assert_eq!(r["trace"]["samples"][1], json!([1.0, 100.0, 0.0]));
         let replays = r["trace"]["replay"].as_array().expect("replays");
@@ -412,5 +415,22 @@ mod tests {
         assert_eq!(replays[1], json!({"window_s": 5, "settled_s": 11.0, "unsettled_s": null}));
         assert_eq!(replays[2], json!({"window_s": 10, "settled_s": null, "unsettled_s": null}));
         assert_eq!(settled.at, Some(11.0), "the wait and its replay at its own window agree");
+        assert_eq!(r["trace"]["open_s"], json!(2.0));
+    }
+
+    #[test]
+    fn a_trace_replays_from_when_the_wait_could_answer() {
+        // The boot returned at 9 s, a burst at 8-9 s: the wait answers at 14 s, and so does its
+        // replay at 5 s from 9 s. The 3 s window, which read quiet at 5 s while the boot ran,
+        // answers at 12 s, with no false settle to count.
+        let (settled, _) = gated(9.0, 8.0..9.0, 60);
+        let rule = Rule { cpu_pct: 10.0, window: Duration::from_secs(5), foreground: true };
+        let mut r = json!({});
+        put_trace(&mut r, &settled.settler, rule, 9.0);
+        assert_eq!(r["trace"]["open_s"], json!(9.0));
+        let replays = r["trace"]["replay"].as_array().expect("replays");
+        assert_eq!(replays[0], json!({"window_s": 3, "settled_s": 12.0, "unsettled_s": null}));
+        assert_eq!(replays[1], json!({"window_s": 5, "settled_s": 14.0, "unsettled_s": null}));
+        assert_eq!(settled.at, Some(14.0), "the wait and its replay from the gate agree");
     }
 }

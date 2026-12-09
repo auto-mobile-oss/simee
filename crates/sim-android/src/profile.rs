@@ -55,7 +55,7 @@ pub fn profile(name: &str) -> Result<&'static Profile, String> {
     PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
         let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
         let names = names.join(", ");
-        if sim_core::launchd_profiles::IOS_PROFILES.contains(&name) {
+        if sim_trace::launchd_profiles::IOS_PROFILES.contains(&name) {
             format!("unknown profile `{name}` ({names}): `{name}` is an iOS profile; Android has only {names}")
         } else {
             format!("unknown profile `{name}` ({names})")

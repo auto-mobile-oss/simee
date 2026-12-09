@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rune::Tx;
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{Resolved, Settings};
+use sim_body::environment::{Resolved, Settings};
 
 use super::environment::{self, Draw};
 use crate::State;

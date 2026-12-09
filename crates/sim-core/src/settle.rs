@@ -273,8 +273,11 @@ pub struct Replay {
 /// `rule` replayed over `trace` (a [`Settler::traced`] wait's samples): where it would have
 /// settled, and whether the device got busy again after that by its own measure. This is how a
 /// shorter window is judged against the late bursts a real boot has (#2184): a trace taken with
-/// the default rule replayed at 5 s says whether 5 s would have settled in a quiet gap.
-pub fn replay(trace: &[Mark], rule: Rule) -> Replay {
+/// the default rule replayed at 5 s says whether 5 s would have settled in a quiet gap. `open`
+/// is when the wait could first answer (a boot's wait: once the boot and its profile returned;
+/// 0 for one that may answer at once): it answers at the first quiet sample from then on, as the
+/// live wait does, so `settled_s` is the settle time that window would have reported.
+pub fn replay(trace: &[Mark], rule: Rule, open: f64) -> Replay {
     let mut s = Settler::new(rule);
     let mut acc = Cpu::default();
     let mut out = Replay::default();
@@ -283,7 +286,7 @@ pub fn replay(trace: &[Mark], rule: Rule) -> Replay {
         acc.background_s += m.used.background_s;
         let quiet = s.push(m.t, Tree { cpu: [(1, acc)].into(), springboard: m.springboard });
         match out.settled_s {
-            None if quiet => out.settled_s = Some(m.t),
+            None if quiet && m.t >= open => out.settled_s = Some(m.t),
             Some(_) if out.unsettled_s.is_none() && s.full() && !s.load().is_some_and(|l| l.quiet(&rule)) => {
                 out.unsettled_s = Some(m.t);
             }
@@ -486,7 +489,7 @@ mod tests {
         let used: f64 = trace.iter().map(|m| m.used.total_s).sum();
         assert!((used - (8.0 + 4.0 + 0.01 * 27.0)).abs() < 1e-6, "{used}");
         // Replayed at its own rule, the trace settles where the live settler did.
-        let own = replay(&trace, rule);
+        let own = replay(&trace, rule, 0.0);
         assert_eq!(own.settled_s, settles_at(rule, 30.0, late_burst));
         assert_eq!(own, Replay { settled_s: Some(18.0), unsettled_s: None });
         assert!(Settler::new(rule).trace().is_empty(), "an untraced settler keeps nothing");
@@ -497,30 +500,45 @@ mod tests {
         // At 5 s the window reads quiet in the gap (7 s), then a whole 5 s window reads busy as the
         // burst lands (7.5 s): the false settle a shorter default must not make.
         let trace = traced(Rule::default(), 30.0, late_burst);
-        let five = replay(&trace, Rule { window: Duration::from_secs(5), ..Rule::default() });
+        let five = replay(&trace, Rule { window: Duration::from_secs(5), ..Rule::default() }, 0.0);
         assert_eq!(five, Replay { settled_s: Some(7.0), unsettled_s: Some(7.5) });
         // 10 s never reads quiet before the burst, and holds after it.
-        assert_eq!(replay(&trace, Rule::default()).unsettled_s, None);
+        assert_eq!(replay(&trace, Rule::default(), 0.0).unsettled_s, None);
         // A burst after a gap longer than the window can't be told from a new start: a 5 s window
         // whose gap was 6 s settles in it too, and the replay says it came undone.
         let late = traced(Rule::default(), 30.0, |t| if t < 2.0 || (8.0..9.0).contains(&t) { 400.0 } else { 1.0 });
-        let r = replay(&late, Rule { window: Duration::from_secs(5), ..Rule::default() });
+        let r = replay(&late, Rule { window: Duration::from_secs(5), ..Rule::default() }, 0.0);
         assert_eq!(r.settled_s, Some(7.0));
         assert_eq!(r.unsettled_s, Some(8.5));
+    }
+
+    #[test]
+    fn a_replay_answers_no_earlier_than_its_wait_could() {
+        // Quiet from 2 s: a 5 s window reads quiet at 7 s, but a wait whose boot returned at 9 s
+        // answers at 9 s; one that opened at 7.2 s answers at the next sample.
+        let quiet = traced(Rule::default(), 30.0, |t| if t < 2.0 { 400.0 } else { 1.0 });
+        let five = Rule { window: Duration::from_secs(5), ..Rule::default() };
+        assert_eq!(replay(&quiet, five, 9.0), Replay { settled_s: Some(9.0), unsettled_s: None });
+        assert_eq!(replay(&quiet, five, 7.2).settled_s, Some(7.5));
+        // #112's late burst lands while the boot still runs: the wait opening at 9 s sees it in
+        // its window and waits it out, so there is no false settle to count.
+        let late = traced(Rule::default(), 30.0, late_burst);
+        assert_eq!(replay(&late, five, 9.0), Replay { settled_s: Some(13.0), unsettled_s: None });
+        assert_eq!(replay(&late, five, 0.0), Replay { settled_s: Some(7.0), unsettled_s: Some(7.5) });
     }
 
     #[test]
     fn a_quiet_trace_replays_settled_and_holding_at_every_window() {
         let trace = traced(Rule::default(), 30.0, |t| if t < 2.0 { 400.0 } else { 1.0 });
         for (w, at) in [(3, 5.0), (5, 7.0), (10, 12.0)] {
-            let r = replay(&trace, Rule { window: Duration::from_secs(w), ..Rule::default() });
+            let r = replay(&trace, Rule { window: Duration::from_secs(w), ..Rule::default() }, 0.0);
             assert_eq!(r, Replay { settled_s: Some(at), unsettled_s: None }, "{w} s");
         }
         // No SpringBoard in the trace: never settled.
         let mut gone = trace.clone();
         gone.iter_mut().for_each(|m| m.springboard = false);
-        assert_eq!(replay(&gone, Rule::default()), Replay::default());
-        assert_eq!(replay(&[], Rule::default()), Replay::default());
+        assert_eq!(replay(&gone, Rule::default(), 0.0), Replay::default());
+        assert_eq!(replay(&[], Rule::default(), 0.0), Replay::default());
     }
 
     #[test]
