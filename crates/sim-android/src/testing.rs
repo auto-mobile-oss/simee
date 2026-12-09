@@ -1431,6 +1431,10 @@ shell)
     # sim_android::foreground (#2447): the marked shell; Settings in front of an awake phone with
     # no keyguard showing.
     "dumpsys -t 3 activity activities; echo @@simee-foreground:policy"*)
+      # The file `foreground.fail` beside the script (a count) fails that many questions first.
+      if [ -s "$d/foreground.fail" ]; then
+        k=$(cat "$d/foreground.fail"); [ "$k" -gt 0 ] && { echo $((k - 1)) > "$d/foreground.fail"; echo "error: closed" >&2; exit 1; }
+      fi
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")

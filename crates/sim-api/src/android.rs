@@ -190,7 +190,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
 /// `launch` with a named activity or `wait_foreground` (#2439), over adb: `activity` (default the
 /// launcher activity) goes into the `am start -W` that `intent` builds, `restart` stops the app
 /// first (`am force-stop`), and `wait_foreground` waits up to the start deadline (30 s) for the app to be in front. The
-/// answer is `launch`'s (`pid`, `activity`) with the start's `launch_state` and `total_time_ms`.
+/// answer is `launch`'s: `pid` and `activity`.
 fn launch_intent(adb: &sim_android::apps::Adb, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
     let wait = sim_core::launch::wait_foreground(p)?;
     let component = match sim_core::launch::activity(p)? {
