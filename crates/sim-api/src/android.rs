@@ -2349,6 +2349,15 @@ mod tests {
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 6, "the end record, the footer and the block, by auto then stock: {:?}", adb.calls());
 
+        // An APK signed with v1 alone (#2675): its PKCS#7 file names the signer.
+        use sim_core::apk_sign::testing::{fake_cert, v1_apk};
+        let (ca, leaf) = (fake_cert(1, "ca"), fake_cert(9, "leaf"));
+        std::fs::write(tools.join("base.apk"), v1_apk(&[ca, leaf], 1)).expect("v1 apk");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("v1");
+        assert_eq!(out["signing"]["scheme"], "v1", "{out}");
+        assert_eq!(out["signing"]["certificates"][0]["sha256"].as_str().map(str::len), Some(64), "{out}");
+        assert_eq!(out["signing"]["certificates"].as_array().map(Vec::len), Some(1), "{out}");
+
         // An APK that isn't a readable ZIP degrades to empty signing with the reason.
         std::fs::write(tools.join("base.apk"), b"not a zip").expect("apk");
         let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app"})).expect("degraded");
