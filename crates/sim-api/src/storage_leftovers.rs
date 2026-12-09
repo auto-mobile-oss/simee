@@ -69,7 +69,7 @@ pub(crate) fn live_host() -> Option<Host> {
 
 /// The sets under a home: the default, Xcode's test and preview sets. (`set_paths` is built on every
 /// host so its tests run everywhere; only macOS calls it outside them.)
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(all(test, unix), target_os = "macos")), allow(dead_code))]
 const HOME_SETS: [&str; 4] = [
     "Library/Developer/CoreSimulator/Devices",
     "Library/Developer/XCTestDevices",
@@ -84,7 +84,7 @@ const HOME_SETS: [&str; 4] = [
 /// level is skipped by [`known_udids`] with a note: its devices can't be listed, and a non-root
 /// simee couldn't remove their temp directories anyway. A registry that can't be read is an
 /// error: the sets it names are then unknown.
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(all(test, unix), target_os = "macos")), allow(dead_code))]
 fn set_paths(home: &Path, users: &Path) -> Result<Vec<SetPath>, String> {
     let mut out: Vec<SetPath> = Vec::new();
     let mut homes = vec![(home.to_path_buf(), false)];
