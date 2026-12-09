@@ -280,3 +280,36 @@ fn every_captured_ios_keyboard_reads_its_layout() {
         }
     }
 }
+
+/// The phone-pad rule (two keys besides the digits is a phone pad) assumes the number pad's blank
+/// key, in the place of the phone pad's `Shift`, stays unlabeled (#2837). Pinned on every captured
+/// runtime: a runtime that labels it fails here, and its capture is to be retaken (docs/ios-versions.md).
+#[test]
+fn the_number_pads_blank_key_stays_unlabeled_where_the_phone_pad_has_shift() {
+    for (version, capture) in IOS_KEYS {
+        let all: Map<String, Value> = serde_json::from_str(capture).expect("key lists");
+        let keys = |name: &str| -> Vec<(Option<String>, Option<String>)> {
+            serde_json::from_value(all[name].clone()).unwrap_or_else(|_| panic!("iOS {version}: no capture {name}"))
+        };
+        let tel = keys("tel");
+        let slot = tel.iter().position(|(label, _)| label.as_deref() == Some("Shift")).expect("the phone pad's plane key");
+        for name in ["numeric", "decimal"] {
+            let pad = keys(name);
+            assert_eq!(pad.len(), tel.len(), "iOS {version} {name}: same key count as the phone pad");
+            if name == "numeric" {
+                assert_eq!(pad[slot], (None, None), "iOS {version}: the number pad's blank key got a label; retake the captures");
+            }
+        }
+        // And the rule still tells them apart with that key labeled: it would read a phone pad.
+        let mut labeled = keys("numeric");
+        labeled[slot].0 = Some("Blank".to_owned());
+        let kids: Vec<Value> = labeled
+            .iter()
+            .enumerate()
+            .map(|(i, (l, id))| json!({"key": format!("k{i}"), "role": "button", "label": l, "identifier": id, "native": {"automation_type": 20}, "children": []}))
+            .collect();
+        let mut v = ios_keys(&[]);
+        v["windows"][0]["root"]["children"][0]["children"] = json!(kids);
+        assert_eq!(of_frame(&v).layout, Some(Layout::Phone), "iOS {version}: a labeled blank key reads as a phone pad");
+    }
+}

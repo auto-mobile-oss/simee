@@ -333,6 +333,16 @@ reader doesn't send it: simee's client adds it to each observe frame, and to a d
   `UIReturnKeyType`'s titles (`Return`, `Go`, `Search`, `Send`, `Done`, `Next`...), the same in
   every language; its label is the translation iOS shows (`search` for the `Search` key in English).
 
+  `type` can change while the user types: an email or URL field reads `email` or `url` on the letters
+  plane and `text` while its 123 plane is up, then back, because the 123 plane is the same for every
+  text field. The reader keeps no state between frames (each frame's keyboard is read from that frame
+  alone, so a receiver holding a frame derives the same answer), so it doesn't remember the letters
+  plane's type; a client that needs it holds the last non-`text` `type` for the focused node's `key`
+  and resets it when `focus` moves to another node (#2837).
+  The phone-pad rule relies on the number pad's blank key, in the place of the phone pad's plane key,
+  having no label; the captures in `crates/sim-a11y/testdata/a11y-ios-keyboard-keys-*.json` pin it, and
+  each new iOS runtime needs its capture added (docs/ios-versions.md).
+
 ## Hashing
 
 Each window carries a hash so a receiver can check that the tree it built from diffs is the tree the
