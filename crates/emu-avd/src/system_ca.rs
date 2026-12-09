@@ -293,11 +293,8 @@ wpI3ow==
 -----END CERTIFICATE-----
 ";
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("emu-avd-system-ca-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("scratch");
-        d
+    fn scratch(tag: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("emu-avd-system-ca-{tag}"))
     }
 
     /// The image with `patch` laid over a copy, as emu lays it over its in-memory one.
@@ -402,7 +399,8 @@ wpI3ow==
         let rc = String::from_utf8(r.read(&format!("{INIT_DIR}/{RC_NAME}")).expect("rc")).expect("utf8");
         assert_eq!(rc, ca_image::rc_file());
         // No init directory: the image can't take the script, and says so.
-        let (img, _) = system_img(&scratch("api34-noinit"), false);
+        let noinit = scratch("api34-noinit");
+        let (img, _) = system_img(&noinit, false);
         let err = patch(&img, 34, &[Cert::parse(ROOT.as_bytes()).expect("root")]).expect_err("no init dir");
         assert!(err.contains(INIT_DIR), "{err}");
         let _ = std::fs::remove_dir_all(dir);

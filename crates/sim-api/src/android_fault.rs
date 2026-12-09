@@ -772,10 +772,8 @@ mod tests {
         (String::new(), 0)
     }
 
-    fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sa-fault-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir.join("simee").join(RECORD_FILE)
+    fn temp(tag: &str) -> crate::TestStore<PathBuf> {
+        crate::TestStore::new(&format!("fault-{tag}"), |dir| dir.join("simee").join(RECORD_FILE))
     }
 
     /// iOS has no fault methods: the dispatcher answers that they work on Android devices only.
@@ -1084,8 +1082,7 @@ mod tests {
     #[test]
     fn faults_reach_the_guest_through_adb_exec() {
         use sim_android::testing::write_script;
-        let root = std::env::temp_dir().join(format!("sa-fault-adb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::TestStore::new("fault-adb", |dir| dir);
         let guest = root.join("guest");
         std::fs::create_dir_all(&guest).expect("guest dir");
         write_script(
