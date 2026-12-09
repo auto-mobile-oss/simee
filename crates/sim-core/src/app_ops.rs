@@ -202,9 +202,189 @@ pub fn uid_override(read: &[Op], op: &str, want: &str) -> Option<String> {
     Some(why)
 }
 
+/// One step `app_ops` and `notification_policy` take on a device, by either path (#2472): stock
+/// runs [`Command::shell_line`] over adb; native sends [`Command::agent_request`] to simee's guest
+/// agent, which runs the same arguments through the service's own shell command
+/// (`IBinder.shellCommand`, what `cmd <service>` does), its dump (`IBinder.dump`, what `dumpsys
+/// <service>` does) or the settings provider, and [`Command::agent_output`] reads its reply as the
+/// shell's output. Both paths then read the same text the same way, so their results agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// `appops get <package> [<op>]`.
+    OpsGet { package: String, op: Option<String> },
+    /// `appops set <package> <op> <mode>`.
+    OpsSet { package: String, op: String, mode: String },
+    /// `settings get secure <key>`.
+    Setting { key: String },
+    /// `cmd notification allow_listener|disallow_listener <component>`.
+    Listener { component: String, allow: bool },
+    /// `cmd notification allow_dnd|disallow_dnd <package>`.
+    Dnd { package: String, allow: bool },
+    /// `pm grant|revoke <package> android.permission.POST_NOTIFICATIONS`.
+    Permission { package: String, grant: bool },
+    /// `dumpsys package <package>`.
+    DumpPackage { package: String },
+    /// `dumpsys notification --noredact`.
+    DumpNotification,
+    /// `getprop ro.build.version.sdk`.
+    Sdk,
+}
+
+impl Command {
+    /// The stock path's shell line: every value validated by the request and single quoted.
+    pub fn shell_line(&self) -> String {
+        use crate::notification_policy as np;
+        match self {
+            Command::OpsGet { package, op } => get_command(package, op.as_deref()),
+            Command::OpsSet { package, op, mode } => set_command(package, op, mode),
+            Command::Setting { key } => np::read_setting_command(key),
+            Command::Listener { component, allow } => np::listener_command(component, *allow),
+            Command::Dnd { package, allow } => np::dnd_command(package, *allow),
+            Command::Permission { package, grant } => np::permission_command(package, *grant),
+            Command::DumpPackage { package } => np::package_command(package),
+            Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
+            Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
+        }
+    }
+
+    /// Whether the command changes the device (so a failure after it was sent may have changed it).
+    pub fn changes(&self) -> bool {
+        matches!(self, Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. })
+    }
+
+    /// The native path's request to the guest agent (`native/SimeeSettings.java`'s `svc` op, a
+    /// settings `get`, or a `ping` for the API level). The arguments are the stock command's words,
+    /// unquoted: they never pass through a shell.
+    pub fn agent_request(&self) -> Value {
+        let shell = |service: &str, args: Vec<&str>| json!({"op": "svc", "call": "shell", "service": service, "args": args});
+        let dump = |service: &str, args: Vec<&str>| json!({"op": "svc", "call": "dump", "service": service, "args": args});
+        match self {
+            Command::OpsGet { package, op } => {
+                let mut args = vec!["get", package.as_str()];
+                args.extend(op.as_deref());
+                shell("appops", args)
+            }
+            Command::OpsSet { package, op, mode } => shell("appops", vec!["set", package, op, mode]),
+            // As `settings get` with no `--user` reads it: the system user's.
+            Command::Setting { key } => json!({"op": "get", "ns": "secure", "user": 0, "key": key}),
+            Command::Listener { component, allow } => {
+                shell("notification", vec![if *allow { "allow_listener" } else { "disallow_listener" }, component])
+            }
+            Command::Dnd { package, allow } => shell("notification", vec![if *allow { "allow_dnd" } else { "disallow_dnd" }, package]),
+            Command::Permission { package, grant } => {
+                shell("package", vec![if *grant { "grant" } else { "revoke" }, package, crate::notification_policy::POST_PERMISSION])
+            }
+            Command::DumpPackage { package } => dump("package", vec![package]),
+            Command::DumpNotification => dump("notification", vec!["--noredact"]),
+            Command::Sdk => json!({"op": "ping"}),
+        }
+    }
+
+    /// The agent's reply as the shell would have printed it: the output and whether it exited 0
+    /// (a service command's result code; a dump has none, as `dumpsys` exits 0). A setting reads
+    /// `null` when unset, as `settings get` prints it.
+    pub fn agent_output(&self, reply: &Value) -> Result<(String, bool), String> {
+        let malformed = |what: &str| format!("the settings agent's reply to `{}` has no {what}: {reply}", self.shell_line());
+        match self {
+            Command::Setting { .. } => match reply.get("value") {
+                Some(Value::String(v)) => Ok((format!("{v}\n"), true)),
+                Some(Value::Null) => Ok(("null\n".to_owned(), true)),
+                _ => Err(malformed("`value`")),
+            },
+            Command::Sdk => reply.get("api").and_then(Value::as_u64).map(|a| (format!("{a}\n"), true)).ok_or_else(|| malformed("`api`")),
+            _ => {
+                let output = reply.get("output").and_then(Value::as_str).ok_or_else(|| malformed("`output`"))?;
+                let ok = match reply.get("code") {
+                    None | Some(Value::Null) => true,
+                    Some(code) => code.as_i64().ok_or_else(|| malformed("integer `code`"))? == 0,
+                };
+                Ok((output.to_owned(), ok))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each step's stock line and its agent request carry the same words: the request's are the
+    /// line's, unquoted, for the service the stock tool is (`appops` and `pm` are `cmd appops` and
+    /// `cmd package`); only the changes say they change.
+    #[test]
+    fn each_command_is_the_same_words_on_both_paths() {
+        let pkg = "com.example.app".to_owned();
+        let cases = [
+            (
+                Command::OpsGet { package: pkg.clone(), op: None },
+                "appops get 'com.example.app'",
+                json!(["shell", "appops", ["get", "com.example.app"]]),
+            ),
+            (
+                Command::OpsGet { package: pkg.clone(), op: Some("POST_NOTIFICATION".into()) },
+                "appops get 'com.example.app' 'POST_NOTIFICATION'",
+                json!(["shell", "appops", ["get", "com.example.app", "POST_NOTIFICATION"]]),
+            ),
+            (
+                Command::OpsSet { package: pkg.clone(), op: "android:write_settings".into(), mode: "allow".into() },
+                "appops set 'com.example.app' 'android:write_settings' 'allow'",
+                json!(["shell", "appops", ["set", "com.example.app", "android:write_settings", "allow"]]),
+            ),
+            (
+                Command::Listener { component: "com.example.app/.Svc$Inner".into(), allow: false },
+                "cmd notification disallow_listener 'com.example.app/.Svc$Inner'",
+                json!(["shell", "notification", ["disallow_listener", "com.example.app/.Svc$Inner"]]),
+            ),
+            (
+                Command::Dnd { package: pkg.clone(), allow: true },
+                "cmd notification allow_dnd 'com.example.app'",
+                json!(["shell", "notification", ["allow_dnd", "com.example.app"]]),
+            ),
+            (
+                Command::Permission { package: pkg.clone(), grant: false },
+                "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'",
+                json!(["shell", "package", ["revoke", "com.example.app", "android.permission.POST_NOTIFICATIONS"]]),
+            ),
+            (
+                Command::DumpPackage { package: pkg.clone() },
+                "dumpsys package 'com.example.app'",
+                json!(["dump", "package", ["com.example.app"]]),
+            ),
+            (Command::DumpNotification, "dumpsys notification --noredact", json!(["dump", "notification", ["--noredact"]])),
+        ];
+        for (cmd, line, svc) in cases {
+            assert_eq!(cmd.shell_line(), line);
+            let req = cmd.agent_request();
+            assert_eq!((&req["op"], json!([req["call"], req["service"], req["args"]])), (&json!("svc"), svc), "{line}");
+            assert_eq!(
+                cmd.changes(),
+                matches!(cmd, Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. })
+            );
+        }
+        let setting = Command::Setting { key: "enabled_notification_listeners".into() };
+        assert_eq!(setting.shell_line(), "settings get secure 'enabled_notification_listeners'");
+        assert_eq!(setting.agent_request(), json!({"op": "get", "ns": "secure", "user": 0, "key": "enabled_notification_listeners"}));
+        assert_eq!(Command::Sdk.agent_request(), json!({"op": "ping"}));
+        assert!(!setting.changes() && !Command::Sdk.changes());
+    }
+
+    /// The agent's replies read as the shell's output: a service command's result code is its exit
+    /// status, a dump has none, an unset setting prints `null`, and a reply missing its field is an
+    /// error that names the command.
+    #[test]
+    fn agent_replies_read_as_the_shells_output() {
+        let get = Command::OpsGet { package: "com.example.app".into(), op: None };
+        assert_eq!(get.agent_output(&json!({"ok": true, "output": "No operations.\n", "code": 0})), Ok(("No operations.\n".into(), true)));
+        assert_eq!(get.agent_output(&json!({"ok": true, "output": "Error: x\n", "code": -1})), Ok(("Error: x\n".into(), false)));
+        assert_eq!(Command::DumpNotification.agent_output(&json!({"ok": true, "output": "d", "code": null})), Ok(("d".into(), true)));
+        let e = get.agent_output(&json!({"ok": true})).expect_err("no output");
+        assert!(e.contains("appops get 'com.example.app'") && e.contains("`output`"), "{e}");
+        let setting = Command::Setting { key: "k".into() };
+        assert_eq!(setting.agent_output(&json!({"ok": true, "value": null})), Ok(("null\n".into(), true)));
+        assert_eq!(setting.agent_output(&json!({"ok": true, "value": "a:b"})), Ok(("a:b\n".into(), true)));
+        assert_eq!(Command::Sdk.agent_output(&json!({"ok": true, "api": 30})), Ok(("30\n".into(), true)));
+        assert!(Command::Sdk.agent_output(&json!({"ok": true})).is_err());
+    }
 
     // A package's ops with no uid modes, in the shape `appops get` prints them (access times after
     // `;`), written by hand: the device captures below all have uid modes.

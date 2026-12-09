@@ -2129,11 +2129,14 @@ pub type SettingsRows = std::collections::BTreeMap<(i64, String, String), String
 /// The settings agent's side of its socket (`settings_agent`, `native/SimeeSettings.java`) on a host
 /// port, over one in-memory settings table per (user, namespace): what the host reaches through
 /// [`FakeAdb::forward_to`]. It answers as the agent does, refusing a request of another
-/// version, and keeps every request line it got.
+/// version, and keeps every request line it got. Its `svc` op (#2472) runs the service command or
+/// dump as the stock shell line on a fake adb's guest ([`FakeSettingsAgent::shell_through`]), so
+/// both paths act on one fake device.
 pub struct FakeSettingsAgent {
     pub port: u16,
     pub requests: Arc<Mutex<Vec<serde_json::Value>>>,
     pub rows: Arc<Mutex<SettingsRows>>,
+    guest: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl FakeSettingsAgent {
@@ -2142,7 +2145,8 @@ impl FakeSettingsAgent {
         let port = listener.local_addr().expect("addr").port();
         let requests: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let rows: Arc<Mutex<SettingsRows>> = Arc::default();
-        let (log, table) = (requests.clone(), rows.clone());
+        let guest: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+        let (log, table, shell) = (requests.clone(), rows.clone(), guest.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 let Ok(mut conn) = conn else { continue };
@@ -2152,11 +2156,76 @@ impl FakeSettingsAgent {
                 }
                 let req: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap_or_default();
                 log.lock().expect("requests").push(req.clone());
-                let reply = Self::answer(&req, &mut table.lock().expect("rows"));
+                let current = req["v"].as_str() == Some(crate::settings_agent::version().as_str());
+                let guest = shell.lock().expect("guest").clone();
+                let reply = if current && req["op"] == "svc" {
+                    Self::svc(&req, guest.as_deref())
+                } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
+                    Self::guest_get(&req, adb)
+                } else {
+                    Self::answer(&req, &mut table.lock().expect("rows"))
+                };
                 let _ = conn.write_all(format!("{reply}\n").as_bytes());
             }
         });
-        FakeSettingsAgent { port, requests, rows }
+        FakeSettingsAgent { port, requests, rows, guest }
+    }
+
+    /// Runs every later `svc` request's command, and every settings `get`, on the guest of the
+    /// fake adb at `adb` (the `adb` in a session's platform-tools), as serial `agent`.
+    pub fn shell_through(&self, adb: &std::path::Path) {
+        *self.guest.lock().expect("guest") = Some(adb.to_owned());
+    }
+
+    /// Back to answering settings from the agent's own tables, with no guest for `svc`.
+    pub fn shell_off(&self) {
+        *self.guest.lock().expect("guest") = None;
+    }
+
+    /// A settings `get` as `settings get <ns> '<key>'` on the guest: its line, or null for `null`.
+    fn guest_get(req: &serde_json::Value, adb: &std::path::Path) -> serde_json::Value {
+        let (ns, key) = (req["ns"].as_str().unwrap_or_default(), req["key"].as_str().unwrap_or_default());
+        let line = format!("settings get {ns} {}", sim_core::intent::quote(key));
+        let out = std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb");
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        serde_json::json!({"ok": true, "value": if text == "null" { None } else { Some(text) }})
+    }
+
+    /// The `svc` op (#2472): the service's shell command or dump, as the stock command line it is
+    /// (`appops get 'pkg' 'OP'`, `cmd notification allow_dnd 'pkg'`, `pm grant 'pkg' 'perm'`,
+    /// `dumpsys notification --noredact`), run on the guest. A shell command's exit status is its
+    /// result code; a dump that fails is the agent's error, as the binder lookup's would be.
+    /// Anything about `com.example.guarded` is refused with a SecurityException, as a service that
+    /// lets stock's caller through but not the agent's.
+    fn svc(req: &serde_json::Value, adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let (call, service) = (req["call"].as_str().unwrap_or_default(), req["service"].as_str().unwrap_or_default());
+        let args: Vec<&str> = req["args"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let label = format!("{} {service} {}", if call == "dump" { "dumpsys" } else { "cmd" }, args.first().copied().unwrap_or_default());
+        if args.contains(&"com.example.guarded") {
+            return json!({"ok": false, "code": "failed", "error": format!("{label}: java.lang.SecurityException: Permission Denial: shell")});
+        }
+        let Some(adb) = adb else {
+            return json!({"ok": false, "code": "failed", "error": format!("{label}: no guest (shell_through)")});
+        };
+        let quoted = |words: &[&str]| words.iter().map(|w| sim_core::intent::quote(w)).collect::<Vec<_>>().join(" ");
+        let line = match (call, service, args.as_slice()) {
+            ("shell", "appops", [verb, rest @ ..]) => format!("appops {verb} {}", quoted(rest)),
+            ("shell", "notification", [verb, rest @ ..]) => format!("cmd notification {verb} {}", quoted(rest)),
+            ("shell", "package", [verb, rest @ ..]) => format!("pm {verb} {}", quoted(rest)),
+            ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
+            ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
+            _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
+        };
+        let out = std::process::Command::new(adb).args(["-s", "agent", "shell", &line]).output().expect("fake adb");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        match (call, out.status.code()) {
+            ("dump", Some(0)) => json!({"ok": true, "output": text, "code": null}),
+            ("dump", _) => {
+                json!({"ok": false, "code": "failed", "error": format!("{label}: java.lang.IllegalStateException: {}", text.trim())})
+            }
+            (_, code) => json!({"ok": true, "output": text, "code": code}),
+        }
     }
 
     fn answer(req: &serde_json::Value, rows: &mut SettingsRows) -> serde_json::Value {

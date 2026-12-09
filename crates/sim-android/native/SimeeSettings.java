@@ -75,6 +75,16 @@
 // "current":<the default after, id|null>}; the host reads the output for a refusal and the state
 // back, as it does after the stock `ime`.
 //
+// And `app_ops` and `notification_policy`'s native path (#2472): a system service's own shell
+// command or dump, as `cmd <service>` and `dumpsys <service>` run them, with no shell:
+//   {"v","op":"svc","call":"shell"|"dump","service":"appops"|"notification"|"package","args":[..]}
+// calls the service's IBinder.shellCommand (`cmd appops get|set`, `cmd notification
+// allow_listener|disallow_listener|allow_dnd|disallow_dnd`, `cmd package grant|revoke`: `appops` and
+// `pm` are `cmd` themselves) or IBinder.dump (`dumpsys notification`, `dumpsys package`) with the
+// arguments as given; only those pairs are served. Replies {"ok":true,"output":"<what it printed,
+// out and err>","code":<the shell command's result|null for a dump>}; the host reads the output
+// as it reads the stock command's. A failure is "<cmd|dumpsys> <service> <verb>: <exception>".
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
@@ -415,6 +425,9 @@ public final class SimeeSettings {
         }
         if (op.equals("ime")) {
             return Ime.run(req);
+        }
+        if (op.equals("svc")) {
+            return Svc.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1329,7 +1342,7 @@ public final class SimeeSettings {
                     String[] args = needsId
                             ? new String[] {"ime", action, "--user", String.valueOf(user), id}
                             : new String[] {"ime", action, "--user", String.valueOf(user)};
-                    shell(args, out);
+                    Svc.shell("input_method", args, out);
                 }
             } catch (Exception e) {
                 return thrown(action, e);
@@ -1400,50 +1413,135 @@ public final class SimeeSettings {
             }
             return ids;
         }
+    }
+
+    // ---- app_ops and notification_policy (#2472) ----------------------------------------------------
+
+    static final class Svc {
+        static JSONObject run(JSONObject req) throws Exception {
+            String call = req.optString("call");
+            String service = req.optString("service");
+            JSONArray a = req.optJSONArray("args");
+            String[] args = new String[a == null ? 0 : a.length()];
+            for (int i = 0; i < args.length; i++) {
+                args[i] = a.getString(i);
+            }
+            String label = (call.equals("dump") ? "dumpsys " : "cmd ") + service + (args.length > 0 ? " " + args[0] : "");
+            if (!served(call, service, args)) {
+                return error("bad", "this agent doesn't serve `" + label + "`");
+            }
+            JSONObject out = new JSONObject();
+            try {
+                if (call.equals("dump")) {
+                    dump(service, args, out);
+                } else {
+                    shell(service, args, out);
+                }
+            } catch (Exception e) {
+                return thrown(label, e);
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** The service commands and dumps `app_ops` and `notification_policy` make, and no others. */
+        static boolean served(String call, String service, String[] args) {
+            if (call.equals("dump")) {
+                return service.equals("notification") || service.equals("package");
+            }
+            if (!call.equals("shell") || args.length == 0) {
+                return false;
+            }
+            switch (service) {
+                case "appops": return args[0].equals("get") || args[0].equals("set");
+                case "notification":
+                    return args[0].equals("allow_listener") || args[0].equals("disallow_listener")
+                            || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd");
+                case "package": return args[0].equals("grant") || args[0].equals("revoke");
+                default: return false;
+            }
+        }
+
+        static IBinder binder(String service) throws Exception {
+            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, service);
+            if (b == null) {
+                throw new IllegalStateException("no system service `" + service + "`");
+            }
+            return b;
+        }
 
         /**
-         * Runs `args` as the input_method service's shell command (what `cmd input_method` does),
-         * with its output and exit code in `out`. The output pipe holds a refusal's one line. The
-         * call is one synchronous transaction: the service has run the command, and sent its result,
-         * when it returns, so there is no timeout here; the host's per-request limit bounds it.
+         * Runs `args` as `service`'s shell command (what `cmd <service>` does), with its output (out
+         * and err) and result code in `out`. The call is one synchronous transaction: the service
+         * has run the command, and sent its result, when it returns; the host's per-request limit
+         * bounds it. The output is drained while it runs, so a long one never fills the pipe.
          */
-        static void shell(String[] args, JSONObject out) throws Exception {
-            IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "input_method");
-            if (binder == null) {
-                throw new IllegalStateException("no system service `input_method`");
-            }
-            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
-            ParcelFileDescriptor none = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY);
+        static void shell(String service, String[] args, JSONObject out) throws Exception {
+            IBinder binder = binder(service);
             int[] code = {0};
-            boolean[] got = {false};
+            CountDownLatch got = new CountDownLatch(1);
             android.os.ResultReceiver receiver = new android.os.ResultReceiver(null) {
                 @Override
                 protected void onReceiveResult(int resultCode, Bundle resultData) {
                     code[0] = resultCode;
-                    got[0] = true;
+                    got.countDown();
                 }
             };
+            Method m = IBinder.class.getMethod("shellCommand", FileDescriptor.class, FileDescriptor.class, FileDescriptor.class,
+                    String[].class, Class.forName("android.os.ShellCallback"), android.os.ResultReceiver.class);
+            ParcelFileDescriptor none = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY);
             try {
-                Method m = IBinder.class.getMethod("shellCommand", FileDescriptor.class, FileDescriptor.class, FileDescriptor.class,
-                        String[].class, Class.forName("android.os.ShellCallback"), android.os.ResultReceiver.class);
-                invoke(m, binder, none.getFileDescriptor(), pipe[1].getFileDescriptor(), pipe[1].getFileDescriptor(), args, null, receiver);
-            } catch (Exception | Error e) {
-                pipe[0].close();
-                throw e;
+                String text = capture(fd -> invoke(m, binder, none.getFileDescriptor(), fd, fd, args, null, receiver));
+                out.put("output", text);
             } finally {
-                pipe[1].close();
                 none.close();
             }
+            // The result is a oneway call of its own, which may land just after the transaction's reply.
+            out.put("code", got.await(RESULT_WAIT_MS, TimeUnit.MILLISECONDS) ? (Object) code[0] : JSONObject.NULL);
+        }
+
+        /** How long a shell command's result code may trail its reply. */
+        static final long RESULT_WAIT_MS = 2_000;
+
+        /** `service`'s dump with `args` (what `dumpsys <service> <args>` prints), in `out`. */
+        static void dump(String service, String[] args, JSONObject out) throws Exception {
+            IBinder binder = binder(service);
+            out.put("output", capture(fd -> binder.dump(fd, args)));
+            out.put("code", JSONObject.NULL);
+        }
+
+        interface Writer {
+            void write(FileDescriptor fd) throws Exception;
+        }
+
+        /** What `writer` writes to a pipe, read on another thread while it writes. */
+        static String capture(Writer writer) throws Exception {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             ByteArrayOutputStream text = new ByteArrayOutputStream();
-            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    text.write(buf, 0, n);
+            IOException[] failed = {null};
+            Thread reader = new Thread(() -> {
+                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        text.write(buf, 0, n);
+                    }
+                } catch (IOException e) {
+                    failed[0] = e;
                 }
+            }, "simee-settings-capture");
+            reader.start();
+            try {
+                writer.write(pipe[1].getFileDescriptor());
+            } finally {
+                // The reader sees the end once this copy and the service's are closed.
+                pipe[1].close();
+                reader.join();
             }
-            out.put("output", new String(text.toByteArray(), StandardCharsets.UTF_8));
-            out.put("code", got[0] ? (Object) code[0] : JSONObject.NULL);
+            if (failed[0] != null) {
+                throw failed[0];
+            }
+            return new String(text.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 }

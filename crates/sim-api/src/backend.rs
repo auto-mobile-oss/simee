@@ -131,11 +131,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // tools have no input (`simctl` sends no button or touch), so stock is missing.
     ("wake_and_unlock", Platform::Android, Support::All, Support::All),
     ("wake_and_unlock", Platform::Ios, Support::All, Support::Missing),
-    // `app_ops` and `notification_policy` (#2472). Stock: `appops`, `cmd notification` and
-    // `settings` over adb. Native, the app_process server's AppOpsManager and NotificationManager,
-    // is missing (the native path and its parity check stay open on #2472).
-    ("app_ops", Platform::Android, Support::Missing, Support::All),
-    ("notification_policy", Platform::Android, Support::Missing, Support::All),
+    // `app_ops` and `notification_policy` (#2472). Native: simee's guest agent (the settings
+    // agent, an app_process server) running the appops, notification and package services' own
+    // shell commands and dumps through their binders, and the settings provider's reads, as
+    // shell, from API 30, the agent's floor. Stock: `appops`, `cmd notification`, `pm`, `dumpsys`
+    // and `settings` over adb. Both read the same output the same way.
+    ("app_ops", Platform::Android, Support::Since(30), Support::All),
+    ("notification_policy", Platform::Android, Support::Since(30), Support::All),
     // An app's lifecycle (#2442). Android: the same `adb shell` reads, `input keyevent 3`, `am
     // kill` and signals over simee's own adb client (native) or the `adb` binary (stock). iOS:
     // native is libproc, `foreground`'s native read, the HID's Home and kill(2); stock is `simctl

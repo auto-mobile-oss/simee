@@ -331,6 +331,82 @@ fn ime_native_and_stock_agree_on_android() {
     assert_eq!(call(json!({"device": avd})).expect("auto")["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `app_ops` and `notification_policy` both ways (#2472) on one installed app
+/// (`SIMEE_E2E_APPOPS_APP`, else Chrome): one op and the do-not-disturb, listener and posting
+/// state read the same by each path; one change by each path, both ways round, from the same state,
+/// leaves the same state, which is then put back. An unknown op is an error on both.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let app = std::env::var("SIMEE_E2E_APPOPS_APP").unwrap_or_else(|_| "com.android.chrome".into());
+    let op = json!({"device": avd, "bundle_id": app, "op": "PICTURE_IN_PICTURE"});
+    let policy = json!({"device": avd, "bundle_id": app});
+    for p in [&op, &json!({"device": avd}), &policy] {
+        let method = if p.get("op").is_some() { "app_ops" } else { "notification_policy" };
+        let run = parity(method, p);
+        assert!(run.diffs.is_empty(), "{method} {p}: {:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+        eprintln!("{method} parity on {avd}: {p} -> {}", run.native);
+    }
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: &Value, extra: Value| {
+        let mut p = p.clone();
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let was = call("app_ops", &op, json!({"backend": "stock"})).expect("read")["mode"].as_str().expect("mode").to_owned();
+    let to = if was == "ignore" { "allow" } else { "ignore" };
+    for backend in ["native", "stock"] {
+        let set = call("app_ops", &op, json!({"mode": to, "backend": backend})).unwrap_or_else(|e| panic!("{backend} set: {e}"));
+        assert_eq!(
+            (set["mode"].as_str(), set["previous_mode"].as_str(), set["changed"].as_bool()),
+            (Some(to), Some(was.as_str()), Some(true))
+        );
+        let after = parity("app_ops", &op);
+        assert!(after.diffs.is_empty() && after.native["mode"] == to, "{backend}: {:?} {}", after.diffs, after.native);
+        call("app_ops", &op, json!({"mode": was, "backend": backend})).expect("put back");
+        let e = call("app_ops", &op, json!({"op": "NO_SUCH_OP", "mode": "allow", "backend": backend})).expect_err("unknown op");
+        assert!(e.contains("NO_SUCH_OP"), "{backend}: {e}");
+    }
+    // Posting turned off and back on by each path (API 33+: the runtime permission), read alike after each.
+    let enabled = call("notification_policy", &policy, json!({"backend": "stock"})).expect("read")["notifications_enabled"].as_bool();
+    if let Some(was) = enabled {
+        for backend in ["native", "stock"] {
+            let flipped = match call("notification_policy", &policy, json!({"enabled": !was, "backend": backend})) {
+                Ok(flipped) => flipped,
+                // Below API 33 the POST_NOTIFICATION op doesn't hold; both paths say so.
+                Err(e) if e.contains("which Android has from API 33") => continue,
+                Err(e) => panic!("{backend} flip: {e}"),
+            };
+            assert_eq!(flipped["notifications_enabled"], !was, "{backend}: {flipped}");
+            let after = parity("notification_policy", &policy);
+            assert!(after.diffs.is_empty(), "{backend}: {:?}", after.diffs);
+            call("notification_policy", &policy, json!({"enabled": was, "backend": backend})).expect("put back");
+        }
+    }
+    // Do-not-disturb access fails or succeeds alike (an API 36 image keeps it out of the setting
+    // stock reads back, so there both paths report the same error).
+    let dnd_app = std::env::var("SIMEE_E2E_DND_APP").unwrap_or_else(|_| "com.google.android.dialer".into());
+    let dnd = json!({"device": avd, "bundle_id": dnd_app});
+    for on in [true, false] {
+        let by = |c: &mut dyn FnMut(&str, &Value, Value) -> Result<Value, String>, backend: &str| {
+            c("notification_policy", &dnd, json!({"dnd_access": on, "backend": backend})).map(|mut v| {
+                v.as_object_mut().map(|o| o.remove("backend_used"));
+                v
+            })
+        };
+        let (native, stock) = (by(&mut call, "native"), by(&mut call, "stock"));
+        assert_eq!(native, stock, "dnd_access {on}");
+    }
+    let back = parity("notification_policy", &policy);
+    assert!(back.diffs.is_empty(), "{:?}", back.diffs);
+    assert_eq!(call("app_ops", &op, json!({})).expect("auto")["backend_used"], "native", "auto prefers native from API 30");
+}
+
 /// `app_links get` both ways (#2617): `DomainVerificationManager` and `pm get-app-links` read the
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.
