@@ -70,7 +70,7 @@ pub const CONFIRM: &[&str] = &[
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
 const CONFIRMED_BY_SERVER: &[&str] =
-    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
+    &["tooling_install", "tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim", "create"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -85,6 +85,7 @@ const CONFIRMED_BY_SERVER: &[&str] =
 /// `recents-swipe-kill`), `kind: storage_fill` filling `/data` (the device's apps lose their free
 /// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
+    "create",
     "fault",
     "prefs_batch",
     "console",
@@ -127,6 +128,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "tooling_policy" => {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
+        "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "reclaim" => {
@@ -425,6 +427,10 @@ impl Safety {
                 let device = if tool == "import" { &result["device"] } else { result };
                 if let Some(udid) = device["udid"].as_str() {
                     state.created.insert(udid.to_owned());
+                    // `create {boot: true}` started it too (it wasn't running: it was just made).
+                    if tool == "create" && result.get("boot").is_some_and(|b| !b.is_null()) {
+                        state.booted.insert(udid.to_owned());
+                    }
                 }
             }
             "audio_capture_start" => {
@@ -970,6 +976,11 @@ fn what_it_does(
                  refused while a running device uses it unless `when` is `idle`, which waits for it"
             )
         }
+        "create" => format!(
+            "download and install the Android system image `{}` (gigabytes) into the SDK if it is missing, then create `{}`; installed packages are never replaced",
+            text("system_image"),
+            text("name")
+        ),
         "tooling_setup" => sim_api::setup_consent(args),
         "tooling_rollback" => format!(
             "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
@@ -1100,6 +1111,8 @@ enum Destructive {
     Cleans,
     /// A `fault` that kills an app's processes or fills the device's storage.
     Fault,
+    /// A `create` with `install: true`: it downloads a system image first.
+    Installs,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -1138,6 +1151,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
                 .then_some(Destructive::Cleans)
         }
         "fault" => fault_destroys(args).then_some(Destructive::Fault),
+        "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)

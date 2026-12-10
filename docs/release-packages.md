@@ -1,7 +1,7 @@
 # Release packages
 
 What [release.yml](../.github/workflows/release.yml)'s `desktop` job uploads beside `build`'s CLI
-archives (#2083), how each is signed, and the Homebrew and Scoop changes that follow a release in
+archives (#2083), how each is signed, and the Homebrew, Scoop and winget changes that follow a release in
 their own repositories. What a user does with them: [install.md](install.md).
 
 Homebrew and Scoop install the desktop with the CLI, and `simee ui` opens it: it looks beside the
@@ -232,3 +232,56 @@ target takes the same `extract_dir`-relative path as `simee.exe`.
 (#2252). The bucket's update workflow writes `shortcuts` when the release zip carries
 `simee-desktop.exe`; the check fails when the published manifest lacks it for such a zip. It
 adds the entry to its own copy so the later steps still run.
+
+## winget
+
+Owner decision on #2013 (2026-12-08): winget installs the Windows CLI zip as a portable package,
+one manifest set per release. MSIX and code signing wait until enterprise users or the Windows
+desktop need them (MSIX's package identity would give notifications and a clean uninstall, but
+needs a signed package; SmartScreen warns about an unsigned `simee.exe` either way).
+
+`scripts/winget-manifest.sh` renders the three files winget-pkgs takes, from the release's
+version and its `simee-v<version>-x86_64-pc-windows-msvc.zip` with that zip's `.sha256`:
+
+```bash
+gh release download v0.4.0 --repo auto-mobile-oss/simee \
+  --pattern 'simee-v0.4.0-x86_64-pc-windows-msvc.zip.sha256'
+scripts/winget-manifest.sh --version 0.4.0 \
+  --sha256-file simee-v0.4.0-x86_64-pc-windows-msvc.zip.sha256 --release-date 2026-12-01
+```
+
+They land under `dist/winget/manifests/a/AutoMobileOSS/simee/0.4.0/` (`--out` moves the root):
+
+| File | Holds |
+| --- | --- |
+| `AutoMobileOSS.simee.yaml` | the version manifest: identifier, version, `DefaultLocale: en-US` |
+| `AutoMobileOSS.simee.installer.yaml` | `InstallerType: zip`, `NestedInstallerType: portable`, `simee.exe` and `emu.exe` inside the zip's `simee-v<version>-<target>` folder with the `simee` and `emu` aliases, the x64 URL and the uppercase sha256 |
+| `AutoMobileOSS.simee.locale.en-US.yaml` | publisher, name, Apache-2.0, description, tags, the release's notes URL |
+
+`--url` takes another location for the zip (the GitHub release's by default), `--sha256` a
+digest instead of the file, `--id` another `Publisher.Package` identifier. Manifest schema
+1.9.0. `scripts/test-winget-manifest.sh` checks the output and the inputs it refuses.
+
+winget extracts the whole zip into its package folder and links the two aliases into its
+`Links` folder on the `PATH`. `simee ui` resolves the `simee` link and finds `simee-desktop.exe`
+beside the real `simee.exe`; a boot finds `emu` through its alias. winget's portable packages
+make no Start menu shortcut: the desktop opens with `simee ui` (Scoop's bucket adds the shortcut).
+`winget uninstall AutoMobileOSS.simee` removes the package folder and the links, but likely not
+the emulator copy a boot leaves. Before starting `emu`, simee copies it to `emulator\emu.exe`
+beside the `simee` it was started as (`stage_emulator_copy` in `crates/sim-android/src/lib.rs`,
+so the stock emulator's gRPC run can't remove its advertisement). Started through winget's link,
+that is `%LOCALAPPDATA%\Microsoft\WinGet\Links\emulator\emu.exe` (`%ProgramFiles%\WinGet\Links`
+for a machine-scope install), a folder winget didn't create and doesn't remove. This is
+unconfirmed until checked on a Windows host. After uninstalling, with no emulator running:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Microsoft\WinGet\Links\emulator"
+```
+
+Publishing a release by hand: render the files, check them with `winget validate --manifest
+<dir>` on Windows, try them with `winget install --manifest <dir>` (after `winget settings
+--enable LocalManifestFiles`), then open a pull request adding the folder to
+`microsoft/winget-pkgs`. The first version goes through winget's manual review; later ones are
+usually merged by its bots once validation passes. release.yml doesn't run the script yet:
+rendering the files from the release's `.sha256` and opening the winget-pkgs pull request is
+#2995, as is CI running the script's test (`scripts/check.sh` and `cargo xtask check` do).
