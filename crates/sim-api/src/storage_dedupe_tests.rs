@@ -168,8 +168,8 @@ fn a_run_replaces_each_file_with_a_clone_and_keeps_its_owner_mode_and_times() {
         .set_times(fs::FileTimes::new().set_modified(old).set_accessed(old))
         .expect("times");
     let before = fs::symlink_metadata(&dst).expect("meta");
-    let (freed, left) = run(&items[1], &plan, &shut_down(), clone).expect("run");
-    assert_eq!((freed, left), (2 * BIG as u64, None));
+    let o = run(&items[1], &plan, &shut_down(), clone).expect("run");
+    assert_eq!(o, Outcome { files: 2, bytes: 2 * BIG as u64, left: None, stopped: None });
     let after = fs::symlink_metadata(&dst).expect("meta");
     assert_ne!(after.ino(), before.ino(), "a new file (the clone)");
     assert_eq!(fs::read(&dst).expect("read"), blob(2, BIG));
@@ -180,7 +180,7 @@ fn a_run_replaces_each_file_with_a_clone_and_keeps_its_owner_mode_and_times() {
     assert_eq!(leftovers, [std::ffi::OsString::from("CDEF")], "no temporary file left");
     // The source device loses nothing; a second plan finds the same pairs (a clone is a file
     // with the same bytes) and a second run replaces them again harmlessly.
-    assert_eq!(run(&items[0], &plan, &shut_down(), clone).expect("source"), (0, None));
+    assert_eq!(run(&items[0], &plan, &shut_down(), clone).expect("source"), Outcome::default());
     assert_eq!(fs::read(data(&items[0]).join("var/db/uuidtext/AB/CDEF")).expect("read"), blob(2, BIG));
 }
 
@@ -196,9 +196,9 @@ fn a_file_that_changed_since_the_plan_is_left_as_it_is() {
     let poster = d.join(format!("{POSTER}/uuid-1/snapshot.ktx"));
     fs::remove_file(&poster).expect("rm");
     std::os::unix::fs::symlink(data(&items[0]).join("Library/own.bin"), &poster).expect("symlink");
-    let (freed, left) = run(&items[1], &plan, &shut_down(), clone).expect("run");
-    let left = left.expect("both left");
-    assert!(freed == 0 && left.starts_with("2 of its 2 files were left as they were"), "{left}");
+    let o = run(&items[1], &plan, &shut_down(), clone).expect("run");
+    let left = o.left.expect("both left");
+    assert!(o.bytes == 0 && left.starts_with("2 of its 2 files were left as they were"), "{left}");
     assert_eq!(fs::read(&changed).expect("read"), blob(9, BIG));
     assert!(fs::symlink_metadata(&poster).expect("meta").file_type().is_symlink());
     assert_eq!(fs::read(data(&items[0]).join("Library/own.bin")).expect("read"), blob(10, BIG), "the link's target untouched");
@@ -220,6 +220,75 @@ fn a_run_stops_while_the_device_or_a_source_runs() {
     let e = run(&items[2], &plan, &shut_down(), clone).expect_err("source booted");
     assert!(e.contains(A) && e.contains("isn't shut down"), "{e}");
     assert_eq!(fs::symlink_metadata(&dst).expect("meta").ino(), ino, "nothing replaced");
+}
+
+thread_local! {
+    /// The `device.plist` [`clone_then_boot`] marks booted after its first clone.
+    static BOOTS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// [`clone`], then (once) a boot starting on the device [`BOOTS`] names.
+fn clone_then_boot(src: &fs::File, to: &Path) -> std::io::Result<()> {
+    clone(src, to)?;
+    if let Some(plist) = BOOTS.with(|b| b.borrow_mut().take()) {
+        fs::write(plist, "<plist><dict><key>state</key><integer>2</integer></dict></plist>")?;
+    }
+    Ok(())
+}
+
+/// The shut-down check runs before every file, not every few hundred: a boot that starts on the
+/// device or on a source after its first file stops the rest, and the file already replaced is
+/// reported with its bytes and why the run stopped.
+#[test]
+fn a_boot_after_the_first_file_stops_the_rest() {
+    for (booting, tag) in [(2, "boot-self"), (0, "boot-source")] {
+        let (_root, items) = world(tag);
+        let plan = plan(&refs(&items));
+        let d = data(&items[2]);
+        let (first, second) = (d.join(format!("{POSTER}/uuid-2/snapshot.ktx")), d.join("var/db/uuidtext/AB/CDEF"));
+        let (first_ino, second_ino) =
+            (fs::symlink_metadata(&first).expect("meta").ino(), fs::symlink_metadata(&second).expect("meta").ino());
+        BOOTS.with(|b| *b.borrow_mut() = Some(Path::new(items[booting].path.as_deref().expect("path")).join("device.plist")));
+        let o = run(&items[2], &plan, &shut_down(), clone_then_boot).expect("one file replaced");
+        assert_eq!((o.files, o.bytes, o.left.as_deref()), (1, BIG as u64, None), "{tag}: {o:?}");
+        let stopped = o.stopped.as_deref().expect("stopped");
+        assert!(stopped.starts_with("stopped after 1 of its 2 files, the other 1 kept as they were: device "), "{tag}: {stopped}");
+        assert!(stopped.contains(&items[booting].id) && stopped.contains("isn't shut down"), "{tag}: {stopped}");
+        assert_eq!(o.reason().as_deref(), Some(stopped));
+        assert_ne!(fs::symlink_metadata(&first).expect("meta").ino(), first_ino, "{tag}: the first file was replaced");
+        assert_eq!(fs::symlink_metadata(&second).expect("meta").ino(), second_ino, "{tag}: no file after the boot is replaced");
+    }
+}
+
+/// A run that died between its clone and the removal leaves a hidden temporary file: the plan's
+/// walk and the next run remove it when its name is exactly the pattern and its process is gone,
+/// and never take it for a file to share.
+#[test]
+fn a_dead_runs_temporary_files_are_removed_and_nothing_else() {
+    let (_root, items) = world("temps");
+    let dir = data(&items[1]).join("var/db/uuidtext/AB");
+    let dead = 2_000_000_000; // no such process
+    let stale = dir.join(dd::temp_name("CDEF", dead, 0));
+    let live = dir.join(dd::temp_name("CDEF", std::process::id(), 99));
+    let near = dir.join(".CDEF.simee-dedupe-2000000000-0-1");
+    for p in [&stale, &live, &near] {
+        write(p, &blob(2, BIG));
+    }
+    let plan = plan(&refs(&items));
+    assert!(!stale.exists(), "a dead run's temporary file is removed");
+    assert!(live.exists(), "a live run's is left");
+    assert!(near.exists(), "a name that isn't exactly the pattern is the device's own");
+    assert_eq!((plan.swept[B], plan.swept[A]), (1, 0));
+    assert_eq!(plan.device_json(B)["temps_removed"], 1);
+    assert!(plan.device_json(A).get("temps_removed").is_none());
+    let temps = [dd::temp_name("CDEF", dead, 0), dd::temp_name("CDEF", std::process::id(), 99)];
+    assert!(plan.replacements.iter().all(|r| temps.iter().all(|t| !r.rel.ends_with(t.as_str()))), "never a candidate");
+    // One left after the plan goes in the run, beside the files it replaces.
+    write(&stale, &blob(2, BIG));
+    let o = run(&items[1], &plan, &shut_down(), clone).expect("run");
+    assert!(o.files > 0, "{o:?}");
+    assert!(!stale.exists() && live.exists() && near.exists());
+    fs::remove_file(&live).expect("rm");
 }
 
 #[test]
@@ -255,13 +324,13 @@ fn extended_attributes_must_match_and_are_kept() {
     let pairs: Vec<(&str, &str)> =
         plan.replacements.iter().filter(|r| r.rel == rel).map(|r| (r.device.as_str(), r.source_device.as_str())).collect();
     assert_eq!(pairs, [(C, B)], "A's bare copy pairs with neither");
-    let (freed, left) = run(&items[2], &plan, &shut_down(), clone).expect("same attributes");
-    assert!(freed > 0 && left.is_none(), "{left:?}");
+    let o = run(&items[2], &plan, &shut_down(), clone).expect("same attributes");
+    assert!(o.bytes > 0 && o.left.is_none(), "{o:?}");
     let f = fs::File::open(data(&items[2]).join(rel)).expect("open");
     assert_eq!(xattrs(&f).expect("xattrs"), [(b"com.example.simee".to_vec(), b"one".to_vec())]);
     // Changed after the plan: compared again right before the clone, and left.
     let plan = plan_again(&items);
     set(&data(&items[2]).join(rel), b"two");
-    let (_, left) = run(&items[2], &plan, &shut_down(), clone).expect("run");
-    assert!(left.expect("left").contains("extended attributes differ"));
+    let o = run(&items[2], &plan, &shut_down(), clone).expect("run");
+    assert!(o.left.expect("left").contains("extended attributes differ"));
 }

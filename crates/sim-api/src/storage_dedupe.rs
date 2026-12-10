@@ -4,8 +4,11 @@
 //! walks each device's `data` directory (never following a symlink, never leaving its volume),
 //! hashes the files that share a size, and replaces what a reviewed plan named.
 //!
-//! Each replacement, after checking again that the device and the devices it shares with are shut
-//! down (their `device.plist` and no `launchd_sim`):
+//! Before each replacement the run checks again that the device and the devices it shares with
+//! are shut down: their `device.plist` before every file (read again only when the file changed),
+//! and that no `launchd_sim` runs for them at the first file and then at most once a second. The
+//! first check that fails stops the device's run; the files already replaced stay replaced and
+//! are reported with the reason. Then, for each file:
 //!
 //! 1. both files are opened without following a symlink and must still be the plan's (a regular
 //!    file, one link, the planned size, on one volume), and compare equal byte for byte, with the
@@ -13,12 +16,20 @@
 //! 2. the shared copy is cloned (`clonefile(2)` from its open descriptor) to a temporary name
 //!    beside the replaced file, which then gets the replaced file's owner, mode and access and
 //!    modification times;
-//! 3. right before the rename, the replaced file must be unchanged since it was compared (inode,
-//!    size, modification and change times); the clone is renamed over it in one step, and read
-//!    back against the plan's hash.
+//! 3. right before the swap, the replaced file must be unchanged since it was compared (inode,
+//!    size, modification and change times); the clone and the file then swap names in one step
+//!    (`renameatx_np(RENAME_SWAP)`, `renameat2(RENAME_EXCHANGE)` on Linux), the file, now under
+//!    the temporary name, must still be as it was compared (a write that landed before the swap
+//!    is never lost: the two swap back), the clone is read back against the plan's hash (or the
+//!    two swap back), and the file is removed.
 //!
 //! Anything that doesn't hold leaves that file as it was and says why. A file's birth time is not
 //! kept (the clone's is the dedupe's), nor its inode number.
+//!
+//! A run that dies between the clone and the removal leaves a hidden temporary file
+//! (`.<name>.simee-dedupe-<pid>-<seq>`, [`dd::temp_name`]) holding bytes the device already has.
+//! The plan's walk and each run remove those whose name is exactly that pattern and whose process
+//! is gone; the plan counts them per device (`temps_removed`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +50,8 @@ pub(crate) struct Plan {
     pub runtimes: BTreeMap<String, String>,
     /// The devices that couldn't be read, and why.
     pub unreadable: BTreeMap<String, String>,
+    /// Per device, the temporary files a dead run left that the walk removed.
+    pub swept: BTreeMap<String, usize>,
 }
 
 impl Plan {
@@ -53,7 +66,11 @@ impl Plan {
 
     pub fn device_json(&self, id: &str) -> Value {
         let s = self.summary(id).unwrap_or_default();
-        json!({"runtime": self.runtimes.get(id), "files": s.files, "bytes": s.bytes, "source_of": s.source_of})
+        let mut v = json!({"runtime": self.runtimes.get(id), "files": s.files, "bytes": s.bytes, "source_of": s.source_of});
+        if let Some(n) = self.swept.get(id).filter(|n| **n > 0) {
+            v["temps_removed"] = json!(n);
+        }
+        v
     }
 
     fn data(&self, id: &str) -> Result<PathBuf, String> {
@@ -72,7 +89,8 @@ pub(crate) fn plan(items: &[&Item]) -> Plan {
     let mut files: Vec<(Candidate, PathBuf)> = Vec::new();
     for item in items {
         match scan(item) {
-            Ok((dir, runtime, found)) => {
+            Ok((dir, runtime, found, swept)) => {
+                out.swept.insert(item.id.clone(), swept);
                 files.extend(found.into_iter().map(|(rel, dev, size, path)| {
                     let device = item.id.clone();
                     (Candidate { device, runtime: runtime.clone(), rel, dev, size, hash: String::new(), meta: String::new() }, path)
@@ -103,8 +121,12 @@ pub(crate) fn plan(items: &[&Item]) -> Plan {
     out
 }
 
-/// A device's directory, its runtime, and its candidate files: `(rel, st_dev, size, path)`.
-type Scanned = (PathBuf, String, Vec<(String, u64, u64, PathBuf)>);
+/// A candidate file found by the walk: `(rel, st_dev, size, path)`.
+type Found = (String, u64, u64, PathBuf);
+
+/// A device's directory, its runtime, its candidate files and how many temporary files of a dead
+/// run the walk removed.
+type Scanned = (PathBuf, String, Vec<Found>, usize);
 
 fn scan(item: &Item) -> Result<Scanned, String> {
     let dir = crate::storage_trim::device_dir(item)?;
@@ -112,17 +134,19 @@ fn scan(item: &Item) -> Result<Scanned, String> {
     let data = dir.join("data");
     crate::storage_trim::require_plain_dir(&dir)?;
     crate::storage_trim::require_plain_dir(&data)?;
-    let found = if data.is_dir() { walk(&data)? } else { Vec::new() };
-    Ok((dir, runtime, found))
+    let (found, swept) = if data.is_dir() { walk(&data)? } else { (Vec::new(), 0) };
+    Ok((dir, runtime, found, swept))
 }
 
 /// The candidate files under `data`: a directory on another volume, a symlink and anything that
 /// isn't a regular file are skipped (never followed), and so is a directory that can't be read.
+/// A dead run's temporary file is removed ([`stale_temp`]) and counted; a live run's is skipped.
 #[cfg(unix)]
-fn walk(data: &Path) -> Result<Vec<(String, u64, u64, PathBuf)>, String> {
+fn walk(data: &Path) -> Result<(Vec<Found>, usize), String> {
     use std::os::unix::fs::MetadataExt;
     let root = std::fs::symlink_metadata(data).map_err(|e| format!("{}: {e}", data.display()))?;
     let mut out = Vec::new();
+    let mut swept = 0;
     let mut todo = vec![data.to_path_buf()];
     while let Some(dir) = todo.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
@@ -138,6 +162,10 @@ fn walk(data: &Path) -> Result<Vec<(String, u64, u64, PathBuf)>, String> {
             }
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
+            if dd::temp_pid(name).is_some() {
+                swept += usize::from(stale_temp(name, &m) && std::fs::remove_file(&path).is_ok());
+                continue;
+            }
             if !m.is_file() || !dd::is_candidate(name, m.len(), m.nlink()) {
                 continue;
             }
@@ -146,12 +174,41 @@ fn walk(data: &Path) -> Result<Vec<(String, u64, u64, PathBuf)>, String> {
             out.push((rel.to_owned(), m.dev(), m.len(), path));
         }
     }
-    Ok(out)
+    Ok((out, swept))
 }
 
 #[cfg(not(unix))]
-fn walk(_data: &Path) -> Result<Vec<(String, u64, u64, PathBuf)>, String> {
+fn walk(_data: &Path) -> Result<(Vec<Found>, usize), String> {
     Err("a dedupe needs copy-on-write clones: macOS only".into())
+}
+
+/// Whether the file `name` (lstat `m`) is a temporary file a run that is gone left: its name is
+/// exactly [`dd::temp_name`]'s, it is a regular file with one link, and no process has its pid.
+#[cfg(unix)]
+fn stale_temp(name: &str, m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    m.is_file() && m.nlink() == 1 && dd::temp_pid(name).is_some_and(|pid| !crate::inspect::alive(pid))
+}
+
+/// Removes the temporary files of a dead run directly in `dir` (not below it); how many.
+#[cfg(unix)]
+fn sweep(dir: &Path) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let path = entry.path();
+        if dd::temp_pid(name).is_some() && std::fs::symlink_metadata(&path).is_ok_and(|m| stale_temp(name, &m)) {
+            n += usize::from(std::fs::remove_file(&path).is_ok());
+        }
+    }
+    n
+}
+
+#[cfg(not(unix))]
+fn sweep(_dir: &Path) -> usize {
+    0
 }
 
 /// Opens `path` for reading without following a symlink at its last component.
@@ -236,44 +293,124 @@ pub(crate) fn clone_file(_src: &std::fs::File, _to: &Path) -> std::io::Result<()
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "copy-on-write clones: macOS and Linux only"))
 }
 
-/// How often a run checks again that its devices are shut down, in files replaced.
-const RECHECK_EVERY: usize = 200;
+/// How often at most a run asks `ps` again whether a `launchd_sim` runs for its devices; their
+/// `device.plist` is read before every file.
+const PS_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Replaces the files of `item` that `plan` names with clones of their shared copies, after
-/// checking that it and every device it shares with are shut down. The bytes of the files
-/// replaced and, when some were left as they were, how many and the first reason; or, when a
-/// device isn't shut down, why the run stopped.
-pub(crate) fn run(item: &Item, plan: &Plan, facts: &dyn Facts, clone: CloneFn) -> Result<(u64, Option<String>), String> {
-    let mine: Vec<&Replacement> = plan.replacements.iter().filter(|r| r.device == item.id).collect();
-    let mut devices: Vec<&str> = dd::sources_of(&plan.replacements, &item.id).into_iter().collect();
-    devices.push(item.id.as_str());
-    let check = || -> Result<(), String> {
-        for id in &devices {
-            let dir = plan.dirs.get(*id).ok_or_else(|| format!("device {id} isn't in the plan"))?;
-            crate::storage_trim::check_shut_down(dir, id, facts)?;
+/// What identifies one version of a `device.plist`: volume, inode, size and modification time.
+type PlistStamp = (u64, u64, u64, i64, i64);
+
+/// The shut-down check a run makes before every file, over the device and its sources.
+struct Guard<'a> {
+    devices: Vec<(&'a str, &'a Path)>,
+    facts: &'a dyn Facts,
+    /// Each device's `device.plist` as it was when it last said shut down: read again only when it
+    /// changed (CoreSimulator writes it anew when a boot starts).
+    seen: BTreeMap<&'a str, PlistStamp>,
+    /// When `ps` was last asked.
+    ps_at: Option<std::time::Instant>,
+}
+
+impl<'a> Guard<'a> {
+    fn new(plan: &'a Plan, ids: &std::collections::BTreeSet<&'a str>, facts: &'a dyn Facts) -> Result<Self, String> {
+        let devices = ids
+            .iter()
+            .map(|id| plan.dirs.get(*id).map(|d| (*id, d.as_path())).ok_or_else(|| format!("device {id} isn't in the plan")))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { devices, facts, seen: BTreeMap::new(), ps_at: None })
+    }
+
+    fn check(&mut self) -> Result<(), String> {
+        use sim_core::hostfs::MetadataExt;
+        for &(id, dir) in &self.devices {
+            // Stamped before it is read: a plist written in between is read again next time.
+            let stamp = std::fs::metadata(dir.join("device.plist")).ok().map(|m| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec()));
+            if stamp.is_some() && stamp.as_ref() == self.seen.get(id) {
+                continue;
+            }
+            self.seen.remove(id);
+            crate::storage_trim::check_state(dir, id)?;
+            if let Some(stamp) = stamp {
+                self.seen.insert(id, stamp);
+            }
+        }
+        if self.ps_at.is_none_or(|t| t.elapsed() >= PS_EVERY) {
+            for &(id, _) in &self.devices {
+                crate::storage_trim::check_not_running(id, self.facts)?;
+            }
+            self.ps_at = Some(std::time::Instant::now());
         }
         Ok(())
-    };
-    let mut replaced = 0u64;
+    }
+}
+
+/// What a run did to one device.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    /// The files replaced by clones, and their bytes.
+    pub files: usize,
+    pub bytes: u64,
+    /// When files were left as they were: how many, and the first reason.
+    pub left: Option<String>,
+    /// When the device or a source was found booting partway: where the run stopped and why (the
+    /// files it hadn't reached were kept as they were).
+    pub stopped: Option<String>,
+}
+
+impl Outcome {
+    /// What the result's `reason` says: why it stopped, then what was left.
+    pub fn reason(&self) -> Option<String> {
+        let parts: Vec<&str> = self.stopped.iter().chain(&self.left).map(String::as_str).collect();
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
+/// Replaces the files of `item` that `plan` names with clones of their shared copies, checking
+/// before each that it and every device it shares with are shut down ([`Guard`]). `Err` when the
+/// first check fails (nothing replaced) or nothing was replaced before a later one did.
+pub(crate) fn run(item: &Item, plan: &Plan, facts: &dyn Facts, clone: CloneFn) -> Result<Outcome, String> {
+    let mine: Vec<&Replacement> = plan.replacements.iter().filter(|r| r.device == item.id).collect();
+    let mut ids = dd::sources_of(&plan.replacements, &item.id);
+    ids.insert(item.id.as_str());
+    let mut guard = Guard::new(plan, &ids, facts)?;
+    guard.check()?;
+    // A dead run's temporary files beside the files this one replaces.
+    let parents: std::collections::BTreeSet<PathBuf> =
+        mine.iter().filter_map(|r| Some(plan.data(&r.device).ok()?.join(&r.rel).parent()?.to_path_buf())).collect();
+    for dir in &parents {
+        sweep(dir);
+    }
+    let mut out = Outcome::default();
     let mut failed: Vec<String> = Vec::new();
     for (n, r) in mine.iter().enumerate() {
         // A boot started since the last check stops the rest.
-        if n % RECHECK_EVERY == 0 {
-            check()?;
+        if n > 0
+            && let Err(e) = guard.check()
+        {
+            if out.files == 0 {
+                return Err(e);
+            }
+            let why = e.strip_suffix(": kept").unwrap_or(&e);
+            let total = mine.len();
+            out.stopped = Some(format!("stopped after {n} of its {total} files, the other {} kept as they were: {why}", total - n));
+            break;
         }
         let dst = plan.data(&r.device)?.join(&r.rel);
         let src = plan.data(&r.source_device)?.join(&r.source_rel);
         match replace(&src, &dst, r, clone) {
-            Ok(()) => replaced += r.size,
+            Ok(()) => {
+                out.files += 1;
+                out.bytes += r.size;
+            }
             Err(e) => failed.push(e),
         }
     }
-    let left = failed.first().map(|first| {
+    out.left = failed.first().map(|first| {
         let n = failed.len();
         let verb = if n == 1 { "was" } else { "were" };
         format!("{n} of its {} files {verb} left as they were (first: {first})", mine.len())
     });
-    Ok((replaced, left))
+    Ok(out)
 }
 
 /// The extended attributes of an open file, names and values, sorted.
@@ -330,16 +467,15 @@ fn same_bytes(a: &std::fs::File, b: &std::fs::File) -> std::io::Result<bool> {
     }
 }
 
-/// A temporary file this run made, removed again unless kept.
+/// A temporary name this run made, removed when the replacement is done: the clone, or after the
+/// swap the replaced file.
 #[cfg(unix)]
-struct Temp<'a>(Option<&'a Path>);
+struct Temp<'a>(&'a Path);
 
 #[cfg(unix)]
 impl Drop for Temp<'_> {
     fn drop(&mut self) {
-        if let Some(p) = self.0 {
-            let _ = std::fs::remove_file(p);
-        }
+        let _ = std::fs::remove_file(self.0);
     }
 }
 
@@ -382,9 +518,9 @@ fn replace(src: &Path, dst: &Path, r: &Replacement, clone: CloneFn) -> Result<()
         return Err(format!("{}'s file flags differ from {}'s", dst.display(), src.display()));
     }
     let name = dst.file_name().ok_or_else(|| format!("{} has no file name", dst.display()))?.to_string_lossy();
-    let tmp = dst.with_file_name(format!(".{name}.simee-dedupe-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let tmp = dst.with_file_name(dd::temp_name(&name, std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     clone(&s, &tmp).map_err(at(&tmp))?;
-    let mut made = Temp(Some(&tmp));
+    let _made = Temp(&tmp);
     let t = open_nofollow(&tmp)?;
     let tm = t.metadata().map_err(at(&tmp))?;
     // The replaced file's owner, mode and times; ownership first (it can clear set-id bits).
@@ -410,14 +546,39 @@ fn replace(src: &Path, dst: &Path, r: &Replacement, clone: CloneFn) -> Result<()
     if stamp(&now) != stamp(&dm) {
         return Err(format!("{} changed while it was compared", dst.display()));
     }
-    std::fs::rename(&tmp, dst).map_err(at(dst))?;
-    made.0 = None;
+    // The clone takes the file's name and the file the temporary one, in one step. The file must
+    // still be as it was compared (a rename changes only its change time): a write that landed
+    // after the stamp above swaps the two back, so it is never lost. `_made` then removes whichever
+    // is under the temporary name.
+    swap(&tmp, dst).map_err(at(dst))?;
+    let undo = |why: String| match swap(&tmp, dst) {
+        Ok(()) => why,
+        Err(e) => format!("{why}, and swapping it back failed ({e}): the file is at {}", tmp.display()),
+    };
+    let same = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.mode(), m.uid(), m.gid());
+    match std::fs::symlink_metadata(&tmp) {
+        Ok(m) if same(&m) == same(&dm) => {}
+        Ok(_) => return Err(undo(format!("{} changed while it was replaced", dst.display()))),
+        Err(e) => return Err(undo(format!("{}: {e}", tmp.display()))),
+    }
     let after = std::fs::symlink_metadata(dst).map_err(at(dst))?;
     let kept = after.len() == r.size && after.mode() == dm.mode() && (after.mtime(), after.mtime_nsec()) == (dm.mtime(), dm.mtime_nsec());
     if !kept || hash(dst)?.as_deref() != Some(r.hash.as_str()) {
-        return Err(format!("{} was replaced but doesn't read back as planned", dst.display()));
+        return Err(undo(format!("the clone of {} didn't read back as planned", src.display())));
     }
     Ok(())
+}
+
+/// Swaps the names of `a` and `b` in one step.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).map_err(std::io::Error::from)
+}
+
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "linux"))))]
+fn swap(_a: &Path, _b: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "swapping two names: macOS and Linux only"))
 }
 
 #[cfg(not(unix))]

@@ -102,11 +102,22 @@ pub(crate) fn device_dir(item: &Item) -> Result<PathBuf, String> {
 /// Checks that the device in `dir` is shut down now: its `device.plist` says so and no
 /// `launchd_sim` runs for it.
 pub(crate) fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Result<(), String> {
+    check_state(dir, udid)?;
+    check_not_running(udid, facts)
+}
+
+/// Checks that the `device.plist` in `dir` says the device is shut down.
+pub(crate) fn check_state(dir: &Path, udid: &str) -> Result<(), String> {
     let state = crate::prefs::ios::state(dir);
     if !trim::is_shut_down(state) {
         let what = state.map_or_else(|| "can't be read".to_owned(), |n| sim_core::device::DeviceState::from_raw(n).as_str().to_owned());
         return Err(format!("device {udid} isn't shut down (its state {what}): kept"));
     }
+    Ok(())
+}
+
+/// Checks that no `launchd_sim` runs for `udid`.
+pub(crate) fn check_not_running(udid: &str, facts: &dyn Facts) -> Result<(), String> {
     if facts.running(udid)? {
         return Err(format!("device {udid} has a launchd_sim running: kept"));
     }

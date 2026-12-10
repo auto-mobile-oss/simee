@@ -140,15 +140,31 @@ directory or another volume), a device whose directory or `data` is a symlink, a
 runtime isn't known, and any pair whose extended attributes or file flags differ (`clonefile`
 carries the source's).
 
-Each replacement, after checking again that the device and every device it shares with are shut
-down: both files are opened without following a symlink and must still be the plan's (one link,
-the planned size, one volume) and compare equal byte for byte; the copy is cloned from its open
-descriptor to a temporary name beside the file, which takes the replaced file's owner, mode and
-access and modification times; right before the rename the replaced file must be unchanged since
-the compare (inode, size, modification and change times); the clone is renamed over it in one step
-and read back against the plan's hash. A file that fails any step is left as it was, and the
-device's result says how many and why. Not kept: a replaced file's birth time and inode number,
-and an ACL that differs from the shared copy's (ACLs aren't compared; simulator data has none).
+Before each file, the run checks again that the device and every device it shares with are shut
+down: their `device.plist` before every file (read again only when it changed; CoreSimulator
+rewrites it as a boot starts), and that no `launchd_sim` runs for them before the first file and
+then at most once a second (it asks `ps`). The first check that fails stops that device's run: the
+files not reached are kept as they were, and the result is `stopped` with the bytes already
+replaced (`freed_bytes`) and why (`stopped after 12 of its 40 files, the other 28 kept as they
+were: device … isn't shut down`); a device stopped before its first file is `failed`.
+
+Each replacement: both files are opened without following a symlink and must still be the plan's
+(one link, the planned size, one volume) and compare equal byte for byte; the copy is cloned from
+its open descriptor to a temporary name beside the file, which takes the replaced file's owner,
+mode and access and modification times; right before the swap the replaced file must be unchanged
+since the compare (inode, size, modification and change times); the clone and the file swap names
+in one step (`renameatx_np` with `RENAME_SWAP`); the file, now under the temporary name, must still
+be as it was compared, and the clone is read back against the plan's hash, or the two swap back so
+a write that landed in between is never lost; then the file is removed. A file that fails any step
+is left as it was, and the device's result says how many and why. Not kept: a replaced file's birth
+time and inode number, and an ACL that differs from the shared copy's (ACLs aren't compared;
+simulator data has none).
+
+A run that dies between the clone and the removal leaves a hidden temporary file beside the file
+(`.<name>.simee-dedupe-<pid>-<n>`) holding bytes the device already has. The plan's walk and each
+run remove those whose name is exactly that pattern and whose process is gone, and never take one
+for a file to share; the plan counts them per device (`temps_removed`), so a dry run can remove
+them.
 
 The plan lists, per device, the files it loses (`files`, `bytes`) and how many of its files others
 share (`source_of`); a device that is only a source frees nothing, and a device with no identical

@@ -54,6 +54,8 @@ struct Fake {
     trims: BTreeMap<String, Vec<&'static str>>,
     /// What a dedupe plan replaces (#2750): `(device, rel, source device)`, 1000 bytes each.
     dedupes: Vec<(&'static str, &'static str, &'static str)>,
+    /// Devices whose dedupe a boot stops after its first file.
+    stops: Vec<&'static str>,
 }
 
 impl Host for Fake {
@@ -113,10 +115,15 @@ impl Host for Fake {
             .collect();
         plan
     }
-    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String> {
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<crate::storage_dedupe::Outcome, String> {
         self.calls.push(format!("dedupe {}", item.id));
+        let s = plan.summary(&item.id).unwrap_or_default();
+        if self.stops.contains(&item.id.as_str()) {
+            let stopped = format!("stopped after 1 of its {} files: device {} isn't shut down (its state booting)", s.files, item.id);
+            return Ok(crate::storage_dedupe::Outcome { files: 1, bytes: 1000, left: None, stopped: Some(stopped) });
+        }
         let left = (item.id == "UDID-2").then(|| "1 of its 2 files was left as it was (first: changed)".to_owned());
-        Ok((plan.summary(&item.id).map_or(0, |s| s.bytes), left))
+        Ok(crate::storage_dedupe::Outcome { files: s.files, bytes: s.bytes, left, stopped: None })
     }
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
         self.calls.push(format!("cleanup {} {}", platform.as_str(), ids.join(",")));
@@ -408,6 +415,14 @@ fn a_dedupe_plans_across_devices_and_runs_only_with_its_token() {
     // A file left as it was is said, and the device still counts as deduped.
     let two = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "UDID-2").expect("UDID-2").clone();
     assert!(two["reason"].as_str().expect("reason").contains("left as it was"), "{two}");
+    // A boot that stops a device partway: `stopped`, with the bytes already replaced and why.
+    host.stops.push("UDID-2");
+    let token = reclaim(&items, &[], &opts(json!({"dedupe": true})), NOW, &mut host)["plan_token"].clone();
+    let r = reclaim(&items, &[], &opts(json!({"dedupe": true, "dry_run": false, "confirm": true, "plan_token": token})), NOW, &mut host);
+    let two = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "UDID-2").expect("UDID-2").clone();
+    assert_eq!((two["status"].as_str(), two["freed_bytes"].as_u64()), (Some("stopped"), Some(1000)), "{two}");
+    assert!(two["reason"].as_str().expect("reason").contains("stopped after 1 of its 2 files"), "{two}");
+    assert_eq!((r["done"].as_u64(), r["freed_bytes"].as_u64()), (Some(1), Some(1000)), "a stopped device isn't done; its bytes count");
 }
 
 #[test]

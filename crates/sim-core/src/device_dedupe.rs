@@ -148,6 +148,29 @@ pub fn sources_of<'a>(replacements: &'a [Replacement], device: &str) -> std::col
     replacements.iter().filter(|r| r.device == device).map(|r| r.source_device.as_str()).collect()
 }
 
+/// What sits in a temporary file's name between the replaced file's name and the run's pid.
+const TEMP_TAG: &str = ".simee-dedupe-";
+
+/// The temporary name beside `name` a run with process id `pid` clones into, its `seq`th:
+/// `.<name>.simee-dedupe-<pid>-<seq>`.
+pub fn temp_name(name: &str, pid: u32, seq: u64) -> String {
+    format!(".{name}{TEMP_TAG}{pid}-{seq}")
+}
+
+/// The process id in `name` when it is exactly a [`temp_name`] (a hidden name, a non-empty
+/// replaced name, the tag, then `<pid>-<seq>` in decimal digits); `None` for anything else, so a
+/// file of the device's own is never taken for one.
+pub fn temp_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix('.')?;
+    let (base, ids) = rest.rsplit_once(TEMP_TAG)?;
+    let (pid, seq) = ids.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if base.is_empty() || !digits(pid) || !digits(seq) || seq.parse::<u64>().is_err() {
+        return None;
+    }
+    pid.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +249,29 @@ mod tests {
     fn the_token_line_names_both_files_and_the_content() {
         let r = &plan(&[c("A", "a", 100_000, "h"), c("B", "b", 100_000, "h")])[0];
         assert_eq!(r.token_line(), "dedupe\tB\tb\tA\ta\th\t");
+    }
+
+    #[test]
+    fn a_temp_name_is_recognized_exactly() {
+        let name = temp_name("snapshot.ktx", 4242, 7);
+        assert_eq!(name, ".snapshot.ktx.simee-dedupe-4242-7");
+        assert_eq!(temp_pid(&name), Some(4242));
+        assert_eq!(temp_pid(&temp_name(".hidden.simee-dedupe-1-2", 9, 0)), Some(9), "the last tag counts");
+        for other in [
+            "snapshot.ktx",
+            "snapshot.ktx.simee-dedupe-4242-7",
+            "..simee-dedupe-4242-7",
+            ".a.simee-dedupe-4242",
+            ".a.simee-dedupe-4242-",
+            ".a.simee-dedupe--7",
+            ".a.simee-dedupe-42x-7",
+            ".a.simee-dedupe-42-7x",
+            ".a.simee-dedupe-+42-7",
+            ".a.simee-dedupe-42-7-1",
+            ".a.simee-dedupe-99999999999-1",
+            ".a.simee-dedupes-42-7",
+        ] {
+            assert_eq!(temp_pid(other), None, "{other}");
+        }
     }
 }

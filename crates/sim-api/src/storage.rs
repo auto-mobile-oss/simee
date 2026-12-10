@@ -539,8 +539,9 @@ pub(crate) trait Host {
     /// What a dedupe across the simulators `items` replaces (#2750).
     fn dedupe_plan(&mut self, items: &[&Item]) -> crate::storage_dedupe::Plan;
     /// Replaces the files of the simulator `item` that `plan` names with clones, after checking
-    /// it and its sources again: the bytes replaced, and what was left as it was.
-    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String>;
+    /// it and its sources again before each file: what it replaced, what it left as it was, and
+    /// where it stopped when one of them started booting.
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<crate::storage_dedupe::Outcome, String>;
     /// Runs `tooling_cleanup` for `platform` limited to `ids`: one result per id, `{id, status, reason?, freed_bytes?}`.
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String>;
 }
@@ -596,7 +597,7 @@ impl Host for Live<'_> {
         crate::storage_dedupe::plan(items)
     }
 
-    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<(u64, Option<String>), String> {
+    fn dedupe(&mut self, item: &Item, plan: &crate::storage_dedupe::Plan) -> Result<crate::storage_dedupe::Outcome, String> {
         crate::storage_dedupe::run(item, plan, &crate::storage_trim::LiveFacts, crate::storage_dedupe::clone_file)
     }
 
@@ -803,9 +804,10 @@ fn run(
     }
     for (item, d) in dedupe.into_iter().flat_map(|d| by(Action::Dedupe).map(move |i| (i, d))) {
         // A device that is only a source loses nothing: its files are the copies the others share.
-        // A file left as it was (it changed since the plan) is said in the reason.
+        // A file left as it was (it changed since the plan) is said in the reason; a run a boot
+        // stopped partway is `stopped`, with the bytes it had already replaced.
         match host.dedupe(item, d) {
-            Ok((b, left)) => record(item, "deduped", left, Some(b), &mut results),
+            Ok(o) => record(item, if o.stopped.is_some() { "stopped" } else { "deduped" }, o.reason(), Some(o.bytes), &mut results),
             Err(e) => record(item, "failed", Some(e), None, &mut results),
         }
     }
