@@ -330,6 +330,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `pointer`
   - `vision`
 - `observe`
+  - `highlight`
   - `screen`
   - `safe_area`
   - `screenshot`

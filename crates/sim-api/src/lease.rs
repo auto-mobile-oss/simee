@@ -243,7 +243,11 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     if INSIDE.with(Cell::get) > 0 {
         return pass();
     }
-    if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) || is_method(method) || !takes_device(method) {
+    if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only)
+        || is_method(method)
+        || crate::highlight::is_method(method)
+        || !takes_device(method)
+    {
         return pass();
     }
     let leased = {

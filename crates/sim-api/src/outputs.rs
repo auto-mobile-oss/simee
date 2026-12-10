@@ -1088,6 +1088,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             | {body: string, name: string, swatches: [{id: string, label: string, frame: string, back: string}]}
             | {bodies: [{id: string, name: string, platform: string, form_factor: string}]}",
     ),
+    (
+        "highlight",
+        r#"{device: string, count: number, shapes: [{type: "rect"|"circle"|"hand_drawn_circle"|"label", bounds: {x: number, y: number, width: number,
+            height: number, source_width?: number, source_height?: number}, color?: string, stroke_width?: number, seed?: number, text?: string}],
+            ttl_ms: number, expires_in_ms: number, backend_used: "native"}"#,
+    ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),

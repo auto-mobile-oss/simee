@@ -479,6 +479,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Pure in-process state: no stock tool does this, so `backend` does not apply",
     ),
     (
+        "highlight",
+        "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
+        "Shapes drawn over a device's frames on the host (#2525), on both platforms: the desktop, screenshots (opt-in), recordings and \
+         streams draw what this keeps; the device, its windows and its observe tree never change, and no device call is made. `shapes` \
+         (at most 32) replaces what the device shows (`append: true` adds to it) and every shape ends `ttl_ms` from now (1 to 3600000, \
+         default 5000); `clear: true`, or an empty list, removes them; with neither it reads. A shape is `{type, bounds: {x, y, width, height, \
+         source_width?, source_height?}, color?, stroke_width?}` in the frame's pixels (a box given in another image's pixels, with \
+         `source_width` and `source_height`, is scaled to the frame; AutoMobile's camelCase names are accepted): `rect`, `circle` (the \
+         ellipse in the box), `hand_drawn_circle` (a wobbling circle around it, `seed?` picks the wobble) and `label` (`text` on a filled box \
+         of `color`). `color` is `#rrggbb` or `#rrggbbaa` (default red), `stroke_width` 1 to 64 (default 8). A bad shape is refused as \
+         `shapes[i]` with nothing changed. Kept per device under `<state dir>/highlight/` (private files) with the moment they end; a \
+         deleted device's go with it. Returns device, count, shapes, ttl_ms, expires_in_ms and backend_used. One path, simee's own host \
+         drawing: no stock tool draws over a device's frames, so `backend: stock` answers `unsupported` and says what is missing",
+    ),
+    (
         "settle",
         "device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600), settle_trace?(false); iOS: ready?(booted|ui), backend?(auto|native|stock), set?",
         "Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: \
@@ -2795,6 +2810,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "environment",
     // The 3D view's case color, kept per device (`finish.rs`, #1471).
     "device_finish",
+    // Shapes drawn over a device's frames on the host, kept per device (`highlight.rs`, #2525).
+    "highlight",
     // Android: an FCM message, a broadcast and the fingerprint sensor (`android_notify.rs`, #419).
     "push",
     "notify",
@@ -4359,6 +4376,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
     if let (Some(id), true) = (deleted, outcome.is_ok()) {
         crate::finish::forget(&id);
+        crate::highlight::forget(&id);
     }
     if outcome.is_ok() {
         crate::thumbnail::forget(thumbnail);
@@ -4438,6 +4456,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
+        m if crate::highlight::is_method(m) => crate::highlight::call(s, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
             // A hinge is checked against the device's body first, and the device then folds to
