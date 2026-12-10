@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod mcp_install;
@@ -280,6 +281,17 @@ enum Cmd {
         /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
         #[arg(long, env = "SIMEE_CREATED_BY")]
         created_by: Option<String>,
+        /// Install what the device needs and is missing first, after one confirmation: Android's
+        /// system image (`--system-image 36` is API 36 on the default tag and this host's ABI) or an
+        /// iOS runtime (`tooling setup`).
+        #[arg(long)]
+        install: bool,
+        /// With --install, take the confirmation as given (scripts).
+        #[arg(long, short = 'y', requires = "install")]
+        yes: bool,
+        /// Boot the device once it is made and wait for it, as `simee boot` does.
+        #[arg(long)]
+        boot: bool,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -2425,7 +2437,22 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind, created_by } => {
+        Cmd::Create {
+            name,
+            device_type,
+            runtime,
+            platform,
+            system_image,
+            form_factor,
+            device,
+            profile,
+            companion,
+            kind,
+            created_by,
+            install,
+            yes,
+            boot,
+        } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -2441,7 +2468,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
                 params["created_by"] = json!(tag);
             }
-            let d = call("create", params)?;
+            if boot {
+                params["boot"] = json!(true);
+            }
+            let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;

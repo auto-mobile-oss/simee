@@ -277,7 +277,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: system_image?(default: the newest installed image that fits the form factor, the host ABI first; giving one implies platform android), device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, boot?, admission?(ignore|refuse), created_by?, companion?, kind?; iOS: device_type, runtime?(default: the newest installed runtime of the device type's OS; `26.5` and `iOS 26` match), profile?(slim|automobile), set?; Android: system_image?(default: the newest installed image that fits the form factor, the host ABI first; an API level such as `36` takes the default tag and the host ABI; giving one implies platform android), install?, confirm?, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
@@ -290,7 +290,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          companion links the new device to that one as `link {devices, kind}` does (kind as there, inferred when left out), \
          returned as `link`; the companion must exist first, and a link that fails deletes the new device again. \
          Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails \
-         fast, creating nothing, unless the verdict is admit",
+         fast, creating nothing, unless the verdict is admit. Android `install: true` (#2374) installs the system image first when \
+         it is missing, as `tooling_install` does (its download policy, free-space check and progress): the image needs a person's \
+         yes, so without `confirm: true` nothing is installed or created and the reply is `{needs_confirmation: true, install}` \
+         with what would be fetched; repeat the call with `confirm: true` after asking. `boot: true` boots the device once it is \
+         created and returns the boot's result as `boot`; a boot that fails leaves the device and says so",
     ),
     (
         "delete",
@@ -4459,6 +4463,29 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// Dispatches one method, past admission. A device that booted owes the saved Wear OS pairs a
 /// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
 /// (`links::reconcile`).
+/// `create {install: true}` (#2374): installs the system image `image` when the SDK lacks it, through
+/// `tooling_install` (policy, space check, progress). `Ok(Some(reply))` is a reply to return
+/// instead of creating: the image needs a person's yes. `Ok(None)`: it is installed now.
+fn install_missing_image(s: &mut Session, image: &str, confirm: bool) -> Result<Option<Value>, String> {
+    if s.android.backend().runtimes().iter().any(|r| r.identifier == image) {
+        return Ok(None);
+    }
+    let spec = sim_core::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?;
+    let params = json!({"items": ["system-image"], "api": spec.api, "tag": spec.tag, "abi": spec.abi, "confirm": confirm});
+    let r = dispatch(s, "tooling_install", &params)?;
+    let item = &r["results"][0];
+    match item["status"].as_str() {
+        Some("installed" | "have") => Ok(None),
+        Some("needs_confirmation") => Ok(Some(json!({"needs_confirmation": true, "install": r, "note": format!(
+            "{image} isn't installed and nothing was created: ask a person, then repeat the call with `confirm: true`")}))),
+        other => Err(format!(
+            "can't install {image} ({}): {}",
+            other.unwrap_or("no result"),
+            item["reason"].as_str().unwrap_or("see `tooling_install`")
+        )),
+    }
+}
+
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
@@ -4654,6 +4681,22 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
+        // `boot: true` (#2374): create, then boot, so one call goes from nothing to a running device.
+        "create" if opt_bool(p, "boot")?.unwrap_or(false) => {
+            let mut p = p.clone();
+            p.as_object_mut().map(|o| o.remove("boot"));
+            let mut made = dispatch(s, "create", &p)?;
+            let Some(udid) = made["udid"].as_str().map(str::to_owned) else { return Ok(made) };
+            let mut boot = json!({"device": udid, "platform": made["platform"]});
+            if let Some(set) = p.get("set") {
+                boot["set"] = set.clone();
+            }
+            match dispatch(s, "boot", &boot) {
+                Ok(r) => made["boot"] = r,
+                Err(e) => return Err(format!("created {udid}, but booting it failed: {e}")),
+            }
+            Ok(made)
+        }
         "create" => {
             // Unsupported pairs are rejected before any backend runs.
             let platform = create_platform(p)?;
@@ -4689,6 +4732,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     let device = crate::params::str_param(p, "device");
                     let name = need_str(p, "name")?;
                     let (image, picked) = match str_param(p, "system_image") {
+                        // A bare API level (`36`) is the default tag on this host's ABI (#2374).
+                        Some(image) if sim_core::android_image::is_bare_api(image) => {
+                            (sim_core::android_image::resolve_spec(image, sim_core::form_factor::host_abi())?.package(), false)
+                        }
                         Some(image) => (image.to_owned(), false),
                         None => {
                             let images = s.android.backend().runtimes();
@@ -4697,6 +4744,11 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                             (found.identifier.clone(), true)
                         }
                     };
+                    if opt_bool(p, "install")?.unwrap_or(false)
+                        && let Some(needs) = install_missing_image(s, &image, opt_bool(p, "confirm")?.unwrap_or(false))?
+                    {
+                        return Ok(needs);
+                    }
                     // Refused here, not left to fail inside emu at the first boot (#2366).
                     if let Some(why) = sim_android::Android::create_blocker(&image).filter(|_| s.android.checks_guest()) {
                         return Err(format!("{image} can't boot on this host: {why}"));
@@ -5131,6 +5183,26 @@ pub(crate) mod tests {
         assert_eq!(made["platform"], "android");
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "x", "form_factor": "tv"})).expect_err("no image fits");
         assert!(err.contains("installed:") && err.contains("emu -provision 36"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2374: a bare API level is the default tag on the host's ABI, and `install` leaves an
+    /// installed image alone (no network, nothing asked).
+    #[test]
+    fn create_takes_a_bare_api_level_and_install_skips_an_installed_image() {
+        let (mut s, root) = android_session("bare-api");
+        let abi = sim_core::form_factor::host_abi();
+        let d = root.join("sdk/system-images/android-36/google_apis").join(abi);
+        std::fs::create_dir_all(&d).expect("image dir");
+        std::fs::write(d.join("system.img"), b"s").expect("system.img");
+        std::fs::write(d.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        for (name, image) in [("bare", "36"), ("prefixed", "android-36")] {
+            let made = call(&mut s, "create", &json!({"name": name, "system_image": image, "install": true})).expect("create");
+            assert_eq!(made["platform"], "android", "{made}");
+            assert!(made.get("needs_confirmation").is_none(), "{made}");
+        }
+        let err = call(&mut s, "create", &json!({"name": "junk", "system_image": "a b"})).expect_err("junk");
+        assert!(err.contains("neither an API level"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 

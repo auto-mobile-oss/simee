@@ -376,6 +376,20 @@ fn tooling_updates_are_confirmed_and_run_with_the_confirmation_the_method_asks_f
     }
 }
 
+/// `create {install: true}` (#2374) downloads a system image, so it is confirmed and runs with the
+/// person's `confirm`, never the client's; a plain `create` is not asked about.
+#[test]
+fn create_with_install_is_confirmed_and_a_plain_create_is_not() {
+    let open = Safety::default();
+    let plain = json!({"name": "pixel", "platform": "android", "system_image": "36", "confirm": true});
+    let Verdict::Go(prepared) = open.check(&TwoSets, "agent", "create", &plain) else { panic!("a plain create isn't asked about") };
+    assert!(prepared.args(&plain).get("confirm").is_none(), "the client's own confirm never reaches the method");
+    let args = json!({"name": "pixel", "platform": "android", "system_image": "36", "install": true, "confirm": false});
+    let Verdict::Confirm(c, prepared) = open.check(&TwoSets, "agent", "create", &args) else { panic!("an install must be confirmed") };
+    assert!(c.message.contains("system image `36`") && c.message.contains("`pixel`"), "{}", c.message);
+    assert_eq!(prepared.args(&args)["confirm"], json!(true), "the method sees the person's yes, not the client's");
+}
+
 /// `tooling_cleanup` (#864) is two calls: the plan reads and is never asked about, and running it
 /// (`dry_run: false`) is confirmed, with the devices it deletes named in what the user is asked,
 /// and runs with the `confirm` the method wants. A read-only client may plan and can't run.

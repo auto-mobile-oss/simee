@@ -90,6 +90,8 @@ emu -provision 36 -tag google_apis            # platform-tools, the image and th
 emu -list-images -tag android-wear            # other image families: android-tv, google-tv,
                                               # android-automotive, ...
 simee create Pixel   --platform android --system-image "system-images;android-36;google_apis;arm64-v8a"
+simee create Pixel   --system-image 36 --install --boot   # nothing to booted: API 36 on the default tag and this host's ABI,
+                                                          # fetched after one yes (--yes for scripts), then booted
 simee create Tablet  --platform android --system-image "system-images;android-36;google_apis;arm64-v8a" --form-factor tablet
 simee create Fold    --platform android --system-image "system-images;android-36;google_apis;arm64-v8a" --form-factor foldable
 simee create Duo     --platform android --system-image "system-images;android-36;google_apis;arm64-v8a" --device surface_duo
@@ -97,6 +99,8 @@ simee create Wear    --platform android --system-image "system-images;android-34
 simee create TV      --platform android --system-image "system-images;android-34;google-tv;arm64-v8a"
 simee create Car     --platform android --system-image "system-images;android-34-ext9;android-automotive;arm64-v8a"
 simee create XR      --platform android --system-image "system-images;android-34;google-xr;arm64-v8a"
+# `create --install` also fetches a missing iOS runtime (`tooling setup --runtime <OS>`, its plan and one yes) and
+# creates again. `create` says on stderr what it installed or picked; stdout stays the UDID.
 simee device-types                           # Android's too: phone, tablet, pixel_fold, surface_duo, ...
 simee boot Pixel                             # starts emu; waits for sys.boot_completed
 simee settle Pixel                           # then until the guest's processes are quiet
