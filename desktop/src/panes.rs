@@ -1084,7 +1084,7 @@ fn sync_menu(s: &mut State) {
     #[cfg(target_os = "macos")]
     APP.with(|cell| {
         if let Some(app) = cell.borrow().as_ref()
-            && let Err(e) = app.set_menu(menu(s).iter().chain(&app_menu()).map(MenuEntry::item))
+            && let Err(e) = app.set_menu(menu(s).iter().chain(&app_menu()).chain([&crate::shortcuts::menu()]).map(MenuEntry::item))
         {
             eprintln!("simee-desktop: View menu: {e}");
         }

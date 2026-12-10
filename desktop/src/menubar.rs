@@ -158,6 +158,7 @@ pub fn menus(s: &State) -> Vec<Menu> {
 
     let help = vec![
         Row::Line(Line::new(entry("help-docs", "simee Help", "Help", "f1", open_docs))),
+        Row::Line(Line::new(crate::shortcuts::menu_on(host))),
         Row::Separator,
         Row::Line(Line::new(entry("help-about", "About simee", "Help", "", |s, _| {
             s.status = Some(format!("simee desktop {}", env!("CARGO_PKG_VERSION")));

@@ -38,14 +38,18 @@ impl Shortcut {
         }
     }
 
-    /// Its spelling here.
+    /// Its spelling here: the user's when they rebound it ([`crate::shortcuts::bound`]).
     pub fn spelling(self) -> &'static str {
-        self.spelling_on(host())
+        crate::shortcuts::bound(self).unwrap_or_else(|| self.spelling_on(host()))
     }
 
-    /// What it says in the window being drawn ([`shown`]): "⌘⇧P", "Ctrl+Shift+P".
+    /// What it says in the window being drawn ([`shown`]): "⌘⇧P", "Ctrl+Shift+P", or the user's
+    /// chord when they rebound it.
     pub fn label(self) -> String {
-        self.label_on(shown())
+        match crate::shortcuts::bound(self) {
+            Some(c) => label_on(shown(), c),
+            None => self.label_on(shown()),
+        }
     }
 
     pub fn label_on(self, h: Host) -> String {
