@@ -9,7 +9,7 @@
 #
 # Each tool, and what it reads:
 #   - shellcheck: every shell script in the tree (.shellcheckrc). With --changed, the scripts
-#     changed since the merge base and those that name one of the changed files (so a changed
+#     changed since the merge base and those that `source` one of the changed files (so a changed
 #     library still checks its users); every script when .shellcheckrc, the shfmt-ignore list or
 #     this script changed, or when git can't say what changed
 #   - shfmt: the same scripts, as a diff against the style .editorconfig sets. When the local
@@ -66,7 +66,7 @@ run_shellcheck() {
   if [[ $changed_only == 1 ]]; then
     files=$(shellcheck_scope)
     if [[ -z $files ]]; then
-      echo "lint: shellcheck: no shell script changed, and none names a changed file (CI checks them all)"
+      echo "lint: shellcheck: no shell script changed, and none sources a changed file (CI checks them all)"
       return 0
     fi
   fi
@@ -99,9 +99,9 @@ changed_shell_files() {
   done
 }
 # What shellcheck has to read for this change: the scripts it changed, and every script that
-# names a changed file (it may `source` it, or run it), in whatever way. All of them when
-# the config or the list of ignored scripts changed (they change what every script says), or
-# when git named no change.
+# sources a changed file (a script's findings can change only through what it reads, and it reads
+# what it `source`s: .shellcheckrc's external-sources). All of them when the config or the list of
+# ignored scripts changed (they change what every script says), or when git named no change.
 shellcheck_scope() {
   local changed names
   changed=$(changed_paths)
@@ -111,7 +111,9 @@ shellcheck_scope() {
   fi
   names=$(while IFS= read -r f; do basename "$f"; done <<<"$changed" | sort -u)
   shell_files | while IFS= read -r f; do
-    if grep -qxF "$f" <<<"$changed" || grep -qFf <(printf '%s\n' "$names") "$f" 2>/dev/null; then
+    # `source x`, `. x`, or a `# shellcheck source=x` directive that names a changed file.
+    if grep -qxF "$f" <<<"$changed" ||
+      grep -E '(^|[;&|[:space:]])(source|\.)[[:space:]]|shellcheck[[:space:]]+source=' "$f" 2>/dev/null | grep -qFf <(printf '%s\n' "$names"); then
       printf '%s\n' "$f"
     fi
   done

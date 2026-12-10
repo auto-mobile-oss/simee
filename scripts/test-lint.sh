@@ -134,7 +134,7 @@ have yamllint && check "yamllint fails bad indentation and trailing spaces" "$(
 )"
 
 # The gate's `lint.sh --changed shellcheck`: it reads the scripts the change touches and the
-# ones that name a changed file, and every script when the config changed. The skip never hides a
+# ones that source a changed file, and every script when the config changed. The skip never hides a
 # script whose inputs changed.
 if have shellcheck && have shfmt; then
   cat >"$fixture/scripts/lib.sh" <<'SH'
@@ -150,6 +150,8 @@ echo "hello ${LIB_NAME}"
 SH
   # Committed before the change, so `--changed` doesn't read it: only a full run finds it.
   printf '%s' $'#!/usr/bin/env bash\nset -euo pipefail\nname=${1:-world}\necho $name\n' >"$fixture/scripts/old-bad.sh"
+  # Names lib.sh without sourcing it: a changed lib.sh can't change what shellcheck says of it.
+  printf '%s' $'#!/usr/bin/env bash\nset -euo pipefail\nname=${1:-world}\n# see lib.sh\necho $name\n' >"$fixture/scripts/mention.sh"
   git -C "$fixture" add -A
   git -C "$fixture" -c user.name=test -c user.email=test@example.com commit -q -m baseline
   git -C "$fixture" update-ref refs/remotes/origin/main HEAD
@@ -164,7 +166,7 @@ SH
 
   # A change that no script names: a doc. (With no change at all, git can't say, and every script is read.)
   printf '\nmore\n' >>"$fixture/docs/a.md"
-  check "shellcheck --changed reads nothing when no script changed or names a changed file" "$(
+  check "shellcheck --changed reads nothing when no script changed or sources a changed file" "$(
     says "no shell script changed" --changed shellcheck
     echo $?
   )"
@@ -183,6 +185,10 @@ SH
   check "shellcheck --changed also reads the script that sources a changed one" "$(
     says "user.sh" --changed shellcheck
     echo $?
+  )"
+  check "shellcheck --changed leaves a script that only mentions the changed file" "$(
+    says "mention.sh" --changed shellcheck
+    echo $((1 - $?))
   )"
   git -C "$fixture" checkout -q -- scripts/lib.sh
   printf '# edited\n' >>"$fixture/.shellcheckrc"
