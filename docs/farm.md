@@ -193,7 +193,7 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 84 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 83 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 ~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
@@ -286,6 +286,16 @@ SpringBoard and mobiletimerd retry the `com.apple.sleepd.sleepserver` mach servi
 | slim without sleepd | 29-83 s | 69-142 | 94-113 | 733-922 MB |
 | slim with sleepd disabled | never | ~350 % of a core, spinning | | |
 
+`com.apple.assistantd` is kept too (#2736). On iOS 26.5 a golden first booted without it never
+stores the `Offline Dictation Status` preference (`com.apple.assistant.support`), and Spotlight's
+search header loops on dictation availability: its main thread re-reads the dictation languages
+on each availability callback (about 3,000 preference lookups a second, 85-90 % of a core, and
+diagnosticd as busy logging them). The slim golden took 484.5 s to settle and its clone 217.7 s;
+in the clone the loop stopped about 50 s after assistantd was loaded and wrote the preference. No
+crash reports. assistantd runs on demand and idles once it has written it. With it kept, the
+26.5 slim golden built in 42.9 s and its clones settled in 15.8 s, against 15.2-15.3 s for a
+plain golden's (smoke numbers, docs/benchmarks-pending.md). The rest of Siri stays off.
+
 `com.apple.carkitd` is not in the profile: `carplay` needs it. The kept jobs are pinned by a test
 per simee method that reaches into the device (`carplay`, `location`, `privacy`, `push`,
 `appearance`, the keyboard, `open_url`, `biometric`, `status_bar`, `notify`, `reset_keychain`,
@@ -293,7 +303,7 @@ per simee method that reaches into the device (`carplay`, `location`, `privacy`,
 
 Kept: SpringBoard, backboardd, InputUI (keyboard), the accessibility server and daemons
 (AutoMobile reads the screen through accessibility), installd, lsd, runningboardd, tccd,
-usernotificationsd, locationd, sharingd, webbookmarksd (Safari), assetsd, sleepd, logging, configd_sim,
+usernotificationsd, locationd, sharingd, webbookmarksd (Safari), assetsd, sleepd, assistantd, logging, configd_sim,
 nsurlsessiond. AutoMobile's tools pass on a slim device (getApple, observe, pressButton, listApps,
 launchApp, tapOn, swipeOn, terminateApp, openLink, homeScreen, getLogs).
 
