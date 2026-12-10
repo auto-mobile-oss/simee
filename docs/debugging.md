@@ -113,13 +113,16 @@ sets `hogs_unavailable`: libproc is read per pid, and simee reads it only for de
 for every process each second. A crash loop faster than one sample (a process that starts and exits
 between two seconds) reads as no respawns.
 
-What simee can't fix without root: unloading or disabling a system launch daemon. Fixes for an admin:
+Hints match the OS they are shown on, from one table in `crates/sim-host/src/hogs.rs`. What simee
+can't fix without root: stopping or unloading a system service. Fixes for an admin:
 
-| Daemon | What it is | Fix |
-|---|---|---|
-| `bluetoothd` respawning | restarts when no controller answers (a Mac with no Bluetooth in use) | `sudo launchctl bootout system/com.apple.bluetoothd`, or keep Bluetooth on |
-| `WirelessRadioManagerd` spinning | follows radio state changes | turn Wi-Fi and Bluetooth off if the host doesn't need them, or reboot |
-| `mds`, `mdworker` busy | Spotlight indexing, often a device's data directory | per user, no root: `touch <dir>/.metadata_never_index`; as admin `sudo mdutil -i off <volume>` |
+| Daemon | OS | What it is | Fix |
+|---|---|---|---|
+| `bluetoothd` respawning | Linux | restarts when its controller doesn't answer | `sudo systemctl disable --now bluetooth.service` if Bluetooth isn't needed; `journalctl -u bluetooth.service` says why it fails |
+| `bluetoothd` respawning | macOS | restarts when no controller answers (a Mac with no Bluetooth in use) | `sudo launchctl bootout system/com.apple.bluetoothd`, or keep Bluetooth on |
+| `WirelessRadioManagerd` spinning | macOS | follows radio state changes | turn Wi-Fi and Bluetooth off if the host doesn't need them, or reboot |
+| `mds`, `mdworker` busy | macOS | Spotlight indexing, often a device's data directory | as admin, `sudo mdutil -i off <volume>` (per volume) |
 
-The Spotlight marker is the one fix a user can make alone: Spotlight skips a directory that holds a
-`.metadata_never_index` file.
+The macOS rows apply once hog detection reads macOS processes; a Linux hog with no row is reported
+with no hint and doesn't hold the verdict. simee no longer suggests a `.metadata_never_index`
+file: no current Apple documentation says Spotlight honors it, so `mdutil` is the documented method.

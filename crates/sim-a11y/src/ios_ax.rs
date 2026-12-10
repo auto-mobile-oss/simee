@@ -483,6 +483,73 @@ fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
     }
 }
 
+/// A screen whose framebuffer is stored a quarter turn from upright (an iPhone Duo's inner screen,
+/// #2998): its pixels as stored, its pixels per point, and the clockwise quarter turns that show it
+/// upright (the turn its screenshot takes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub raw: (u32, u32),
+    pub scale: f64,
+    pub turn: u8,
+}
+
+impl Panel {
+    /// The screen an observation of it is given for: the panel as stored, which an observe frame
+    /// turns by `turn` (`ios_wire::display_size`).
+    pub fn screen(self) -> Screen {
+        Screen { scale: self.scale, width_px: self.raw.0, height_px: self.raw.1 }
+    }
+}
+
+/// Puts the windows of `o` read on `panel` into its upright screen's pixels (#2998). On an unfolded
+/// iPhone Duo an app's windows are laid out upright (951 x 669 points on the inner screen), but
+/// SpringBoard's inner-screen windows keep the stored panel's space (669 x 951 points), and those
+/// that give their frame in pixels give the panel's (2007 x 2853), which [`parse`], told the device
+/// type's main screen (the outer one), scaled again. So a window that is the panel times its scale
+/// is taken back to pixels, then a window that is the panel as stored, while the panel shows a
+/// quarter turn from that, is turned upright with everything in it. Every other window (upright
+/// ones, the outer screen's) stays as read.
+pub fn upright_on(o: &mut Observation, panel: Panel) {
+    let (w, h) = (i64::from(panel.raw.0), i64::from(panel.raw.1));
+    let size = |b: Option<Bounds>| b.map(|b| (i64::from(b.width), i64::from(b.height)));
+    let near = |(a, b): (i64, i64), (c, d): (i64, i64)| (a - c).abs() <= 1 && (b - d).abs() <= 1;
+    let scaled = |v: i64| (v as f64 * panel.scale).round() as i64;
+    for win in &mut o.windows {
+        if panel.scale > 1.0 && size(win.bounds).is_some_and(|s| near(s, (scaled(w), scaled(h))) || near(s, (scaled(h), scaled(w)))) {
+            let unscale = |b: Bounds| {
+                let px = |v: i32| (f64::from(v) / panel.scale).round() as i32;
+                Bounds::from_corners(px(b.x), px(b.y), px(b.x + b.width), px(b.y + b.height))
+            };
+            win.bounds = win.bounds.map(unscale);
+            each_node(&mut win.root, &mut |n| n.bounds = n.bounds.map(unscale));
+        }
+        if panel.turn % 2 == 1 && w != h && size(win.bounds).is_some_and(|s| near(s, (w, h))) {
+            let turn = |b: Bounds| turn_bounds(b, (panel.raw.0, panel.raw.1), panel.turn);
+            win.bounds = win.bounds.map(turn);
+            each_node(&mut win.root, &mut |n| n.bounds = n.bounds.map(turn));
+        }
+    }
+}
+
+/// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
+fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
+    let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
+    let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.width, b.y + b.height);
+    match turn % 4 {
+        1 => Bounds::from_corners(h - y1, x0, h - y0, x1),
+        2 => Bounds::from_corners(w - x1, h - y1, w - x0, h - y0),
+        3 => Bounds::from_corners(y0, w - x1, y1, w - x0),
+        _ => b,
+    }
+}
+
+fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
+    f(n);
+    for c in &mut n.children {
+        each_node(c, f);
+    }
+}
+
 /// Whether a process the helper lists as an app on screen is SpringBoard's (#2218): the home
 /// screen's widget renderer (`com.apple.chrono.WidgetRenderer-Default` on iOS 27.2) draws the
 /// widgets SpringBoard hosts, and RunningBoard reports it as a visible app. Its windows are

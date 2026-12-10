@@ -177,6 +177,61 @@ pub fn parse(line: &str) -> Line {
     found(None, None)
 }
 
+/// Where a line came from and what it said, for the pane's row menu (#2021): the tag (logcat) or
+/// process (the unified log) and the text after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fields {
+    /// The tag or process, without its colon or `[pid:tid]`; `None` for a line that has none.
+    pub source: Option<String>,
+    /// The line after its time, level and source: all of a line with none.
+    pub message: String,
+}
+
+/// Reads a line's [`Fields`], in the three formats [`parse`] reads.
+pub fn fields(line: &str) -> Fields {
+    let mut tokens: Vec<Range<usize>> = Vec::new();
+    let mut at = 0;
+    while tokens.len() < 8 {
+        let rest = &line[at..];
+        let start = at + rest.len() - rest.trim_start().len();
+        if start >= line.len() {
+            break;
+        }
+        let len = line[start..].find(char::is_whitespace).unwrap_or(line.len() - start);
+        tokens.push(start..start + len);
+        at = start + len;
+    }
+    let tok = |i: usize| tokens.get(i).map(|r| &line[r.clone()]);
+    let after = |i: usize| line[tokens[i].end..].trim().to_owned();
+    let plain = || Fields { source: None, message: line.trim().to_owned() };
+    let info = parse(line);
+    if info.tag.is_none() {
+        return plain();
+    }
+    // `proc[pid:tid] <Notice>`: the process is the token before its brackets.
+    if tok(3).is_some_and(|k| k.starts_with('<')) {
+        let source = tok(2).and_then(|p| p.split('[').next()).filter(|p| !p.is_empty()).map(str::to_owned);
+        return Fields { source, message: after(3) };
+    }
+    // Unified: date, time, thread, type, activity, pid, ttl, `process:`.
+    if tok(2).is_some_and(|t| t.starts_with("0x")) {
+        return match tok(7).and_then(|p| p.strip_suffix(':')).filter(|p| !p.is_empty()) {
+            Some(p) => Fields { source: Some(p.to_owned()), message: after(7) },
+            None => Fields { source: None, message: after(3) },
+        };
+    }
+    // Logcat: date, time, pid, tid, level, `tag:`.
+    match tok(5).and_then(|t| t.strip_suffix(':')).filter(|t| !t.is_empty()) {
+        Some(t) => Fields { source: Some(t.to_owned()), message: after(5) },
+        None => Fields { source: None, message: after(4) },
+    }
+}
+
+/// `text` as a regex that matches it literally, for a find box that is in regex mode.
+pub fn literal(text: &str) -> String {
+    regex::escape(text)
+}
+
 /// A log read once: each line's [`Line`], and the widest of each, for the pane's width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
@@ -492,5 +547,35 @@ mod tests {
         assert_eq!(serde_json::from_str::<Rule>(&json).expect("reads"), r);
         assert_eq!(serde_json::from_str::<Rule>(r#"{"pattern":"y"}"#).expect("reads").tint, Tint::Green);
         assert_eq!(Tint::Red.next(), Tint::Yellow);
+    }
+
+    #[test]
+    fn fields_read_the_tag_or_process_and_the_message() {
+        let f = fields(LOGCAT);
+        assert_eq!((f.source.as_deref(), f.message.as_str()), (Some("ActivityManager"), "slow operation: 150ms"));
+        let f = fields(UNIFIED);
+        assert_eq!((f.source.as_deref(), f.message.as_str()), (Some("Shop"), "(Net) request failed"));
+        let f = fields(PLAIN);
+        assert_eq!((f.source.as_deref(), f.message.as_str()), (Some("Shop"), "request 1 finished"));
+    }
+
+    #[test]
+    fn a_line_with_no_source_is_all_message() {
+        let f = fields("  just some text ");
+        assert_eq!((f.source, f.message.as_str()), (None, "just some text"));
+        // A time but no level: nothing to call a tag.
+        let f = fields("11-29 10:00:00.123 hello there");
+        assert_eq!(f.source, None);
+        // A logcat line whose tag has no colon has none either; the message still skips the level.
+        let f = fields("11-29 10:00:00.123  1234  5678 W notag");
+        assert_eq!((f.source, f.message.as_str()), (None, "notag"));
+        assert_eq!(fields("").message, "");
+    }
+
+    #[test]
+    fn a_literal_matches_itself_as_a_regex() {
+        let pat = literal("a.b(c)");
+        assert_eq!(pat, r"a\.b\(c\)");
+        assert!(Regex::new(&pat).expect("a pattern").is_match("xa.b(c)"));
     }
 }

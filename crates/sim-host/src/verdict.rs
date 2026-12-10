@@ -458,7 +458,7 @@ mod tests {
         assert_eq!((got.verdict, got.reasons.len()), (Verdict::Admit, 1));
         let mut back = d(Some(0.1), 4, mem(Some(1), Level::Normal));
         let first = back.reason.clone();
-        apply_hogs(&mut back, &[hog("mds", hogs::hint_for("mds"))]);
+        apply_hogs(&mut back, &[hog("mds", hogs::hint_for_os(hogs::Os::MacOs, "mds"))]);
         assert_eq!(back.verdict, Verdict::Backoff);
         assert_eq!(back.reason, first);
         assert!(back.reasons.last().is_some_and(|r| r.starts_with("host_daemon:mds: ")));

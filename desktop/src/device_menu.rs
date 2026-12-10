@@ -31,6 +31,12 @@ use sim_core::platform::Platform;
 
 use crate::{Action, State, icons};
 
+// The row menu (#2021) is this menu's card for rows that aren't devices. It is declared here, not
+// in `main.rs`, which another change owns this round: `crate::device_menu::row_menu` until the
+// declaration moves.
+#[path = "row_menu.rs"]
+pub mod row_menu;
+
 /// The rename field's key, wherever it shows.
 pub const RENAME_KEY: &str = "rename-field";
 
@@ -750,7 +756,7 @@ pub fn details(s: &State) -> Option<String> {
 }
 
 /// A menu's card.
-fn card(menu: El, t: Theme) -> El {
+pub(crate) fn card(menu: El, t: Theme) -> El {
     menu.role("menu").min_w(230.0).padding(4.0).gap(1.0).radius(radius::MD).fill(t.card).border(1.0, t.card_border).shadow(
         6.0,
         18.0,
@@ -797,7 +803,7 @@ pub fn menu(s: &State, t: Theme) -> Option<El> {
 }
 
 /// What a line shows at its end: a letter or a shortcut, quietly.
-fn hint(s: String, t: Theme) -> El {
+pub(crate) fn hint(s: String, t: Theme) -> El {
     text(s).font(type_::MONO_CAPTION).color(t.text_secondary)
 }
 
