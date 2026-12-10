@@ -2376,7 +2376,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Doctor { json } => {
-            let r = doctor::report(call("host", json!({})).ok().as_ref());
+            let r = call("doctor", json!({}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {

@@ -482,6 +482,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `help`
   - `identity`
   - `host`
+  - `doctor`
   - `devices_usage`
   - `tooling_inventory`
   - `tooling_check`

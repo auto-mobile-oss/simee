@@ -1,0 +1,219 @@
+use super::*;
+use crate::support::{Chip, Kvm, Version};
+
+fn healthy_android() -> Android {
+    Android {
+        sdk_root: Some("/sdk".into()),
+        sdk_source: "ANDROID_HOME".into(),
+        avd_home: "/avd".into(),
+        avd_home_exists: true,
+        adb: Some(Tool { path: "/sdk/platform-tools/adb".into(), version: Some("1.0.41".into()) }),
+        adb_server: Some(true),
+        renderer: Renderer { source: Some("simee's, revision 2".into()), ..Renderer::default() },
+        images: vec![Image { id: "system-images;android-36;google_apis;arm64-v8a".into(), abi: "arm64-v8a".into() }],
+        emu: Some(Emu { chosen: "/bin/emu".into(), launches: "/bin/emu".into() }),
+        ..Android::default()
+    }
+}
+
+fn mac() -> Facts {
+    Facts {
+        host: Host {
+            os: Some(HostOs::MacOs),
+            chip: Some(Chip::AppleSilicon),
+            macos: Some(Version::new(26, 0, 0)),
+            xcode: Some(Version::new(26, 6, 0)),
+            hv_support: Some(true),
+            emu_entitled: Some(true),
+            ..Host::default()
+        },
+        arch: "aarch64".into(),
+        android: healthy_android(),
+        apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true) }),
+        disk: vec![Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(200 * GIB) }],
+        ports: vec![Port { port: 5554, busy: false }, Port { port: 5555, busy: false }],
+    }
+}
+
+fn linux(kvm: Option<Kvm>, arch: &str, abi: &str) -> Facts {
+    let mut android = healthy_android();
+    android.images = vec![Image { id: format!("system-images;android-36;google_apis;{abi}"), abi: abi.into() }];
+    Facts { host: Host { os: Some(HostOs::Linux), kvm, ..Host::default() }, arch: arch.into(), android, apple: None, ..mac() }
+}
+
+fn find<'a>(all: &'a [Finding], id: &str) -> &'a Finding {
+    all.iter().find(|f| f.id == id).unwrap_or_else(|| panic!("no `{id}` in {all:#?}"))
+}
+
+fn kvm(present: bool, accessible: bool) -> Option<Kvm> {
+    Some(Kvm { present, accessible })
+}
+
+/// Every host the matrix knows, healthy or not, gives a fix for each warn and fail.
+#[test]
+fn every_warning_and_failure_has_a_fix() {
+    let mut broken_android = Android::default();
+    broken_android.sdk_warnings.push("ANDROID_HOME is /nope, which isn't a directory".into());
+    broken_android.adb = Some(Tool { path: "adb".into(), version: None });
+    broken_android.renderer = Renderer {
+        problem: Some("none".into()),
+        sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
+        ..Renderer::default()
+    };
+    let mut hosts = vec![
+        mac(),
+        linux(kvm(true, true), "x86_64", "x86_64"),
+        linux(kvm(false, false), "x86_64", "x86_64"),
+        linux(kvm(true, false), "aarch64", "x86_64"),
+    ];
+    let mut bare_mac = mac();
+    bare_mac.host.xcode = None;
+    bare_mac.host.emu_entitled = Some(false);
+    bare_mac.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false) });
+    bare_mac.android = Android { avd_home: "/avd".into(), ..broken_android.clone() };
+    bare_mac.disk[0].free_bytes = Some(GIB);
+    hosts.push(bare_mac);
+    let mut win = linux(None, "x86_64", "x86_64");
+    win.host = Host { os: Some(HostOs::Windows), whpx: Some(false), ..Host::default() };
+    win.android = broken_android;
+    hosts.push(win);
+    let mut seen = 0;
+    for h in &hosts {
+        for f in findings(h) {
+            if matches!(f.status, Level::Warn | Level::Fail) {
+                seen += 1;
+                assert!(f.fix.is_some(), "{} has no fix: {f:?}", f.id);
+            }
+        }
+    }
+    assert!(seen >= 15, "the broken hosts must exercise the rules: {seen}");
+}
+
+#[test]
+fn a_healthy_mac_has_nothing_to_fix() {
+    let all = findings(&mac());
+    assert!(all.iter().all(|f| matches!(f.status, Level::Ok | Level::Info)), "{all:#?}");
+    assert_eq!(counts(&all)["fail"], 0);
+    assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by ANDROID_HOME)");
+}
+
+#[test]
+fn linux_reports_kvm_not_a_macs_advice() {
+    let ok = findings(&linux(kvm(true, true), "x86_64", "x86_64"));
+    assert_eq!(find(&ok, "android").status, Level::Ok);
+    assert!(find(&ok, "android").finding.contains("KVM"));
+    assert_eq!(find(&ok, "ios").status, Level::Info, "a Mac-only feature isn't a fault on Linux");
+    assert!(!ok.iter().any(|f| f.finding.contains("macOS") && f.status == Level::Fail), "{ok:#?}");
+
+    let none = findings(&linux(kvm(false, false), "x86_64", "x86_64"));
+    let f = find(&none, "android");
+    assert_eq!(f.status, Level::Fail);
+    assert!(f.finding.contains("/dev/kvm is missing"), "{f:?}");
+    assert!(matches!(&f.fix, Some(Fix::Command { command }) if command.contains("modprobe kvm")), "{f:?}");
+
+    let denied = findings(&linux(kvm(true, false), "x86_64", "x86_64"));
+    assert!(matches!(&find(&denied, "android").fix, Some(Fix::Command { command }) if command.contains("usermod -aG kvm")));
+}
+
+#[test]
+fn windows_reports_the_hypervisor_platform() {
+    let mut w = linux(None, "x86_64", "x86_64");
+    w.host = Host { os: Some(HostOs::Windows), whpx: Some(false), ..Host::default() };
+    let f = findings(&w);
+    assert!(matches!(&find(&f, "android").fix, Some(Fix::Command { command }) if command.contains("HypervisorPlatform")), "{f:#?}");
+    w.host.whpx = Some(true);
+    assert_eq!(find(&findings(&w), "android").status, Level::Ok);
+}
+
+#[test]
+fn images_are_judged_against_the_hosts_abi() {
+    assert_eq!(image_abi(HostOs::Linux, "x86_64"), Some("x86_64"));
+    assert_eq!(image_abi(HostOs::MacOs, "aarch64"), Some("arm64-v8a"));
+    assert_eq!(image_abi(HostOs::Windows, "x86_64"), None);
+    let wrong = findings(&linux(kvm(true, true), "x86_64", "arm64-v8a"));
+    let f = find(&wrong, "images");
+    assert_eq!(f.status, Level::Warn);
+    assert!(matches!(&f.fix, Some(Fix::Method { method: "tooling_install", params }) if params["abi"] == "x86_64"), "{f:?}");
+    let mut none = linux(kvm(true, true), "x86_64", "x86_64");
+    none.android.images.clear();
+    assert_eq!(find(&findings(&none), "images").status, Level::Fail);
+}
+
+#[test]
+fn a_mac_names_each_xcode_and_signing_fix() {
+    let mut m = mac();
+    m.host.xcode = None;
+    m.host.installed_xcode = Some("/Applications/Xcode-27.2.0.app".into());
+    m.host.emu_entitled = Some(false);
+    m.android.sign_hint = Some("codesign -f -s - --entitlements e.plist /bin/emu".into());
+    m.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(false) });
+    let all = findings(&m);
+    assert!(
+        matches!(&find(&all, "ios").fix, Some(Fix::Command { command }) if command == "simee tooling xcode /Applications/Xcode-27.2.0.app")
+    );
+    assert!(matches!(&find(&all, "android").fix, Some(Fix::Command { command }) if command.starts_with("codesign")));
+    assert!(matches!(&find(&all, "license").fix, Some(Fix::Command { command }) if command == "sudo xcodebuild -license accept"));
+    assert!(matches!(&find(&all, "first_launch").fix, Some(Fix::Command { command }) if command == "sudo xcodebuild -runFirstLaunch"));
+}
+
+#[test]
+fn disk_ports_and_the_emu_binary() {
+    let mut m = mac();
+    m.disk = vec![
+        Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(5 * GIB) },
+        Disk { what: "state", path: "/state".into(), free_bytes: Some(GIB) },
+        Disk { what: "unknown", path: "/x".into(), free_bytes: None },
+    ];
+    m.ports = vec![Port { port: 5554, busy: true }, Port { port: 5555, busy: true }];
+    m.android.emu = Some(Emu { chosen: "/t/release/emu".into(), launches: "/t/release/emulator/emu".into() });
+    let all = findings(&m);
+    let levels: Vec<Level> = all.iter().filter(|f| f.id == "free_space").map(|f| f.status).collect();
+    assert_eq!(levels, [Level::Warn, Level::Fail], "an unreadable volume says nothing");
+    assert!(find(&all, "console_ports").finding.contains("5554 and 5555"));
+    assert!(find(&all, "emu").finding.contains("/t/release/emulator/emu (staged from /t/release/emu)"));
+    m.android.emu = None;
+    assert_eq!(find(&findings(&m), "emu").status, Level::Fail);
+}
+
+/// A healthy host of each OS has nothing failing: the Mac-only features are facts, not faults.
+#[test]
+fn a_healthy_linux_or_windows_host_has_no_failure() {
+    let linux = findings(&linux(kvm(true, true), "x86_64", "x86_64"));
+    let mut w = linux_facts_for_windows();
+    w.host.whpx = Some(true);
+    let windows = findings(&w);
+    for (name, all) in [("linux", &linux), ("windows", &windows)] {
+        assert!(all.iter().all(|f| f.status != Level::Fail), "{name}: {all:#?}");
+        assert_eq!(find(all, "granule_4k").status, Level::Info, "{name}");
+    }
+}
+
+fn linux_facts_for_windows() -> Facts {
+    let mut w = linux(None, "x86_64", "x86_64");
+    w.host = Host { os: Some(HostOs::Windows), whpx: Some(true), ..Host::default() };
+    w.android.images.clear();
+    w.android.images.push(Image { id: "system-images;android-36;google_apis;x86_64".into(), abi: "x86_64".into() });
+    w
+}
+
+/// The SDK's renderer winning over an installed simee one is flagged, with the fix; the other
+/// ways round (simee's chosen, the SDK's the only one) are fine.
+#[test]
+fn the_sdk_renderer_chosen_over_simees_is_a_warning() {
+    let mut f = linux(kvm(true, true), "x86_64", "x86_64");
+    f.android.renderer = Renderer {
+        source: Some("/sdk/emulator/lib64 (the SDK's package)".into()),
+        sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
+        ..Renderer::default()
+    };
+    let all = findings(&f);
+    let w = find(&all, "renderer_sdk");
+    assert_eq!(w.status, Level::Warn);
+    assert!(
+        w.finding.contains("/sdk/emulator/lib64") && w.finding.contains("simee's renderer is installed at /sdk/simee/renderer/2/lib64"),
+        "{w:?}"
+    );
+    assert!(matches!(&w.fix, Some(Fix::Command { command }) if command.starts_with("emu -renderer /sdk/simee/renderer/2/lib64")), "{w:?}");
+    f.android.renderer = Renderer { source: Some("simee's".into()), ..Renderer::default() };
+    assert!(!findings(&f).iter().any(|f| f.id == "renderer_sdk"), "simee's renderer in use, or the SDK's alone: no warning");
+}

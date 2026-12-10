@@ -1,0 +1,422 @@
+//! `doctor`'s findings (#2382): what a host's facts say about each part of the setup, as
+//! `{area, id, status, finding, fix}` rows, pure over [`Facts`] so every host (a Mac, Linux with or
+//! without KVM, Windows) is tested with a fake. The facts are read by `sim-api`'s `doctor`; the
+//! support matrix's verdict per feature is [`support::evaluate`]. A `warn` or `fail` always carries
+//! a fix: a command to run, an API method with its parameters, or a doc to read.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::support::{self, Host, HostOs};
+
+/// How bad a finding is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Works.
+    Ok,
+    /// A fact worth knowing; nothing to do.
+    Info,
+    /// Works now, but something will go wrong (low disk, no matching image).
+    Warn,
+    /// A feature can't work until this is fixed.
+    Fail,
+}
+
+/// One way to fix a finding.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Fix {
+    /// A command line for a person to run (it may need `sudo` or a restart).
+    Command { command: String },
+    /// An API method to call (the front end adds `confirm` where the method asks for it).
+    Method { method: &'static str, params: Value },
+    /// A document that says what to do.
+    Doc { doc: String },
+}
+
+fn command(c: impl Into<String>) -> Option<Fix> {
+    Some(Fix::Command { command: c.into() })
+}
+
+fn doc(d: &str) -> Option<Fix> {
+    Some(Fix::Doc { doc: d.to_owned() })
+}
+
+fn method(method: &'static str, params: Value) -> Option<Fix> {
+    Some(Fix::Method { method, params })
+}
+
+/// One row of the report.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Finding {
+    pub area: &'static str,
+    pub id: &'static str,
+    pub status: Level,
+    pub finding: String,
+    pub fix: Option<Fix>,
+}
+
+fn row(area: &'static str, id: &'static str, status: Level, finding: impl Into<String>, fix: Option<Fix>) -> Finding {
+    Finding { area, id, status, finding: finding.into(), fix }
+}
+
+/// A tool found on the host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tool {
+    pub path: String,
+    /// What it printed for its version; `None`: it didn't answer.
+    pub version: Option<String>,
+}
+
+/// An installed system image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub id: String,
+    pub abi: String,
+}
+
+/// The renderer an emulator would use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Renderer {
+    /// Where it comes from (`simee's, revision 2`, `SIMEE_RENDERER`, `the SDK's emulator/lib64`).
+    pub source: Option<String>,
+    /// Why none can be chosen.
+    pub problem: Option<String>,
+    /// The SDK's own `emulator/lib64` is the renderer in use although simee's renderer is
+    /// installed: `(the SDK's lib64, simee's lib64)`.
+    pub sdk_over_simee: Option<(String, String)>,
+}
+
+/// The `emu` binary: the one configured and the one a launch runs (they differ when a launch
+/// stages a copy beside it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Emu {
+    pub chosen: String,
+    pub launches: String,
+}
+
+/// Android's setup.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Android {
+    pub sdk_root: Option<String>,
+    /// What chose the SDK root (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `the standard location`).
+    pub sdk_source: String,
+    pub sdk_warnings: Vec<String>,
+    pub avd_home: String,
+    pub avd_home_exists: bool,
+    pub adb: Option<Tool>,
+    /// An adb server answers on its port; `None`: not asked.
+    pub adb_server: Option<bool>,
+    pub renderer: Renderer,
+    pub images: Vec<Image>,
+    pub emu: Option<Emu>,
+    /// The command that signs `emu` for Hypervisor.framework (macOS), from `emu_help::sign_hint`.
+    pub sign_hint: Option<String>,
+}
+
+/// Xcode's first-run state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Apple {
+    pub license_accepted: Option<bool>,
+    pub first_launch_done: Option<bool>,
+}
+
+/// Free space on the volume holding something simee writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disk {
+    pub what: &'static str,
+    pub path: String,
+    pub free_bytes: Option<u64>,
+}
+
+/// An emulator console port and whether something listens on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Port {
+    pub port: u16,
+    pub busy: bool,
+}
+
+/// Everything `doctor` read from the host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub host: Host,
+    /// `std::env::consts::ARCH` (`aarch64`, `x86_64`).
+    pub arch: String,
+    pub android: Android,
+    /// Xcode's state; `None` off a Mac or with no Xcode selected.
+    pub apple: Option<Apple>,
+    pub disk: Vec<Disk>,
+    pub ports: Vec<Port>,
+}
+
+const GIB: u64 = 1 << 30;
+/// Below this a system image and an AVD's disks may not fit.
+pub const DISK_WARN: u64 = 10 * GIB;
+/// Below this a boot is likely to fail for want of space.
+pub const DISK_FAIL: u64 = 2 * GIB;
+
+/// The system image ABI this host's `emu` runs: arm64 on an arm64 Mac or Linux host, x86_64 on
+/// an x86_64 Linux one, none elsewhere (`sim-android`'s boot rules).
+pub fn image_abi(os: HostOs, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        (HostOs::MacOs | HostOs::Linux, "aarch64") => Some("arm64-v8a"),
+        (HostOs::Linux, "x86_64") => Some("x86_64"),
+        _ => None,
+    }
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / GIB as f64)
+}
+
+/// Every finding for `facts`, in the order a person reads them: the host's hypervisor and
+/// features, then Android's setup, Xcode's, the disk and the ports.
+pub fn findings(facts: &Facts) -> Vec<Finding> {
+    let mut out = features(facts);
+    android(facts, &mut out);
+    apple(facts, &mut out);
+    disk(facts, &mut out);
+    ports(facts, &mut out);
+    out
+}
+
+/// A count of findings by level.
+pub fn counts(findings: &[Finding]) -> Value {
+    let n = |l: Level| findings.iter().filter(|f| f.status == l).count();
+    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail)})
+}
+
+/// The support matrix's verdict on each feature, with the fix for each that is off.
+fn features(facts: &Facts) -> Vec<Finding> {
+    let host = &facts.host;
+    let os = host.os.unwrap_or(HostOs::MacOs);
+    support::evaluate(host)
+        .into_iter()
+        .map(|s| {
+            let id = s.id;
+            let finding = format!("{}: {}", s.name, s.reason);
+            if s.on {
+                return row("host", id, Level::Ok, finding, None);
+            }
+            // Off a Mac only Android can fail: the rest are Macs' own (iOS, its audio, the 4 KiB granule).
+            if os != HostOs::MacOs && id != "android" {
+                return row("host", id, Level::Info, finding, None);
+            }
+            row("host", id, Level::Fail, finding, feature_fix(id, os, facts))
+        })
+        .collect()
+}
+
+fn feature_fix(id: &str, os: HostOs, facts: &Facts) -> Option<Fix> {
+    let host = &facts.host;
+    match (os, id) {
+        (HostOs::Linux, "android") => match host.kvm {
+            Some(k) if !k.present => command("sudo modprobe kvm_intel   # or kvm_amd; enable virtualization in the firmware first"),
+            Some(_) => command("sudo usermod -aG kvm $USER   # then log out and in again"),
+            None => doc("docs/android.md#linux-hosts-with-kvm"),
+        },
+        (HostOs::Windows, "android") => {
+            command("Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform   # as administrator, then restart")
+        }
+        (HostOs::MacOs, "ios") if host.xcode.is_none() => match &host.installed_xcode {
+            Some(app) => command(format!("simee tooling xcode {app}")),
+            None => command("simee tooling setup"),
+        },
+        (HostOs::MacOs, "android") if host.emu_entitled == Some(false) => facts
+            .android
+            .sign_hint
+            .as_deref()
+            .map(|c| Fix::Command { command: c.to_owned() })
+            .or_else(|| command("brew reinstall kaeawc/tap/simee")),
+        (HostOs::MacOs, "android") if host.emu_entitled.is_none() && host.hv_support != Some(false) => {
+            command("brew reinstall kaeawc/tap/simee")
+        }
+        _ => doc("docs/development.md#support-matrix"),
+    }
+}
+
+fn android(facts: &Facts, out: &mut Vec<Finding>) {
+    let a = &facts.android;
+    let os = facts.host.os.unwrap_or(HostOs::MacOs);
+    let install = |items: Value| method("tooling_install", json!({"platform": "android", "items": items}));
+
+    match &a.sdk_root {
+        Some(root) => out.push(row("android", "sdk", Level::Ok, format!("Android SDK at {root} (chosen by {})", a.sdk_source), None)),
+        None => out.push(row(
+            "android",
+            "sdk",
+            Level::Fail,
+            "no Android SDK: ANDROID_HOME and ANDROID_SDK_ROOT are unset and none is at the standard location",
+            install(json!(["platform-tools", "simee-renderer"])),
+        )),
+    }
+    for w in &a.sdk_warnings {
+        out.push(row("android", "sdk_warning", Level::Warn, w.clone(), doc("docs/android.md#quick-start")));
+    }
+    if a.avd_home_exists {
+        out.push(row("android", "avd_home", Level::Ok, format!("AVD home {}", a.avd_home), None));
+    } else {
+        out.push(row(
+            "android",
+            "avd_home",
+            Level::Info,
+            format!("AVD home {} doesn't exist yet: the first `simee create` makes it", a.avd_home),
+            None,
+        ));
+    }
+
+    match &a.adb {
+        None => out.push(row(
+            "android",
+            "adb",
+            Level::Fail,
+            "no adb: the SDK has no platform-tools and none is on the PATH",
+            install(json!(["platform-tools"])),
+        )),
+        Some(Tool { path, version: None }) => out.push(row(
+            "android",
+            "adb",
+            Level::Warn,
+            format!("adb at {path} didn't answer `adb version`"),
+            install(json!(["platform-tools"])),
+        )),
+        Some(Tool { path, version: Some(v) }) => out.push(row("android", "adb", Level::Ok, format!("adb {v} at {path}"), None)),
+    }
+    match a.adb_server {
+        Some(true) => out.push(row("android", "adb_server", Level::Ok, "the adb server answers on port 5037", None)),
+        Some(false) => out.push(row(
+            "android",
+            "adb_server",
+            Level::Info,
+            "no adb server is running: it starts on first use (`adb start-server`)",
+            None,
+        )),
+        None => {}
+    }
+
+    match (&a.renderer.problem, &a.renderer.source) {
+        (Some(why), _) => {
+            out.push(row("android", "renderer", Level::Fail, format!("no renderer: {why}"), command("emu -provision-renderer")))
+        }
+        (None, Some(source)) => out.push(row("android", "renderer", Level::Ok, format!("renderer: {source}"), None)),
+        (None, None) => {}
+    }
+    if let Some((sdk, simee)) = &a.renderer.sdk_over_simee {
+        out.push(row(
+            "android",
+            "renderer_sdk",
+            Level::Warn,
+            format!("the SDK's renderer {sdk} is used although simee's renderer is installed at {simee}"),
+            command(format!("emu -renderer {simee}   # or set SIMEE_RENDERER={simee}")),
+        ));
+    }
+
+    let abi = image_abi(os, &facts.arch);
+    if a.images.is_empty() {
+        let params = json!({"platform": "android", "api": 36, "items": ["system-image"]});
+        out.push(row("android", "images", Level::Fail, "no system image is installed", method("tooling_install", params)));
+    } else if let Some(abi) = abi {
+        let fits = a.images.iter().filter(|i| i.abi == abi).count();
+        if fits == 0 {
+            let have: Vec<&str> = a.images.iter().map(|i| i.id.as_str()).collect();
+            out.push(row(
+                "android",
+                "images",
+                Level::Warn,
+                format!("{} system image(s) installed, none with ABI {abi}, the one this host runs: {}", a.images.len(), have.join(", ")),
+                method("tooling_install", json!({"platform": "android", "api": 36, "abi": abi, "items": ["system-image"]})),
+            ));
+        } else {
+            out.push(row("android", "images", Level::Ok, format!("{fits} of {} system images run here ({abi})", a.images.len()), None));
+        }
+    } else {
+        out.push(row(
+            "android",
+            "images",
+            Level::Info,
+            format!("{} system image(s) installed; this host can't run them yet", a.images.len()),
+            None,
+        ));
+    }
+
+    match &a.emu {
+        Some(e) if e.chosen == e.launches => out.push(row("android", "emu", Level::Ok, format!("emu: {}", e.launches), None)),
+        Some(e) => {
+            out.push(row("android", "emu", Level::Ok, format!("emu: a launch runs {} (staged from {})", e.launches, e.chosen), None))
+        }
+        None => out.push(row(
+            "android",
+            "emu",
+            Level::Fail,
+            "no emu binary found",
+            command(if os == HostOs::MacOs {
+                "brew reinstall kaeawc/tap/simee"
+            } else {
+                "cargo build --release -p simee-emu   # or install simee from its release"
+            }),
+        )),
+    }
+}
+
+fn apple(facts: &Facts, out: &mut Vec<Finding>) {
+    let Some(a) = &facts.apple else { return };
+    match a.license_accepted {
+        Some(true) => out.push(row("xcode", "license", Level::Ok, "the Xcode license is accepted", None)),
+        Some(false) => out.push(row(
+            "xcode",
+            "license",
+            Level::Fail,
+            "the Xcode license isn't accepted: simulators won't start",
+            command("sudo xcodebuild -license accept"),
+        )),
+        None => {}
+    }
+    match a.first_launch_done {
+        Some(true) => out.push(row("xcode", "first_launch", Level::Ok, "Xcode's first launch is done", None)),
+        Some(false) => out.push(row(
+            "xcode",
+            "first_launch",
+            Level::Fail,
+            "Xcode's first-launch components aren't installed: CoreSimulator can be missing or out of date",
+            command("sudo xcodebuild -runFirstLaunch"),
+        )),
+        None => {}
+    }
+}
+
+fn disk(facts: &Facts, out: &mut Vec<Finding>) {
+    for d in &facts.disk {
+        let Some(free) = d.free_bytes else { continue };
+        let (status, fix) = match free {
+            f if f < DISK_FAIL => (Level::Fail, method("storage", json!({}))),
+            f if f < DISK_WARN => (Level::Warn, method("storage", json!({}))),
+            _ => (Level::Ok, None),
+        };
+        out.push(row("disk", "free_space", status, format!("{} free for {} ({})", gib(free), d.what, d.path), fix));
+    }
+}
+
+fn ports(facts: &Facts, out: &mut Vec<Finding>) {
+    let busy: Vec<String> = facts.ports.iter().filter(|p| p.busy).map(|p| p.port.to_string()).collect();
+    if facts.ports.is_empty() {
+        return;
+    }
+    if busy.is_empty() {
+        out.push(row("ports", "console_ports", Level::Ok, "emulator ports 5554 and 5555 are free", None));
+    } else {
+        out.push(row(
+            "ports",
+            "console_ports",
+            Level::Info,
+            format!(
+                "port {} is in use: an emulator is probably running, and the next one takes the next pair (5556 and 5557)",
+                busy.join(" and ")
+            ),
+            None,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests;
