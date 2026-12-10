@@ -373,25 +373,16 @@ mod tests {
         assert!(out.iter().all(|o| matches!(o, Outcome::GateClosed(_))));
     }
 
-    /// The real script, on paths whose answer the repository fixes: a website file can't reach the
-    /// `linux` job, a workspace crate's file does. The tree is its own base (`--base-tree`), which
-    /// skips unpacking a second copy of it.
+    /// The real script's answer parses: `ci-scope.py changes --all` (instant, every scope true) goes
+    /// through the same spawn, stdin and parse as the probe of a real change, whose answers per path
+    /// scripts/test-ci-scope.sh pins (a website file reaches no job, an `xtask` file reaches `linux`).
     #[test]
-    fn ci_scope_gates_close_for_a_website_change_and_open_for_a_crate_change() {
+    fn the_real_scripts_output_parses_into_a_scope() {
         let root = crate::repo_root();
         if !Command::new("python3").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
             return;
         }
-        let tree = root.to_string_lossy().into_owned();
-        let against = ["--base-tree", tree.as_str()];
-        let probe = |path: &str| Scope::probe_against(&root, &against, &[path.to_owned()]);
-        let (website, crate_file) = std::thread::scope(|s| {
-            let website = s.spawn(|| probe("website/src/main.rs"));
-            let crate_file = s.spawn(|| probe("xtask/src/lib.rs"));
-            (website.join().expect("website"), crate_file.join().expect("crate"))
-        });
-        assert!(!website.linux, "a website-only change reaches CI's linux job: {website:?}");
-        assert!(crate_file.linux, "xtask is a workspace crate CI's linux job tests: {crate_file:?}");
+        assert_eq!(Scope::probe_against(&root, &["--all"], &["website/src/main.rs".to_owned()]), Scope::EVERYTHING);
         // Nothing to compare against, or a revision git doesn't know, runs everything.
         assert_eq!(Scope::probe(&root, None, &["website/src/main.rs".to_owned()]), Scope::EVERYTHING);
         assert_eq!(Scope::probe(&root, Some("no-such-rev-here"), &["website/src/main.rs".to_owned()]), Scope::EVERYTHING);

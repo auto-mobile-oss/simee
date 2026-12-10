@@ -36,7 +36,8 @@ cases = [
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
     ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
-    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
     (".config/nextest.toml", {"lint", "mac", "streaming", "streaming_mac", "linux"}),
