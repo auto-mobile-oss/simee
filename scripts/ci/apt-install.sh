@@ -76,6 +76,7 @@ codename() {
   if [[ -n ${APT_CODENAME:-} ]]; then
     echo "$APT_CODENAME"
   else
+    # shellcheck source=/dev/null # the runner's file; a Mac running the linter has none
     (. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")
   fi
 }
