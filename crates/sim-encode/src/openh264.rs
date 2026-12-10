@@ -134,7 +134,7 @@ impl OpenH264Encoder {
     }
 
     fn raw_config(&self) -> RawConfig {
-        RawConfig::new()
+        let raw = RawConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
             .bitrate(BitRate::from_bps(self.bitrate))
@@ -150,7 +150,9 @@ impl OpenH264Encoder {
             .scene_change_detect(true)
             .adaptive_quantization(false)
             .background_detection(false)
-            .vui(VuiConfig::bt709())
+            .vui(VuiConfig::bt709());
+        // Left to itself OpenH264 picks its thread count from the host's cores.
+        if self.config.deterministic { raw.num_threads(1) } else { raw }
     }
 
     fn ensure_session(&mut self, input: (u32, u32)) -> Result<()> {
