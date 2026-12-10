@@ -113,6 +113,7 @@ fn errors_name_the_json_path_of_the_first_problem_in_report_order() {
 fn a_renderer_without_a_capability_the_spec_needs_refuses_it_by_name() {
     let mut spec = spec_with(column(vec![text()]));
     spec["links"] = json!([]);
+    spec["requires"] = json!(["prototype_links_v1"]);
     let supported = |names: &[&str]| ValidationOptions {
         supported_capabilities: Some(names.iter().map(|n| (*n).to_owned()).collect::<BTreeSet<_>>()),
         ..ValidationOptions::default()
@@ -123,7 +124,7 @@ fn a_renderer_without_a_capability_the_spec_needs_refuses_it_by_name() {
     // Without a capability list the gates are not consulted.
     assert_eq!(validate_value(&spec, &ValidationOptions::default()), Ok(()));
     // A declared capability is required whatever the table says.
-    spec["requires"] = json!(["prototype_made_up_v9"]);
+    spec["requires"] = json!(["prototype_links_v1", "prototype_made_up_v9"]);
     let error = validate_value(&spec, &supported(&["prototype_links_v1"])).expect_err("declared");
     assert_eq!(error.message, "Unsupported capabilities: prototype_made_up_v9");
 }

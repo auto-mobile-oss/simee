@@ -1,6 +1,7 @@
-//! The `strings` translation tables as the contract walk checks them: a `default` table, locale
-//! tags, string keys, plural objects and forbidden placeholders. Ported from AutoMobile's
-//! `prototypeStrings.ts` (`prototypeStringsTableError`).
+//! The `strings` translation tables as the contract walk checks them (a `default` table, locale
+//! tags, string keys, plural objects and forbidden placeholders), and the `{t:}` placeholders in
+//! display text after it (`semantics`, `contentDescription`, known keys, plural counts). Ported
+//! from AutoMobile's `prototypeStrings.ts` (`prototypeStringsTableError`, `prototypeStringsError`).
 
 use crate::contract::contract;
 use crate::json::utf16_len;
@@ -73,4 +74,165 @@ fn string_table_error(table: &Value, path: &str) -> Failure {
         }
         string_entry_error(entry, &at)
     })
+}
+
+/// Members that hold data or other opaque JSON: never display text.
+const OPAQUE: [&str; 13] =
+    ["context", "data", "state", "assets", "theme", "storage", "value", "repeat", "payload", "body", "headers", "query", "strings"];
+/// Display text members, bare or under their parent member (`semantics.label`).
+const DISPLAY: [&str; 12] = [
+    "text",
+    "label",
+    "placeholder",
+    "headline",
+    "title",
+    "supportingText",
+    "errorText",
+    "supporting",
+    "trailingText",
+    "message",
+    "semantics.label",
+    "semantics.hint",
+];
+
+fn is_display(key: &str, parent: &str) -> bool {
+    DISPLAY.contains(&key) || DISPLAY.iter().any(|d| d.strip_prefix(parent).and_then(|rest| rest.strip_prefix('.')) == Some(key))
+}
+
+/// One text a `{t:}` placeholder may sit in.
+struct TextField<'a> {
+    path: String,
+    text: &'a str,
+    content_description: bool,
+}
+
+/// `textFields`: a node's display text and `contentDescription` members, nested ones included,
+/// skipping child nodes (walked as their own nodes) and opaque members.
+fn scan_text<'a>(value: &'a Value, path: &str, parent: &str, fields: &mut Vec<TextField<'a>>) {
+    match value {
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                scan_text(item, &format!("{path}[{i}]"), parent, fields);
+            }
+        }
+        Value::Object(object) => scan_members(object, path, parent, fields),
+        _ => {}
+    }
+}
+
+/// One `{t:key}` or `{t:key|count}` placeholder.
+struct Translation<'a> {
+    key: &'a str,
+    count: Option<&'a str>,
+}
+
+/// `{t:key|count}` at the start of `text`: the placeholder and its length in bytes, or `None`
+/// when it does not parse (`^\{t:([A-Za-z_][A-Za-z0-9_.-]{0,63})(?:\|(\{data:[^{}]+\}|[^{}]*))?\}`).
+fn translation_at(text: &str) -> Option<(Translation<'_>, usize)> {
+    let rest = text.strip_prefix("{t:")?;
+    let bytes = rest.as_bytes();
+    if !bytes.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
+        return None;
+    }
+    let key_len = bytes.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')).count();
+    if key_len > 64 {
+        return None;
+    }
+    let key = &rest[..key_len];
+    let after = &rest[key_len..];
+    if after.starts_with('}') {
+        return Some((Translation { key, count: None }, 3 + key_len + 1));
+    }
+    let count_text = after.strip_prefix('|')?;
+    let count_len = if let Some(inner) = count_text.strip_prefix("{data:") {
+        let body = inner.bytes().take_while(|b| !matches!(b, b'{' | b'}')).count();
+        (body > 0 && inner[body..].starts_with("}}")).then_some("{data:".len() + body + 1)?
+    } else {
+        let body = count_text.bytes().take_while(|b| !matches!(b, b'{' | b'}')).count();
+        count_text[body..].starts_with('}').then_some(body)?
+    };
+    let count = &count_text[..count_len];
+    Some((Translation { key, count: Some(count) }, 3 + key_len + 1 + count_len + 1))
+}
+
+/// `translations(text, strict)`: every placeholder, or `None` when one is malformed.
+fn translations(text: &str) -> Option<Vec<Translation<'_>>> {
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = text[cursor..].find("{t:") {
+        let start = cursor + found;
+        let (use_, len) = translation_at(&text[start..])?;
+        if let Some(count) = use_.count {
+            let valid = match count.strip_prefix("{data:") {
+                Some(pointer) => crate::pointer::is_data_pointer(&pointer[..pointer.len() - 1]),
+                None => !count.is_empty() && count.len() <= 9 && count.bytes().all(|b| b.is_ascii_digit()),
+            };
+            if !valid {
+                return None;
+            }
+        }
+        result.push(use_);
+        cursor = start + len;
+    }
+    Some(result)
+}
+
+fn string_field_error(field: &TextField<'_>, tables: Option<&Map<String, Value>>) -> Failure {
+    if field.content_description {
+        return Some(fail(&field.path, "Use semantics.label for string placeholders"));
+    }
+    let Some(tables) = tables else {
+        return Some(fail(&field.path, "String placeholders require strings"));
+    };
+    let Some(uses) = translations(field.text) else {
+        return Some(fail(&field.path, "Invalid string placeholder"));
+    };
+    let defaults = tables.get("default").and_then(Value::as_object);
+    for use_ in uses {
+        let Some(entry) = defaults.and_then(|d| d.get(use_.key)) else {
+            return Some(fail(&field.path, format!("Unknown string key \"{}\"", use_.key)));
+        };
+        if !entry.is_string() && use_.count.is_none() {
+            return Some(fail(&field.path, format!("String \"{0}\" is plural: write {{t:{0}|count}}", use_.key)));
+        }
+    }
+    None
+}
+
+/// `prototypeStringsError`: empty `semantics` and a `semantics.label` beside
+/// `contentDescription`, then every `{t:}` placeholder in display text against the default table.
+pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>]) -> Failure {
+    for node in nodes {
+        let semantics = node.value.get("semantics").and_then(Value::as_object);
+        if semantics.is_some_and(Map::is_empty) {
+            return Some(fail(format!("{}.semantics", node.path), "Expected at least one semantics field"));
+        }
+        if semantics.is_some_and(|s| s.contains_key("label")) && node.value.contains_key("contentDescription") {
+            return Some(fail(format!("{}.semantics.label", node.path), "semantics.label conflicts with contentDescription"));
+        }
+    }
+    let tables = spec.get("strings").and_then(Value::as_object);
+    for (node, path) in crate::semantic::walk_nodes(spec) {
+        let mut fields = Vec::new();
+        scan_members(node, &path, "", &mut fields);
+        if let Some(error) = fields.iter().filter(|f| f.text.contains("{t:")).find_map(|f| string_field_error(f, tables)) {
+            return Some(error);
+        }
+    }
+    None
+}
+
+fn scan_members<'a>(object: &'a Map<String, Value>, path: &str, parent: &str, fields: &mut Vec<TextField<'a>>) {
+    for (key, child) in object {
+        if OPAQUE.contains(&key.as_str()) || matches!(key.as_str(), "child" | "children" | "screens") {
+            continue;
+        }
+        let at = format!("{path}.{key}");
+        match child {
+            Value::String(text) if is_display(key, parent) || key == "contentDescription" => {
+                fields.push(TextField { path: at, text, content_description: key == "contentDescription" });
+            }
+            _ => scan_text(child, &at, key, fields),
+        }
+    }
 }

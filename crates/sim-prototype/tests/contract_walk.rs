@@ -58,7 +58,7 @@ fn style_polish_object_rules() {
 }
 
 fn strings(tables: Value) -> Value {
-    let mut s = spec(json!({"type": "text", "text": "{t:title}"}));
+    let mut s = spec(json!({"type": "text", "text": "{t:title|1}"}));
     s["strings"] = tables;
     s
 }
