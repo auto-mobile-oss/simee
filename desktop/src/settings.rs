@@ -6,7 +6,7 @@
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
 //! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
 //! and in each pop-out ([`crate::sidebar`]), the Tools pane's section order, collapsed and hidden
-//! sections and pinned tools ([`crate::registry`]), the layout and the tabs layout's groups ([`crate::tabs`]) and the screenshot folder. The Settings
+//! sections and pinned tools ([`crate::registry`]), the layout and the tabs layout's groups ([`crate::tabs`]), the rebound shortcuts ([`crate::shortcuts`]) and the screenshot folder. The Settings
 //! window ([`crate::settings_window`], ⌘,) edits what is set once rather than used while working.
 //! It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
@@ -196,6 +196,10 @@ pub struct Settings {
     /// The Settings window's page as it was last left, by [`crate::settings_window::Page::id`]:
     /// it opens there again. Empty is the first page.
     pub settings_page: String,
+    /// The shortcuts the user rebound ([`crate::shortcuts`]): an action's id to its chord in
+    /// Rune's spelling ("record": "mod+alt+shift+r"). Empty: every default.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub keymap: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -238,6 +242,7 @@ impl Default for Settings {
             tabs_booted: false,
             open_tab: None,
             settings_page: String::new(),
+            keymap: BTreeMap::new(),
         }
     }
 }

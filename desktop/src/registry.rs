@@ -308,6 +308,8 @@ pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
     (ViewSlot::WindowOverlay, |s, c| crate::record::quit_sheet(s, c.t).into_iter().collect()),
     // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
     (ViewSlot::WindowOverlay, |s, c| crate::settings_window::overlay(s, c.t).into_iter().collect()),
+    // The keyboard shortcut cheat sheet and keymap editor (⌘/, #2501).
+    (ViewSlot::WindowOverlay, |s, c| crate::shortcuts::overlay(s, c.t).into_iter().collect()),
 ];
 
 /// Every element `slot`'s [`VIEWS`] entries draw now, in table order.

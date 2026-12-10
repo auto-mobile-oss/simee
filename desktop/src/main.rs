@@ -110,6 +110,7 @@ mod settings;
 mod settings_window;
 mod share;
 mod shortcut_label;
+mod shortcuts;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -395,6 +396,8 @@ pub struct State {
     /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
     /// in this one where there are no native windows (headless scenes, tests).
     pub settings_ui: settings_window::Main,
+    /// The keyboard shortcut cheat sheet and keymap editor (⌘/, [`shortcuts`]).
+    pub shortcuts: shortcuts::Ui,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
@@ -923,6 +926,7 @@ fn init() -> State {
         perf: perf_pane::Perf::default(),
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
+        shortcuts: shortcuts::Ui::default(),
         admission: admission::Gate::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
@@ -2156,7 +2160,8 @@ fn car_job(call: admission::Call, udid: &str, on: bool, running: impl FnOnce() -
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if settings_window::on_key(s, k, tx)
+    if shortcuts::on_key(s, k, tx)
+        || settings_window::on_key(s, k, tx)
         || new_device::on_key(s, k, tx)
         || split_view::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
@@ -2549,6 +2554,7 @@ scene_sets![
     scene::environment::SCENES,
     settings_window::SCENES,
     share::SCENES,
+    shortcuts::SCENES,
     shot_preview::SCENES,
     sidebar::SCENES,
     sidebar::WIDTH_SCENES,

@@ -38,14 +38,18 @@ impl Shortcut {
         }
     }
 
-    /// Its spelling here.
+    /// Its spelling here: the user's when they rebound it ([`crate::shortcuts::bound`]).
     pub fn spelling(self) -> &'static str {
-        self.spelling_on(host())
+        crate::shortcuts::bound(self).unwrap_or_else(|| self.spelling_on(host()))
     }
 
-    /// What it says in the window being drawn ([`shown`]): "⌘⇧P", "Ctrl+Shift+P".
+    /// What it says in the window being drawn ([`shown`]): "⌘⇧P", "Ctrl+Shift+P", or the user's
+    /// chord when they rebound it.
     pub fn label(self) -> String {
-        self.label_on(shown())
+        match crate::shortcuts::bound(self) {
+            Some(c) => label_on(shown(), c),
+            None => self.label_on(shown()),
+        }
     }
 
     pub fn label_on(self, h: Host) -> String {
@@ -169,6 +173,14 @@ pub const fn platform(h: Host) -> KeyPlatform {
         Host::Windows => KeyPlatform::Windows,
         Host::Linux => KeyPlatform::Linux,
     }
+}
+
+/// Whether `c` holds Ctrl and Alt on `h`: on Windows that is AltGr, which types (ł, €), so no
+/// shortcut there may use it.
+pub fn is_altgr_on(h: Host, c: &Chord) -> bool {
+    use rune::ChordMod;
+    let mods = c.mods_on(platform(h));
+    h == Host::Windows && mods.iter().any(|m| matches!(m, ChordMod::Primary | ChordMod::Ctrl)) && mods.contains(&ChordMod::Alt)
 }
 
 fn chord(spelling: &str) -> Chord {
@@ -318,12 +330,7 @@ mod tests {
         }
         all.extend(('1'..='9').map(sidebar_pane));
         for spelling in &all {
-            let c = chord(spelling);
-            let mods = c.mods_on(KeyPlatform::Windows);
-            assert!(
-                !(mods.contains(&rune::ChordMod::Primary) && mods.contains(&rune::ChordMod::Alt)),
-                "{spelling} is Ctrl+Alt on Windows, which AltGr types"
-            );
+            assert!(!is_altgr_on(Host::Windows, &chord(spelling)), "{spelling} is Ctrl+Alt on Windows, which AltGr types");
             assert!(!label_on(Host::Windows, spelling).contains(MAC_GLYPHS), "{spelling}");
         }
     }
