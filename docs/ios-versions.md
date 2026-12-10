@@ -311,7 +311,7 @@ What simee does now (`sim_core::dtuhidd`, and `sim-coresim`'s `dtuhid.rs` since 
   input waits for the daemon to answer a barrier (it is launched on demand; up to 3 tries of 4 s).
   No `backboardd` restart, and no `dtuhidd` client connects before the first input it carries. A
   daemon that never answers fails the input with an error that names `dtuhidd` and says how to
-  repair; the failure is remembered for 60 s (or until a repair), so the calls after it fail at
+  repair; the failure is remembered for 60 s (or until a repair or the device boots again), so the calls after it fail at
   once instead of waiting about 20 s each.
 - Input with no `dtuhidd` message here (three or more fingers, the pencil, the pointer, an iPhone
   Duo's inner screen, Apple Pay, the Action button) is refused with that error rather than sent
