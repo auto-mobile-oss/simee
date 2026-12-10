@@ -419,7 +419,7 @@ fn windows_high_contrast_scene(s: &mut State) {
 }
 
 /// `scene` under the Windows look and Windows' frame, as `windows-main` draws them.
-fn as_windows(s: &mut State, scene: fn(&mut State)) {
+pub(crate) fn as_windows(s: &mut State, scene: fn(&mut State)) {
     scene(s);
     s.settings_ui.look = Look::Windows;
     s.settings_ui.frame = Some(crate::host_terms::Host::Windows);

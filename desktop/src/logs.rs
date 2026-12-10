@@ -15,11 +15,13 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::tok::{self, TextStyle, Theme, radius, type_};
-use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextEdit, col, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextEdit, Tx, col, row, text};
 use serde::{Deserialize, Serialize};
 use sim_core::logview::{Highlighter, Hit, Index, Level, Line, Mark, Rule, Tint};
 
 use crate::debug::{Debug, Queue};
+use crate::device_menu::row_menu::{self, Item, Open};
+use crate::icons;
 
 /// The log's font: the caption size, monospaced so the columns of a line up from row to row.
 pub const FONT: TextStyle = type_::MONO_CAPTION.mono();
@@ -56,6 +58,8 @@ pub struct LogView {
     pub prefs: LogPrefs,
     /// The window's settings were read into `prefs` ([`sync_main`]).
     pub loaded: bool,
+    /// The row menu (#2021): the line it was opened on, as the line read then (the log moves on).
+    pub menu: Option<Open<String>>,
     index: RefCell<Option<Cached>>,
     /// Counts the logs the index was built for: the marks' key, so nothing hashes the lines.
     generation: Cell<u64>,
@@ -126,13 +130,27 @@ impl LogView {
     /// Saves the find box as a rule in the next color, and empties the box. Returns whether it did.
     pub fn add_rule(&mut self) -> bool {
         let pattern = self.find.text.trim().to_owned();
-        if pattern.is_empty() || self.prefs.rules.iter().any(|r| r.pattern == pattern && r.regex == self.prefs.regex) {
+        let added = self.add_rule_for(pattern, self.prefs.regex);
+        if added {
+            self.find = TextEdit::default();
+        }
+        added
+    }
+
+    /// Saves `pattern` as a rule in the next color, unless the rule is empty or already there.
+    pub fn add_rule_for(&mut self, pattern: String, regex: bool) -> bool {
+        if pattern.is_empty() || self.prefs.rules.iter().any(|r| r.pattern == pattern && r.regex == regex) {
             return false;
         }
         let tint = self.prefs.rules.last().map_or(Tint::Green, |r| r.tint.next());
-        self.prefs.rules.push(Rule { pattern, regex: self.prefs.regex, case: self.prefs.case, tint });
-        self.find = TextEdit::default();
+        self.prefs.rules.push(Rule { pattern, regex, case: self.prefs.case, tint });
         true
+    }
+
+    /// Puts `text` in the find box, matched as written: in regex mode it is escaped first.
+    pub fn find_literal(&mut self, text: &str) {
+        let pattern = if self.prefs.regex { sim_core::logview::literal(text) } else { text.to_owned() };
+        self.find = TextEdit::new(pattern);
     }
 
     pub fn remove_rule(&mut self, i: usize) {
@@ -301,7 +319,13 @@ fn rows<S: LogHost>(d: &Debug, prefix: &str, t: Theme) -> El {
                 let line = lines.get(i).map_or("", String::as_str);
                 let info = index.lines.get(i).cloned().unwrap_or_else(|| sim_core::logview::parse(line));
                 let look = Look { marks: &marks, rules: &rules, wrap, gutter_w, row_w, t };
-                log_row(line, &info, format!("{key_prefix}-{i}"), &look)
+                let anchor = format!("{key_prefix}-{i}");
+                // Right-click, and Shift+F10 or the Menu key on the focused row (#2021).
+                log_row(line, &info, anchor.clone(), &look)
+                    .role("row")
+                    .label(line.to_owned())
+                    .focusable(true)
+                    .on_secondary_press(move |s: &mut S, _, _: &mut Tx| open_menu(s, i, &anchor))
             },
         )
         .virtual_rows_version(version);
@@ -399,6 +423,65 @@ fn empty(note: &str, prefix: &str, t: Theme) -> El {
     text(note.to_owned()).key(format!("{prefix}-empty")).font(type_::BODY).color(t.text_secondary).wrap()
 }
 
+// ----- the row menu -----------------------------------------------------------------------------
+
+/// What a line's menu offers, given the rules already saved: its tag or process (what the find box
+/// and a rule match) is what Filter and Highlight use, so a line with none can't be either.
+fn menu_items(line: &str, rules: &[Rule]) -> Vec<Item> {
+    let f = sim_core::logview::fields(line);
+    let no_source = || f.source.is_none().then(|| "This line has no tag or process".to_owned());
+    let saved = f.source.as_ref().is_some_and(|src| rules.iter().any(|r| !r.regex && &r.pattern == src));
+    vec![
+        Item::new("copy-line", "Copy line", 'c', &icons::COPY),
+        Item::new("copy-message", "Copy message", 'm', &icons::COPY)
+            .unless(f.message.is_empty().then(|| "This line has no message".to_owned())),
+        Item::new("filter", "Filter by this tag/process", 'f', &icons::SEARCH).unless(no_source()),
+        Item::new("highlight", "Highlight like this", 'h', &icons::STAR)
+            .unless(no_source().or_else(|| saved.then(|| "A rule already highlights this tag or process".to_owned()))),
+    ]
+}
+
+/// Opens the menu on `line`, under the row keyed `anchor`.
+fn open_on(v: &mut LogView, line: String, anchor: &str) {
+    let items = menu_items(&line, &v.prefs.rules);
+    v.menu = Some(Open { target: line, anchor: anchor.to_owned(), items });
+}
+
+/// Opens the menu on line `i` of the log.
+fn open_menu<S: LogHost>(s: &mut S, i: usize, anchor: &str) {
+    let Some(line) = s.log_data().logs.get(i).cloned() else { return };
+    open_on(s.log_edit(), line, anchor);
+}
+
+fn close<S: LogHost>(s: &mut S) {
+    s.log_edit().menu = None;
+}
+
+/// Does what item `id` says to the line the menu is on, and closes the menu.
+fn pick<S: LogHost>(s: &mut S, id: &'static str, tx: &mut Tx) {
+    let v = s.log_edit();
+    let Some(menu) = v.menu.take() else { return };
+    if menu.pickable(id).is_none() {
+        return;
+    }
+    let f = sim_core::logview::fields(&menu.target);
+    match id {
+        "copy-line" => tx.copy(menu.target),
+        "copy-message" => tx.copy(f.message),
+        "filter" => {
+            if let Some(src) = &f.source {
+                v.find_literal(src);
+            }
+        }
+        "highlight" => {
+            if let Some(src) = f.source {
+                v.add_rule_for(src, false);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The Logs pane's body under its header: the find row, the rules, and the log filling the rest
 /// of the pane, which scrolls itself. `lead` goes above the find row (iOS's 30 s and 2 min
 /// buttons); `none` is what an empty log says. Rows are keyed `prefix-<line>`.
@@ -420,6 +503,17 @@ pub fn pane<S: LogHost>(d: &Debug, prefix: &str, lead: Option<El>, none: &str, t
     if d.logs.is_empty() {
         return c.child(empty(none, prefix, t));
     }
+    c = c.children(v.menu.as_ref().map(|m| {
+        row_menu::card_for::<S>(
+            &format!("{prefix}-row-menu"),
+            "Actions for this log line".into(),
+            &m.anchor,
+            &m.items,
+            t,
+            pick::<S>,
+            close::<S>,
+        )
+    }));
     let mut scroll = col()
         .key(format!("{prefix}-scroll"))
         .w_full()
@@ -505,7 +599,17 @@ fn scene_with(s: &mut crate::State, android: bool, dark: bool, wrap: bool, find:
     s.prefs.current.logs = s.debug.log_view.prefs.clone();
 }
 
-pub static SCENES: [crate::Scene; 7] = [
+/// `logs-row-menu`: a line's menu, opened on a logcat line in the pane.
+fn row_menu_scene(s: &mut crate::State, dark: bool) {
+    scene_with(s, true, dark, false, "", true);
+    let line = s.debug.logs[37].clone();
+    open_on(&mut s.debug.log_view, line, "pane-log-37");
+}
+
+pub static SCENES: [crate::Scene; 10] = [
+    ("logs-row-menu", |s| row_menu_scene(s, true)),
+    ("logs-row-menu-light", |s| row_menu_scene(s, false)),
+    ("windows-logs-row-menu", |s| crate::host_look::as_windows(s, |s| row_menu_scene(s, true))),
     // Unwrapped: one line to a row, the pane scrolling sideways, the gutter in place.
     ("logs-wrap-off", |s| scene_with(s, true, true, false, "", false)),
     ("logs-wrap-off-light", |s| scene_with(s, true, false, false, "", false)),
@@ -749,5 +853,151 @@ mod tests {
         rt.update(|s, _| s.debug.logs.clear());
         rt.frame(1.0 / 60.0);
         assert!(rt.find("pane-log-empty").is_some());
+    }
+
+    // ----- the row menu (#2021) -----------------------------------------------------------------
+
+    use crate::registry::testing as t;
+
+    const MENU: &str = "pane-log-row-menu";
+
+    /// The left end of row `key`: unwrapped rows are as wide as the longest line, so their middle is
+    /// scrolled out of view.
+    fn row_start(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+        let r = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is built")).target;
+        (r[0] + 40.0, r[1] + r[3] / 2.0)
+    }
+
+    fn click_row(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = row_start(rt, key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        t::settle(rt);
+    }
+
+    fn right_click_row(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = row_start(rt, key);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        t::settle(rt);
+    }
+
+    fn logs_window() -> Runtime<State> {
+        window(|s| scene_with(s, true, true, false, "", false))
+    }
+
+    fn menu_line(rt: &Runtime<State>) -> Option<String> {
+        rt.state.debug.log_view.menu.as_ref().map(|m| m.target.clone())
+    }
+
+    /// A right click on a row opens its menu under it, with the four items.
+    #[test]
+    fn a_right_click_opens_the_rows_menu() {
+        let mut rt = logs_window();
+        assert!(rt.find(MENU).is_none());
+        right_click_row(&mut rt, "pane-log-39");
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[39].as_str()));
+        assert!(rt.find(MENU).is_some(), "the card is drawn");
+        for id in ["copy-line", "copy-message", "filter", "highlight"] {
+            assert!(rt.find(&format!("{MENU}-{id}")).is_some(), "{id}");
+        }
+    }
+
+    /// Shift+F10 and the Menu key open the focused row's menu, as a right click does.
+    #[test]
+    fn shift_f10_and_the_menu_key_open_a_focused_rows_menu() {
+        let mut rt = logs_window();
+        click_row(&mut rt, "pane-log-38");
+        assert!(rt.state.debug.log_view.menu.is_none(), "a plain press opens nothing");
+        t::chord(&mut rt, rune::Key::Function(10), true, false);
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[38].as_str()), "Shift+F10");
+        t::key(&mut rt, rune::Key::Escape);
+        assert!(rt.state.debug.log_view.menu.is_none(), "Escape closes it");
+        click_row(&mut rt, "pane-log-38");
+        t::key(&mut rt, rune::Key::ContextMenu);
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[38].as_str()), "the Menu key");
+    }
+
+    #[test]
+    fn escape_and_a_press_outside_close_it() {
+        let mut rt = logs_window();
+        right_click_row(&mut rt, "pane-log-39");
+        t::key(&mut rt, rune::Key::Escape);
+        assert!(rt.state.debug.log_view.menu.is_none(), "Escape");
+        right_click_row(&mut rt, "pane-log-39");
+        t::press(&mut rt, "pane-log-find");
+        assert!(rt.state.debug.log_view.menu.is_none(), "a press outside");
+    }
+
+    #[test]
+    fn copy_line_and_copy_message_copy_to_the_clipboard() {
+        let mut rt = logs_window();
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let line = rt.state.debug.logs[39].clone();
+        right_click_row(&mut rt, "pane-log-39");
+        t::press(&mut rt, &format!("{MENU}-copy-line"));
+        assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some(line.as_str()));
+        assert!(rt.state.debug.log_view.menu.is_none(), "a pick closes the menu");
+        right_click_row(&mut rt, "pane-log-39");
+        t::press(&mut rt, &format!("{MENU}-copy-message"));
+        let message = sim_core::logview::fields(&line).message;
+        assert!(message.starts_with("Skipped 69 frames!"), "{message}");
+        assert_eq!(clipboard.content().map(|c| c.text().to_owned()), Some(message));
+    }
+
+    /// Filter puts the line's tag in the find box, escaped when the box is a regex; the box then
+    /// marks the lines with that tag.
+    #[test]
+    fn filter_sets_the_find_box_to_the_lines_tag() {
+        let mut rt = logs_window();
+        right_click_row(&mut rt, "pane-log-39");
+        t::press(&mut rt, &format!("{MENU}-filter"));
+        assert_eq!(rt.state.debug.log_view.find.text, "Choreographer");
+        assert!(rt.state.debug.log_view.prefs.rules.is_empty(), "no rule is saved");
+        let v = &mut rt.state.debug.log_view;
+        v.prefs.regex = true;
+        v.find_literal("a.b");
+        assert_eq!(v.find.text, r"a\.b", "a regex box gets it literally");
+    }
+
+    /// Highlight saves the tag as a rule (the next color); a second menu says it's saved.
+    #[test]
+    fn highlight_saves_the_tag_as_a_rule_once() {
+        let mut rt = logs_window();
+        right_click_row(&mut rt, "pane-log-39");
+        t::press(&mut rt, &format!("{MENU}-highlight"));
+        let rules = &rt.state.debug.log_view.prefs.rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].pattern.as_str(), rules[0].regex), ("Choreographer", false));
+        right_click_row(&mut rt, "pane-log-39");
+        let again =
+            rt.state.debug.log_view.menu.as_ref().and_then(|m| m.items.iter().find(|i| i.id == "highlight")).and_then(|i| i.why.clone());
+        assert!(again.is_some_and(|w| w.contains("already")));
+        t::press(&mut rt, &format!("{MENU}-highlight"));
+        assert_eq!(rt.state.debug.log_view.prefs.rules.len(), 1, "a dimmed item does nothing");
+    }
+
+    /// A line with no tag can be copied but not filtered or highlighted, and says why.
+    #[test]
+    fn a_line_with_no_tag_cannot_be_filtered() {
+        let items = menu_items("just some text", &[]);
+        let why = |id: &str| items.iter().find(|i| i.id == id).and_then(|i| i.why.clone());
+        assert_eq!((why("copy-line"), why("copy-message")), (None, None));
+        assert!(why("filter").is_some_and(|w| w.contains("no tag")));
+        assert!(why("highlight").is_some());
+        assert!(row_menu::letters_distinct(&items));
+    }
+
+    /// An item's letter picks it while the menu is open, and other letters reach nothing behind it.
+    #[test]
+    fn letters_pick_while_the_menu_is_open() {
+        let mut rt = logs_window();
+        right_click_row(&mut rt, "pane-log-39");
+        t::typed(&mut rt, "z");
+        assert!(rt.state.debug.log_view.menu.is_some(), "an unknown letter keeps it open");
+        t::typed(&mut rt, "f");
+        assert_eq!(rt.state.debug.log_view.find.text, "Choreographer");
+        assert!(rt.state.debug.log_view.menu.is_none());
     }
 }
