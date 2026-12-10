@@ -1143,7 +1143,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "open_url",
         "device, url; iOS: route?(auto|app), bundle_id?, set?",
-        "Open a URL (Android: `am start -a VIEW`; iOS: route app is a universal link to bundle_id)",
+        "Open a URL (Android: `am start -a VIEW`)",
     ),
     (
         "install",

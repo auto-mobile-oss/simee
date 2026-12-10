@@ -660,7 +660,12 @@ pub fn input_schema(method: &str) -> Option<Value> {
         }
         properties.insert(param.name.clone(), prop);
     }
-    if properties.contains_key("bundle_id") && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android) {
+    // An iOS-only `bundle_id` (`open_url`'s, for `route: app`) has no Android alias to name.
+    let ios_only = properties["bundle_id"]["description"].as_str().is_some_and(|d| d.contains("iOS only"));
+    if properties.contains_key("bundle_id")
+        && !ios_only
+        && crate::methods::platforms(method).contains(&sim_core::platform::Platform::Android)
+    {
         if let Some(Value::Object(prop)) = properties.get_mut("bundle_id") {
             let text = match prop.get("description").and_then(Value::as_str) {
                 Some(text) => format!("{text}; {}", PACKAGE_ALIAS),
@@ -838,6 +843,10 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
+        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
+        let open_url = schema("open_url");
+        assert!(open_url["properties"].get("package").is_none());
+        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 

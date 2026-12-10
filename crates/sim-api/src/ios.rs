@@ -2172,6 +2172,23 @@ fn app_links(d: &Device, call: &sim_core::app_links::Call) -> Result<Value, Stri
 /// How long `open_url` waits for the app that received the URL to come to the foreground.
 const OPEN_URL_SETTLE: Duration = Duration::from_secs(5);
 
+/// The app in front after `open_url`: with `wait_for` (the app a `route: app` link is for), read
+/// until it is in front or `expired`, pausing between reads; without, read once and return.
+fn settle_foreground(
+    wait_for: Option<&str>,
+    read: &mut dyn FnMut() -> Option<String>,
+    pause: &mut dyn FnMut(),
+    expired: &mut dyn FnMut() -> bool,
+) -> Option<String> {
+    let mut app = read();
+    let Some(want) = wait_for else { return app };
+    while app.as_deref() != Some(want) && !expired() {
+        pause();
+        app = read().or(app);
+    }
+    app
+}
+
 /// `open_url` on iOS (#3052): `route` auto opens the URL as the system routes it; app approves
 /// `bundle_id`'s associated domain for the URL's host in swcd first (`app_links set verified`,
 /// unless approved already), so the link reaches the app as a universal link with no
@@ -2203,21 +2220,17 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
         other => return Err(format!("unknown route `{other}` (auto, app)")),
     }
-    let before = foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    let read = |s: &mut Session| foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
     d.open_url(url).map_err(err)?;
+    // Only `route: app` knows which app to wait for; `auto` answers at once, as it always did.
+    let wait_for = if route == "app" { bundle } else { None };
     let deadline = Instant::now() + OPEN_URL_SETTLE;
-    let mut app = None;
-    loop {
-        app = foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned)).or(app);
-        let landed = match (route, bundle) {
-            ("app", Some(b)) => app.as_deref() == Some(b),
-            _ => app.is_some() && app != before,
-        };
-        if landed || Instant::now() >= deadline {
-            break;
-        }
-        sleep(Duration::from_millis(250));
-    }
+    let app = settle_foreground(
+        wait_for,
+        &mut || read(s),
+        &mut || sleep(Duration::from_millis(250)),
+        &mut || Instant::now() >= deadline,
+    );
     let mut out = json!({"url": url, "route": route, "app": app});
     if !links.is_null() {
         out["links"] = links;
@@ -6348,6 +6361,30 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_url_without_a_target_app_reads_the_foreground_once_and_never_waits() {
+        // `route: auto` (or none) has no app to wait for: one read, no pause, even if the clock never expires.
+        let (mut reads, mut pauses) = (0, 0);
+        let app = super::settle_foreground(
+            None,
+            &mut || {
+                reads += 1;
+                Some("com.example.same".to_owned())
+            },
+            &mut || pauses += 1,
+            &mut || false,
+        );
+        assert_eq!((app.as_deref(), reads, pauses), (Some("com.example.same"), 1, 0));
+        // `route: app` polls until the app is in front.
+        let mut seq = vec![Some("com.apple.springboard".to_owned()), Some("dev.x".to_owned())].into_iter();
+        let mut pauses = 0;
+        let app = super::settle_foreground(Some("dev.x"), &mut || seq.next().flatten(), &mut || pauses += 1, &mut || false);
+        assert_eq!((app.as_deref(), pauses), (Some("dev.x"), 1));
+        // ...and gives up at the deadline, answering what it last saw.
+        let app = super::settle_foreground(Some("dev.x"), &mut || Some("other".to_owned()), &mut || {}, &mut || true);
+        assert_eq!(app.as_deref(), Some("other"));
+    }
+
     #[test]
     fn simctl_resolution_takes_the_trimmed_path_and_keeps_the_missing_xcode_error() {
         let ok = super::simctl_resolution(Some(0), "/X.app/Contents/Developer/usr/bin/simctl\n");

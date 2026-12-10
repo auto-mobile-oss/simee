@@ -6,6 +6,7 @@
 //! `swcd` would write its own copy back). Builds on every host; only macOS calls it outside tests.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -123,12 +124,34 @@ pub(crate) fn entries(data: &Path) -> Result<Vec<swc::Entry>, String> {
     swc::entries(&json)
 }
 
-/// Writes `swc.db` whole: a file beside it, then renamed over it.
+/// Writes `swc.db` whole: a file of its own beside it (unique per call), then renamed over it,
+/// with the original's permissions.
 fn write(path: &Path, archive: &Plist) -> Result<(), String> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let fail = |e: std::io::Error| format!("swc.db: {e}");
     let bytes = plist::encode(archive)?;
-    let tmp = path.with_extension("db.simee-tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("swc.db: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("swc.db: {e}"))
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("db.simee-tmp-{}-{n}", std::process::id()));
+    let result = std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::set_permissions(&tmp, std::fs::metadata(path)?.permissions()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(fail)
+}
+
+/// Holds an exclusive lock on a file beside `swc.db` until dropped: a change reads, edits and
+/// rewrites the whole database, so two at once (threads, connections or processes) must not
+/// interleave. The kernel drops it with the file.
+struct Locked(std::fs::File);
+
+fn lock(path: &Path) -> Result<Locked, String> {
+    let lock = path.with_extension("db.simee-lock");
+    let fail = |e: std::io::Error| format!("locking swc.db ({}): {e}", lock.display());
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).map_err(fail)?;
+    file.lock().map_err(fail)?;
+    Ok(Locked(file))
 }
 
 /// Carries out `call` on the device whose data directory is `data` and answers with the app's
@@ -148,10 +171,12 @@ pub(crate) fn links(
         // Checked before swcd is stopped: a refused change touches nothing.
         swc::plan(call, declared, &swc::entries(&json)?)?;
         commands.extend(stop()?);
+        let _held = lock(&path)?;
         let (mut archive, json) = read(&path)?;
         let changes = swc::plan(call, declared, &swc::entries(&json)?)?;
         apply(&mut archive, &json, &changes)?;
         write(&path, &archive)?;
+        drop(_held);
         commands.push(format!("swc.db: {} entr{} changed", changes.len(), if changes.len() == 1 { "y" } else { "ies" }));
         commands.extend(stop()?);
     } else {
@@ -243,6 +268,33 @@ mod tests {
             (Some("none"), Some(false))
         );
         assert_eq!(stops, 4, "stopped before reading and after writing, for each change only");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn concurrent_changes_never_corrupt_or_lose_each_other() {
+        let data = device("concurrent", &fixture("swc-unverified-ios27.2.xml"));
+        let declared = vec!["applinks:example.test".to_owned()];
+        let path = db_path(&data).expect("db");
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (data, declared) = (&data, &declared);
+                scope.spawn(move || {
+                    let action = if i % 2 == 0 { "set" } else { "reset" };
+                    let c = call(json!({"bundle_id": "dev.simee.research.links", "action": action, "domains": "example.test", "state": "verified"}));
+                    links(data, &c, declared, &mut || Ok(None)).expect("change");
+                });
+            }
+        });
+        // Every write was whole: the archive decodes, and no temp file is left behind.
+        let (_, json) = read(&path).expect("a whole archive");
+        swc::entries(&json).expect("entries");
+        let left: Vec<_> = std::fs::read_dir(path.parent().expect("dir"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("simee-tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&data);
     }
 
