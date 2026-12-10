@@ -23,9 +23,10 @@ pub fn parse_plutil_raw(stdout: &str) -> Option<String> {
 }
 
 /// `sqlite3`'s arguments running `sql` against `db`, waiting out trustd's lock for 5 s (the
-/// native path's busy timeout).
+/// native path's busy timeout). `-init /dev/null -batch -noheader -list` keep a user's
+/// `~/.sqliterc` from changing the output's mode, headers or separators.
 pub fn sqlite_args(db: &str, sql: &str) -> Vec<String> {
-    vec!["-cmd".to_owned(), ".timeout 5000".to_owned(), db.to_owned(), sql.to_owned()]
+    ["-init", "/dev/null", "-batch", "-noheader", "-list", "-cmd", ".timeout 5000", db, sql].map(str::to_owned).to_vec()
 }
 
 /// The statement counting the rows holding the root whose SHA-256 is `hex`.
@@ -75,7 +76,11 @@ mod tests {
             plutil_extract_args("MCMMetadataIdentifier", "/c/m.plist").join(" "),
             "-extract MCMMetadataIdentifier raw -o - /c/m.plist"
         );
-        assert_eq!(sqlite_args("/t.db", "SELECT 1;"), vec!["-cmd", ".timeout 5000", "/t.db", "SELECT 1;"]);
+        assert_eq!(
+            sqlite_args("/t.db", "SELECT 1;"),
+            vec!["-init", "/dev/null", "-batch", "-noheader", "-list", "-cmd", ".timeout 5000", "/t.db", "SELECT 1;"],
+            "no ~/.sqliterc, no headers, list mode"
+        );
     }
 
     #[test]
