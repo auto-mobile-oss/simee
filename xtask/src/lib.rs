@@ -514,29 +514,35 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             ));
         }
     }
-    if have.nextest {
-        steps.push(step(
-            "tests",
+    // Where bash runs, the tests go through `scripts/check-tmp-leaks.sh` as in check.sh: a test
+    // that leaves a directory in $TMPDIR fails the step (#2754, #3087).
+    let cargo_tests: Vec<&str> = if have.nextest {
+        vec![
             "cargo",
-            &[
-                "nextest",
-                "run",
-                "--workspace",
-                "--no-fail-fast",
-                "--status-level",
-                "fail",
-                "--final-status-level",
-                "fail",
-                "--hide-progress-bar",
-            ],
-        ));
+            "nextest",
+            "run",
+            "--workspace",
+            "--no-fail-fast",
+            "--status-level",
+            "fail",
+            "--final-status-level",
+            "fail",
+            "--hide-progress-bar",
+        ]
     } else {
-        let mut tests = step("tests", "cargo", &["test", "--workspace", "--no-fail-fast", "--quiet"]);
-        if let Planned::Run(s) = &mut tests {
-            s.stream = host.os == "windows";
-        }
-        steps.push(tests);
+        vec!["cargo", "test", "--workspace", "--no-fail-fast", "--quiet"]
+    };
+    let mut tests = if have.bash && host.os != "windows" {
+        let mut args = vec!["scripts/check-tmp-leaks.sh", "--"];
+        args.extend(&cargo_tests);
+        step("tests", "bash", &args)
+    } else {
+        step("tests", cargo_tests[0], &cargo_tests[1..])
+    };
+    if let Planned::Run(s) = &mut tests {
+        s.stream = host.os == "windows" && !have.nextest;
     }
+    steps.push(tests);
     if host.os == "macos" {
         steps.push(step(
             "release imports",
@@ -1323,9 +1329,23 @@ mod tests {
     }
 
     #[test]
+    fn the_tests_go_through_the_leak_check_where_bash_runs() {
+        let tests = |host: &Host, have: &Tools| {
+            plan(Mode::Quick, host, have, &files(&["a.rs"])).into_iter().find_map(|p| match p {
+                Planned::Run(s) if s.label == "tests" => Some(s),
+                _ => None,
+            })
+        };
+        let s = tests(&linux(), &all_tools()).expect("tests");
+        assert_eq!((s.program.as_str(), &s.args[..2]), ("bash", &["scripts/check-tmp-leaks.sh".to_string(), "--".to_string()][..]));
+        let s = tests(&linux(), &Tools { bash: false, ..all_tools() }).expect("tests");
+        assert_eq!(s.program, "cargo", "no bash, no wrapper");
+    }
+
+    #[test]
     fn nextest_is_used_when_installed() {
         let with = plan(Mode::Quick, &linux(), &all_tools(), &files(&["a.rs"]));
-        assert!(with.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args[0] == "nextest")));
+        assert!(with.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args.contains(&"nextest".to_string()))));
     }
 
     #[test]

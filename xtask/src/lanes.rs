@@ -104,7 +104,7 @@ pub enum Lane {
 }
 
 pub fn lane(step: &Step) -> Lane {
-    if step.program == "cargo" || step.args.iter().any(|a| a.contains("cargo ")) { Lane::Cargo } else { Lane::Light }
+    if step.program == "cargo" || step.args.iter().any(|a| a == "cargo" || a.contains("cargo ")) { Lane::Cargo } else { Lane::Light }
 }
 
 /// How many light steps run at once: half the CPUs, as the cargo lane builds on the rest.
@@ -245,6 +245,8 @@ mod tests {
             alone: false,
         };
         assert_eq!(lane(&step("cargo", &["clippy"])), Lane::Cargo);
+        // The tests run through the leak check: bash, with cargo as an argument.
+        assert_eq!(lane(&step("bash", &["scripts/check-tmp-leaks.sh", "--", "cargo", "test"])), Lane::Cargo);
         assert_eq!(lane(&step("bash", &["-c", "cargo build --release -p simee && scripts/check-imports.sh"])), Lane::Cargo);
         assert_eq!(lane(&step("bash", &["scripts/lint.sh", "typos"])), Lane::Light);
         assert_eq!(lane(&step("python3", &["scripts/check-map.py"])), Lane::Light);
