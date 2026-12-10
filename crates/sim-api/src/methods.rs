@@ -425,13 +425,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
+         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
-         sequence (`frame-000001.png`, ...), either or both. `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
+         sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
+         240000000; without it, about a fifth of a bit per pixel per frame, 1 to 40 Mbit/s) and `crf` a constant quantizer instead (0, the best, to 51; \
+         OpenH264 holds the quantizer at that value, VideoToolbox has no such mode and answers `unsupported`); give one, with `path`. `supersample` is \
+         the samples a pixel takes along each axis at any size (a 4K take is drawn in bands, so it supersamples as a small one does; 4 is 16 samples a \
+         pixel). `png_depth` 16 writes `frames_dir`'s PNGs at 16 bits a channel, the shading and the supersampled mean carried in floats (a live \
+         screen's picture is 8-bit). `codec` is what `path` is coded as: `h264` (an .mp4, the default), `hevc_main10` (an .mp4) or `prores_4444` and \
+         `prores_4444_xq` (a .mov); a codec this build can't write answers `unsupported` and says what is missing (no HEVC Main 10 or ProRes encoder \
+         is wired in yet: give `frames_dir` with `png_depth` 16). `renderer` \"gpu\" isn't built yet. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
          (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
-         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran) and `warnings`. `dry_run` plans without rendering; `status` \
+         `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
          One take at a time \
          per process",

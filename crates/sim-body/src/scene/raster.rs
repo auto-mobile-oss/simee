@@ -21,7 +21,7 @@
 use super::camera;
 use super::frame::{Shot, frame_uv};
 use crate::body::{Display, Finish, Mesh, Role, Surface};
-use sim_core::frame::Frame;
+use sim_core::frame::{Frame, Frame16};
 
 /// The stage's color behind the body (sRGB): the desktop window's dark stage.
 pub const STAGE: [u8; 3] = [0x1c, 0x1c, 0x1e];
@@ -29,9 +29,13 @@ pub const STAGE: [u8; 3] = [0x1c, 0x1c, 0x1e];
 pub const MAX_SIDE: u32 = 4096;
 /// The shortest.
 pub const MIN_SIDE: u32 = 16;
-/// Samples per pixel along each axis, while the samples stay under [`MAX_SAMPLES`].
-const SUPERSAMPLE: u32 = 2;
-const MAX_SAMPLES: u64 = 4096 * 4096;
+/// Samples per pixel along each axis when a render doesn't say (any size: a render is drawn in
+/// bands of at most [`BAND_SAMPLES`] samples, so a 4K frame supersamples as a small one does).
+pub const DEFAULT_SUPERSAMPLE: u32 = 2;
+/// The most samples along each axis a render may take per pixel.
+pub const MAX_SUPERSAMPLE: u32 = 4;
+/// The most samples one band of a render holds at once (about 17 bytes each).
+const BAND_SAMPLES: u64 = 4096 * 4096 / 4;
 
 /// How the scene looks: what the body is made of, what its screen shows and what is behind it.
 pub struct Look<'a> {
@@ -198,11 +202,17 @@ impl Lights {
     }
 }
 
-/// Linear to sRGB, clamped, as a byte.
-fn srgb(c: f32) -> u8 {
+/// Linear to sRGB, clamped, as a level between 0 and 255 (not rounded: a draw carries the
+/// fraction until it is averaged).
+fn srgb_level(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5) as u8
+    s * 255.0
+}
+
+/// Linear to sRGB, clamped, as a byte.
+fn srgb(c: f32) -> u8 {
+    (srgb_level(c) + 0.5) as u8
 }
 
 /// A linear color as sRGB bytes.
@@ -251,13 +261,13 @@ pub fn render(mesh: &Mesh, shot: &Shot, size: (u32, u32), look: &Look) -> Frame 
 /// pixel the mean of the draws' colors weighted by what each covered, its alpha their mean cover.
 /// One shot is [`render`].
 pub fn render_through(mesh: &Mesh, shots: &[Shot], size: (u32, u32), look: &Look) -> Frame {
-    let (w, h) = clamp_size(size);
-    // Premultiplied color (sRGB levels times cover) and cover, summed over the draws.
-    let mut sum = vec![[0.0f32; 4]; (w * h) as usize];
-    for shot in shots {
-        draw(&mut sum, mesh, shot, (w, h), look);
-    }
-    let n = shots.len().max(1) as f32;
+    render_with(mesh, shots, size, look, None)
+}
+
+/// [`render_through`] with `ss` samples per pixel along each axis (1 to [`MAX_SUPERSAMPLE`];
+/// none is [`DEFAULT_SUPERSAMPLE`]), at any size.
+pub fn render_with(mesh: &Mesh, shots: &[Shot], size: (u32, u32), look: &Look, ss: Option<u32>) -> Frame {
+    let (w, h, sum, n) = accumulate(mesh, shots, size, look, ss, BAND_SAMPLES);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&sum) {
         let cover = p[3] / n;
@@ -272,14 +282,52 @@ pub fn render_through(mesh: &Mesh, shots: &[Shot], size: (u32, u32), look: &Look
     Frame { width: w, height: h, rgba }
 }
 
-/// One draw of `shot` added to `sum` (a `w` by `h` buffer of premultiplied color and cover).
-fn draw(out: &mut [[f32; 4]], mesh: &Mesh, shot: &Shot, (w, h): (u32, u32), look: &Look) {
-    let ss = if u64::from(w) * u64::from(h) * u64::from(SUPERSAMPLE * SUPERSAMPLE) <= MAX_SAMPLES { SUPERSAMPLE } else { 1 };
+/// [`render_with`] at 16 bits per channel: the same average, kept to 65535 levels instead of 255,
+/// so a gradient (a dark glass's sheen, a night sky's stage) doesn't band before an editor grades it.
+/// Shading and the supersampled mean are carried in floats; a live screen's picture is 8-bit.
+pub fn render_deep(mesh: &Mesh, shots: &[Shot], size: (u32, u32), look: &Look, ss: Option<u32>) -> Frame16 {
+    let (w, h, sum, n) = accumulate(mesh, shots, size, look, ss, BAND_SAMPLES);
+    let mut rgba = vec![0u16; (w * h * 4) as usize];
+    let level = |v: f32| (v * (65535.0 / 255.0) + 0.5).clamp(0.0, 65535.0) as u16;
+    for (o, p) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&sum) {
+        let cover = p[3] / n;
+        if cover <= 0.0 {
+            continue;
+        }
+        for k in 0..3 {
+            o[k] = level(p[k] / p[3]);
+        }
+        o[3] = level(cover * 255.0);
+    }
+    Frame16 { width: w, height: h, rgba }
+}
+
+/// The draws of `shots` summed: the clamped size, the premultiplied color (sRGB levels times
+/// cover) and cover of each pixel, and the number of draws.
+fn accumulate(
+    mesh: &Mesh,
+    shots: &[Shot],
+    size: (u32, u32),
+    look: &Look,
+    ss: Option<u32>,
+    band_samples: u64,
+) -> (u32, u32, Vec<[f32; 4]>, f32) {
+    let (w, h) = clamp_size(size);
+    let ss = ss.unwrap_or(DEFAULT_SUPERSAMPLE).clamp(1, MAX_SUPERSAMPLE);
+    let mut sum = vec![[0.0f32; 4]; (w * h) as usize];
+    for shot in shots {
+        draw(&mut sum, mesh, shot, (w, h), look, ss, band_samples);
+    }
+    (w, h, sum, shots.len().max(1) as f32)
+}
+
+/// One draw of `shot` added to `sum` (a `w` by `h` buffer of premultiplied color and cover), at
+/// `ss` samples a side, a band of output rows at a time so the sample buffers stay within
+/// `band_samples` however large the picture.
+fn draw(out: &mut [[f32; 4]], mesh: &Mesh, shot: &Shot, (w, h): (u32, u32), look: &Look, ss: u32, band_samples: u64) {
     let (sw, sh) = (w * ss, h * ss);
-    let mut color = vec![[0.0f32; 3]; (sw * sh) as usize];
-    let mut depth = vec![0.0f32; (sw * sh) as usize];
-    let mut covered = vec![false; (sw * sh) as usize];
     let lights = Lights::new(shot);
+    let mut parts = Vec::with_capacity(mesh.parts.len());
     for part in &mesh.parts {
         let m = material(part.role, look.live, &look.finish);
         let model = shot.models[part.panel.min(1)];
@@ -305,59 +353,76 @@ fn draw(out: &mut [[f32; 4]], mesh: &Mesh, shot: &Shot, (w, h): (u32, u32), look
                 })
             })
             .collect();
-        for tri in mesh.part_indices(part).as_chunks::<3>().0 {
-            let at = |k: usize| (tri[k] as usize).checked_sub(first).and_then(|i| points.get(i).copied().flatten());
-            let (Some(a), Some(b), Some(c)) = (at(0), at(1), at(2)) else { continue };
-            fill(&mut color, &mut depth, &mut covered, (sw, sh), [a, b, c], &m, look);
-        }
+        parts.push((m, first, part, points));
     }
-    // Down to the output size: each pixel the mean of its samples, the stage behind those the body
-    // didn't cover (or transparent, its alpha the share it did).
     let bg = look.background.map(|c| c.map(f32::from));
     let n = (ss * ss) as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let (mut px, mut hits) = ([0.0f32; 3], 0u32);
-            for dy in 0..ss {
-                for dx in 0..ss {
-                    let i = ((y * ss + dy) * sw + x * ss + dx) as usize;
-                    if covered[i] {
-                        let c = color[i];
-                        px = std::array::from_fn(|k| px[k] + c[k]);
-                        hits += 1;
-                    } else if let Some(bg) = bg {
-                        px = std::array::from_fn(|k| px[k] + bg[k]);
+    let band_rows = (band_samples / u64::from(sw).max(1) / u64::from(ss)).clamp(1, u64::from(h)) as u32;
+    let mut color = vec![[0.0f32; 3]; (sw * band_rows * ss) as usize];
+    let mut depth = vec![0.0f32; color.len()];
+    let mut covered = vec![false; color.len()];
+    for top in (0..h).step_by(band_rows as usize) {
+        let rows = band_rows.min(h - top);
+        let band = Band { first: top * ss, rows: rows * ss, width: sw, height: sh };
+        let used = (band.width * band.rows) as usize;
+        color[..used].fill([0.0; 3]);
+        depth[..used].fill(0.0);
+        covered[..used].fill(false);
+        for (m, first, part, points) in &parts {
+            for tri in mesh.part_indices(part).as_chunks::<3>().0 {
+                let at = |k: usize| (tri[k] as usize).checked_sub(*first).and_then(|i| points.get(i).copied().flatten());
+                let (Some(a), Some(b), Some(c)) = (at(0), at(1), at(2)) else { continue };
+                fill(&mut color, &mut depth, &mut covered, &band, [a, b, c], m, look);
+            }
+        }
+        // Down to the output size: each pixel the mean of its samples, the stage behind those the
+        // body didn't cover (or transparent, its alpha the share it did).
+        for y in 0..rows {
+            for x in 0..w {
+                let (mut px, mut hits) = ([0.0f32; 3], 0u32);
+                for dy in 0..ss {
+                    for dx in 0..ss {
+                        let i = ((y * ss + dy) * sw + x * ss + dx) as usize;
+                        if covered[i] {
+                            let c = color[i];
+                            px = std::array::from_fn(|k| px[k] + c[k]);
+                            hits += 1;
+                        } else if let Some(bg) = bg {
+                            px = std::array::from_fn(|k| px[k] + bg[k]);
+                        }
                     }
                 }
+                // With a stage every sample is covered (by the body or the stage behind it).
+                let cover = if bg.is_some() { 1.0 } else { hits as f32 / n };
+                let o = &mut out[((top + y) * w + x) as usize];
+                for k in 0..3 {
+                    o[k] += px[k] / n;
+                }
+                o[3] += cover;
             }
-            // With a stage every sample is covered (by the body or the stage behind it).
-            let cover = if bg.is_some() { 1.0 } else { hits as f32 / n };
-            let o = &mut out[(y * w + x) as usize];
-            for k in 0..3 {
-                o[k] += px[k] / n;
-            }
-            o[3] += cover;
         }
     }
 }
 
+/// The rows of the sample grid (`width` by `height`) one band of a draw holds: `rows` from `first`.
+struct Band {
+    first: u32,
+    rows: u32,
+    width: u32,
+    height: u32,
+}
+
 /// Fills one triangle into the sample buffers (colors as sRGB 0..255 floats).
-fn fill(
-    color: &mut [[f32; 3]],
-    depth: &mut [f32],
-    covered: &mut [bool],
-    (sw, sh): (u32, u32),
-    [a, b, c]: [Point; 3],
-    m: &Material,
-    look: &Look,
-) {
+fn fill(color: &mut [[f32; 3]], depth: &mut [f32], covered: &mut [bool], band: &Band, [a, b, c]: [Point; 3], m: &Material, look: &Look) {
     let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
     // Counter-clockwise from outside is clockwise with y down: a front face has negative area.
     if area >= -1e-9 {
         return;
     }
+    let sw = band.width;
+    let (top, bottom) = (band.first, (band.first + band.rows).min(band.height));
     let (x0, x1) = (a.x.min(b.x).min(c.x).floor().max(0.0) as u32, a.x.max(b.x).max(c.x).ceil().min(sw as f32) as u32);
-    let (y0, y1) = (a.y.min(b.y).min(c.y).floor().max(0.0) as u32, a.y.max(b.y).max(c.y).ceil().min(sh as f32) as u32);
+    let (y0, y1) = ((a.y.min(b.y).min(c.y).floor().max(top as f32)) as u32, (a.y.max(b.y).max(c.y).ceil().min(bottom as f32)) as u32);
     let edge = |p: &Point, q: &Point, x: f32, y: f32| (q.x - p.x) * (y - p.y) - (x - p.x) * (q.y - p.y);
     for y in y0..y1 {
         let py = y as f32 + 0.5;
@@ -369,7 +434,7 @@ fn fill(
                 continue;
             }
             let inv_w = wa * a.inv_w + wb * b.inv_w + wc * c.inv_w;
-            let i = (y * sw + x) as usize;
+            let i = ((y - top) * sw + x) as usize;
             // Nearer is a larger 1/w; a later part wins a tie (a cutout drawn over its screen).
             if covered[i] && inv_w < depth[i] {
                 continue;
@@ -380,7 +445,7 @@ fn fill(
                     let uv = [pa * a.uv[0] + pb * b.uv[0] + pc * c.uv[0], pa * a.uv[1] + pb * b.uv[1] + pc * c.uv[1]];
                     sample(f, frame_uv(uv, look.quarters))
                 }
-                _ => std::array::from_fn(|k| f32::from(srgb(wa * a.color[k] + wb * b.color[k] + wc * c.color[k]))),
+                _ => std::array::from_fn(|k| srgb_level(wa * a.color[k] + wb * b.color[k] + wc * c.color[k])),
             };
             color[i] = rgb;
             depth[i] = inv_w;
@@ -434,6 +499,58 @@ mod tests {
         assert_eq!(px(&f, 1, 1)[3], 0);
         assert_eq!(px(&f, 100, 130)[3], 255);
         assert!(f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0 && p[3] < 255), "antialiased edges are partly covered");
+    }
+
+    /// The pieces of a three-quarter render of a Pixel 9 at `size`.
+    fn staged(size: (u32, u32)) -> (Mesh, Shot, Look<'static>) {
+        let b = body::get("pixel_9").expect("a body");
+        let mesh = body::cached_mesh_at(&b, Detail::Low);
+        let px = b.screens[0].px;
+        let p = place(&b, px, Rotation::Deg0).expect("placed");
+        let s = Subject { body: &b, mesh: &mesh, placement: p, hinge: p.hinge };
+        let aspect = px.0 as f32 / px.1 as f32;
+        let shot = solve_staged(&s, &Camera::preset(View::ThreeQuarter), Turn::default(), (size.0 as f32, size.1 as f32), aspect);
+        let look = Look { finish: b.finish, live: p.display, quarters: p.quarters, screen: None, background: Some(STAGE) };
+        (mesh.as_ref().clone(), shot, look)
+    }
+
+    #[test]
+    fn a_band_at_a_time_draws_what_one_buffer_draws() {
+        let (mesh, shot, look) = staged((90, 120));
+        let one = accumulate(&mesh, std::slice::from_ref(&shot), (90, 120), &look, Some(2), u64::MAX);
+        // Seven output rows (14 sample rows of 180) a band: a last band shorter than the rest.
+        let banded = accumulate(&mesh, std::slice::from_ref(&shot), (90, 120), &look, Some(2), 180 * 14);
+        assert_eq!(one.2, banded.2);
+        let one = accumulate(&mesh, std::slice::from_ref(&shot), (90, 120), &look, Some(3), u64::MAX);
+        let tiny = accumulate(&mesh, std::slice::from_ref(&shot), (90, 120), &look, Some(3), 1);
+        assert_eq!(one.2, tiny.2, "a band is at least one output row");
+    }
+
+    #[test]
+    fn supersampling_is_chosen_at_any_size_and_softens_an_edge() {
+        let (mesh, shot, look) = staged((96, 128));
+        let (look, shots) = (&look, std::slice::from_ref(&shot));
+        let partial = |ss| {
+            let f = render_with(&mesh, shots, (96, 128), &Look { background: None, ..*look }, ss);
+            f.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0 && p[3] < 255).count()
+        };
+        assert!(partial(Some(1)) < partial(Some(4)), "more samples a pixel, more distinct edge coverage");
+        assert_eq!(render_with(&mesh, shots, (96, 128), look, None), render_with(&mesh, shots, (96, 128), look, Some(DEFAULT_SUPERSAMPLE)));
+        assert_eq!(render_with(&mesh, shots, (96, 128), look, Some(99)), render_with(&mesh, shots, (96, 128), look, Some(MAX_SUPERSAMPLE)));
+        assert_eq!(render_with(&mesh, shots, (96, 128), look, Some(0)), render_with(&mesh, shots, (96, 128), look, Some(1)));
+    }
+
+    #[test]
+    fn a_deep_render_rounds_to_the_8_bit_one_and_holds_the_levels_between() {
+        let (mesh, shot, look) = staged((90, 120));
+        let shots = std::slice::from_ref(&shot);
+        let flat = render_with(&mesh, shots, (90, 120), &look, Some(2));
+        let deep = render_deep(&mesh, shots, (90, 120), &look, Some(2));
+        assert_eq!((deep.width, deep.height), (90, 120));
+        let off = deep.to_8bit().rgba.iter().zip(&flat.rgba).filter(|(a, b)| a != b).count();
+        assert_eq!(off, 0, "the same picture at 8 bits");
+        assert!(deep.rgba.iter().any(|v| v % 257 != 0), "a shaded body has levels between the 8-bit ones");
+        assert_eq!(&deep.rgba[..4], &[0x1c * 257, 0x1c * 257, 0x1e * 257, 65535], "the stage is exact");
     }
 
     #[test]

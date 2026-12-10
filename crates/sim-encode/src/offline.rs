@@ -18,6 +18,98 @@ pub fn bitrate_for((width, height): (u32, u32), fps: u32) -> u32 {
     (u64::from(width) * u64::from(height) * u64::from(fps) / 5).clamp(1_000_000, 40_000_000) as u32
 }
 
+/// The lowest and highest bitrate a take may ask for, bits per second: 100 kbit/s, and 240 Mbit/s,
+/// H.264 level 5.2's ceiling (what OpenH264 takes).
+pub const BITRATE_RANGE: std::ops::RangeInclusive<u32> = 100_000..=240_000_000;
+
+/// What a take's file is coded as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    /// H.264 in an MP4 (8-bit 4:2:0): VideoToolbox or OpenH264, whichever the host has.
+    H264,
+    /// HEVC Main 10 in an MP4 (10-bit 4:2:0).
+    Hevc10,
+    /// Apple ProRes 4444 in a MOV (12-bit 4:4:4 with alpha).
+    ProRes4444,
+    /// Apple ProRes 4444 XQ in a MOV: the same format at the highest data rate.
+    ProRes4444Xq,
+}
+
+impl Codec {
+    /// The codec named `name` (`h264`, `hevc_main10`, `prores_4444` or `prores_4444_xq`).
+    pub fn parse(name: &str) -> Result<Codec> {
+        match name {
+            "h264" => Ok(Codec::H264),
+            "hevc_main10" => Ok(Codec::Hevc10),
+            "prores_4444" => Ok(Codec::ProRes4444),
+            "prores_4444_xq" => Ok(Codec::ProRes4444Xq),
+            other => Err(Error::InvalidInput(format!("unknown codec \"{other}\"; it is h264, hevc_main10, prores_4444 or prores_4444_xq"))),
+        }
+    }
+
+    /// The name [`Codec::parse`] reads.
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "h264",
+            Codec::Hevc10 => "hevc_main10",
+            Codec::ProRes4444 => "prores_4444",
+            Codec::ProRes4444Xq => "prores_4444_xq",
+        }
+    }
+
+    /// The file extension of the container this codec goes in.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Codec::H264 | Codec::Hevc10 => "mp4",
+            Codec::ProRes4444 | Codec::ProRes4444Xq => "mov",
+        }
+    }
+
+    /// Whether this build can write the codec, or what it lacks. Nothing here encodes the master
+    /// codecs yet: HEVC Main 10 needs a 10-bit encoder fed from the float scene target, and ProRes
+    /// needs Apple's encoder (or Rune's own capture keeping more than 8 bits, rune#5339).
+    pub fn check(self) -> Result<()> {
+        match self {
+            Codec::H264 if available() => Ok(()),
+            Codec::H264 => Err(Error::Unsupported(
+                "no H.264 encoder in this build (macOS has VideoToolbox; Linux and Windows need the `openh264` feature)".into(),
+            )),
+            Codec::Hevc10 => Err(Error::Unsupported(format!(
+                "HEVC Main 10 needs a 10-bit HEVC encoder, and {} has none wired to the scene's float target (VideoToolbox's HEVC Main 10 \
+                 on macOS is the planned one; OpenH264 is H.264 only)",
+                host()
+            ))),
+            Codec::ProRes4444 | Codec::ProRes4444Xq => Err(Error::Unsupported(format!(
+                "ProRes 4444 needs Apple's ProRes encoder (VideoToolbox on macOS) or Rune's capture keeping 10 bits (rune#5339), and {} \
+                 has neither wired in",
+                host()
+            ))),
+        }
+    }
+}
+
+fn host() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "this build"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else {
+        "this host"
+    }
+}
+
+/// How a take's bitrate is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Rate {
+    /// [`bitrate_for`] the picture.
+    #[default]
+    Auto,
+    /// An average, bits per second within [`BITRATE_RANGE`].
+    Bitrate(u32),
+    /// A constant quantizer, 0 (best) to [`crate::MAX_CRF`]: OpenH264 only.
+    Crf(u8),
+}
+
 /// An encoder of RGBA pictures.
 pub struct RgbaEncoder(imp::Inner);
 
@@ -25,12 +117,40 @@ impl RgbaEncoder {
     /// An encoder for pictures of `size` at `fps`, with a keyframe every `keyframe_every` frames at
     /// most. Both sides of `size` are even.
     pub fn new(size: (u32, u32), fps: u32, keyframe_every: u32) -> Result<RgbaEncoder> {
+        RgbaEncoder::with_rate(size, fps, keyframe_every, Rate::Auto)
+    }
+
+    /// [`RgbaEncoder::new`] at `rate`.
+    pub fn with_rate(size: (u32, u32), fps: u32, keyframe_every: u32, rate: Rate) -> Result<RgbaEncoder> {
+        match rate {
+            Rate::Bitrate(bps) if !BITRATE_RANGE.contains(&bps) => {
+                return Err(Error::InvalidInput(format!(
+                    "a bitrate of {bps} bit/s is outside {} to {}",
+                    BITRATE_RANGE.start(),
+                    BITRATE_RANGE.end()
+                )));
+            }
+            Rate::Crf(q) if q > crate::MAX_CRF => {
+                return Err(Error::InvalidInput(format!("crf {q} is outside 0 to {}", crate::MAX_CRF)));
+            }
+            Rate::Crf(_) if cfg!(target_os = "macos") => {
+                return Err(Error::Unsupported(
+                    "VideoToolbox's H.264 has no constant-quality mode (OpenH264 on Linux and Windows has one): give `output.bitrate`"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
         if !size.0.is_multiple_of(2) || !size.1.is_multiple_of(2) {
             return Err(Error::InvalidInput(format!("a {}x{} picture has an odd side", size.0, size.1)));
         }
         let config = crate::EncoderConfig {
             fps,
-            bitrate_bps: bitrate_for(size, fps),
+            bitrate_bps: match rate {
+                Rate::Bitrate(bps) => bps,
+                Rate::Auto | Rate::Crf(_) => bitrate_for(size, fps),
+            },
+            crf: if let Rate::Crf(q) = rate { Some(q) } else { None },
             max_bitrate_bps: None,
             keyframe_interval: Duration::from_secs_f64(f64::from(keyframe_every.max(1)) / f64::from(fps.max(1))),
             max_size: None,

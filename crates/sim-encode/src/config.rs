@@ -41,6 +41,10 @@ pub struct EncoderConfig {
     /// one thread, not as many as the host has cores (which cut the picture into other slices).
     /// Slower; for a file made frame by frame. OpenH264 only: VideoToolbox's output is its own.
     pub deterministic: bool,
+    /// A constant quantizer, 0 (best) to 51, instead of an average bitrate: the picture's detail
+    /// sets the size, not a budget. OpenH264 holds the quantizer at this value (it has no CRF mode,
+    /// which also adapts it to the scene); VideoToolbox has no such mode and refuses it.
+    pub crf: Option<u8>,
 }
 
 impl Default for EncoderConfig {
@@ -54,6 +58,7 @@ impl Default for EncoderConfig {
             keyframe_interval: Duration::from_secs(2),
             max_size: None,
             deterministic: false,
+            crf: None,
         }
     }
 }
@@ -81,9 +86,15 @@ impl EncoderConfig {
         if self.max_size.is_some_and(|m| m < 16) {
             return Err(crate::Error::InvalidInput("max_size is below 16 pixels".into()));
         }
+        if self.crf.is_some_and(|q| q > MAX_CRF) {
+            return Err(crate::Error::InvalidInput(format!("crf {} is outside 0..={MAX_CRF}", self.crf.unwrap_or_default())));
+        }
         Ok(())
     }
 }
+
+/// The largest quantizer an H.264 encoder takes.
+pub const MAX_CRF: u8 = 51;
 
 /// The output size for an input of `width` x `height`: scaled down, aspect kept, when its longest
 /// edge is over `max_size`; both sides rounded down to even (4:2:0 chroma: VideoToolbox drops an
@@ -122,6 +133,8 @@ mod tests {
         assert_eq!(EncoderConfig { max_bitrate_bps: None, ..c.clone() }.clamp_bitrate(20_000_000), 20_000_000);
         assert!(c.validate().is_ok());
         assert!(EncoderConfig { fps: 0, ..c.clone() }.validate().is_err());
-        assert!(EncoderConfig { max_size: Some(8), ..c }.validate().is_err());
+        assert!(EncoderConfig { max_size: Some(8), ..c.clone() }.validate().is_err());
+        assert!(EncoderConfig { crf: Some(51), ..c.clone() }.validate().is_ok());
+        assert!(EncoderConfig { crf: Some(52), ..c }.validate().is_err());
     }
 }
