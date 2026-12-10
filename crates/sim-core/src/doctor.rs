@@ -83,6 +83,8 @@ pub struct Renderer {
     pub source: Option<String>,
     /// Why none can be chosen.
     pub problem: Option<String>,
+    /// `problem` is a bad `SIMEE_RENDERER` (the fix is to unset or correct it, not to install one).
+    pub bad_override: bool,
     /// The SDK's own `emulator/lib64` is the renderer in use although simee's renderer is
     /// installed: `(the SDK's lib64, simee's lib64)`.
     pub sdk_over_simee: Option<(String, String)>,
@@ -296,6 +298,13 @@ fn android(facts: &Facts, out: &mut Vec<Finding>) {
     }
 
     match (&a.renderer.problem, &a.renderer.source) {
+        (Some(why), _) if a.renderer.bad_override => out.push(row(
+            "android",
+            "renderer",
+            Level::Fail,
+            format!("no renderer: {why}"),
+            command("unset SIMEE_RENDERER   # or point it at a directory holding a valid renderer's lib64"),
+        )),
         (Some(why), _) => {
             out.push(row("android", "renderer", Level::Fail, format!("no renderer: {why}"), command("emu -provision-renderer")))
         }

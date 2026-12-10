@@ -126,12 +126,20 @@ fn images(sdk: &Path) -> Vec<core::Image> {
 /// The renderer an emulator would use for `sdk`, and whether it is the SDK's own `emulator/lib64`
 /// chosen over a renderer simee has installed.
 fn renderer(sdk: &Path) -> core::Renderer {
+    let over = std::env::var_os(emu_sdk::renderer::OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    renderer_with(sdk, over.as_deref())
+}
+
+/// [`renderer`] with `over` as `SIMEE_RENDERER`. The strict choice, never the lenient one: a bad
+/// override is reported (with where it came from), not hidden by a fall back.
+fn renderer_with(sdk: &Path, over: Option<&Path>) -> core::Renderer {
     use emu_sdk::renderer::{self, Source};
-    let over = std::env::var_os(renderer::OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
-    match renderer::choose(sdk, over.as_deref()) {
+    let named = over.map(|d| (d.to_path_buf(), renderer::OVERRIDE_ENV));
+    match renderer::choose_named(sdk, named) {
         Ok(Some(c)) => core::Renderer {
             source: Some(format!("{} ({})", c.lib64.display(), c.reason)),
             problem: None,
+            bad_override: false,
             sdk_over_simee: (c.source == Source::SdkPackage)
                 .then(|| renderer::installed(sdk).into_iter().next())
                 .flatten()
@@ -141,7 +149,7 @@ fn renderer(sdk: &Path) -> core::Renderer {
             problem: Some("the SDK has no emulator/lib64 and simee's renderer isn't installed".to_owned()),
             ..core::Renderer::default()
         },
-        Err(e) => core::Renderer { problem: Some(e), ..core::Renderer::default() },
+        Err(e) => core::Renderer { problem: Some(e), bad_override: over.is_some(), ..core::Renderer::default() },
     }
 }
 
@@ -366,5 +374,30 @@ mod tests {
         let simee_only = renderer(&sdk("simee-doctor-simee", false, true));
         assert!(simee_only.source.as_deref().is_some_and(|s| s.contains("simee")) && simee_only.sdk_over_simee.is_none());
         assert!(renderer(&sdk("simee-doctor-none", false, false)).problem.is_some());
+    }
+
+    /// `SIMEE_RENDERER` is judged by the strict choice: unset changes nothing, a good one is the
+    /// renderer, and an unknown value or a missing path is a problem naming the variable.
+    #[test]
+    fn the_renderer_override_is_judged_strictly() {
+        use emu_sdk::renderer::BACKEND;
+        let sdk = sdk("simee-doctor-ovr", true, false);
+        let unset = renderer_with(&sdk, None);
+        assert!(unset.problem.is_none() && !unset.bad_override && unset.source.is_some());
+
+        let good = sim_core::scratch::Scratch::new("simee-doctor-ovr-good");
+        std::fs::write(good.join(BACKEND), b"x").expect("backend");
+        let ok = renderer_with(&sdk, Some(good.as_ref()));
+        assert!(ok.problem.is_none() && !ok.bad_override, "{ok:?}");
+        assert!(ok.source.as_deref().is_some_and(|s| s.contains("SIMEE_RENDERER")), "{ok:?}");
+
+        for bad in [Path::new("bogus"), &sdk.join("missing")] {
+            let r = renderer_with(&sdk, Some(bad));
+            let why = r.problem.expect("a bad override is a problem");
+            assert!(r.bad_override && why.contains("not a directory") && why.contains("SIMEE_RENDERER"), "{why}");
+        }
+        let empty = sim_core::scratch::Scratch::new("simee-doctor-ovr-empty");
+        let r = renderer_with(&sdk, Some(empty.as_ref()));
+        assert!(r.bad_override && r.problem.is_some_and(|w| w.contains(BACKEND)));
     }
 }
