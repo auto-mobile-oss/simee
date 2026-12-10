@@ -6,6 +6,7 @@
 //! files, the host and the installed tools, so tests cover them without running cargo.
 
 pub mod desktop_app;
+pub mod lanes;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -112,7 +113,16 @@ pub fn run(args: &[String]) -> Result<(), Failure> {
     let have = Tools::probe(&root);
     let changed = changed_files(&root);
     let steps = plan(mode, &host, &have, &changed);
-    execute(&root, &steps)
+    // What CI's own scoping says the change reaches (docs/development.md "What a pull request
+    // runs"), worked out beside the first steps: CI skips the jobs it can't reach, so do we.
+    let base = merge_base(&root);
+    let scope =
+        lanes::LazyScope::new(
+            || {
+                if have.python { lanes::Scope::probe(&root, base.as_deref(), &changed) } else { lanes::Scope::EVERYTHING }
+            },
+        );
+    execute(&root, &steps, &scope)
 }
 
 /// The operating system a check runs on, as `std::env::consts::OS` names it.
@@ -196,6 +206,12 @@ pub struct Step {
     /// Print the step's output as it runs instead of holding it until it ends, so a hung test
     /// shows in the log (#509). Only set on Windows; macOS and Linux keep the buffered output.
     pub stream: bool,
+    /// The CI job this step stands for: skipped when the change can't reach it (`lanes::Scope`).
+    /// Set by [`plan`] in `Mode::Changed` only, and only when git named the changed files.
+    pub gate: Option<lanes::Gate>,
+    /// Run only when no light step is running or waiting: the tests have timing-sensitive cases (adb
+    /// handshakes, deadlines) that fail when linters and python checks take the CPUs.
+    pub alone: bool,
 }
 
 /// A step that is not run, and why (printed as `skipped: ...`).
@@ -220,6 +236,8 @@ fn step(label: &str, program: &str, args: &[&str]) -> Planned {
         args: args.iter().map(|a| (*a).into()).collect(),
         dir: None,
         stream: false,
+        gate: None,
+        alone: false,
     })
 }
 
@@ -260,7 +278,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 35] = [
+pub const SHARED_LABELS: [&str; 36] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -282,6 +300,7 @@ pub const SHARED_LABELS: [&str; 35] = [
     "apt-install test",
     "cache-usage test",
     "ci-scope test",
+    "lint test",
     "fmt",
     "fmt (desktop)",
     "desktop lockfile",
@@ -299,7 +318,7 @@ pub const SHARED_LABELS: [&str; 35] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 21;
+const STUB_TESTS: usize = 22;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -327,9 +346,13 @@ const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
 /// The steps for `mode` on `host` with `have` installed and `changed` files since the merge base.
 pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Planned> {
     let mut steps = Vec::new();
+    // shellcheck reads the scripts the change can affect, not all of them (CI checks them all):
+    // `scripts/lint.sh --changed`. With --all, or when git can't name the change, it reads every one.
+    let lint_flags: &[&str] = if mode != Mode::All && !changed.is_empty() { &["--changed"] } else { &[] };
     for tool in LINTERS {
         if have.linters.contains(&tool) {
-            steps.push(step(tool, "bash", &["scripts/lint.sh", tool]));
+            let args: Vec<&str> = ["scripts/lint.sh"].into_iter().chain(lint_flags.iter().copied()).chain([tool]).collect();
+            steps.push(step(tool, "bash", &args));
         } else {
             let why = if !have.bash { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
             steps.push(skip(tool, &why));
@@ -382,6 +405,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
         // Needs python3 too: with none it says it skipped and passes.
         steps.push(step("ci-scope test", "bash", &["scripts/test-ci-scope.sh"]));
+        // The linters against seeded defects (a fixture repository); each one it lacks is a skip line.
+        steps.push(step("lint test", "bash", &["scripts/test-lint.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
@@ -528,6 +553,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 args: args.iter().map(|a| (*a).into()).collect(),
                 dir: Some("desktop"),
                 stream: false,
+                gate: None,
+                alone: false,
             })
         };
         steps.push(desktop("desktop clippy", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
@@ -563,7 +590,38 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
+    if mode == Mode::Changed && !changed.is_empty() {
+        gate_steps(&mut steps, host);
+    }
+    for planned in &mut steps {
+        if let Planned::Run(step) = planned {
+            step.alone = matches!(step.label.as_str(), "tests" | "desktop tests");
+        }
+    }
     steps
+}
+
+/// Ties the steps that stand for one of CI's scoped jobs to its scope (`lanes::Gate`): CI's
+/// `linux` job is clippy, rustdoc and the tests on a Linux runner, its macOS lint is `lint`, and
+/// the cross-lint of the Mac targets runs for `lint`. The Windows clippy, the wasm check, fmt, the
+/// lockfiles and the linters stay ungated: CI runs them for every change (or has its own paths).
+fn gate_steps(steps: &mut [Planned], host: &Host) {
+    use lanes::Gate;
+    let host_gate = match host.os.as_str() {
+        "linux" => Some(Gate::Linux),
+        // A Mac's own lint and tests are CI's macOS job, which `lint` is the superset of.
+        "macos" => Some(Gate::Lint),
+        _ => None,
+    };
+    for planned in steps {
+        let Planned::Run(step) = planned else { continue };
+        step.gate = match step.label.as_str() {
+            "clippy" | "rustdoc" | "tests" => host_gate,
+            l if l.starts_with("clippy (") && l.contains("-apple-darwin") => Some(Gate::Lint),
+            l if l.starts_with("clippy (") && l.contains("-unknown-linux-gnu") => Some(Gate::Linux),
+            _ => None,
+        };
+    }
 }
 
 /// What to do when a step fails, where its own output doesn't say. `scripts/check.sh`'s
@@ -610,51 +668,96 @@ pub fn slowest_summary(timings: &[(String, Duration)], limit: usize) -> Vec<Stri
     lines
 }
 
-fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
+/// A step that ran: whether it passed, and how long it took.
+struct Finished {
+    passed: bool,
+    elapsed: Duration,
+}
+
+/// Runs one step and prints its start, its end and (when it failed) what it said, each as one
+/// write so lines from steps on other threads don't interleave.
+fn run_step(root: &Path, step: &Step) -> Finished {
+    // A whole line, so a step that hangs is named in the log (stdout is line-buffered).
+    println!("xtask: {} ... start", step.label);
+    let start = Instant::now();
+    let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
+    let mut command = Command::new(&step.program);
+    command.args(&step.args).current_dir(&dir);
+    let (status, captured) = if step.stream {
+        (command.status().map(|s| s.success()), None)
+    } else {
+        match command.output() {
+            Ok(o) => (Ok(o.status.success()), Some(o)),
+            Err(e) => (Err(e), None),
+        }
+    };
+    let elapsed = start.elapsed();
+    let secs = elapsed.as_secs();
+    let mut report = format!("{}\n", timing_line(&step.label, elapsed));
+    let passed = match status {
+        Ok(true) => {
+            let _ = writeln!(report, "check: {:<40}ok  ({secs}s)", step.label);
+            true
+        }
+        Ok(false) => {
+            let _ = write!(report, "check: {:<40}FAILED ({secs}s)\n\n", step.label);
+            if let Some(o) = captured {
+                let _ = writeln!(report, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            }
+            let _ = write!(report, "\n  rerun: {}", rerun(step));
+            if let Some(fix) = fix_hint(&step.label) {
+                let _ = write!(report, "\n  fix: {fix}");
+            }
+            false
+        }
+        Err(e) => {
+            let _ = write!(report, "check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
+            false
+        }
+    };
+    println!("{}", report.trim_end());
+    Finished { passed, elapsed }
+}
+
+/// Runs the plan: skip lines and notes first, then the steps (the cargo ones one after another,
+/// the light ones beside them: [`lanes`]), then the summary. A failed step doesn't stop the rest
+/// (scripts/check.sh does the same): the list of failures is the end of the run.
+fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() -> lanes::Scope + Sync>) -> Result<(), Failure> {
     let total = Instant::now();
-    // A failed step doesn't stop the rest (scripts/check.sh does the same): the list is the end of the run.
-    let mut failed: Vec<&str> = Vec::new();
-    let mut timings: Vec<(String, Duration)> = Vec::new();
     for planned in steps {
         match planned {
             Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
             Planned::Note { label, text } => println!("check: {label:<40}note: {text}"),
-            Planned::Run(step) => {
-                // A whole line, so a step that hangs is named in the log (stdout is line-buffered).
-                println!("xtask: {} ... start", step.label);
-                let start = Instant::now();
-                let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
-                let mut command = Command::new(&step.program);
-                command.args(&step.args).current_dir(&dir);
-                let (status, captured) = if step.stream {
-                    (command.status().map(|s| s.success()), None)
-                } else {
-                    match command.output() {
-                        Ok(o) => (Ok(o.status.success()), Some(o)),
-                        Err(e) => (Err(e), None),
-                    }
-                };
-                let elapsed = start.elapsed();
-                let secs = elapsed.as_secs();
-                println!("{}", timing_line(&step.label, elapsed));
-                timings.push((step.label.clone(), elapsed));
-                match status {
-                    Ok(true) => println!("check: {:<40}ok  ({secs}s)", step.label),
-                    Ok(false) => {
-                        println!("check: {:<40}FAILED ({secs}s)\n", step.label);
-                        if let Some(o) = captured {
-                            println!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                        }
-                        println!("\n  rerun: {}", rerun(step));
-                        print_fix(step);
-                        failed.push(&step.label);
-                    }
-                    Err(e) => {
-                        println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
-                        failed.push(&step.label);
-                    }
+            Planned::Run(_) => {}
+        }
+    }
+    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let outcomes = lanes::schedule(
+        steps,
+        lanes::light_workers(cpus),
+        &|step: &Step| run_step(root, step),
+        &|gate| scope.get().closed(gate),
+        // The scope takes a while to work out (a python pass over the tree): start it now, so the
+        // first gated step finds it done.
+        || {
+            if steps.iter().any(|p| matches!(p, Planned::Run(s) if s.gate.is_some())) {
+                scope.get();
+            }
+        },
+    );
+    let mut failed: Vec<&str> = Vec::new();
+    let mut timings: Vec<(String, Duration)> = Vec::new();
+    for (planned, outcome) in steps.iter().zip(&outcomes) {
+        let Planned::Run(step) = planned else { continue };
+        match outcome {
+            lanes::Outcome::Ran(done) => {
+                timings.push((step.label.clone(), done.elapsed));
+                if !done.passed {
+                    failed.push(&step.label);
                 }
             }
+            lanes::Outcome::GateClosed(why) => println!("check: {:<40}skipped: {why}", step.label),
+            lanes::Outcome::NotRun => {}
         }
     }
     if !timings.is_empty() {
@@ -668,12 +771,6 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     }
     println!("check: all passed in {}s", total.elapsed().as_secs());
     Ok(())
-}
-
-fn print_fix(step: &Step) {
-    if let Some(fix) = fix_hint(&step.label) {
-        println!("  fix: {fix}");
-    }
 }
 
 fn rerun(step: &Step) -> String {
@@ -707,13 +804,11 @@ fn output(root: &Path, program: &str, args: &[&str]) -> Option<String> {
 /// Files changed since the merge base with `origin/main`, plus uncommitted and untracked ones
 /// (as `scripts/check.sh` lists them). Empty when git can't say.
 pub fn changed_files(root: &Path) -> Vec<String> {
-    let base = output(root, "git", &["merge-base", "HEAD", "origin/main"])
-        .or_else(|| output(root, "git", &["rev-parse", "HEAD~1"]))
-        .map_or_else(|| "HEAD".to_owned(), |s| s.trim().to_owned());
-    let range = format!("{base}...HEAD");
+    let range = format!("{}...HEAD", merge_base(root).unwrap_or_else(|| "HEAD".to_owned()));
+    // No renames: a moved file is its old path and its new one, as `ci-scope.py` (and CI) read it.
     let mut files: Vec<String> = [
-        vec!["diff", "--name-only", range.as_str()],
-        vec!["diff", "--name-only", "HEAD"],
+        vec!["diff", "--no-renames", "--name-only", range.as_str()],
+        vec!["diff", "--no-renames", "--name-only", "HEAD"],
         vec!["ls-files", "--others", "--exclude-standard"],
     ]
     .iter()
@@ -723,6 +818,14 @@ pub fn changed_files(root: &Path) -> Vec<String> {
     files.sort();
     files.dedup();
     files
+}
+
+/// The commit the change is measured from: the merge base with `origin/main`, else the parent of
+/// `HEAD` (as `scripts/check.sh` does). `None` when git can't say either.
+pub fn merge_base(root: &Path) -> Option<String> {
+    output(root, "git", &["merge-base", "HEAD", "origin/main"])
+        .or_else(|| output(root, "git", &["rev-parse", "HEAD~1"]))
+        .map(|s| s.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -831,6 +934,7 @@ mod tests {
                 "apt-install test",
                 "cache-usage test",
                 "ci-scope test",
+                "lint test",
                 "build",
             ]
         );
@@ -839,6 +943,122 @@ mod tests {
         assert!(labels(&plan(Mode::All, &linux(), &all_tools(), &files(&["README.md"]))).contains(&"tests"));
         assert!(labels(&plan(Mode::Changed, &linux(), &all_tools(), &[])).contains(&"tests"));
         assert!(!docs_only(&files(&["README.md", "src/lib.rs"])));
+    }
+
+    fn gates(steps: &[Planned]) -> Vec<(String, Option<lanes::Gate>)> {
+        steps
+            .iter()
+            .filter_map(|p| if let Planned::Run(s) = p { Some((s.label.clone(), s.gate)) } else { None })
+            .filter(|(_, g)| g.is_some())
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_run_ties_the_build_to_ci_s_scopes_on_linux() {
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
+        use lanes::Gate::{Lint, Linux};
+        assert_eq!(
+            gates(&steps),
+            [
+                ("clippy".to_owned(), Some(Linux)),
+                ("rustdoc".to_owned(), Some(Linux)),
+                ("clippy (aarch64-apple-darwin)".to_owned(), Some(Lint)),
+                ("clippy (x86_64-apple-darwin)".to_owned(), Some(Lint)),
+                ("tests".to_owned(), Some(Linux)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mac_gates_its_own_lint_and_tests_on_lint_and_the_linux_cross_lint_on_linux() {
+        let mut have = all_tools();
+        have.targets.push("x86_64-unknown-linux-gnu".into());
+        let steps = plan(Mode::Changed, &Host { os: "macos".into() }, &have, &files(&["crates/sim-core/src/lib.rs"]));
+        use lanes::Gate::{Lint, Linux};
+        assert_eq!(
+            gates(&steps),
+            [
+                ("clippy".to_owned(), Some(Lint)),
+                ("rustdoc".to_owned(), Some(Lint)),
+                ("clippy (x86_64-unknown-linux-gnu)".to_owned(), Some(Linux)),
+                ("tests".to_owned(), Some(Lint)),
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_gated_for_quick_all_windows_or_a_change_git_could_not_name() {
+        let rust = files(&["crates/sim-core/src/lib.rs"]);
+        assert!(gates(&plan(Mode::Quick, &linux(), &all_tools(), &rust)).is_empty());
+        assert!(gates(&plan(Mode::All, &linux(), &all_tools(), &rust)).is_empty());
+        assert!(gates(&plan(Mode::Changed, &linux(), &all_tools(), &[])).is_empty());
+        // Windows has its own CI job and its own paths: the host steps always run there; the
+        // Windows cross-clippy and the wasm check, the same for every host, are never gated.
+        assert!(gates(&plan(Mode::Changed, &windows(), &all_tools(), &rust)).is_empty());
+        let linux_steps = plan(Mode::Changed, &linux(), &all_tools(), &rust);
+        for label in [WINDOWS_TARGET, WASM_TARGET, "fmt"] {
+            assert!(gates(&linux_steps).iter().all(|(l, _)| !l.contains(label)), "{label} is gated");
+        }
+    }
+
+    /// A closed gate skips exactly the steps it names, and the same plan with the scope open runs
+    /// them: the skip rule can't hide a step whose inputs changed.
+    #[test]
+    fn a_closed_scope_skips_the_gated_steps_and_an_open_one_runs_them() {
+        use lanes::{Outcome, Scope, schedule};
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["desktop/src/main.rs"]));
+        let ran = |scope: Scope| {
+            let seen = std::sync::Mutex::new(Vec::new());
+            let out = schedule(&steps, 1, &|s: &Step| seen.lock().expect("seen").push(s.label.clone()), &|g| scope.closed(g), || {});
+            let skipped: Vec<&str> = steps
+                .iter()
+                .zip(&out)
+                .filter_map(|(p, o)| match (p, o) {
+                    (Planned::Run(s), Outcome::GateClosed(_)) => Some(s.label.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (seen.into_inner().expect("seen"), skipped.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        };
+        // A desktop change CI's linux job doesn't build (ci-scope: linux=false, lint=false).
+        let (ran_closed, skipped) = ran(Scope { linux: false, lint: false });
+        assert_eq!(skipped, ["clippy", "rustdoc", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]);
+        for label in ["fmt", "clippy (x86_64-pc-windows-msvc)", "desktop clippy", "desktop tests"] {
+            assert!(ran_closed.iter().any(|l| l == label), "{label} must still run: {ran_closed:?}");
+        }
+        // The same change once the scope says the linux job builds it: nothing is skipped.
+        let (ran_open, skipped_open) = ran(Scope::EVERYTHING);
+        assert!(skipped_open.is_empty());
+        for label in ["clippy", "rustdoc", "tests", "clippy (aarch64-apple-darwin)"] {
+            assert!(ran_open.iter().any(|l| l == label), "{label} must run when its inputs changed: {ran_open:?}");
+        }
+    }
+
+    fn linter_args(steps: &[Planned], label: &str) -> Vec<String> {
+        steps.iter().find_map(|p| if let Planned::Run(s) = p { (s.label == label).then(|| s.args.clone()) } else { None }).expect(label)
+    }
+
+    /// shellcheck reads only the scripts the change can affect when git named the change, and every
+    /// script otherwise (--all, or no list of changes): the skip never applies where CI's own run would differ.
+    #[test]
+    fn shellcheck_reads_the_changed_scripts_unless_all_or_git_could_not_say() {
+        let rust = files(&["crates/sim-core/src/lib.rs"]);
+        for mode in [Mode::Changed, Mode::Quick] {
+            assert_eq!(
+                linter_args(&plan(mode, &linux(), &all_tools(), &rust), "shellcheck"),
+                ["scripts/lint.sh", "--changed", "shellcheck"]
+            );
+        }
+        assert_eq!(linter_args(&plan(Mode::All, &linux(), &all_tools(), &rust), "shellcheck"), ["scripts/lint.sh", "shellcheck"]);
+        assert_eq!(linter_args(&plan(Mode::Changed, &linux(), &all_tools(), &[]), "shellcheck"), ["scripts/lint.sh", "shellcheck"]);
+    }
+
+    #[test]
+    fn the_tests_run_alone_after_the_light_steps() {
+        let steps = plan(Mode::All, &linux(), &all_tools(), &[]);
+        let alone: Vec<&str> =
+            steps.iter().filter_map(|p| if let Planned::Run(s) = p { s.alone.then_some(s.label.as_str()) } else { None }).collect();
+        assert_eq!(alone, ["tests", "desktop tests"]);
     }
 
     #[test]
@@ -1127,7 +1347,15 @@ mod tests {
             !labels(&plan(Mode::Changed, &windows(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]))).contains(&"desktop tests")
         );
         assert_eq!(
-            rerun(&Step { label: "x".into(), program: "cargo".into(), args: vec!["test".into()], dir: Some("desktop"), stream: false }),
+            rerun(&Step {
+                label: "x".into(),
+                program: "cargo".into(),
+                args: vec!["test".into()],
+                dir: Some("desktop"),
+                stream: false,
+                gate: None,
+                alone: false
+            }),
             "cd desktop && cargo test"
         );
     }
