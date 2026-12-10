@@ -880,6 +880,11 @@ fn structured(value: Value, era: Era) -> Value {
 /// base64 in text; everything else is its JSON as text (`ok` for nothing), and as
 /// `structuredContent` (what the tool's output schema describes).
 pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
+    result_with(name, outcome, era, short_text_enabled())
+}
+
+/// [`result`] with the short text for big results (`short_text`) decided by the caller.
+pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_text: bool) -> Value {
     let value = match outcome {
         Ok(value) => value,
         Err(message) => return json!({"content": [{"type": "text", "text": message}], "isError": true}),
@@ -930,7 +935,7 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
     }
     let text = if value.is_null() {
         "ok".to_owned()
-    } else if let Some(summary) = (era == Era::Modern).then(|| summary_text(&value)).flatten() {
+    } else if let Some(summary) = (short_text && era == Era::Modern).then(|| summary_text(&value)).flatten() {
         summary
     } else {
         lifecycle_text(name, &value)
@@ -938,12 +943,24 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
     json!({"content": [{"type": "text", "text": text}], "structuredContent": structured(value, era)})
 }
 
-/// A result over this many bytes of JSON is sent to a current-revision client as structure only.
+/// The environment variable that opts a server in to the short text for big results: `1` or `true`.
+/// The MCP specification only says a server returning `structuredContent` SHOULD also return the
+/// JSON as text, so a host may show the model nothing but `content`: the full text stays the default.
+pub const SHORT_TEXT_ENV: &str = "SIMEE_MCP_SHORT_TEXT";
+
+/// Whether [`SHORT_TEXT_ENV`] opts this process in (read once).
+fn short_text_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(SHORT_TEXT_ENV).is_ok_and(|v| matches!(v.trim(), "1" | "true")))
+}
+
+/// With the short text on, a result over this many bytes of JSON is sent to a current-revision client as structure only.
 const SUMMARY_OVER: usize = 4096;
 
-/// The one-line text of a result too big to send twice. The current revision's clients read
-/// `structuredContent` (the older ones may not), so the text names what is in it: `ok: 1432 nodes,
-/// 3 windows; full result in structuredContent`. `None` while the JSON fits in [`SUMMARY_OVER`].
+/// The one-line text of a result too big to send twice, for a server opted in to it. The text names
+/// what `structuredContent` holds, and keeps every top-level scalar (`next_cursor`, `total`,
+/// `truncated`, ids) so a page can be followed from the text alone: `ok: 1432 nodes, 3 windows;
+/// full result in structuredContent`. `None` while the JSON fits in [`SUMMARY_OVER`].
 fn summary_text(value: &Value) -> Option<String> {
     // Count first and serialize only past the cap's worth: a small result pays nothing here.
     if !exceeds(value, SUMMARY_OVER) {
@@ -962,6 +979,11 @@ fn summary_text(value: &Value) -> Option<String> {
                     && !matches!(key.as_str(), "node" | "children")
                 {
                     parts.push(format!("{} {key}", items.len()));
+                }
+            }
+            for (key, v) in fields {
+                if !v.is_array() && !v.is_object() {
+                    parts.push(format!("{key}={v}"));
                 }
             }
         }

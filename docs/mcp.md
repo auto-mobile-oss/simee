@@ -170,7 +170,7 @@ crate:
   reads are scanned from their source, since that backend only builds on macOS.
 - The output schema says what the result is (`sim_api::output_schema`, from a line per method in
   `crates/sim-api/src/outputs.rs`, which a test checks against the results of fake Android devices
-  and the listings), and every result carries it as `structuredContent` beside the JSON text. A
+  and the listings), and every result carries it as `structuredContent` beside the JSON text (a one-line summary instead, for a big result, when `SIMEE_MCP_SHORT_TEXT=1`). A
   method with nothing to report answers `ok` and `{}`. For the current revision `structuredContent`
   is the result as it is (an array for `devices`); for 2025-11-25 and 2025-06-18 it is an object,
   with anything else under `result`, and the output schema says the same. 2025-03-26 has no output
@@ -208,7 +208,7 @@ crate:
   the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
-  `structuredContent`.
+  `structuredContent` (the text a summary line with `SIMEE_MCP_SHORT_TEXT=1`, for a big result).
 - `screenshot` and `contrast_check` take `simulate` (a color-vision deficiency or `blur`) and `severity`: the image, and for `contrast_check` the judgment, are of the screen as that viewer sees it, computed on the host (docs/api.md "screenshot").
 - `contrast_check` is held to the same rule: no `path`, and each annotated PNG (one per appearance
   with `appearance: both`) is an image block, so the findings, a few lines of JSON, are the only
@@ -978,14 +978,16 @@ inside a device's boot (settled), bytes for `install`, `export` and `import`, an
 `memtools.rs`) and are not here yet.
 - A `boot`, `boot_many`, `create` or `clone` result carries `admission` (and `pacing`) in
   `structuredContent` only; the text is one line, such as `ok (admit)`, so it doesn't repeat them.
-- A result over 4 KB of JSON (an `observe` tree, `logs`, `devices`, `info`) is not sent twice to a
-  current-revision client: the text is one line, such as `ok: 1432 nodes, 3 windows; full result in
-  structuredContent`, and the whole result is `structuredContent`. Clients on the older revisions,
-  which may not read `structuredContent`, keep the full JSON as text, and so does any result at or
-  under 4 KB. The gate is the request's era: the current revision requires clients to accept
-  `structuredContent`, and MCP has no finer capability flag to check. It halves the bytes of each such
-  result (Linux VM, unoptimized build: 100 nodes 27.0 KB to 13.6 KB, 500 nodes 136.6 KB to 68.4 KB,
-  2000 nodes 553.6 KB to 276.9 KB).
+- A result's text is its full JSON by default, because the specification only says a server
+  returning `structuredContent` SHOULD also return the JSON as text, and a host may pass the model
+  nothing but `content`. A server started with `SIMEE_MCP_SHORT_TEXT=1` (or `true`) sends a
+  current-revision client a result over 4 KB of JSON (an `observe` tree, `logs`, `devices`, `info`) as
+  one line of text and the whole result as `structuredContent`, such as `ok: 1432 nodes, 3 windows;
+  full result in structuredContent`. The line keeps every top-level scalar (`next_cursor`, `total`,
+  `truncated`, ids): `ok: 100 items, next_cursor="c-42", total=900; full result in structuredContent`.
+  Use it only with a host that reads `structuredContent`. Older revisions and results at or under
+  4 KB always keep the full text. It halves the bytes of each such result (Linux VM, unoptimized
+  build: 100 nodes 27.0 KB to 13.6 KB, 500 nodes 136.6 KB to 68.4 KB, 2000 nodes 553.6 KB to 276.9 KB).
 - At most 8 task calls run at once; a ninth is refused with a tool error until one ends. A
   canceled task's call counts until it has stopped (an install until it ends), so cancelling
   makes room only as calls stop. Finished tasks are kept for an hour.
