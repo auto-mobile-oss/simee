@@ -184,7 +184,20 @@ impl PipeService for SensorService {
             crate::device_thread();
             if s.on_change {
                 let mut last = HashMap::new();
-                while let Some(batch) = s.next_change(&sensors, &mut last) {
+                while let Some(mut batch) = s.next_change(&sensors, &mut last) {
+                    if let Some(clock) = clock.as_ref().filter(|c| c.is_frozen()) {
+                        // Parked: held until the resume, then sent with the values current then,
+                        // so the guest gets one batch, not the stale ones a console queued.
+                        if !wait_thawed(clock, &s) {
+                            return;
+                        }
+                        for (name, vals) in &mut batch {
+                            if let Some(now) = sensors.get(name) {
+                                last.insert(name.clone(), now.clone());
+                                *vals = now;
+                            }
+                        }
+                    }
                     let mut out = Vec::new();
                     for (name, vals) in batch {
                         frame(&mut out, event_line(&name, &vals).as_bytes());
@@ -205,8 +218,8 @@ impl PipeService for SensorService {
             while let Some(enabled) = s.next_tick() {
                 if let Some(clock) = clock.as_ref().filter(|c| c.is_frozen()) {
                     // Parked: the guest reads nothing, so ticks would pile up in its pipe and
-                    // arrive stale at the resume. Wait for it (a close is seen within a second).
-                    while clock.wait_thawed(THAW_CHECK) && !s.stop.load(Ordering::SeqCst) {}
+                    // arrive stale at the resume. Wait for it.
+                    wait_thawed(clock, &s);
                     continue;
                 }
                 let mut out = Vec::new();
@@ -225,8 +238,19 @@ impl PipeService for SensorService {
     }
 }
 
-/// How often a stock feed waiting out a frozen guest checks that its pipe is still open.
+/// How often a feed waiting out a frozen guest checks that its pipe is still open.
 const THAW_CHECK: Duration = Duration::from_secs(1);
+
+/// Waits while the guest is frozen; whether it thawed (`false`: the pipe closed meanwhile, seen
+/// within a [`THAW_CHECK`]).
+fn wait_thawed(clock: &crate::clock::GuestClock, s: &Stream) -> bool {
+    while clock.wait_thawed(THAW_CHECK) {
+        if s.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+    }
+    !s.stop.load(Ordering::SeqCst)
+}
 
 /// `<protocol name>:<v>[:<v>...]`, the event line for sensor `name` (as the HAL enabled it).
 fn event_line(name: &str, vals: &[f32]) -> String {
@@ -458,6 +482,61 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "events again after the resume");
         assert!(resumed.elapsed() < Duration::from_secs(1), "a resume wakes the feed: {:?}", resumed.elapsed());
         pipe.closed();
+    }
+
+    #[test]
+    fn a_frozen_guest_gets_no_on_change_batch_and_the_current_values_at_its_resume() {
+        // #2717 review: a console `sensor set` on a parked device queued a batch the guest could
+        // only read, stale, at its resume. Held instead; the resume sends what is current.
+        let clock = Arc::new(crate::clock::GuestClock::new());
+        let _gate = clock.bind(Arc::new(Host(Instant::now())), 0);
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let svc = SensorService { sensors: sensors.clone(), clock: Some(clock.clone()) };
+        let mut pipe = svc.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut req = Vec::new();
+        frame(&mut req, b"set-delay:10");
+        frame(&mut req, b"set:light:1");
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("enable"), ["light:400"]);
+        clock.freeze().expect("freeze");
+        assert!(sensors.set("light", vec![5.0]));
+        assert_eq!(batch(&rx, Duration::from_millis(300)), None, "nothing queued while frozen");
+        assert!(sensors.set("light", vec![6.0]));
+        assert_eq!(batch(&rx, Duration::from_millis(100)), None, "nothing queued while frozen");
+        clock.resume().expect("resume");
+        let resumed = Instant::now();
+        assert_eq!(batch(&rx, Duration::from_secs(2)).expect("at the resume"), ["light:6"], "the current value, once");
+        assert!(resumed.elapsed() < Duration::from_secs(1), "a resume wakes the feed: {:?}", resumed.elapsed());
+        assert_eq!(batch(&rx, Duration::from_millis(100)), None, "no stale batch behind it");
+        pipe.closed();
+    }
+
+    #[test]
+    fn a_closed_on_change_pipe_stops_waiting_out_a_freeze() {
+        let clock = Arc::new(crate::clock::GuestClock::new());
+        let _gate = clock.bind(Arc::new(Host(Instant::now())), 0);
+        let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let svc = SensorService { sensors: sensors.clone(), clock: Some(clock.clone()) };
+        let mut pipe = svc.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut req = Vec::new();
+        frame(&mut req, b"set:light:1");
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        assert!(batch(&rx, Duration::from_secs(2)).is_some(), "enable");
+        clock.freeze().expect("freeze");
+        assert!(sensors.set("light", vec![5.0]));
+        std::thread::sleep(Duration::from_millis(50));
+        pipe.closed();
+        drop(pipe);
+        // The thread sees the close within a thaw check and lets go of its stream.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let live = || sensors.watchers.lock().expect("watchers").iter().filter(|w| w.strong_count() > 0).count();
+        while live() > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(live(), 0, "the feed thread exited while the guest stayed frozen");
+        assert_eq!(batch(&rx, Duration::from_millis(50)), None);
     }
 
     #[test]

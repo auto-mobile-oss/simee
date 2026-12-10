@@ -5,6 +5,7 @@
 //! The steps are data ([`plan`]) and the decisions behind them are pure functions of the changed
 //! files, the host and the installed tools, so tests cover them without running cargo.
 
+pub mod bound;
 pub mod desktop_app;
 pub mod lanes;
 
@@ -104,10 +105,21 @@ pub fn run(args: &[String]) -> Result<(), Failure> {
     if args.first().map(String::as_str) == Some("desktop-app") {
         return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
     }
+    if let [task, pid_file] = args
+        && task == "bound-probe"
+    {
+        return bound::probe(pid_file).map_err(|e| Failure::Usage(e.to_string()));
+    }
     if args == ["docs"] {
         return regenerate_docs(&repo_root());
     }
     let mode = parse(args)?;
+    if let Some(warning) = std::env::var(bound::OVERRIDE_VAR).ok().as_deref().and_then(bound::override_warning) {
+        eprintln!("{warning}");
+    }
+    if let Err(e) = bound::stop_on_signals() {
+        eprintln!("xtask: warning: Ctrl-C will not stop the running steps: {e}");
+    }
     let root = repo_root();
     let host = Host::current();
     let have = Tools::probe(&root);
@@ -516,7 +528,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     // Where bash runs, the tests go through `scripts/check-tmp-leaks.sh` as in check.sh: a test
     // that leaves a directory in $TMPDIR fails the step (#2754, #3087).
-    let cargo_tests: Vec<&str> = if have.nextest {
+    // On Windows the workspace run leaves xtask out: `cargo xtask` is running `target\debug\xtask.exe`,
+    // and a workspace build unifies features differently from `-p xtask` (sim-winpipe's `testing`,
+    // from sim-api's tests), so it would relink the running exe and fail with "Access is denied".
+    // xtask's own tests run as the step after (`-p xtask` builds the features `cargo xtask` did).
+    let mut cargo_tests: Vec<&str> = if have.nextest {
         vec![
             "cargo",
             "nextest",
@@ -532,6 +548,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     } else {
         vec!["cargo", "test", "--workspace", "--no-fail-fast", "--quiet"]
     };
+    if host.os == "windows" {
+        let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
+        cargo_tests.splice(at..at, ["--exclude", "xtask"]);
+    }
     let mut tests = if have.bash && host.os != "windows" {
         let mut args = vec!["scripts/check-tmp-leaks.sh", "--"];
         args.extend(&cargo_tests);
@@ -543,6 +563,9 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         s.stream = host.os == "windows" && !have.nextest;
     }
     steps.push(tests);
+    if host.os == "windows" {
+        steps.push(step("xtask tests", "cargo", &["test", "--package", "xtask", "--quiet"]));
+    }
     if host.os == "macos" {
         steps.push(step(
             "release imports",
@@ -674,6 +697,18 @@ pub fn slowest_summary(timings: &[(String, Duration)], limit: usize) -> Vec<Stri
     lines
 }
 
+/// The error a step that outran its budget fails with: names the step, the budget and the override.
+fn timed_out(label: &str, budget: Duration) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "step `{label}` hung: still running after {} s, killed with its process tree ({} sets the budget in seconds)",
+            budget.as_secs(),
+            bound::OVERRIDE_VAR
+        ),
+    )
+}
+
 /// A step that ran: whether it passed, and how long it took.
 struct Finished {
     passed: bool,
@@ -689,13 +724,11 @@ fn run_step(root: &Path, step: &Step) -> Finished {
     let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
     let mut command = Command::new(&step.program);
     command.args(&step.args).current_dir(&dir);
-    let (status, captured) = if step.stream {
-        (command.status().map(|s| s.success()), None)
-    } else {
-        match command.output() {
-            Ok(o) => (Ok(o.status.success()), Some(o)),
-            Err(e) => (Err(e), None),
-        }
+    let budget = bound::budget(&step.label, std::env::var(bound::OVERRIDE_VAR).ok().as_deref());
+    let (status, captured) = match bound::run_bounded(&mut command, budget, step.stream) {
+        Ok(bound::Ended::Exited { status, output }) => (Ok(status.success()), output),
+        Ok(bound::Ended::TimedOut) => (Err(timed_out(&step.label, budget)), None),
+        Err(e) => (Err(e), None),
     };
     let elapsed = start.elapsed();
     let secs = elapsed.as_secs();
@@ -1068,18 +1101,47 @@ mod tests {
     }
 
     #[test]
+    fn windows_tests_leave_the_running_xtask_out_and_test_it_on_its_own() {
+        for nextest in [false, true] {
+            let have = Tools { nextest, ..all_tools() };
+            let steps = plan(Mode::Quick, &windows(), &have, &[]);
+            let run = |label: &str| {
+                steps.iter().find_map(|s| match s {
+                    Planned::Run(s) if s.label == label => Some(s.args.join(" ")),
+                    _ => None,
+                })
+            };
+            let tests = run("tests").expect("tests");
+            assert!(tests.contains("--workspace --exclude xtask"), "{tests}");
+            assert_eq!(run("xtask tests").as_deref(), Some("test --package xtask --quiet"));
+            let linux = plan(Mode::Quick, &linux(), &have, &[]);
+            assert!(!labels(&linux).contains(&"xtask tests"), "only Windows has the extra step");
+        }
+    }
+
+    #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(
             run,
-            ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "crate maps", "tests"]
+            [
+                "fmt",
+                "fmt (desktop)",
+                "desktop lockfile",
+                "website lockfile",
+                "clippy",
+                "macOS test list",
+                "crate maps",
+                "tests",
+                "xtask tests"
+            ]
         );
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "bash and shellcheck not both installed"));
         assert!(
             steps.iter().any(
-                |s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args == ["test", "--workspace", "--no-fail-fast", "--quiet"])
+                |s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args == ["test", "--workspace", "--exclude", "xtask", "--no-fail-fast", "--quiet"])
             )
         );
         assert!(!labels(&steps).iter().any(|l| l.starts_with("clippy (")), "no other platform to check from Windows");

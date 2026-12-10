@@ -10,10 +10,11 @@ const SEC: u64 = 1_000_000_000;
 const MS: u64 = 1_000_000;
 
 /// The host counter in nanoseconds of real time; kicks are free (the fake guest checks the gate
-/// every 50 µs); offsets programmed VM-wide are counted.
+/// every 50 µs); offsets programmed VM-wide are counted, and refused while `refuse` is set.
 struct Host {
     origin: Instant,
     applied: AtomicUsize,
+    refuse: AtomicBool,
 }
 
 impl ClockBackend for Host {
@@ -26,6 +27,9 @@ impl ClockBackend for Host {
     }
     fn kick_all(&self) {}
     fn apply_offset(&self, _offset: u64) -> Result<(), String> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err("refused".into());
+        }
         self.applied.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -55,6 +59,7 @@ impl Guest {
 }
 
 struct Rig {
+    host: Arc<Host>,
     clock: Arc<GuestClock>,
     gate: Arc<Gate>,
     guest: Arc<Guest>,
@@ -63,7 +68,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0) });
+        let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0), refuse: AtomicBool::new(false) });
         let clock = Arc::new(GuestClock::new());
         let gate = clock.bind(host.clone(), 1);
         let guest = Arc::new(Guest::default());
@@ -94,7 +99,7 @@ impl Rig {
                 gate.out(0);
             })
         };
-        let rig = Rig { clock, gate, guest, thread: Some(thread) };
+        let rig = Rig { host, clock, gate, guest, thread: Some(thread) };
         rig.wait_for(|g| g.reads.load(Ordering::SeqCst) > 0);
         rig
     }
@@ -281,6 +286,32 @@ fn a_step_fires_the_timers_in_its_window_in_order_each_at_its_own_time() {
 }
 
 #[test]
+fn a_failed_step_on_a_frozen_guest_that_runs_on_is_not_frozen() {
+    // #2717 review: a step whose offset can't be programmed releases the guest in real time; the
+    // frozen flag a parked device's host feeds wait on has to say so, or they wait for a resume
+    // that never comes.
+    let rig = Rig::new();
+    rig.clock.freeze().expect("applied");
+    assert!(rig.clock.is_frozen());
+    rig.host.refuse.store(true, Ordering::SeqCst);
+    assert!(rig.clock.step(60 * SEC).is_err(), "the offset was refused");
+    let reads = rig.guest.reads.load(Ordering::SeqCst);
+    rig.wait_for(|g| g.reads.load(Ordering::SeqCst) > reads + 2);
+    assert!(!rig.clock.is_frozen(), "the guest runs, so it isn't frozen");
+    assert!(!rig.clock.wait_thawed(Duration::from_millis(1)));
+}
+
+#[test]
+fn a_step_on_a_frozen_guest_leaves_it_frozen() {
+    let rig = Rig::new();
+    rig.clock.freeze().expect("applied");
+    rig.clock.step(60 * SEC).expect("applied");
+    assert!(rig.clock.is_frozen(), "still held, still frozen");
+    rig.clock.resume().expect("applied");
+    assert!(!rig.clock.is_frozen());
+}
+
+#[test]
 fn a_step_while_running_runs_on_from_its_end() {
     let rig = Rig::new();
     let start = rig.guest.now();
@@ -322,7 +353,7 @@ fn a_slow_rate_holds_the_guest_for_part_of_each_quantum() {
 #[test]
 fn timer_waits_follow_the_model() {
     let clock = GuestClock::new();
-    let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0) });
+    let host = Arc::new(Host { origin: Instant::now(), applied: AtomicUsize::new(0), refuse: AtomicBool::new(false) });
     clock.bind(host.clone(), 0);
     let now = host.host_ticks();
     let offset = now; // the guest reads 0 now

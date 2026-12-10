@@ -1,0 +1,44 @@
+# The stock path's launchd labels for scripts/bench/ios-farm.sh's stock-cpu-plus arm (#3085): disabled
+# and booted out in each clone once its boot returns, as AutoMobile's post-boot path does
+# (`launchctl disable system/<label>`, then `bootout`; src/utils/deviceResourceController.ts).
+#
+# Source: AutoMobile (github.com/kaeawc/auto-mobile) at add577d4d3b8 (2026-11-11), its shipped
+# `catalog-cpu` preboot profile (src/utils/ios-cmdline-tools/SimulatorPrebootProfile.ts) resolved
+# through src/utils/iosDeviceResourceCatalog.ts: 23 labels. The 1333 MB peak footprint #3085 quotes
+# is docs/devlog/2026-10-24-simulator-load-reduction-measurements.md's "CLONE+LEAN cpu-plus" row
+# there. `cpu-plus` was catalog-cpu plus speech/Siri and SetStore-client families, 45 labels in
+# all; its 22 extra labels were in a measurement harness AutoMobile didn't commit (#15097), so they
+# aren't listed here. Until they are, this arm measures catalog-cpu applied after boot: say so in
+# any row it produces. Add a label as it appears in `launchctl list` inside the simulator.
+
+# wallpaperRendering
+com.apple.PosterBoard
+# widgets
+com.apple.chronod
+# liveActivities
+com.apple.liveactivitiesd
+# healthServices
+com.apple.healthd
+com.apple.healthappd
+com.apple.healthcontentd
+com.apple.healtheventsd
+com.apple.healthrecordsd
+# photoAnalysis
+com.apple.photoanalysisd
+# assistantSuggestions
+com.apple.siriinferenced
+com.apple.siriknowledged
+com.apple.parsecd
+com.apple.parsec-fbf
+com.apple.proactiveeventtrackerd
+# appleIntelligence
+com.apple.intelligenceplatformd
+com.apple.intelligencecontextd
+com.apple.intelligencetasksd
+com.apple.generativeexperiencesd
+# searchIndexing
+com.apple.searchd
+com.apple.searchtoold
+com.apple.spotlightknowledged
+com.apple.spotlightknowledged.updater
+com.apple.corespotlightservice

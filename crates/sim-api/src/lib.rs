@@ -307,6 +307,25 @@ pub(crate) fn isolate_for_tests() -> PathBuf {
     dir.path().to_owned()
 }
 
+/// The Android backend a session over the host's environment uses: [`sim_android::Android::from_env`]
+/// in a shipped build; under test one over a private AVD home and discovery directory, so a test
+/// never lists, parks or resumes the user's emulators (#3112).
+pub(crate) fn host_android() -> sim_android::Android {
+    #[cfg(test)]
+    {
+        let root = isolate_for_tests().join("android");
+        let (avd_home, running) = (root.join("avd"), root.join("running"));
+        for dir in [&avd_home, &running] {
+            std::fs::create_dir_all(dir).expect("a private Android directory for the tests");
+        }
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home });
+        android.running_dir = Some(running);
+        android
+    }
+    #[cfg(not(test))]
+    sim_android::Android::from_env()
+}
+
 /// A test's own store, in a directory removed when it drops (#2754): tests that name a
 /// directory under `temp_dir()` themselves leave it behind on every run.
 #[cfg(test)]
@@ -1053,6 +1072,22 @@ mod tests {
         assert_eq!(perf::host_store().expect("a perf store").root(), dir.join("perf"));
         assert_eq!(perf::use_perf_dir(dir.join("perf")), Ok(()), "the same again");
         assert_eq!(perf::use_perf_dir(dir.join("other")), Err(dir.join("perf")), "another names the one in use");
+    }
+
+    /// No session a test makes resolves the user's state directory, AVD home or discovery
+    /// directory: it would list their emulators and, through the park ledger, resume one (#3112).
+    #[test]
+    fn a_default_session_is_private_to_the_test_process() {
+        let mut s = crate::methods::Session::default();
+        let dir = state_dir().expect("the tests' state dir");
+        assert_ne!(Some(dir.clone()), user_state_dir(), "the user's state dir");
+        for android in [s.android.backend().clone(), host_android()] {
+            let running = android.running_dir.clone().expect("a discovery dir");
+            assert!(running.starts_with(&dir), "discovery dir {}", running.display());
+            assert_ne!(Some(running), emu_avd::running_dir(), "the user's discovery dir");
+            assert!(android.env.avd_home.starts_with(&dir), "AVD home {}", android.env.avd_home.display());
+            assert_ne!(android.env.avd_home, emu_avd::Env::from_env().avd_home, "the user's AVD home");
+        }
     }
 
     /// A private state directory a process left behind goes once that process is gone; a live

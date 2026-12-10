@@ -47,6 +47,7 @@ mod paste;
 mod privacy;
 mod ready;
 mod shake;
+mod stock_tools;
 mod text;
 mod trust_store;
 pub(crate) use act::{act_node, global as global_action};
@@ -56,6 +57,7 @@ pub(crate) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
+use stock_tools::Via;
 pub(crate) use text::act_text;
 
 // Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
@@ -172,7 +174,7 @@ fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
         let undo = |also_trust: bool| {
             crate::inspect::stop(&udid);
             if also_trust {
-                let _ = keychain_distrust(d, &sha);
+                let _ = keychain_distrust(d, &sha, Via::Native);
             }
             if started {
                 let _ = device_proxy(d, &["clear"]);
@@ -233,7 +235,7 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
     let mut removed = false;
     let mut left: Vec<String> = Vec::new();
     for sha in crate::inspect::known_shas(rec.as_ref()) {
-        match keychain_distrust(d, &sha) {
+        match keychain_distrust(d, &sha, Via::Native) {
             Ok(r) => removed |= r,
             Err(e) => {
                 failures.push(e);
@@ -291,13 +293,13 @@ fn sha_hex(sha256: &str) -> Result<String, String> {
 /// Removes the root with SHA-256 `sha256` (hex) from the device's trust store, and restarts trustd
 /// so it forgets it when a row went; whether one did. `simctl keychain` can add a root but not
 /// remove one.
-fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
+fn keychain_distrust(d: &Device, sha256: &str, via: Via) -> Result<bool, String> {
     let hex = sha_hex(sha256)?;
     let db = trust_store(d);
     if !db.is_file() {
         return Ok(false);
     }
-    let changed = trust_store::remove(&db, &hex).map_err(|e| format!("removing the root with SHA-256 {sha256}: {e}"))? > 0;
+    let changed = stock_tools::remove(via, &db, &hex).map_err(|e| format!("removing the root with SHA-256 {sha256}: {e}"))? > 0;
     // trustd caches the store: a restart reads it again.
     if changed && d.state() == DeviceState::Booted {
         let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
@@ -313,12 +315,12 @@ fn keychain_trusts(d: &Device, sha256: &str) -> bool {
 
 /// The roots added to the device's trust store (`simctl keychain add-root-cert`, a profile, simee's
 /// inspection CA): each row's certificate (its `data` blob, DER).
-fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+fn added_roots(d: &Device, via: Via) -> Result<Vec<sim_core::cert::Cert>, String> {
     let db = trust_store(d);
     if !db.is_file() {
         return Ok(Vec::new());
     }
-    let ders = trust_store::roots(&db).map_err(|e| format!("reading {e}"))?;
+    let ders = stock_tools::roots(via, &db).map_err(|e| format!("reading {e}"))?;
     Ok(ders.iter().filter_map(|der| sim_core::cert::Cert::from_der(der).ok()).collect())
 }
 
@@ -334,11 +336,11 @@ fn system_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
 
 /// `certs` on iOS: the roots in the device's trust store (removable), then its runtime's. A
 /// trust-store row's trust settings (`tset`) aren't read: each is listed as there, not as trusted.
-fn certs_list(d: &Device) -> Result<Value, String> {
+fn certs_list(d: &Device, via: Via) -> Result<Value, String> {
     use sim_core::cert::Store;
     let simee = crate::certs::simee_shas(&d.info().udid);
     let now = crate::certs::now();
-    let mut certs: Vec<Value> = added_roots(d)?.iter().map(|c| crate::certs::entry(c, Store::User, true, &simee, now)).collect();
+    let mut certs: Vec<Value> = added_roots(d, via)?.iter().map(|c| crate::certs::entry(c, Store::User, true, &simee, now)).collect();
     let mut notes = Vec::new();
     match system_roots(d) {
         Ok(roots) if !roots.is_empty() => certs.extend(roots.iter().map(|c| crate::certs::entry(c, Store::System, false, &simee, now))),
@@ -378,9 +380,9 @@ fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
-fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
+fn cert_remove(d: &Device, p: &Value, via: Via) -> Result<Value, String> {
     let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
-    let added = added_roots(d)?;
+    let added = added_roots(d, via)?;
     let system = system_roots(d).unwrap_or_default();
     let all = added.iter().chain(&system).map(|c| c.sha256.as_str());
     let Some(sha) = sim_core::cert::resolve(&given, all)? else {
@@ -389,7 +391,7 @@ fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
     let Some(cert) = added.into_iter().find(|c| c.sha256.eq_ignore_ascii_case(&sha)) else {
         return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
     };
-    if !keychain_distrust(d, &sha)? {
+    if !keychain_distrust(d, &sha, via)? {
         return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));
     }
     let mut out = json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject});
@@ -5793,11 +5795,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => mem_tool(s, method, p),
         "hang_watch" => hang_watch(s, p),
         "ui_updates" => ui_updates(s, p),
-        "containers" => {
-            let root = s.device(p)?.data_path();
-            let sizes = p.get("sizes").and_then(Value::as_bool).unwrap_or(false);
-            serde_json::to_value(sim_debug::storage::apps(Path::new(&root), sizes, crate::db::container_id)).map_err(err)
-        }
+        "containers" => stock_tools::containers(s, p),
         "ls" => {
             let root = s.device(p)?.data_path();
             serde_json::to_value(sim_debug::storage::list(Path::new(&root), str_param(p, "path").unwrap_or(""))?).map_err(err)
@@ -5969,9 +5967,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }
         }
-        "certs" => certs_list(&s.device(p)?),
+        "certs" => stock_tools::certs(s, p),
         "cert_install" => cert_install(&s.device(p)?, p),
-        "cert_remove" => cert_remove(&s.device(p)?, p),
+        "cert_remove" => stock_tools::cert_remove(s, p),
         "network_clear" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
@@ -6941,6 +6939,8 @@ mod tests {
         }
         let _spare = Spare(set.to_path_buf());
         let set_path = set.display().to_string();
+        // `delete` forgets the device's saved state: this process's, never the user's (#3107).
+        crate::isolate_for_tests();
         let mut s = crate::methods::Session::default();
         let ctx = s.ios.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");

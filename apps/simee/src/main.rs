@@ -15,6 +15,7 @@ mod doctor;
 mod fast_args;
 mod mcp_install;
 mod mcp_safety;
+mod memory_cli;
 mod observe_cli;
 mod perf_cli;
 mod prefs_cli;
@@ -566,6 +567,9 @@ enum Cmd {
         /// An app left alone (never uninstalled or cleared); repeat for more.
         #[arg(long)]
         keep: Vec<String>,
+        /// Reset the AutoMobile driver too (by default it is kept, with its accessibility service).
+        #[arg(long)]
+        no_keep_driver: bool,
     },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
@@ -1614,6 +1618,10 @@ enum Cmd {
     /// The device's UI as it changes: the observe frame, then each diff as a JSON line, until the
     /// feed ends, `--count` frames, or Ctrl+C (docs/observe.md "Watching")
     Watch(observe_cli::WatchArgs),
+    /// iOS: the simulators' memory sampled every `--interval-ms` (1000): one JSON line per sample
+    /// with each device's phys_footprint now and its peak so far, and their sum, until `--count`
+    /// samples or Ctrl+C (`memory_sample`; scripts/bench/ios-farm.sh reads its peak during boot)
+    MemoryWatch(memory_cli::WatchArgs),
     /// Stop the device's UI reader (the one `observe` and `watch` start) and give back what it
     /// holds: on Android the device's UiAutomation connection, so uiautomator and instrumentation
     /// tests can connect; on iOS the accessibility helper, and an asserted automation mode. Ends
@@ -2904,8 +2912,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
-        Cmd::Reset { device, action, keep } => {
-            let r = call("reset", json!({"device": device, "action": action, "keep": keep}))?;
+        Cmd::Reset { device, action, keep, no_keep_driver } => {
+            let keep_driver = no_keep_driver.then_some(false);
+            let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
@@ -3562,6 +3571,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Prefs(a) => prefs_cli::run(a, &mut call, out, err)?,
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
         Cmd::Watch(a) => observe_cli::watch(a, &mut call, out, err)?,
+        Cmd::MemoryWatch(a) => memory_cli::watch(a, &mut call, out)?,
         Cmd::ObserveStop(a) => observe_cli::stop_reader(a, &mut call, out)?,
         Cmd::Act(a) => observe_cli::act(a, &mut call, out)?,
         Cmd::GlobalAction(a) => observe_cli::global_action(a, &mut call, out)?,
@@ -6321,6 +6331,8 @@ mod tests {
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action == "apply" && keep.is_empty()));
         assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action == "capture"));
         assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
+        assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
+        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));

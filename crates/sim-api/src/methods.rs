@@ -57,6 +57,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          costliest first, each with its device's link ids; simee's own processes; and host totals (busy CPU, the devices' and simee's share of it)",
     ),
     (
+        "memory_sample",
+        "devices?",
+        "iOS simulators' memory now (#3085): one pass over the host's process table, without forking, and each process's \
+         phys_footprint in the launchd_sim tree of each simulator `devices` names (UDIDs; left out, every running one). Returns \
+         available (false off macOS, with reason), devices [{udid, footprint_bytes, processes}] (a named device that isn't running is \
+         left out) and host_bytes, their sum. Cheap enough to call every second: `simee memory-watch` does, keeping each device's peak",
+    ),
+    (
         "form_factors",
         "platform?, form_factor?",
         "Every form factor on every platform: sub-platform, inputs and reference profile, or why it's unsupported",
@@ -661,19 +669,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A booted device back at its baseline between sessions, in place (#2464).
     (
         "reset",
-        "device, action?(capture|apply|status|forget), keep?; iOS: set?",
+        "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
          provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
          `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
-         adb's `settings`); keep lists apps left alone (never uninstalled or cleared, as a test driver). A step that fails \
+         adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
+         never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
+         entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
+         default_input_method naming one now, and the rows that go with those: accessibility_enabled, \
+         selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails \
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
          cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
-         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
-         `forget` drops the record. Every changed row is restored, not only those a session changed: a restore \
+         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
+         as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
+         `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
          scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
@@ -1809,12 +1823,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "containers",
-        "device, sizes?; iOS: set?; Android: root?",
+        "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
         "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
-         adbd and drops the device's adb forwards and open shells",
+         adbd and drops the device's adb forwards and open shells. iOS: each app's containers found by their metadata; \
+         native reads it in process, stock runs `plutil` per container (the list is the same either way and, being a list, names no backend_used)",
     ),
     ("ls", "device, path?; iOS: set?; Android: root?", "List a directory under the device data dir (Android: in an app's container)"),
     ("read", "device, path; iOS: set?; Android: root?", "Read a file (base64; Android: at most 128 MiB)"),
@@ -2308,14 +2323,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
     (
         "certs",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
          Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS), declared (Android: declared for the AVD's image, #713; null on iOS) and simee \
          (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
          trusted (iOS: null, its per-root trust settings aren't read). Android: the \
          store apps read (Android 14+: Conscrypt's APEX store, or `/system/etc/security/cacerts` when `dalvik.vm.extra-opts` sets \
          `-Dsystem.certs.enabled=true`, as a CA declared through the image does) and the user store, which needs root (a google_apis image); \
-         iOS: the roots added to the device's trust store, and its runtime's system roots",
+         iOS: the roots added to the device's trust store, and its runtime's system roots; native reads the store in process, stock \
+         runs the `sqlite3` CLI (backend_used says which)",
     ),
     (
         "cert_install",
@@ -2328,11 +2344,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "cert_remove",
-        "device, fingerprint; iOS: set?",
+        "device, fingerprint; iOS: backend?(auto|native|stock), set?",
         "Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's \
          user store and simee's system-store tmpfs (with the last CA in it, simee's tmpfs and APEX binds are unmounted, an older \
          simee's this boot included; another tool's mount stays and the answer's `note` says so; a CA under a mount simee can't \
-         prove is its own is an error that says to reboot), iOS's trust store (trustd restarts). A CA \
+         prove is its own is an error that says to reboot), iOS's trust store (trustd restarts; native edits it in process, stock runs `sqlite3`). A CA \
          the image or runtime ships is refused",
     ),
     (
@@ -2657,7 +2673,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 ];
 
 /// Per-connection state: each backend's service connection, created on first use.
-#[derive(Default)]
+#[cfg_attr(not(test), derive(Default))]
 pub struct Session {
     /// This session's identity in the device lease table (`lease.rs`).
     pub(crate) lease: crate::lease::Conn,
@@ -2687,6 +2703,30 @@ pub struct Session {
     /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
     #[cfg(test)]
     pub(crate) fake_processes: Option<Option<Vec<(i32, String)>>>,
+}
+
+/// Under test every session is private: the process's own state directory (park ledgers, farm,
+/// finishes) and, lazily, an Android backend over a private AVD home and discovery directory
+/// ([`crate::host_android`]), so no test reads or resumes the user's devices (#3112).
+#[cfg(test)]
+impl Default for Session {
+    fn default() -> Session {
+        crate::isolate_for_tests();
+        Session {
+            lease: Default::default(),
+            ios: Default::default(),
+            android: Default::default(),
+            prefs: Default::default(),
+            observe: Default::default(),
+            camera: Default::default(),
+            fake_host: None,
+            fake_env_set: None,
+            fake_farm_dir: None,
+            fake_running: None,
+            fake_state_dir: None,
+            fake_processes: None,
+        }
+    }
 }
 
 impl Session {
@@ -3546,7 +3586,24 @@ fn observe_running(s: &mut Session) {
     ) else {
         return;
     };
-    let mut est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner());
+    let parked = parked_ids(&ios, || android.listed_devices());
+    observe_rows(&mut sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()), &rows, &parked);
+}
+
+/// The running devices that are parked (iOS by UDID, Android by AVD), upper-cased: none is read
+/// unless some device has a park record.
+fn parked_ids(ios: &[DeviceInfo], avds: impl FnOnce() -> Vec<sim_android::Device>) -> std::collections::HashSet<String> {
+    if !crate::park::any_parked() {
+        return Default::default();
+    }
+    let udids: Vec<String> = ios.iter().map(|d| d.udid.clone()).collect();
+    let states = crate::ios::parked_states(&udids).into_iter().chain(crate::android_park::parked_states(&avds()));
+    states.filter(|(_, (parked, _))| *parked).map(|(id, _)| id.to_uppercase()).collect()
+}
+
+/// Feeds `devices_usage` rows to the estimate. A parked device (`parked`, upper-cased ids) is
+/// left out: it runs nothing, and its near-zero CPU isn't what an idle device costs (#2717).
+fn observe_rows(est: &mut sim_host::admission::Estimator, rows: &Value, parked: &std::collections::HashSet<String>) {
     for row in rows["devices"].as_array().into_iter().flatten() {
         let platform = row["platform"].as_str().and_then(Platform::parse);
         let form_factor = row["form_factor"].as_str().and_then(FormFactor::parse);
@@ -3554,6 +3611,9 @@ fn observe_running(s: &mut Session) {
             let footprint = row["footprint_bytes"].as_u64().unwrap_or(0);
             // The rows don't say which launchd profile a device runs: the nearer seed by footprint does.
             let profile = Profile::guess(platform, form_factor, footprint);
+            if row["id"].as_str().is_some_and(|id| parked.contains(&id.to_uppercase())) {
+                continue;
+            }
             est.observe(platform, form_factor, profile, row["cpu_pct"]["1m"].as_f64(), footprint);
         }
     }
@@ -4253,6 +4313,8 @@ struct WindowState {
     ours: Vec<bool>,
     done: Vec<Option<Value>>,
     stop: Option<String>,
+    /// Steps of the backend's work after its window ([`BootHook::step`]), not yet told.
+    steps: Vec<(String, String)>,
 }
 
 impl WindowState {
@@ -4270,6 +4332,14 @@ impl<B: Booter> Window<B> {
 
     fn counts(&self) -> (u64, u64) {
         self.state().counts()
+    }
+
+    /// Tells the caller the steps the backend reported since the last call.
+    fn tell_steps(&self, tally: &Tally) {
+        let steps = std::mem::take(&mut self.state().steps);
+        for (phase, message) in steps {
+            tally.step(&phase, message);
+        }
     }
 }
 
@@ -4312,6 +4382,17 @@ impl<B: Booter> BootHook for Window<B> {
             self.fleet.shut_down(self.platform, std::slice::from_ref(id));
         }
     }
+
+    fn step(&self, phase: &str, message: String) {
+        let mut st = self.state();
+        if st.stop.is_none() {
+            st.steps.push((phase.to_owned(), message));
+        }
+    }
+
+    fn canceled(&self) -> bool {
+        self.state().stop.is_some()
+    }
 }
 
 /// `boot_many` of `targets` (one platform; `p`'s options): one backend `boot_many` of them all,
@@ -4336,7 +4417,13 @@ fn boot_window(
         fleet: fleet.clone(),
         platform,
         ids: ids.clone(),
-        state: std::sync::Mutex::new(WindowState { started: vec![false; n], ours: vec![false; n], done: vec![None; n], stop: None }),
+        state: std::sync::Mutex::new(WindowState {
+            started: vec![false; n],
+            ours: vec![false; n],
+            done: vec![None; n],
+            stop: None,
+            steps: Vec::new(),
+        }),
     });
     let mut q = p.clone();
     q["devices"] = ids.into_iter().map(Value::String).collect();
@@ -4363,6 +4450,7 @@ fn boot_window(
             if heard(tally, &window) {
                 tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
             }
+            window.tell_steps(tally);
         },
     )?;
     if let Some(r) = got {
@@ -4370,6 +4458,7 @@ fn boot_window(
         if heard(tally, &window) {
             tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
         }
+        window.tell_steps(tally);
         return Ok(r);
     }
     // One snapshot decides what is shut down, what `devices` says and what the last step counts.
@@ -4593,15 +4682,20 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
-    let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
+    // A deleted or erased device's reset baseline too: what the old device held is no baseline for
+    // the wiped one or a new device of the same id (#3097).
+    let deleted = matches!(method, "delete" | "erase").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
     // An erased or deleted device's kept frame goes too: it showed what was wiped (#1351).
     let thumbnail = if matches!(method, "delete" | "erase") { crate::thumbnail::file_of(s, p) } else { None };
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
     // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
     if let (Some(id), true) = (deleted, outcome.is_ok()) {
-        crate::finish::forget(&id);
-        crate::highlight::forget(&id);
+        crate::device_reset::forget(&id);
+        if method == "delete" {
+            crate::finish::forget(&id);
+            crate::highlight::forget(&id);
+        }
     }
     if outcome.is_ok() {
         crate::thumbnail::forget(thumbnail);
@@ -4707,6 +4801,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "doctor" => crate::doctor::call(s, p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
+        m if crate::ios_memory::is_method(m) => crate::ios_memory::call(m, p),
         "form_factors" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
             Ok(form_factor_rows()
@@ -5282,6 +5377,9 @@ pub(crate) mod tests {
     /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
     /// share its files.
     fn android_session_at(root: &std::path::Path) -> Session {
+        // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
+        // highlights): in this process's own state dir, never the user's (#3107).
+        crate::isolate_for_tests();
         let sdk = root.join("sdk");
         for (dir, image_tag) in [
             ("android-36/google_apis/arm64-v8a", "google_apis"),
@@ -6046,6 +6144,9 @@ pub(crate) mod tests {
         assert!(err.starts_with("`boot` takes `settle` for iOS devices only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "profile": "slim"})).expect_err("iOS-only parameter");
         assert!(err.starts_with("`boot` takes `profile` for iOS devices only"), "{err}");
+        // `park_spare` is boot_many's: a single boot that took it would leave the device running (#2717 review).
+        let err = call(&mut s, "boot", &json!({"device": "pixel", "park_spare": 1})).expect_err("a boot_many parameter");
+        assert!(err.starts_with("`boot` takes `park_spare` in `boot_many` only"), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "audio": "yes"})).expect_err("not a boolean");
         assert!(err.starts_with("`audio` must be true or false"), "{err}");
         let boot = METHODS.iter().find(|m| m.0 == "boot").expect("boot");
@@ -6929,6 +7030,11 @@ pub(crate) mod tests {
         goes_live: Option<(&'static str, &'static str)>,
         /// Boots that have returned (held ones once released).
         returned: std::sync::atomic::AtomicUsize,
+        /// Work after the window, as Android's settling of spares: this long, telling a step
+        /// first and checking for a cancel all along.
+        after_ms: u64,
+        /// The work after the window saw the call canceled, so took no further step.
+        after_canceled: std::sync::atomic::AtomicBool,
     }
 
     impl FakeFleet {
@@ -7004,6 +7110,18 @@ pub(crate) mod tests {
                     });
                 }
             });
+            if self.after_ms > 0 {
+                hook.step("settling", format!("settling {} spares", ids.len()));
+                let until = std::time::Instant::now() + Duration::from_millis(self.after_ms);
+                while std::time::Instant::now() < until && !hook.canceled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if hook.canceled() {
+                    self.after_canceled.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else {
+                    hook.step("parking", "parking them".into());
+                }
+            }
             let devices = results.into_inner().expect("results");
             let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
             Ok(json!({"concurrency": k, "all_s": t0.elapsed().as_secs_f64(), "devices": devices, "failed": failed, "unsettled": 0}))
@@ -7115,6 +7233,59 @@ pub(crate) mod tests {
         let err =
             with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { done: 0, failed: 0, total: 4 }));
         assert_eq!(err.expect_err("refused"), "`boot_many` takes `settle` for iOS devices only");
+    }
+
+    #[test]
+    fn a_parked_device_is_left_out_of_the_idle_estimate() {
+        // #2717 review: a parked emu runs at about 0.1 % of a core; learned as the idle cost of
+        // its kind, admission would take an idle phone for nearly free.
+        let row = |id: &str, cpu: f64| {
+            json!({"id": id, "platform": "android", "form_factor": "phone", "cpu_pct": {"1m": cpu},
+            "footprint_bytes": 2_800_000_000u64})
+        };
+        let rows =
+            json!({"devices": [row("spare-1", 0.1), row("busy-1", 6.0), row("spare-2", 0.1), row("busy-2", 5.0), row("busy-3", 7.0)]});
+        let parked: std::collections::HashSet<String> = ["SPARE-1", "SPARE-2"].into_iter().map(String::from).collect();
+        let mut est = sim_host::admission::Estimator::default();
+        observe_rows(&mut est, &rows, &parked);
+        let mut want = sim_host::admission::Estimator::default();
+        observe_rows(&mut want, &json!({"devices": [row("busy-1", 6.0), row("busy-2", 5.0), row("busy-3", 7.0)]}), &Default::default());
+        assert_eq!(est, want, "only the running devices count");
+        let cost = est.cost(Platform::Android, FormFactor::Phone, Profile::Default);
+        assert!(cost.idle_cpu_pct > 5.0, "{cost:?}");
+    }
+
+    #[test]
+    fn a_boot_many_tells_its_work_after_the_window_and_a_cancel_reaches_it() {
+        // #2717 review: Android's settling and parking of spares ran after every device was done,
+        // telling the caller nothing for up to minutes, and parked them after a cancel.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 300, ..Default::default() });
+        let heard = std::sync::Arc::default();
+        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let (hooks, _) = watching(&heard, |_| false);
+        let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("booted");
+        assert_eq!(r.get("canceled"), None, "{r}");
+        let steps: Vec<(String, String)> = heard.lock().expect("heard").iter().map(|p| (p.phase.clone(), p.message.clone())).collect();
+        let at = |phase: &str| steps.iter().position(|s| s.0 == phase).unwrap_or_else(|| panic!("no {phase} step: {steps:?}"));
+        assert!(at("booted") < at("settling") && at("settling") < at("parking"), "{steps:?}");
+        assert_eq!(steps[at("settling")].1, "settling 2 spares");
+        assert!(!fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst));
+        // Canceled while it settles: the call returns at once and the backend sees the cancel.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 5_000, ..Default::default() });
+        let heard = std::sync::Arc::default();
+        let (hooks, canceled_at) = watching(&heard, |p| p.phase == "settling");
+        let r =
+            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { done: 0, failed: 0, total: 2 }))
+                .expect("canceled");
+        let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
+        assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
+        assert_eq!(r["canceled"], true, "{r}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(fleet.after_canceled.load(std::sync::atomic::Ordering::SeqCst), "the backend's work after the window saw the cancel");
+        assert!(heard.lock().expect("heard").iter().all(|p| p.phase != "parking"), "no step after the cancel");
     }
 
     #[test]
@@ -7375,6 +7546,7 @@ pub(crate) mod tests {
             ("identity", json!({})),
             ("host", json!({})),
             ("devices_usage", json!({})),
+            ("memory_sample", json!({})),
             ("form_factors", json!({})),
             ("devices", json!({})),
             ("runtimes", json!({"platform": "android"})),
@@ -7415,6 +7587,7 @@ pub(crate) mod tests {
             "identity",
             "host",
             "devices_usage",
+            "memory_sample",
             "form_factors",
             "devices",
             "create",

@@ -222,6 +222,8 @@ mod tests {
     /// An Android session over a fake SDK under `/tmp` (the fake display socket's path must fit a
     /// unix socket address), with one AVD, `name`.
     fn android(tag: &str, name: &str) -> (Session, sim_core::scratch::Scratch, sim_android::Android) {
+        // `erase` and `delete` forget the device's saved state: this process's, never the user's (#3107).
+        crate::isolate_for_tests();
         let root = sim_core::scratch::Scratch::short(&format!("sa-thumb-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");

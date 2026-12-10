@@ -13,3 +13,12 @@ doctest = false
 
 [lints]
 workspace = true
+
+# A step that runs past its budget is killed with everything it started: a unix process group,
+# a Windows Job Object (`src/bound.rs`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+signal-hook.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sim-winpipe.workspace = true

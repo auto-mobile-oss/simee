@@ -79,6 +79,7 @@ pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
 pub mod emu_help;
+pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
@@ -210,6 +211,7 @@ pub mod wake_unlock;
 pub mod wav;
 pub mod wear;
 pub mod wear_direct;
+pub mod wer;
 pub mod whep;
 pub mod whisper;
 pub mod window;
