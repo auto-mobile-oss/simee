@@ -83,11 +83,18 @@ use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
-/// From this many AVDs on, `booted` with a simee device running looks at the AVDs the
-/// advertisements and the host's qemu processes name ([`Android::booted_among_advertised`]):
-/// below it, reading every AVD's lock (about 12 µs each) is cheaper than the process pass
-/// (about 1.3 ms for 115 processes; Linux VM, `booted_candidates_bench`).
+/// Above this many AVDs, `booted` with a simee device running looks at the AVDs the
+/// advertisements and the host's qemu processes name ([`Android::booted_among_advertised`]): at
+/// or below it, reading every AVD's lock is cheaper than the process pass (`booted_paths_bench`,
+/// docs/android.md "Performance notes"). Linux VM: about 12 µs per lock against about 1.9 ms
+/// for 112 processes.
+#[cfg(not(target_os = "macos"))]
 const BOOTED_ADVERTISED_MIN_AVDS: usize = 100;
+/// macOS reads each process's command line with its own `sysctl`: on an M3 Max with about 1,100
+/// processes the pass costs about 4.2 ms against 13 to 20 µs per lock, so it pays from about 215
+/// to 330 AVDs.
+#[cfg(target_os = "macos")]
+const BOOTED_ADVERTISED_MIN_AVDS: usize = 250;
 
 /// The Android backend over one SDK and AVD home.
 #[derive(Clone, Debug)]
@@ -525,6 +532,11 @@ impl Android {
         if advertised.iter().any(|r| r.simee) && self.env.list_avds().len() > BOOTED_ADVERTISED_MIN_AVDS {
             return self.booted_among_advertised(query, advertised);
         }
+        self.candidates_listed(query, only_running, advertised)
+    }
+
+    /// [`Android::candidates`] over every AVD the home lists: each AVD's lock is read.
+    fn candidates_listed(&self, query: &str, only_running: bool, advertised: Vec<Running>) -> (Vec<Device>, bool) {
         let avds = self.listed();
         let running = if only_running { self.running_among_advertised(&avds, advertised) } else { self.running_among(&avds) };
         let devices = avds
@@ -5740,6 +5752,47 @@ mod relaunch_tests {
         }
     }
 
+    /// `cargo test -p simee-android --release booted_paths_bench -- --ignored --nocapture`: per AVD
+    /// count, with one simee advertisement and the real host's process table, the median time of
+    /// the process pass alone (`qemu_avds`), the fast path (`booted_among_advertised`) and the lock
+    /// scan it replaces (`candidates_listed`), in 3 rounds.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a bench: prints the medians of booted's two paths"]
+    fn booted_paths_bench() {
+        fn median(f: &mut dyn FnMut()) -> std::time::Duration {
+            let mut times: Vec<_> = (0..51)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .collect();
+            times.sort();
+            times[25]
+        }
+        println!("host pids={}", listing::Host::pids(&host::Native).len());
+        for avds in [101, 200, 400, 800] {
+            let (root, mut android, kids) = synthetic_home(&format!("p{avds}"), avds, 1);
+            android.stock = std::sync::Arc::new(listing::StockCache::new(std::sync::Arc::new(host::Native)));
+            for round in 0..3 {
+                let pass = median(&mut || {
+                    std::hint::black_box(android.stock.qemu_avds());
+                });
+                let fast = median(&mut || {
+                    let (devices, _) = android.booted_among_advertised("booted", android.advertised());
+                    assert_eq!(devices.len(), 1);
+                });
+                let full = median(&mut || {
+                    let (devices, _) = android.candidates_listed("booted", true, android.advertised());
+                    assert_eq!(devices.len(), 1);
+                });
+                println!("booted_paths avds={avds} round={round} qemu_avds={pass:?} fast={fast:?} full={full:?}");
+            }
+            stop(&root, kids);
+        }
+    }
+
     /// Counts how often the host is asked about a process.
     #[cfg(unix)]
     struct CountingHost(std::sync::atomic::AtomicUsize, i32, &'static str);
@@ -5796,6 +5849,13 @@ mod relaunch_tests {
             assert_eq!(booted_names(&android), (want, true));
             stop(&root, kids);
         }
+        // The same above the threshold, where only named AVDs are looked at.
+        for ads in [1, 2] {
+            let (root, android, kids) = synthetic_home(&format!("matrix-many-{ads}"), BOOTED_ADVERTISED_MIN_AVDS + 20, ads);
+            let want: Vec<String> = (0..ads).map(|n| format!("avd{n}")).collect();
+            assert_eq!(booted_names(&android), (want, true));
+            stop(&root, kids);
+        }
         // A stale advertisement (its process is gone) is no device.
         let (root, android, mut kids) = synthetic_home("matrix-stale", 3, 1);
         let _ = kids[0].kill();
@@ -5807,7 +5867,7 @@ mod relaunch_tests {
     #[cfg(unix)]
     #[test]
     fn booted_with_a_simee_device_running_reads_no_other_avd() {
-        let (root, android, kids) = synthetic_home("matrix-lazy", 120, 1);
+        let (root, android, kids) = synthetic_home("matrix-lazy", BOOTED_ADVERTISED_MIN_AVDS + 20, 1);
         let pid = std::process::id() as i32;
         for n in 1..20 {
             std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), pid.to_string()).expect("lock");
@@ -5824,7 +5884,7 @@ mod relaunch_tests {
     #[cfg(unix)]
     #[test]
     fn booted_with_a_simee_device_and_a_stock_one_that_advertises_nothing_is_ambiguous() {
-        let (root, android, kids) = synthetic_home("matrix-mixed", 120, 1);
+        let (root, android, kids) = synthetic_home("matrix-mixed", BOOTED_ADVERTISED_MIN_AVDS + 20, 1);
         let pid = std::process::id() as i32;
         std::fs::write(root.join("avd/avd7.avd/hardware-qemu.ini.lock"), pid.to_string()).expect("lock");
         let mut mixed = Android::with_host(
