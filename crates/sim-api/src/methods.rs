@@ -7664,6 +7664,8 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Without `force` a park first waits for the device to settle (its check runs 10 s on the fake).
+            "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
             "tooling_inventory" | "tooling_check" | "storage" => vec![("platform", json!("android"))],
             // A plan (the default dry run) over Android's stubs: it deletes nothing.
@@ -7780,6 +7782,12 @@ pub(crate) mod tests {
             Probe::Unprobed(format!("{:?}", last.err()))
         }
     }
+
+    /// Methods that wait for the device to go quiet: probed before the rest start loading it.
+    const PROBED_ALONE: &[&str] = &["settle", "wait_idle"];
+
+    /// How many methods the schema sweep probes at once.
+    const PROBE_WORKERS: usize = 8;
 
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
@@ -7996,28 +8004,53 @@ pub(crate) mod tests {
             std::fs::write(cache, body).expect("manifest");
         }
         // One fake emulator is advertised at a time (its advertisement is named for this process).
-        let mut fakes = vec![fake_emulator(&android, "fold")];
-        let mut advertised = "fold";
+        let mut fakes = Vec::new();
         let backend = android.clone();
-        let mut s = Session::with_android(android);
 
+        // Each method is probed on its own session, many at once: a probe is a few calls into a
+        // dispatcher and the fake adb, so the sweep's time is process spawns, not shared state.
+        // Methods are grouped by the device they need, each device advertised before its group runs.
         let (mut probed, mut unprobed) = (Vec::new(), Vec::new());
-        for (method, ..) in METHODS {
-            if !platforms(method).contains(&Platform::Android) || NOT_RUN_ON_ANDROID.iter().any(|(m, _)| m == method) {
-                continue;
+        for device in ["fold", "watch", "car"] {
+            let (alone, group): (Vec<&str>, Vec<&str>) = METHODS
+                .iter()
+                .map(|(method, ..)| *method)
+                .filter(|method| platforms(method).contains(&Platform::Android) && !NOT_RUN_ON_ANDROID.iter().any(|(m, _)| m == method))
+                .filter(|method| {
+                    device
+                        == match *method {
+                            "rotary" => "watch",
+                            "vehicle" => "car",
+                            _ => "fold",
+                        }
+                })
+                .partition(|method| PROBED_ALONE.contains(method));
+            fakes.push(fake_emulator(&backend, device));
+            let mut quiet = Session::with_android(backend.clone());
+            for method in alone {
+                match probe_android(&mut quiet, method, device) {
+                    Probe::Probed => probed.push(method),
+                    Probe::Unprobed(why) => unprobed.push((method, why)),
+                }
             }
-            let device = match *method {
-                "rotary" => "watch",
-                "vehicle" => "car",
-                _ => "fold",
-            };
-            if device != advertised {
-                fakes.push(fake_emulator(&backend, device));
-                advertised = device;
-            }
-            match probe_android(&mut s, method, device) {
-                Probe::Probed => probed.push(*method),
-                Probe::Unprobed(why) => unprobed.push((*method, why)),
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let found = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|scope| {
+                for _ in 0..PROBE_WORKERS {
+                    scope.spawn(|| {
+                        let mut s = Session::with_android(backend.clone());
+                        while let Some(method) = group.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                            let probe = probe_android(&mut s, method, device);
+                            found.lock().expect("results").push((*method, probe));
+                        }
+                    });
+                }
+            });
+            for (method, probe) in found.into_inner().expect("results") {
+                match probe {
+                    Probe::Probed => probed.push(method),
+                    Probe::Unprobed(why) => unprobed.push((method, why)),
+                }
             }
         }
         assert!(
