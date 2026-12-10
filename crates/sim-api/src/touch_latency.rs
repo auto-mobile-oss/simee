@@ -226,7 +226,14 @@ pub(crate) fn measure(rig: &mut impl Rig, o: &Options) -> Result<Value, String> 
         let counted = gesture >= o.warmup;
         gesture += 1;
         settle(rig, &mut latest, around(x, y), o.idle, Duration::from_secs(10))?;
-        let down = timed(rig, &mut latest, around(x, y), (x, y, Phase::Down), o.timeout)?;
+        // A failed wait after the down was sent still lifts the finger, as the moves do.
+        let down = match timed(rig, &mut latest, around(x, y), (x, y, Phase::Down), o.timeout) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = rig.touch(x, y, Phase::Up);
+                return Err(e);
+            }
+        };
         let mut taken = Vec::with_capacity(per_gesture);
         let mut lift = (x, y);
         let moved = match o.gesture {
