@@ -2392,9 +2392,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "cellular",
         "device, rssi?(0-31), voice?(home|roaming|searching|denied|unregistered), data?(home|roaming|searching|denied|unregistered)",
         "The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to \
-         31 for -51 dBm or more, which the guest shows as bars) and the voice and data registrations (data unregistered drops \
-         cellular data only; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as `gsm status` reports them (null \
-         for a state it calls unknown)",
+         31 for -51 dBm or more, which the guest shows as bars) and the voice and data registrations (data unregistered, \
+         searching or denied drops the guest's cellular traffic at the emulator's NAT, as stock's `gsm data` does, while Wi-Fi \
+         keeps working; on API 31+ the radio HAL reports data registration from voice's, so `dumpsys telephony.registry` shows \
+         only voice changes; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as \
+         `gsm status` reports them (null for a state it calls unknown)",
     ),
     (
         "phone_call",
