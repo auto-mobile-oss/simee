@@ -222,6 +222,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "audio_volume"
         | "audio_route"
         | "audio_mute"
+        | "mic_source"
         | "fold"
         | "environment"
         | "device_finish"
@@ -647,6 +648,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_capture_start"
         | "audio_capture_stop"
         | "audio_mute"
+        | "mic_source"
         | "audio_transcribe" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,

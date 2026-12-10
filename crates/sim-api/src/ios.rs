@@ -561,6 +561,13 @@ fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
+/// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
+fn app_shim(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::app_shim::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("simee's in-app shim can't be built for this device: {e}"))
+}
+
 /// Adds `library` to a launch environment's `DYLD_INSERT_LIBRARIES`, after whatever is already
 /// inserted (the shaper).
 fn insert_library(env: &mut Vec<(String, String)>, library: &std::path::Path) -> Result<(), String> {
@@ -5657,6 +5664,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            // The in-app shim, when one of its modules applies to this app (a mic source, #2948).
+            let shim_env = crate::app_shim::launch_env(Path::new(&d.data_path()), bundle);
+            if !shim_env.is_empty() {
+                insert_library(&mut env, &app_shim(&d)?)?;
+                env.extend(shim_env);
+            }
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
             Ok(json!({"pid": pid}))
         }
@@ -6036,6 +6049,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 cap.stop()?;
             }
             Ok(json!({"muted": with_captures(|m| m.contains_key(&format!("mute-{udid}")))}))
+        }
+        "mic_source" => {
+            let d = s.device(p)?;
+            let (bundle, source) = crate::app_shim::mic_params(p)?;
+            // Built before anything is set, so a device the shim can't be built for says so now.
+            if source != sim_audio::mic::Source::Off {
+                app_shim(&d)?;
+            }
+            crate::app_shim::set_mic(Path::new(&d.data_path()), bundle, &source)
         }
         "network_env" => {
             Ok(shaper_env(&s.device(p)?)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>().into())
