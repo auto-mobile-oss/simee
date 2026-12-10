@@ -995,7 +995,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
+        "Tap at pixels, held hold_ms (default: iOS 10, Android 8)",
     ),
     (
         "swipe",
@@ -1042,7 +1042,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
-         held hold_ms (default 80; home and lock on an iPhone or iPad 10)",
+         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10)",
     ),
     (
         "type",
