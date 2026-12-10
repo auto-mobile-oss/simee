@@ -1223,5 +1223,41 @@ fn tool_call_overhead() {
     }
 }
 
+/// What one `tools/list` costs through the server, by toolset (#3016): the median of 200 calls,
+/// each parsed, listed and written as the client gets it.
+#[test]
+#[ignore = "benchmark"]
+fn tools_list_overhead() {
+    println!("{:<8} {:>6} {:>10}  (median of 200 tools/list calls)", "toolsets", "tools", "µs");
+    for (label, toolsets) in [("core", Toolsets::default()), ("all", Toolsets::all())] {
+        let backend: Arc<dyn Backend> = Arc::new(crate::ApiBackend::new());
+        let (tx, rx) = channel::<String>();
+        let tx = Mutex::new(tx);
+        let sink: Sink = Arc::new(move |line| drop(tx.lock().expect("tx").send(line)));
+        let server = Server::new(backend, sink, toolsets);
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": Rig::meta(false)}}).to_string();
+        server.handle_line(&line);
+        let first: Value = serde_json::from_str(&rx.recv_timeout(WAIT).expect("reply")).expect("json");
+        let count = first["result"]["tools"].as_array().expect("tools").len();
+        let mut times: Vec<f64> = (0..200)
+            .map(|_| {
+                let start = Instant::now();
+                server.handle_line(&line);
+                drop(rx.recv_timeout(WAIT).expect("reply"));
+                start.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{label:<8} {count:>6} {:>10.1}", times[100]);
+    }
+    let names: Vec<&str> = METHODS.iter().map(|(m, ..)| *m).chain(["nope"]).collect();
+    let lookup = per_call_us(|| {
+        for name in &names {
+            std::hint::black_box(tools::is_tool(std::hint::black_box(name)));
+        }
+    });
+    println!("is_tool: {:.3} µs per lookup ({} names)", lookup / names.len() as f64, names.len());
+}
+
 mod drain;
 mod safety;
