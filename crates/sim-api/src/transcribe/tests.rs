@@ -192,3 +192,79 @@ fn whisper_transcribes_a_recording() {
     let got = words(r["text"].as_str().expect("text"));
     assert!(got.contains(&words(&expect)), "{r}");
 }
+
+/// What the device would say, in words Whisper writes the way they're spelled (no numerals or
+/// abbreviations, which are the same words written differently, not errors).
+#[cfg(feature = "transcribe")]
+const PHRASES: [&str; 8] = [
+    "Your order has been placed and will arrive on Thursday.",
+    "Turn left at the next intersection and stay on the highway.",
+    "Your next appointment is tomorrow at the dentist office.",
+    "Please say the name of the person you would like to call.",
+    "I could not find any results for that search.",
+    "Your battery is low, so please connect the charger soon.",
+    "Playing your favorite songs from the morning playlist.",
+    "The meeting has been moved to the large room on the second floor.",
+];
+
+/// Speech synthesized on this host, the way `audio_speak` does it on a Mac, to a WAV file: `espeak-ng`
+/// where it is installed (Linux), `say` on macOS.
+#[cfg(feature = "transcribe")]
+fn speak_to_wav(text: &str, out: &std::path::Path) -> Result<(), String> {
+    let run = |cmd: &mut std::process::Command| cmd.output().map_err(|e| e.to_string());
+    let o = if cfg!(target_os = "macos") {
+        run(std::process::Command::new("say").args(["-o"]).arg(out).args(["--data-format=LEI16@22050", "--file-format=WAVE", text]))?
+    } else {
+        run(std::process::Command::new("espeak-ng").args(["-v", "en-us", "-s", "140", "-w"]).arg(out).arg(text))
+            .map_err(|e| format!("espeak-ng (apt install espeak-ng): {e}"))?
+    };
+    if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).into_owned()) }
+}
+
+/// The acceptance for #2952: speech round-trips to the same words, word error rate under 10%, with
+/// tiny.en. Also prints the transcription time per second of audio for 3 rounds (the model is
+/// loaded per call and is not in `elapsed_ms`).
+///
+/// ```text
+/// cargo test --release -p simee-api --features transcribe -- --ignored --nocapture whisper_round_trip
+/// ```
+///
+/// Needs `espeak-ng` (Linux) or `say` (macOS), and fetches the model (151 MB) on first run.
+#[cfg(feature = "transcribe")]
+#[test]
+#[ignore = "fetches the Whisper model and needs espeak-ng or say"]
+fn whisper_round_trip_word_error_rate_is_under_ten_percent() {
+    let dir = sim_core::scratch::Scratch::new("transcribe-wer");
+    let mut tally = sim_core::wer::Tally::default();
+    let (mut ms, mut audio_ms) = (Vec::new(), Vec::new());
+    for round in 0..3 {
+        let (mut round_ms, mut round_audio) = (0u64, 0u64);
+        for (i, phrase) in PHRASES.iter().enumerate() {
+            let path = dir.join(format!("phrase-{i}.wav"));
+            speak_to_wav(phrase, &path).expect("synthesized");
+            let r = call("audio_transcribe", &json!({"path": path.display().to_string()})).expect("transcribed");
+            let heard = r["text"].as_str().expect("text");
+            if round == 0 {
+                tally.add(phrase, heard);
+                println!("{phrase:?} -> {heard:?} (WER {:.0}%)", sim_core::wer::rate(phrase, heard) * 100.0);
+            }
+            round_ms += r["elapsed_ms"].as_u64().expect("elapsed_ms");
+            round_audio += r["duration_ms"].as_u64().expect("duration_ms");
+        }
+        println!(
+            "round {round}: {round_ms} ms for {round_audio} ms of audio = {:.2} s per audio second",
+            round_ms as f64 / round_audio as f64
+        );
+        ms.push(round_ms);
+        audio_ms.push(round_audio);
+    }
+    ms.sort_unstable();
+    let median = ms[1] as f64 / audio_ms[1] as f64;
+    println!(
+        "word error rate {:.1}% ({} errors in {} words); median {median:.2} s per audio second",
+        tally.rate() * 100.0,
+        tally.errors,
+        tally.words
+    );
+    assert!(tally.rate() < 0.10, "word error rate {:.1}%", tally.rate() * 100.0);
+}
