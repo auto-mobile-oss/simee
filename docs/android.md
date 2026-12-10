@@ -2112,12 +2112,22 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   load in this smoke and may hurt it (vCPUs at 47 above the renderer at 37 is one candidate); it
   needs the quiet-host run in research/frame-path-qos.md section 5 before the default changes.
   For a farm of headless devices, `SIMEE_EMU_QOS=farm` runs every class emu sets one lower
-  (#2721): vCPUs and the frame path at user-initiated, device workers and the renderer's threads
-  at utility; housekeeping stays at utility. The role stays on. `ps -M` on one API 36 google_apis
+  (#2721): vCPUs, the main thread (the display server) and the frame path at user-initiated,
+  device workers and the renderer's threads at utility; housekeeping stays at utility. The role
+  stays on, and with it the main thread would run at 47 unless classed, so emu classes it in this
+  profile. `-verbose` prints the profile that runs (`emu: thread QoS profile: ...`); a value other
+  than `farm` or `default` keeps the default and prints a warning naming it. `ps -M` on one API 36 google_apis
   phone, release emu, `-no-window`, booted (M3 Max, 2026-12-09, a loaded host; priorities, not
   timings): default 10 threads at 47, 68 at 37, 1 at 31, 6 at 20; farm 2 at 47 (the main thread
   and one thread emu doesn't class through `emu_hvf::host`), 9 at 37 (the 4 vCPUs among them), 82
-  at 20. Off by default: `boot_many`'s headless boots take it once the farm A/B
+  at 20. With the main thread classed (emu -verbose, release emu, `q21` API 36 google_apis phone,
+  `-no-window`, M3 Max, 2026-12-09, smoke: a host loaded 4-15): farm 10 at 37 and 74-75 at 20,
+  and in 2 of 5 boots one thread at 47: a gfxstream `RenderThread` (one per guest connection,
+  read from `sample` matched to `ps -M`'s thread order), which neither emu's start hook nor
+  the fence callback classes, so emu can't lower it. One device alone shows no cost or gain:
+  boot to `sys.boot_completed` 3.5 s in both arms (0.5 s polling; ABBA, 3 boots each), warm
+  Settings launches (`am start -W`) 85-160 ms default and 107-182 ms farm, and a host-side 2 ms
+  sleep probe's p99 overshoot 0.5-1.0 ms in both. Off by default: `boot_many`'s headless boots take it once the farm A/B
   (`scripts/bench/android-farm.sh --sizes "4 8"`, settle and step time per device, quiet host)
   shows it helps.
 

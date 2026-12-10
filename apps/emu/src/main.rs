@@ -291,13 +291,26 @@ impl Exiting for Forced<'_> {
 
 fn main() -> ExitCode {
     // First, before any thread is classed: a farm of headless devices runs one class lower (#2721).
-    if farm_qos(std::env::var(QOS_VAR).ok().as_deref()) {
+    let farm = match farm_qos(std::env::var(QOS_VAR).ok().as_deref()) {
+        Ok(farm) => farm,
+        Err(why) => {
+            eprintln!("emu: warning: {why}");
+            false
+        }
+    };
+    if farm {
         emu_hvf::host::set_farm_profile();
     }
     // Before any thread starts: a shell-started process has no role, and the kernel flattens
     // UserInteractive threads (vCPUs, frame path) to the default priority (#1641).
     if switch_on(std::env::var(ROLE_VAR).ok().as_deref()) {
         emu_hvf::host::set_foreground_role();
+    }
+    // The main thread runs the display server (frame path). With the role and no class of its
+    // own it runs at 47 with the vCPUs of one watched device; in the farm profile it takes the
+    // frame path's lowered class like every other thread emu classes.
+    if farm {
+        emu_hvf::host::set_frame_thread();
     }
     // Also before any thread starts: the GPU renderer's threads, which emu doesn't create, start
     // at user-initiated instead of the default class a host compile's threads share (#1645).
@@ -328,13 +341,30 @@ const ROLE_VAR: &str = "SIMEE_EMU_ROLE";
 const RENDER_QOS_VAR: &str = "SIMEE_EMU_RENDER_QOS";
 
 /// `farm` runs every thread emu classes one class lower (`emu_hvf::host::set_farm_profile`):
-/// vCPUs and the frame path at UserInitiated, device workers and the renderer's threads at
-/// Utility (#2721). Unset or anything else: the classes of one watched device.
+/// vCPUs, the main thread and the frame path at UserInitiated, device workers and the renderer's
+/// threads at Utility (#2721). Unset, empty or `default`: the classes of one watched device.
 const QOS_VAR: &str = "SIMEE_EMU_QOS";
 
-/// Whether [`QOS_VAR`] asks for the farm profile.
-fn farm_qos(var: Option<&str>) -> bool {
-    var.is_some_and(|v| v.trim().eq_ignore_ascii_case("farm"))
+/// Whether [`QOS_VAR`] asks for the farm profile; another word is an error that says what it
+/// takes (the caller warns and keeps the default).
+fn farm_qos(var: Option<&str>) -> Result<bool, String> {
+    match var.map(str::trim) {
+        None | Some("") => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("default") => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("farm") => Ok(true),
+        Some(v) => Err(format!("{QOS_VAR}={v} isn't a thread QoS profile (it takes farm or default); running the default")),
+    }
+}
+
+/// `-verbose`'s line naming the thread QoS profile that runs.
+#[cfg_attr(not(hv), allow(dead_code))]
+fn qos_profile_line(farm: bool) -> String {
+    let profile = if farm {
+        "farm (vCPUs, main thread and frame path user-initiated; device workers and renderer utility)"
+    } else {
+        "default (vCPUs and frame path user-interactive; device workers and renderer user-initiated)"
+    };
+    format!("thread QoS profile: {profile}; set with {QOS_VAR}=farm|default")
 }
 
 /// Whether a startup switch ([`ROLE_VAR`], [`RENDER_QOS_VAR`]) is on: on unless its variable is
@@ -632,6 +662,9 @@ fn boot(
     if opts.verbose && !opts.ignored.is_empty() {
         eprintln!("emu: accepted but not implemented yet: {}", opts.ignored.join(" "));
     }
+    if opts.verbose {
+        eprintln!("emu: {}", qos_profile_line(emu_hvf::host::farm_profile()));
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     // A foldable, once there is one: it resets a size it forced before the guest stops.
@@ -868,16 +901,33 @@ mod tests {
         }
     }
 
-    /// Only `farm` picks the farm profile (#2721); unset, empty or another word keeps one watched
+    /// Only `farm` picks the farm profile (#2721); unset, empty or `default` keeps one watched
     /// device's classes.
     #[test]
     fn the_farm_qos_profile_is_opt_in() {
         for farm in ["farm", "FARM", " farm "] {
-            assert!(farm_qos(Some(farm)), "{farm}");
+            assert_eq!(farm_qos(Some(farm)), Ok(true), "{farm}");
         }
-        for not in [None, Some(""), Some("1"), Some("interactive"), Some("farms")] {
-            assert!(!farm_qos(not), "{not:?}");
+        for not in [None, Some(""), Some(" "), Some("default"), Some("Default")] {
+            assert_eq!(farm_qos(not), Ok(false), "{not:?}");
         }
+    }
+
+    /// Another word keeps the default classes but says so, naming the variable, the value and
+    /// what it takes, so a typo doesn't silently run a farm at the watched device's classes.
+    #[test]
+    fn an_unknown_qos_profile_keeps_the_default_and_says_so() {
+        for typo in ["1", "interactive", "farms"] {
+            let e = farm_qos(Some(typo)).expect_err(typo);
+            assert!(e.contains(QOS_VAR) && e.contains(typo) && e.contains("farm") && e.contains("default"), "{e}");
+        }
+    }
+
+    /// The `-verbose` line names the profile that runs and the variable that picks it.
+    #[test]
+    fn the_verbose_line_names_the_active_profile() {
+        assert!(qos_profile_line(true).contains("farm") && qos_profile_line(true).contains(QOS_VAR));
+        assert!(qos_profile_line(false).contains("default") && qos_profile_line(false).contains(QOS_VAR));
     }
 
     #[test]
