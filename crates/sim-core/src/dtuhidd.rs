@@ -105,6 +105,22 @@ pub fn decide(active: Option<bool>, repair: bool) -> Decision {
     }
 }
 
+/// Why a `repair: true` call isn't allowed to repair first, or `None`: a repair restarts `backboardd`
+/// and brings the legacy HID path back, and a button the legacy path refuses
+/// ([`crate::hid::apple_legacy_refusal`], Siri on iPhone and iPad, #3130) would only be refused
+/// after that restart. `button` is the call's button, `None` for any other input.
+pub fn refuse_before_repair(
+    decision: Decision,
+    button: Option<Button>,
+    form_factor: Option<FormFactor>,
+    runtime_id: &str,
+) -> Option<String> {
+    if decision != Decision::Repair {
+        return None;
+    }
+    crate::hid::apple_legacy_refusal(button?, form_factor, runtime_id)
+}
+
 /// Starts the `why` of a [`Route::Refuse`] for a button the device doesn't have (an Android or TV
 /// remote button on a phone): [`blocked`] says so and doesn't suggest a repair.
 const NO_SUCH_BUTTON: &str = "no such button: ";
@@ -432,6 +448,20 @@ mod tests {
     use super::*;
 
     const UDID: &str = "EEECE228-FC90-4A52-896B-94AEBAFE1314";
+
+    #[test]
+    fn a_repair_is_refused_before_a_button_the_legacy_path_refuses() {
+        let ios = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
+        let phone = Some(FormFactor::Phone);
+        let why = refuse_before_repair(Decision::Repair, Some(Button::Siri), phone, ios).expect("refused");
+        assert!(why.contains("backboardd"), "{why}");
+        // Without a repair the press goes through dtuhidd or the legacy path as before.
+        assert_eq!(refuse_before_repair(Decision::Dtuhidd, Some(Button::Siri), phone, ios), None);
+        assert_eq!(refuse_before_repair(Decision::Send, Some(Button::Siri), phone, ios), None);
+        // Other buttons and other inputs still repair.
+        assert_eq!(refuse_before_repair(Decision::Repair, Some(Button::Home), phone, ios), None);
+        assert_eq!(refuse_before_repair(Decision::Repair, None, phone, ios), None);
+    }
 
     #[test]
     fn any_non_zero_state_is_active() {
