@@ -1007,7 +1007,7 @@ struct FeedState {
 
 impl FeedState {
     fn push(&mut self, diff: Value, frame: Frame) {
-        let size = serde_json::to_vec(&diff).map_or(0, |b| b.len());
+        let size = json_len(&diff);
         self.head += 1;
         self.bytes += size;
         self.diffs.push_back((self.head, size, diff));
@@ -1089,15 +1089,16 @@ impl Feed {
     fn run(&self, mut stream: Box<dyn Stream>, idle: Duration) {
         let tick = TICK.min(idle / 4).max(Duration::from_millis(5));
         loop {
-            let got = stream.next(tick);
+            // The frame is copied (its windows are shared, not their trees) before the lock is taken.
+            let got = stream.next(tick).map(|change| change.map(|c| (c, stream.frame().clone())));
             let mut state = self.state();
             if state.ended {
                 return;
             }
             let mut wake = true;
             match got {
-                Ok(Some(Change::Diff(diff))) => state.push(diff, stream.frame().clone()),
-                Ok(Some(Change::Reset)) => state.reset(stream.frame().clone()),
+                Ok(Some((Change::Diff(diff), frame))) => state.push(diff, frame),
+                Ok(Some((Change::Reset, frame))) => state.reset(frame),
                 Ok(None) => wake = false,
                 Err(e) => {
                     state.ended = true;
@@ -1170,6 +1171,22 @@ impl Feed {
         let frames = state.diffs.iter().filter(|(seq, ..)| *seq > at).map(|(.., d)| d.clone()).collect();
         answer(&state, frames, false)
     }
+}
+
+/// The bytes of `value` as JSON, counted without building them.
+fn json_len(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_or(0, |()| count.0)
 }
 
 /// `<feed>:<position>`.

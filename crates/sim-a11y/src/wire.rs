@@ -20,6 +20,7 @@
 //! what the sender sent; [`ObserveFrame`] is the typed view of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -556,7 +557,61 @@ fn node_hash_input(node: &Value) -> Value {
 
 /// A window's hash (`hash` in an observe frame and a diff), from the window as JSON.
 pub fn window_hash(window: &Value) -> String {
-    hash_hex(&window_hash_input(window))
+    let mut out = Vec::new();
+    write_window_hash_input(window, &mut out);
+    format!("{:016x}", fnv1a64(&out))
+}
+
+/// What [`canonical_bytes`] of [`window_hash_input`] gives, written straight from `window`.
+fn write_window_hash_input(window: &Value, out: &mut Vec<u8>) {
+    let Some(w) = window.as_object() else { return write_canonical(window, out) };
+    let mut parts: Vec<(&str, &Value)> =
+        WINDOW_HASHED.iter().filter_map(|name| w.get(*name).map(|v| (*name, v))).filter(|(_, v)| !v.is_null()).collect();
+    parts.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    out.push(b'o');
+    write_len(parts.len(), out);
+    for (name, v) in parts {
+        write_str(name, out);
+        if name == "root" {
+            write_node_hash_input(v, out);
+        } else {
+            write_canonical(v, out);
+        }
+    }
+}
+
+/// What [`canonical_bytes`] of `node_hash_input(node)` gives, written straight from `node`.
+fn write_node_hash_input(node: &Value, out: &mut Vec<u8>) {
+    let Some(n) = node.as_object() else { return write_canonical(node, out) };
+    let mut parts: Vec<(&str, Option<&Value>)> = NODE_HASHED
+        .iter()
+        .filter_map(|name| match (*name, n.get(*name)) {
+            // `None` stands for the `[]` a leaf without `children` hashes as.
+            ("children", None | Some(Value::Null)) => Some((*name, None)),
+            (_, Some(v)) if !v.is_null() => Some((*name, Some(v))),
+            _ => None,
+        })
+        .collect();
+    parts.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    out.push(b'o');
+    write_len(parts.len(), out);
+    for (name, v) in parts {
+        write_str(name, out);
+        match (name, v) {
+            (_, None) => {
+                out.push(b'a');
+                write_len(0, out);
+            }
+            ("children", Some(Value::Array(kids))) => {
+                out.push(b'a');
+                write_len(kids.len(), out);
+                for k in kids {
+                    write_node_hash_input(k, out);
+                }
+            }
+            (_, Some(v)) => write_canonical(v, out),
+        }
+    }
 }
 
 // ---- The receiver -----------------------------------------------------------------------------
@@ -752,7 +807,8 @@ pub struct Frame {
     /// The envelope's members other than `windows`.
     head: Map<String, Value>,
     order: Vec<i64>,
-    windows: HashMap<i64, Held>,
+    /// Shared: cloning a frame (a diff's `next`, a feed's copy) copies the map, not the trees.
+    windows: HashMap<i64, Arc<Held>>,
 }
 
 impl Frame {
@@ -764,7 +820,7 @@ impl Frame {
         let mut frame = Frame { head: without(m, &["windows"]), order: Vec::new(), windows: HashMap::new() };
         for w in windows {
             let (id, held) = Held::from_window(w.as_object().ok_or("a window isn't an object")?)?;
-            if frame.windows.insert(id, held).is_some() {
+            if frame.windows.insert(id, Arc::new(held)).is_some() {
                 return Err(format!("window {id} is in the frame twice"));
             }
             frame.order.push(id);
@@ -848,12 +904,15 @@ impl Frame {
         }
         // 4. Added windows are stored whole.
         for (id, held) in added {
-            next.windows.insert(id, held);
+            next.windows.insert(id, Arc::new(held));
         }
         // 5. Changed windows: fields, ops, the walk, and what it didn't reach goes.
         for c in &w.changed {
-            let held =
-                next.windows.get_mut(&c.id).ok_or_else(|| format!("a diff changes window {}, which this frame doesn't hold", c.id))?;
+            let held = next
+                .windows
+                .get_mut(&c.id)
+                .map(Arc::make_mut)
+                .ok_or_else(|| format!("a diff changes window {}, which this frame doesn't hold", c.id))?;
             if let Some(fields) = &c.window {
                 held.root = match fields.get("root") {
                     None | Some(Value::Null) => None,
