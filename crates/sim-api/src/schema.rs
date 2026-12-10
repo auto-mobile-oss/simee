@@ -418,6 +418,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "api" | "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
+        // create (#2374): install a missing system image first; boot the new device
+        "install" | "boot" if method == "create" => Bool,
         // tooling_apply {platform: ios} (#867)
         "prewarm" => Bool,
         // tooling_cleanup (#864)

@@ -201,7 +201,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "golden",
         "{udid: string, name: string, device_type: string, runtime: string, runtime_build: string, xcode: string|null, created_unix: number,
-            set: string|null, valid: boolean, stale_reason: string|null}",
+            set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null}",
     ),
     (
         "parked_fields",

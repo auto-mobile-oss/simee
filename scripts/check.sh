@@ -143,6 +143,8 @@ if stub_tests; then
   step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
   # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
   step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
+  # The winget manifests a release renders (#2013), from a fixture version and sha256.
+  step "winget-manifest test" bash scripts/test-winget-manifest.sh
   step "golden-cache test" bash scripts/ci/test-golden-complete.sh
   # CI's bounded apt installs (#1716), with a stub apt-get.
   step "apt-install test" bash scripts/ci/test-apt-install.sh

@@ -92,6 +92,7 @@ fn golden_json(g: &Golden, v: &Validity) -> Value {
         "xcode": g.xcode,
         "created_unix": g.created_unix,
         "set": g.set,
+        "profile": g.profile,
         "valid": v.is_valid(),
         "stale_reason": v.reason(),
     })
@@ -106,16 +107,24 @@ pub(super) fn list(s: &mut Session) -> Result<Value, String> {
     Ok(Value::Array(r.goldens.iter().filter(|g| g.set == set).map(|g| golden_json(g, &judge(ctx, &runtimes, g))).collect()))
 }
 
-/// The settle and timeout options of `p` for the golden's one boot: settle always on, nothing
-/// else of a farm boot (no profile, shaper or environment: a clone inherits none of them).
+/// The settle and timeout options of `p` for the golden's one boot, and its recipe's profile
+/// (#2736): settle always on, nothing else of a farm boot (no shaper or environment: a clone
+/// inherits neither). The profile shapes the golden's data (what its first boot downloads and
+/// stores), which every clone inherits; its disables live on the host by UDID, so a clone boots
+/// with whatever profile its own boot names.
 fn boot_params(p: &Value) -> Value {
     let mut b = json!({"settle": true});
     for (k, v) in p.as_object().into_iter().flatten() {
-        if k == "timeout_s" || (k.starts_with("settle_") && k != "settle") {
+        if k == "timeout_s" || (k.starts_with("settle_") && k != "settle") || (k == "profile" && !v.is_null()) {
             b[k] = v.clone();
         }
     }
     b
+}
+
+/// `golden_ensure`'s recipe: the launchd profile its one boot runs with, if any.
+fn recipe(p: &Value) -> Result<Option<&'static str>, String> {
+    Ok(super::profile_param(p)?.map(|profile| profile.name))
 }
 
 /// What `golden_ensure` reads of `p` besides the device type and runtime, as text: what the
@@ -190,6 +199,7 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         std::fs::create_dir_all(set).map_err(|e| format!("the device set {set}: {e}"))?;
     }
     let rebuild = opt_bool(p, "rebuild")?.unwrap_or(false);
+    let profile = recipe(p)?;
     let ctx = s.ctx()?;
     let dt_query = need_str(p, "device_type")?;
     let types = ctx.device_types().map_err(err)?;
@@ -205,7 +215,7 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
     let now = reg::read(&state)?;
     // The golden this one replaces stays, record and device, until the new one has settled and
     // shut down: a failed build leaves the old golden usable.
-    let stale = match reg::ensure(&now, set.as_deref(), &dt.identifier, &rt.identifier, rebuild, |g| judge(ctx, &runtimes, g)) {
+    let stale = match reg::ensure(&now, set.as_deref(), &dt.identifier, &rt.identifier, profile, rebuild, |g| judge(ctx, &runtimes, g)) {
         Ensure::Use(g) => return Ok(json!({"golden": golden_json(&g, &Validity::Valid), "built": false})),
         Ensure::Build { stale } => stale,
     };
@@ -233,6 +243,7 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         xcode: xcode_label(),
         created_unix,
         set: set.clone(),
+        profile: profile.map(str::to_owned),
     };
     // No clone of the old golden may be in flight while it is swapped out.
     let held_old = match &stale {
@@ -459,10 +470,18 @@ mod tests {
     }
 
     #[test]
-    fn the_goldens_boot_takes_only_settle_and_timeout_options() {
+    fn the_goldens_boot_takes_only_settle_timeout_and_profile_options() {
         let p = json!({"device_type": "iPhone 17", "runtime": "iOS 27.2", "timeout_s": 600, "settle_timeout_s": 900,
-            "settle_cpu_pct": 20, "profile": "slim", "shaped": true, "env": {"A": "1"}, "settle": false});
+            "settle_cpu_pct": 20, "shaped": true, "env": {"A": "1"}, "settle": false});
         assert_eq!(boot_params(&p), json!({"settle": true, "timeout_s": 600, "settle_timeout_s": 900, "settle_cpu_pct": 20}));
+        // The recipe (#2736): the one boot runs with the profile asked for.
+        let slim = json!({"device_type": "iPhone 17", "runtime": "iOS 27.2", "profile": "slim", "shaped": true});
+        assert_eq!(boot_params(&slim), json!({"settle": true, "profile": "slim"}));
+        assert_eq!(recipe(&slim), Ok(Some("slim")));
+        assert_eq!(recipe(&json!({"profile": null})), Ok(None));
+        assert_eq!(recipe(&json!({"profile": "tiny"})), Err("unknown profile `tiny` (slim, automobile)".into()));
+        let text = options_text(&slim).expect("options");
+        assert!(text.contains("name: \"slim\""), "{text}");
     }
 
     #[test]

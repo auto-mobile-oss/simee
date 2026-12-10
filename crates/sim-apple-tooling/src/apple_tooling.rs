@@ -859,6 +859,7 @@ mod tests {
             xcode: None,
             created_unix: 1,
             set: None,
+            profile: None,
         };
         inv.goldens = vec![GoldenMark { golden: golden.clone(), cloning: true }];
         let v = inventory(&inv, None);

@@ -9,6 +9,7 @@
 
 mod a11y_cli;
 mod autostart;
+mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod mcp_install;
@@ -280,6 +281,18 @@ enum Cmd {
         /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
         #[arg(long, env = "SIMEE_CREATED_BY")]
         created_by: Option<String>,
+        /// Install what the device needs and is missing first, after one confirmation: Android's
+        /// system image (`--system-image 36` is API 36 on the default tag and this host's ABI) or an
+        /// iOS runtime (`tooling setup`).
+        #[arg(long)]
+        install: bool,
+        /// With --install, take the confirmation of an Android system image as given (scripts). An iOS
+        /// runtime's setup plan is always shown and asked of a person.
+        #[arg(long, short = 'y', requires = "install")]
+        yes: bool,
+        /// Boot the device once it is made and wait for it, as `simee boot` does.
+        #[arg(long)]
+        boot: bool,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -1775,6 +1788,10 @@ enum GoldenCmd {
         /// Build a new one even when the recorded one is valid.
         #[arg(long)]
         rebuild: bool,
+        /// The golden's recipe: its one boot runs with this launchd profile (`slim`), so clones
+        /// inherit what that first boot leaves. A golden built with another profile is rebuilt.
+        #[arg(long)]
+        profile: Option<String>,
         /// Seconds the boot may take to settle (default 600).
         #[arg(long)]
         settle_timeout: Option<u64>,
@@ -2421,7 +2438,22 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind, created_by } => {
+        Cmd::Create {
+            name,
+            device_type,
+            runtime,
+            platform,
+            system_image,
+            form_factor,
+            device,
+            profile,
+            companion,
+            kind,
+            created_by,
+            install,
+            yes,
+            boot,
+        } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -2437,7 +2469,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
                 params["created_by"] = json!(tag);
             }
-            let d = call("create", params)?;
+            if boot {
+                params["boot"] = json!(true);
+            }
+            let d = create_cli::create(params, create_cli::Extras { install, yes }, &mut call, err, &mut ask_a_person)?;
             writeln!(out, "{}", text(&d["udid"]))?;
             if let Some(id) = d["link"]["id"].as_str() {
                 writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
@@ -3502,10 +3537,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
 /// `simee golden ensure|list`.
 fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match command {
-        GoldenCmd::Ensure { device_type, runtime, name, rebuild, settle_timeout, json } => {
+        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, json } => {
             let mut params = json!({"device_type": device_type, "runtime": runtime, "rebuild": rebuild});
             if let Some(n) = name {
                 params["name"] = json!(n);
+            }
+            if let Some(p) = profile {
+                params["profile"] = json!(p);
             }
             if let Some(t) = settle_timeout {
                 params["settle_timeout_s"] = json!(t);
@@ -6170,6 +6208,10 @@ mod tests {
         assert!(matches!(
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--rebuild"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { rebuild: true, .. } })
+        ));
+        assert!(matches!(
+            parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
+            Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
