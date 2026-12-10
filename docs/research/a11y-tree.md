@@ -129,3 +129,53 @@ and keep the identity only as a hint for matching within one session.
 CoreSimulator's `com.apple.CoreSimulator.accessibility` connection is request and reply only
 (`-[SimDevice sendAccessibilityRequestAsync:…]` over `xpc_connection_send_message_with_reply`); its event
 handler drops incoming messages, and `SimDevice` has no notification API. Not run against a device.
+
+## The helper or the translator for `a11y_tree` (#2746)
+
+Decision (2026-12-10): `a11y_tree` and `a11y_element` on iOS read through observe's in-device helper
+by default (`backend: native`); the host's `AXPTranslator` stays selectable as `backend: stock`, and
+`auto` falls back to it when the helper fails. `observe`, `act` and `settle {ready: "ui"}` already read
+through the helper; `wait_idle` reads neither (it counts the display's frames).
+
+Measured on two throwaway iPhone 17 Pro simulators, iOS 26.5 (23F77) and iOS 27.2 (24B8117),
+Xcode 27.2, simee 9781f29a, with `crates/sim-coresim/tests/ax_parity_e2e.rs` (its header has the
+command): per screen, both trees read back to back and compared over the front app's windows; nodes
+matched by role and label, bounds equal within 2 px. 3 runs on 26.5, 4 on 27.2; the helper's numbers are
+the whole round trip, its build excluded (cached). Smoke numbers from one loaded host, not a
+benchmark-protocol run ([benchmarks-pending.md](../benchmarks-pending.md)).
+
+| Screen | iOS | Nodes, translator / helper | Translator's labeled nodes the helper has (same role and bounds) | Only the translator | Warm read, median of 30-40: translator / helper |
+| --- | --- | --- | --- | --- | --- |
+| SpringBoard (Home) | 26.5 | 14 / 265-269 | 13 of 13 | none | 54 / 68 ms |
+| SpringBoard (Home) | 27.2 | 14 / 339-343 | 13 of 13 | none | 60 / 93 ms |
+| Settings | 26.5 | 15-16 / 133 | 13 of 14 | the application node's label | 55 / 57 ms |
+| Settings | 27.2 | 17 / 133 | 13 of 15 | the application node's label; `Screen Time`, a row below the screen's bottom edge (y 2650 of 2622) | 154 / 63 ms |
+| Safari (start page) | 26.5 | 19 / 112 | 13 of 18; 4 more as `list_item`, not `button` | the application node's label | 64 / 48 ms |
+| Safari (start page) | 27.2 | 20-22 / 124-132 | 14-16 of 17-19; 4 more as `list_item` | the application node's label | 94 / 56 ms |
+| SwiftUI sample (`swiftui-updates/`) | 26.5 | 35 / 95 | 33 of 34 (32-33 same bounds: one rotating image) | the application node's label | 125 / 50 ms |
+| SwiftUI sample | 27.2 | 35 / 95 | 33 of 34 (32 same bounds: the rotating image) | the application node's label | 151 / 52 ms |
+
+First call in a new process: the translator took 3.3 s (26.5) and 1.0 s (27.2) the first time on the
+host after a boot, then 74-139 ms in later processes; the helper's start and first read took 0.30-0.50 s
+(26.5) and 0.55-0.94 s (27.2) every time.
+
+What the table says:
+
+- Labels and bounds: the helper is a superset of the translator on every screen. It also lists the
+  containers, scroll bars, the home screen's widgets and Settings' account row's parts, which the
+  translator folds away (`only_axserver` in the test's JSON: 1-19 labels per screen).
+- The translator's two extras are its application node's label (the app's name; the helper's tree has
+  `native.bundle_id` on that node instead) and one Settings row drawn below the screen on 27.2.
+- Roles: the helper calls Safari's favorites `list_item` (their cell trait), the translator `button`.
+- Latency: the helper is faster on every app screen warm, slower on the home screen (it reads
+  SpringBoard's every window and the widgets), and its first call costs a helper start where the
+  translator's costs a framework load. The doc string's old "about 10 ms warm" for the translator was
+  not reproduced: 54-154 ms.
+
+Shaping the helper's answer like the translator's (`sim_core::foreground::ios_front_tree`): the front
+app's windows (its keyboard and alerts too) and SpringBoard's alerts over it, under one application node
+the size of the screen; UIKit's empty layout views and windows (an empty full-screen group over
+Settings' list, SpringBoard's recording-indicator window) are dropped, and `a11y_element` passes the
+pixel through a bare container (no label, value or action) with nothing under it, so a row under
+Safari's screen-sized `CapsuleViewController` or Settings' floating bar container is the hit, as it is
+with the translator.

@@ -1139,7 +1139,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             ),
         ),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
-        "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p),
+        "a11y_tree" | "a11y_element" => {
+            // One path on Android (`uiautomator dump`): a caller who named one is told.
+            crate::backend::refuse_on_bypass(method, p, "on Android")?;
+            crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p)
+        }
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
             // Read once, before either path: a bad request is refused alike on both.

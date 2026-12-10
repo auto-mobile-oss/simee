@@ -1,8 +1,9 @@
 //! `a11y_tree` and `a11y_element` (#671): a device's accessibility tree from the host, with no
 //! agent in the device or the app.
 //!
-//! The readers are the backends': iOS's is `sim_coresim::Device::accessibility_tree` (the
-//! accessibility translator, about 10 ms warm), Android's `uiautomator dump` over adb (about 2 s).
+//! The readers are the backends': iOS's is observe's in-device helper (`backend` native, the
+//! default, #2746) or `sim_coresim::Device::accessibility_tree` (the host's accessibility
+//! translator, `backend` stock), Android's `uiautomator dump` over adb (about 2 s).
 //! Each gives the shared [`A11yNode`] tree in `screen` pixels, and everything else here is the
 //! same for both: the node budget, the interactive filter, the flat form and the hit-test, so a
 //! test drives it with a fake [`Target`].
@@ -22,7 +23,8 @@ pub const MAX_NODES: usize = 50_000;
 /// One read of a device's screen.
 pub struct Reading {
     pub tree: A11yNode,
-    /// What read it: `ax` (iOS's accessibility translator) or `uiautomator`.
+    /// What read it: `axserver` (iOS's in-device helper), `ax` (iOS's accessibility translator)
+    /// or `uiautomator`.
     pub source: &'static str,
     /// Pixels per point the tree was scaled by (iOS); `None` where the source is in pixels.
     pub scale: Option<f64>,
