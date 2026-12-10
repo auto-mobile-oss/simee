@@ -1198,7 +1198,9 @@ pub fn live_surface(device: El, native: &rune::NativeSurface, turn: Rotation, ra
 
 /// A live Android screen in `device`'s box, turned `turn` as the panel lies: its pixels, and when
 /// the newest frame came as the emulator's IOSurface ([`crate::android::Screen::on_surface`]) that
-/// surface over them, zero-copy. The pixels stay under the surface even then: their source is what
+/// surface over them, zero-copy. The surface frame carries its own turn (pushed oriented,
+/// `android::orient`), so Rune turns it while sampling and its element stays the upright
+/// box: no turned layer, and hit-testing is the box's. The pixels stay under the surface even then: their source is what
 /// wakes the window showing this screen when a surface lands (the surface's waker notifies it), in
 /// whichever window the screen moved to.
 pub fn android_screen(device: El, sc: &crate::android::Screen, turn: Rotation, ratio: f32, corners: f32) -> El {
@@ -1210,7 +1212,7 @@ pub fn android_screen(device: El, sc: &crate::android::Screen, turn: Rotation, r
         return under;
     }
     let over = el().key(ANDROID_SURFACE).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corners);
-    under.child(live_surface(over, &sc.native, turn, ratio, corners, "android-surface-turned"))
+    under.child(over.native_surface(&sc.native, SurfaceFit::Fill))
 }
 
 /// The key of the element an Android screen's surface frame draws in ([`android_screen`]).

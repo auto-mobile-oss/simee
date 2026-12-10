@@ -102,6 +102,19 @@ pub struct Screen {
     input_version: AtomicU32,
 }
 
+/// How Rune turns a surface frame upright while sampling it: `turn` quarter turns clockwise,
+/// as [`Screen::rotation`] says the panel lies (Rune's `El::rotate` turns clockwise too).
+#[cfg(target_os = "macos")]
+pub fn orient(turn: Rotation) -> rune::native_surface::Orient {
+    use rune::native_surface::Orient;
+    match turn {
+        Rotation::Deg0 => Orient::UP,
+        Rotation::Deg90 => Orient::ROTATE_90_CW,
+        Rotation::Deg180 => Orient::ROTATE_180,
+        Rotation::Deg270 => Orient::ROTATE_270_CW,
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -237,7 +250,10 @@ impl Screen {
                                 let rune_hold = surface.clone();
                                 let buffer = buffer.on_release(move || drop(rune_hold));
                                 // Not shown: the surface that was showing (if one was) still is.
-                                n.push(buffer, header.frame).inspect_err(|_| os.store(was, Ordering::Relaxed))
+                                // Turned as the panel lies while Rune samples it (#2758), with
+                                // the frame's own rotation, so a frame and its turn never part.
+                                n.push_oriented(buffer, header.frame, orient(frames.rotation))
+                                    .inspect_err(|_| os.store(was, Ordering::Relaxed))
                             });
                             if let Err(e) = shown {
                                 eprintln!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
@@ -1395,6 +1411,27 @@ mod tests {
         assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("release 1"), "drawn: back to the emulator");
         drop(screen);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2758: a surface frame's orient turns each panel pixel to where the screen shows it
+    /// (`Rotation::panel_to_screen`, checked against the stock emulator), corners included, so
+    /// Rune draws the surface upright exactly as the turned pixels under it are drawn.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_surface_frame_turns_as_its_panel_lies() {
+        let (w, h) = (4_i32, 2_i32);
+        for turn in Rotation::ALL {
+            let o = orient(turn);
+            let (sw, sh) = turn.turned((w as u32, h as u32));
+            assert_eq!(o.upright([w as u32, h as u32]), [sw, sh], "{turn:?}: the upright size");
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                let (sx, sy) = turn.panel_to_screen((x as u32, y as u32), (w as u32, h as u32));
+                // Centred, doubled to stay whole: Rune's matrix takes upright to buffer.
+                let (ux, uy) = (2 * sx as i32 - (sw as i32 - 1), 2 * sy as i32 - (sh as i32 - 1));
+                let [m0, m1, m2, m3] = o.0.map(i32::from);
+                assert_eq!((m0 * ux + m1 * uy, m2 * ux + m3 * uy), (2 * x - (w - 1), 2 * y - (h - 1)), "{turn:?} at ({x}, {y})");
+            }
+        }
     }
 
     /// A surface frame wakes whichever window draws the screen: the native surface's waker
