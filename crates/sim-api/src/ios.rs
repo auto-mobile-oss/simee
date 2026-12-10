@@ -10,7 +10,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
-use sim_core::device::{DeviceState, privacy_service, unknown_privacy_service};
+use sim_core::device::DeviceState;
 use sim_core::device_stuck::BootStart;
 use sim_core::duo;
 use sim_core::form_factor::FormFactor;
@@ -44,6 +44,7 @@ mod app_state;
 mod golden;
 mod park;
 mod paste;
+mod privacy;
 mod ready;
 mod shake;
 mod text;
@@ -5674,16 +5675,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
         "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
-        "privacy" => {
-            let granted = match need_str(p, "action")? {
-                "grant" => true,
-                "revoke" => false,
-                other => return Err(format!("unknown action `{other}`")),
-            };
-            let name = need_str(p, "service")?;
-            let service = privacy_service(name).ok_or_else(|| unknown_privacy_service(name))?;
-            ok(s.device(p)?.set_privacy(&service, need_str(p, "bundle_id")?, granted))
-        }
+        "privacy" => privacy::call(&s.device(p)?, p),
         "push" => {
             let payload = p.get("payload").ok_or("missing parameter `payload`")?;
             ok(s.device(p)?.push(need_str(p, "bundle_id")?, &payload.to_string()))

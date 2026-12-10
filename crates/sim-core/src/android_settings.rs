@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::debug::CONTENT_SIZES;
+use crate::device::{PrivacyAction, PrivacyState};
 
 /// One shell command, as its words: adb's `exec` quotes each for the guest's shell.
 pub type Argv = Vec<String>;
@@ -385,6 +386,10 @@ pub struct Package {
     pub requested: Vec<String>,
     /// Each permission's `granted=` (install permissions and the first user's runtime ones).
     pub granted: BTreeMap<String, bool>,
+    /// The first user's runtime permissions, in `dumpsys` order.
+    pub runtime: Vec<String>,
+    /// Each runtime permission's `flags=[ USER_SET|USER_FIXED ]`, where it has any.
+    pub flags: BTreeMap<String, Vec<String>>,
 }
 
 impl Package {
@@ -416,7 +421,7 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
         Granted,
     }
     let mut pkg = Package::default();
-    let (mut section, mut depth, mut runtime_seen) = (Section::None, 0, false);
+    let (mut section, mut depth, mut runtime_seen, mut in_runtime) = (Section::None, 0, false, false);
     for line in out.lines() {
         let t = line.trim();
         if t.is_empty() {
@@ -424,6 +429,7 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
         }
         if section != Section::None && indent(line) <= depth {
             section = Section::None;
+            in_runtime = false;
         }
         if section == Section::None {
             if pkg.target_sdk.is_none() {
@@ -435,6 +441,7 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
                 // Only the first user's runtime permissions: user 0's, where adb's shell runs apps.
                 "runtime permissions:" if !runtime_seen => {
                     runtime_seen = true;
+                    in_runtime = true;
                     Section::Granted
                 }
                 _ => Section::None,
@@ -458,11 +465,34 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
                 if let Some(g) = t.split_once("granted=").map(|(_, v)| v.starts_with("true")) {
                     pkg.granted.entry(name.to_owned()).or_insert(g);
                 }
+                if in_runtime && !pkg.runtime.iter().any(|r| r == name) {
+                    pkg.runtime.push(name.to_owned());
+                    let flags: Vec<String> = t
+                        .split_once("flags=[")
+                        .and_then(|(_, v)| v.split_once(']'))
+                        .map(|(v, _)| v.split('|').map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned).collect())
+                        .unwrap_or_default();
+                    if !flags.is_empty() {
+                        pkg.flags.insert(name.to_owned(), flags);
+                    }
+                }
             }
             Section::None => {}
         }
     }
     Ok(pkg)
+}
+
+/// A runtime permission's state from its `granted=` and flags: not granted with a user or policy
+/// decision on it (`USER_SET`, `USER_FIXED`, `POLICY_FIXED`, `SYSTEM_FIXED`) is denied, with none
+/// not determined (the app's next request prompts).
+pub fn permission_state(granted: Option<bool>, flags: &[String]) -> PrivacyState {
+    const DECIDED: [&str; 4] = ["USER_SET", "USER_FIXED", "POLICY_FIXED", "SYSTEM_FIXED"];
+    match granted {
+        Some(true) => PrivacyState::Granted,
+        _ if flags.iter().any(|f| DECIDED.contains(&f.as_str())) => PrivacyState::Denied,
+        _ => PrivacyState::NotDetermined,
+    }
 }
 
 /// The command that reads one app-op of an app.
@@ -498,9 +528,14 @@ pub struct Privacy {
     pub app_ops: Vec<(String, String)>,
 }
 
-/// The change that grants (or revokes) `wanted` to `package`: the ones it requests, through `pm`;
-/// for an app that targets an API before runtime permissions, their app-ops instead.
-pub fn privacy(package: &str, grant: bool, wanted: &[String], pkg: &Package, label: &str) -> Result<Privacy, String> {
+/// The change `action` makes to `wanted` for `package`: the ones it requests, through `pm`
+/// (`deny` and `reset` also set or clear the `user-set user-fixed` flags); for an app that
+/// targets an API before runtime permissions, their app-ops instead. A read changes nothing.
+pub fn privacy(package: &str, action: PrivacyAction, wanted: &[String], pkg: &Package, label: &str) -> Result<Privacy, String> {
+    if action == PrivacyAction::Read {
+        return Ok(Privacy { commands: Vec::new(), permissions: Vec::new(), app_ops: Vec::new() });
+    }
+    let grant = action == PrivacyAction::Grant;
     let mut asked: Vec<String> = wanted.iter().filter(|w| pkg.requested.contains(w)).cloned().collect();
     if asked.is_empty() {
         return Err(format!("`{package}` doesn't request {label} ({}), so there is nothing to grant or revoke", wanted.join(", ")));
@@ -510,7 +545,11 @@ pub fn privacy(package: &str, grant: bool, wanted: &[String], pkg: &Package, lab
         asked.reverse();
     }
     if pkg.legacy() {
-        let mode = if grant { "allow" } else { "ignore" };
+        let mode = match action {
+            PrivacyAction::Grant => "allow",
+            PrivacyAction::Reset => "default",
+            _ => "ignore",
+        };
         let mut ops: Vec<(String, String)> = Vec::new();
         for op in asked.iter().filter_map(|p| app_op(p)) {
             if !ops.iter().any(|(o, _)| o == op) {
@@ -528,7 +567,18 @@ pub fn privacy(package: &str, grant: bool, wanted: &[String], pkg: &Package, lab
         return Ok(Privacy { commands, permissions: Vec::new(), app_ops: ops });
     }
     let verb = if grant { "grant" } else { "revoke" };
-    let commands = asked.iter().map(|p| argv(&["pm", verb, package, p])).collect();
+    let flags = match action {
+        PrivacyAction::Deny => Some("set-permission-flags"),
+        PrivacyAction::Reset => Some("clear-permission-flags"),
+        _ => None,
+    };
+    let mut commands = Vec::new();
+    for p in &asked {
+        commands.push(argv(&["pm", verb, package, p]));
+        if let Some(f) = flags {
+            commands.push(argv(&["pm", f, package, p, "user-set", "user-fixed"]));
+        }
+    }
     Ok(Privacy { commands, permissions: asked, app_ops: Vec::new() })
 }
 
@@ -691,6 +741,64 @@ mod tests {
     }
 
     #[test]
+    fn dumpsys_package_reads_runtime_flags_and_states() {
+        let pkg = parse_package(DUMPSYS, "com.example.app").expect("package");
+        assert_eq!(
+            pkg.flags.get("android.permission.CAMERA").map(Vec::as_slice),
+            Some(&["USER_SENSITIVE_WHEN_GRANTED".to_owned(), "USER_SENSITIVE_WHEN_DENIED".to_owned()][..])
+        );
+        assert_eq!(pkg.flags.get("android.permission.ACCESS_FINE_LOCATION").map(Vec::as_slice), Some(&["USER_SET".to_owned()][..]));
+        assert_eq!(pkg.flags.get("android.permission.ACCESS_COARSE_LOCATION"), None, "no flags= field");
+        assert_eq!(pkg.flags.get("android.permission.INTERNET"), None, "install permissions carry no user flags");
+        assert_eq!(
+            pkg.runtime,
+            ["android.permission.CAMERA", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"],
+            "user 0's runtime permissions, in order"
+        );
+        let f = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(permission_state(Some(true), &f(&["USER_FIXED"])), PrivacyState::Granted);
+        assert_eq!(permission_state(Some(false), &f(&["USER_SET", "USER_FIXED"])), PrivacyState::Denied);
+        assert_eq!(permission_state(Some(false), &f(&["USER_SET"])), PrivacyState::Denied, "denied once");
+        assert_eq!(permission_state(Some(false), &f(&["POLICY_FIXED"])), PrivacyState::Denied);
+        assert_eq!(permission_state(Some(false), &f(&["USER_SENSITIVE_WHEN_GRANTED"])), PrivacyState::NotDetermined);
+        assert_eq!(permission_state(None, &[]), PrivacyState::NotDetermined);
+    }
+
+    #[test]
+    fn deny_and_reset_set_and_clear_the_user_flags() {
+        let pkg = parse_package(DUMPSYS, "com.example.app").expect("package");
+        let cam = service_permissions("camera", 34).expect("cam");
+        let deny = privacy("com.example.app", PrivacyAction::Deny, &cam, &pkg, "camera").expect("deny");
+        assert_eq!(
+            deny.commands.iter().map(words).collect::<Vec<_>>(),
+            [
+                "pm revoke com.example.app android.permission.CAMERA",
+                "pm set-permission-flags com.example.app android.permission.CAMERA user-set user-fixed"
+            ]
+        );
+        let reset = privacy("com.example.app", PrivacyAction::Reset, &cam, &pkg, "camera").expect("reset");
+        assert_eq!(
+            reset.commands.iter().map(words).collect::<Vec<_>>(),
+            [
+                "pm revoke com.example.app android.permission.CAMERA",
+                "pm clear-permission-flags com.example.app android.permission.CAMERA user-set user-fixed"
+            ]
+        );
+        assert_eq!(reset.permissions, ["android.permission.CAMERA"]);
+        // A read changes nothing, and an app that requests none of them reads as empty.
+        let read = privacy("com.example.app", PrivacyAction::Read, &cam, &pkg, "camera").expect("read");
+        assert!(read.commands.is_empty() && read.permissions.is_empty());
+        let mic = service_permissions("microphone", 34).expect("mic");
+        assert!(privacy("com.example.app", PrivacyAction::Read, &mic, &pkg, "microphone").expect("empty").commands.is_empty());
+        // A legacy app: deny is its app-op ignored, reset its app-op back to default.
+        let old = Package { target_sdk: Some(22), ..pkg };
+        let d = privacy("com.example.app", PrivacyAction::Deny, &cam, &old, "camera").expect("legacy deny");
+        assert_eq!(d.commands.iter().map(words).collect::<Vec<_>>(), ["appops set com.example.app CAMERA ignore"]);
+        let r = privacy("com.example.app", PrivacyAction::Reset, &cam, &old, "camera").expect("legacy reset");
+        assert_eq!(r.commands.iter().map(words).collect::<Vec<_>>(), ["appops set com.example.app CAMERA default"]);
+    }
+
+    #[test]
     fn appops_output_reads_the_mode_in_force() {
         assert_eq!(parse_app_op("Uid mode: CAMERA: ignore\nCAMERA: allow; time=+1m ago\n", "CAMERA").as_deref(), Some("ignore"));
         assert_eq!(parse_app_op("CAMERA: allow; time=+1m ago; duration=+2s\n", "CAMERA").as_deref(), Some("allow"));
@@ -704,7 +812,7 @@ mod tests {
     fn a_privacy_change_uses_pm_or_for_a_legacy_app_its_app_ops() {
         let pkg = parse_package(DUMPSYS, "com.example.app").expect("package");
         let loc = service_permissions("location-always", 34).expect("loc");
-        let grant = privacy("com.example.app", true, &loc, &pkg, "location-always").expect("grant");
+        let grant = privacy("com.example.app", PrivacyAction::Grant, &loc, &pkg, "location-always").expect("grant");
         assert_eq!(
             grant.commands.iter().map(words).collect::<Vec<_>>(),
             [
@@ -713,20 +821,21 @@ mod tests {
             ],
             "only what the app requests"
         );
-        let revoke = privacy("com.example.app", false, &loc, &pkg, "location-always").expect("revoke");
+        let revoke = privacy("com.example.app", PrivacyAction::Revoke, &loc, &pkg, "location-always").expect("revoke");
         assert_eq!(revoke.permissions.first().map(String::as_str), Some("android.permission.ACCESS_COARSE_LOCATION"), "reverse order");
         let mic = service_permissions("microphone", 34).expect("mic");
-        let e = privacy("com.example.app", true, &mic, &pkg, "microphone").expect_err("not requested");
+        let e = privacy("com.example.app", PrivacyAction::Grant, &mic, &pkg, "microphone").expect_err("not requested");
         assert!(e.contains("doesn't request microphone (android.permission.RECORD_AUDIO)"), "{e}");
 
         let old = Package { target_sdk: Some(22), ..pkg.clone() };
         assert!(old.legacy());
-        let r = privacy("com.example.app", false, &service_permissions("camera", 34).expect("cam"), &old, "camera").expect("legacy");
+        let r = privacy("com.example.app", PrivacyAction::Revoke, &service_permissions("camera", 34).expect("cam"), &old, "camera")
+            .expect("legacy");
         assert_eq!(r.commands.iter().map(words).collect::<Vec<_>>(), ["appops set com.example.app CAMERA ignore"]);
         assert_eq!(r.app_ops, [("CAMERA".to_owned(), "ignore".to_owned())]);
         assert!(r.permissions.is_empty());
         let custom = Package { requested: vec!["com.x.permission.Y".into()], ..old };
-        let e = privacy("a", true, &["com.x.permission.Y".into()], &custom, "com.x.permission.Y").expect_err("no op");
+        let e = privacy("a", PrivacyAction::Grant, &["com.x.permission.Y".into()], &custom, "com.x.permission.Y").expect_err("no op");
         assert!(e.contains("only app-ops"), "{e}");
     }
 }
