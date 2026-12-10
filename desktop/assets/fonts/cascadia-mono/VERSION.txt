@@ -1,0 +1,3 @@
+Cascadia Code release v2407.24 (2024-11-19)
+Source: https://github.com/microsoft/cascadia-code/releases/tag/v2407.24, ttf/static/CascadiaMono-Regular.ttf, unmodified.
+LICENSE.txt is the repository's LICENSE file at that tag.
