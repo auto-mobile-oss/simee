@@ -33,6 +33,11 @@ use crate::split::PaneId;
 /// enough for a layout's differences and quick on the window's thread.
 pub const MAX_SIDE: u32 = 800;
 
+/// The most pixels a dropped PNG may have, read from its header before it is decoded: a large
+/// tablet's screenshot is about 6 million, so this is room for any screen without letting an
+/// oddly shaped file allocate gigabytes.
+pub const MAX_REFERENCE_PIXELS: u64 = 40_000_000;
+
 /// How far the left screen is dimmed under the diff's regions (0 black, 1 as it is).
 const DIM: f32 = 0.45;
 /// A content region's tint over the dimmed screen, and how much of it shows.
@@ -144,7 +149,7 @@ pub fn resize(frame: &Frame, w: u32, h: u32) -> Frame {
         let sy = (u64::from(y) * u64::from(frame.height) / u64::from(h)) as u32;
         for x in 0..w {
             let sx = (u64::from(x) * u64::from(frame.width) / u64::from(w)) as u32;
-            let i = ((sy * frame.width + sx) * 4) as usize;
+            let i = ((u64::from(sy) * u64::from(frame.width) + u64::from(sx)) * 4) as usize;
             rgba.extend_from_slice(&frame.rgba[i..i + 4]);
         }
     }
@@ -182,7 +187,7 @@ pub fn compare(a: &Frame, b: &Frame) -> Result<(Outcome, Frame, Frame, Frame), S
         compared: d.compared,
         content,
         noise: d.regions.len() - content,
-        stretched: a.width * b.height != b.width * a.height,
+        stretched: u64::from(a.width) * u64::from(b.height) != u64::from(b.width) * u64::from(a.height),
     };
     Ok((outcome, left, right, overlay))
 }
@@ -278,20 +283,39 @@ pub fn hold_reference(s: &mut State) {
             s.split.compare.reference = Some(Reference { name, frame });
             set_right(s, Side::Reference);
         }
-        Err(e) => s.split.compare.error = Some(e),
+        Err(e) => fail(s, e),
     }
+}
+
+/// Shows `error` instead of the last comparison, so the sheet never keeps an old diff and score
+/// beside a failure.
+fn fail(s: &mut State, error: String) {
+    let c = &mut s.split.compare;
+    c.shown = None;
+    c.error = Some(error);
+}
+
+/// A dropped PNG's bytes decoded, after its header's size is checked against
+/// [`MAX_REFERENCE_PIXELS`].
+pub fn decode_reference(png: &[u8]) -> Result<Frame, String> {
+    let (w, h) = sim_core::frame::png_size(png).ok_or("not a PNG")?;
+    let n = u64::from(w) * u64::from(h);
+    if n > MAX_REFERENCE_PIXELS {
+        return Err(format!("it is {w}x{h}, {n} pixels; a reference can have at most {MAX_REFERENCE_PIXELS}, so scale it down first"));
+    }
+    sim_core::frame::decode_png(png)
 }
 
 /// A PNG dropped on the right panel: the reference.
 pub fn drop_reference(s: &mut State, path: &std::path::Path) {
-    let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|png| sim_core::frame::decode_png(&png));
+    let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|png| decode_reference(&png));
     match read {
         Ok(frame) => {
             let name = path.file_name().map_or_else(|| "Reference".to_owned(), |n| n.to_string_lossy().into_owned());
             s.split.compare.reference = Some(Reference { name, frame });
             set_right(s, Side::Reference);
         }
-        Err(e) => s.split.compare.error = Some(format!("{} didn't open as a PNG: {e}", path.display())),
+        Err(e) => fail(s, format!("{} didn't open as a reference: {e}", path.display())),
     }
 }
 
@@ -303,8 +327,7 @@ fn is_png(p: &std::path::Path) -> bool {
 pub fn refresh(s: &mut State) {
     let c = &s.split.compare;
     let (Some(left), Some(right)) = (c.left.clone(), c.right.clone()) else {
-        s.split.compare.shown = None;
-        s.split.compare.error = Some("Show another device in a pane, or hold this screen as a reference, to compare with".into());
+        fail(s, "Show another device in a pane, or hold this screen as a reference, to compare with".into());
         return;
     };
     let a = frame_of(s, &left);
@@ -313,17 +336,14 @@ pub fn refresh(s: &mut State) {
         Side::Reference => c.reference.as_ref().map(|r| r.frame.clone()).ok_or_else(|| "No reference held".to_owned()),
     };
     let done = a.and_then(|a| b.and_then(|b| compare(&a, &b)));
-    let c = &mut s.split.compare;
     match done {
         Ok((outcome, l, r, d)) => {
             let px = |f: Frame| Pixels::from_rgba(f.width, f.height, f.rgba);
+            let c = &mut s.split.compare;
             c.shown = Some(Shown { left: px(l), right: px(r), diff: px(d), outcome });
             c.error = None;
         }
-        Err(e) => {
-            c.shown = None;
-            c.error = Some(e);
-        }
+        Err(e) => fail(s, e),
     }
 }
 
@@ -734,20 +754,92 @@ mod tests {
         assert!(!rt.state.split.compare.open);
     }
 
+    /// The score line and the detail line under it, as the sheet shows them.
+    fn score_lines(rt: &Runtime<State>) -> (String, String) {
+        (text_of(rt, "compare-score-text"), text_of(rt, "compare-score-detail"))
+    }
+
     #[test]
-    fn a_dropped_png_is_the_reference() {
+    fn a_dropped_png_is_the_reference_and_a_failed_one_shows_its_error() {
         let dir = std::env::temp_dir().join(format!("simee-compare-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("golden.png");
         std::fs::write(&path, sim_core::frame::encode_png(&solid(402, 874, WHITE)).unwrap()).unwrap();
-        let mut s = crate::init();
-        devices_scene(&mut s);
-        drop_reference(&mut s, &path);
-        assert_eq!(s.split.compare.reference.as_ref().map(|r| r.name.as_str()), Some("golden.png"));
-        assert_eq!(s.split.compare.right, Some(Side::Reference));
-        assert!(s.split.compare.shown.is_some());
-        drop_reference(&mut s, &dir.join("missing.png"));
-        assert!(s.split.compare.error.as_deref().is_some_and(|e| e.contains("missing.png")));
+        let mut rt = runtime(devices_scene);
+        assert_ne!(score_lines(&rt).0, "Not compared", "two devices compared");
+        rt.update(|s, _| drop_reference(s, &path));
+        settle(&mut rt);
+        assert_eq!(rt.state.split.compare.reference.as_ref().map(|r| r.name.as_str()), Some("golden.png"));
+        assert_eq!(rt.state.split.compare.right, Some(Side::Reference));
+        let score = score_lines(&rt).0;
+        assert!(score.ends_with("of pixels differ"), "the reference compared: {score}");
+        // A file that doesn't open replaces the diff and score with its error.
+        rt.update(|s, _| drop_reference(s, &dir.join("missing.png")));
+        settle(&mut rt);
+        let (score, detail) = score_lines(&rt);
+        assert_eq!(score, "Not compared");
+        assert!(detail.contains("missing.png"), "the error is shown: {detail}");
+        assert_ne!(element(&rt, "compare-diff-image").map(|e| e.role), Some("img"), "no stale diff image");
+        // A grayscale PNG decodes to an error too, shown the same way after a good comparison.
+        press(&mut rt, "compare-with-pixel_9");
+        assert_ne!(score_lines(&rt).0, "Not compared");
+        let gray = dir.join("gray.png");
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 4, 4);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[128; 16]).unwrap();
+        }
+        std::fs::write(&gray, &png).unwrap();
+        rt.update(|s, _| drop_reference(s, &gray));
+        settle(&mut rt);
+        let (score, detail) = score_lines(&rt);
+        assert_eq!(score, "Not compared");
+        assert!(detail.contains("gray.png") && detail.contains("Grayscale"), "{detail}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_hold_shows_its_error_instead_of_the_last_score() {
+        let mut rt = runtime(devices_scene);
+        assert_ne!(score_lines(&rt).0, "Not compared");
+        rt.update(|s, _| {
+            s.split.compare.left = Some("gone".into());
+            hold_reference(s);
+        });
+        settle(&mut rt);
+        let (score, detail) = score_lines(&rt);
+        assert_eq!(score, "Not compared");
+        assert!(detail.contains("isn't on the stage"), "{detail}");
+    }
+
+    /// A PNG header claiming `w` x `h`: enough for the size check, nothing to decode.
+    fn header(w: u32, h: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&w.to_be_bytes());
+        png.extend_from_slice(&h.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png
+    }
+
+    #[test]
+    fn an_oversized_png_is_refused_before_decoding() {
+        let e = decode_reference(&header(10_000, 10_000)).unwrap_err();
+        assert!(e.contains("10000x10000") && e.contains("at most 40000000"), "{e}");
+        // Its product overflows a u32 (2^32 wraps to 0).
+        let e = decode_reference(&header(65_536, 65_536)).unwrap_err();
+        assert!(e.contains("4294967296 pixels"), "{e}");
+        assert!(decode_reference(b"not a png").unwrap_err().contains("not a PNG"));
+        let ok = sim_core::frame::encode_png(&solid(3, 2, WHITE)).unwrap();
+        assert_eq!(decode_reference(&ok).map(|f| (f.width, f.height)), Ok((3, 2)));
+    }
+
+    #[test]
+    fn stretch_detection_does_not_overflow() {
+        let tall = Frame { width: 1, height: 70_000, rgba: vec![255; 70_000 * 4] };
+        let wide = Frame { width: 70_000, height: 1, rgba: vec![255; 70_000 * 4] };
+        let (o, ..) = compare(&tall, &wide).unwrap();
+        assert!(o.stretched);
     }
 }
