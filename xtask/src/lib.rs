@@ -227,7 +227,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 34] = [
+pub const SHARED_LABELS: [&str; 35] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -242,6 +242,7 @@ pub const SHARED_LABELS: [&str; 34] = [
     "qemu-build test",
     "ios-safe-areas test",
     "farm-bench-ios test",
+    "farm-bench-android test",
     "windows-matrix test",
     "winget-manifest test",
     "golden-cache test",
@@ -265,7 +266,7 @@ pub const SHARED_LABELS: [&str; 34] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 20;
+const STUB_TESTS: usize = 21;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -340,6 +341,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
+        steps.push(step("farm-bench-android test", "bash", &["scripts/test-farm-bench-android.sh"]));
         steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
         steps.push(step("winget-manifest test", "bash", &["scripts/test-winget-manifest.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
@@ -772,6 +774,7 @@ mod tests {
                 "qemu-build test",
                 "ios-safe-areas test",
                 "farm-bench-ios test",
+                "farm-bench-android test",
                 "windows-matrix test",
                 "winget-manifest test",
                 "golden-cache test",
