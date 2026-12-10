@@ -30,8 +30,12 @@ extend-exclude = [
   # fixture names (`colour`, for one) are part of the protocol, and the comments stay diffable
   # against upstream. Build files and the docs written here are still checked.
   "ondevice/android/*/src/",
+  # The imported playground app's modules are nested one level deeper (#2487): British spellings, a
+  # minified script and base64 fixtures.
+  "ondevice/android/playground/",
   "ondevice/test/",
   "ondevice/schemas/",
+  "ondevice/samples/",
   "ondevice/benchmark/",
 ]
 

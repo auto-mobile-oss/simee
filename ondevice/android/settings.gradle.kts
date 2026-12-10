@@ -50,4 +50,33 @@ include(":protoviewer")
 include(":junit-runner")
 include(":test-plan-validation")
 
+// AutoMobile's Android fixture apps (#2487, FIXTURES.md).
+include(":automotive-fixture")
+include(":glasses-fixture")
+include(":killprofile-fixture")
+include(":leanback-fixture")
+include(":tv-fixture")
+include(":wear-fixture")
+
+// The playground app and its feature modules.
+for (module in
+  listOf(
+    "analytics",
+    "app",
+    "design:assets",
+    "design:system",
+    "demos",
+    "discover",
+    "experimentation",
+    "home",
+    "login",
+    "mediaplayer",
+    "onboarding",
+    "settings",
+    "slides",
+    "storage",
+  )) {
+  include(":playground:$module")
+}
+
 rootProject.name = "simee-ondevice"

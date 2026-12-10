@@ -4,7 +4,8 @@
 #   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios]   # default: every platform this host can build
 #
 #   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
-#            DIR/android/. Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
+#            DIR/android/ (a module in a subdirectory by its path: playground/app is
+#            playground-app-debug.apk). Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
 #            ANDROID_SDK_ROOT, or the SDK Android Studio installs). With --test, also runs the
 #            modules' unit tests (`testDebugUnitTest` for the Android modules, `test` for the JVM ones).
 #            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
@@ -133,10 +134,16 @@ build_android() {
   fi
   (cd "$root/ondevice/android" && ./gradlew --no-daemon --console=plain "${tasks[@]}") >&2
   mkdir -p "$out/android"
-  local apk
+  # A module in a subdirectory is named for its path with / as -, so `playground/app` is
+  # playground-app-debug.apk and no two modules' `app-debug.apk` collide (#2487); the others keep
+  # the file name Gradle gave them.
+  local apk module name
   while IFS= read -r apk; do
-    cp "$apk" "$out/android/"
-    echo "android-apk $out/android/$(basename "$apk")"
+    module=${apk#"$root/ondevice/android/"}
+    module=${module%%/build/outputs/apk/*}
+    if [[ $module == */* ]]; then name=${module//\//-}-debug.apk; else name=$(basename "$apk"); fi
+    cp "$apk" "$out/android/$name"
+    echo "android-apk $out/android/$name"
   done < <(find "$root/ondevice/android" \( -path '*/build/outputs/apk/debug/*.apk' -o -path '*/build/outputs/apk/base/debug/*.apk' \) -type f | sort)
 }
 

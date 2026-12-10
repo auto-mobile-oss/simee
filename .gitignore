@@ -9,6 +9,7 @@ junit.xml
 !crates/sim-core/testdata/*.png
 !crates/sim-core/testdata/highlight/*.png
 !ondevice/android/**/*.png
+!ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
 /desktop/target
 /scratch
@@ -21,7 +22,7 @@ __pycache__/
 /ondevice/android/.kotlin
 /ondevice/android/local.properties
 /ondevice/android/build
-/ondevice/android/*/build
+/ondevice/android/**/build
 /ondevice/android/*/.gradle
 /ondevice/ios/*.xcodeproj
 /ondevice/ios/DerivedData

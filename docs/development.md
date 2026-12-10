@@ -425,12 +425,13 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 `ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
 AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
 commit and what changed, #2454); iOS holds one placeholder (`dev.simee.ondevice.placeholder`, a host app with an empty
-UI-test bundle) until #2455. Cargo does not build either.
+UI-test bundle) until #2455. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
+too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevice/android/FIXTURES.md)). Cargo does not build either.
 
 Prerequisites:
 
 - Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
-  with platform 36 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
+  with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
   Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
 - iOS: macOS with Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app`) and
   `xcodegen` (`brew install xcodegen`).
@@ -442,14 +443,18 @@ scripts/ondevice-build.sh --test android        # the APKs, then the Android mod
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
-`ios-xctestrun`. By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
+`ios-xctestrun`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
+path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`. Build output (`build/`, `.gradle/`, `OnDevice.xcodeproj`, derived data) is not tracked.
 
 CI (`ci.yml`): `scripts/ci-scope.py`'s `ondevice` scope is `ondevice/` and the script. When it is set, the Linux
-`ondevice-android` job (in `ci-ok`) builds the APKs and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
+`ondevice-android` job (in `ci-ok`) builds the APKs, uploads them as the `ondevice-android-apks` artifact (14 days; debug-signed test builds, not releases), and runs the Android modules' unit tests (a pull request runs only the modules it changes and their dependents, `--changed-since origin/<base>`; main runs all), and the `lint-test` macOS job runs the iOS build as one of its
 steps (it also starts for an `ondevice`-only change, with its Rust steps skipped), so a pull request still runs one
-macOS job.
+macOS job. The fixtures' own unit tests (Robolectric) are not in that run.
+
+`scripts/automobile-harness-android.sh emulator-<port>` installs the fixture APKs from `ondevice/out/android` (or
+`SIMEE_FIXTURES_DIR`) that match `HARNESS_FIXTURES` (default `^playground-app-`) before it drives the device.
 
 ## Harness
 
