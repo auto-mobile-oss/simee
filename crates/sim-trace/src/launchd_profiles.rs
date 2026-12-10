@@ -202,6 +202,10 @@ const LATE12: &str = "with the 11 others added with it: a clone settled in 20.1 
                       (iOS 27.2, foreground; docs/farm.md)";
 // #2735's smoke run (iOS 27.2, iPhone 17 Pro, loaded host; docs/farm.md): a settled slim clone 747 MB and 92 processes
 // against 666-677 MB and 81-83 with the four below off. Each job's own footprint, with what stopped with it, is its entry's.
+// The three after them are #2735's cut column (docs/farm.md), measured off together on the same kind of device.
+const CUT3: &str = "with the other two: a settled slim clone 632.7 MB and 81 processes against 664.8 MB and 85 (median of 3 against 3, \
+                    30 s after settling); mediaremoted 9.1, mobiletimerd 8.8 and biomed 7.7 MB, and AppIntentsLiveEntityService (5.8) \
+                    no longer starts (smoke numbers, iOS 27.2, loaded host, #2735)";
 
 /// The `slim` profile: daemons that burn CPU or memory on an idle booted device and that no
 /// AutoMobile tool or simee method needs (measured on iOS 27.2 and 18.6, iPhone 17; docs/farm.md).
@@ -373,6 +377,26 @@ pub const SLIM: &[Job] = &[
         "9.2 MB, and SetStoreUpdateService (5.2) no longer starts (phys_footprint of a settled slim clone, median of 3 against 3; smoke numbers, iOS 27.2, loaded host, #2735)",
         NO_ACCOUNT,
     ),
+    measured(
+        "com.apple.mediaremoted",
+        "Now Playing and remote commands: the lock screen and Control Center media controls, system UI a test doesn't drive",
+        CUT3,
+        "Now Playing info and remote-command (headphone, lock screen) controls; an app's playback goes through the audio daemons, \
+         which are kept",
+    ),
+    measured(
+        "com.apple.mobiletimerd",
+        "alarms and timers, with no Clock app in the simulator; it is the other sleepd client that spins when sleepd is off",
+        CUT3,
+        "AlarmKit alarms and timers; AutoMobile's time zone change writes `com.apple.mobiletimerd`'s defaults through cfprefsd, \
+         which is kept",
+    ),
+    measured(
+        "com.apple.biomed",
+        "Biome's on-device event streams, which feed Siri and suggestions (off already)",
+        CUT3,
+        "Biome streams, which no app API reads; Siri and suggestions are off already",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -481,7 +505,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 83);
+        assert_eq!(SLIM.len(), 86);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -514,8 +538,8 @@ mod tests {
         // nanoregistryd) left CoreSimulator's boot status unfinished, so they stay on.
         let tail = ["com.apple.searchd", "com.apple.fileindexerd", "com.apple.accessibility.axassetsd", "com.apple.amsaccountsd"];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[79..], tail);
-        assert!(SLIM[79..].iter().all(|j| !j.saves.is_empty()));
+        assert_eq!(labels[79..83], tail);
+        assert!(SLIM[79..83].iter().all(|j| !j.saves.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
         for kept in [
             "com.apple.rapportd",
@@ -523,6 +547,29 @@ mod tests {
             "com.apple.syncdefaultsd",
             "com.apple.ClipServices.clipserviced",
             "com.apple.nanoregistryd",
+        ] {
+            assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn the_three_jobs_the_cut_column_chose_are_the_tables_tail() {
+        // #2735's cut/keep/replace column (docs/farm.md): of the top 30 by footprint, the three
+        // largest that no simee method, AutoMobile tool or common app flow reaches. Off on a slim
+        // clone, it booted, settled, passed the AutoMobile harness and read Settings and Maps.
+        let tail = ["com.apple.mediaremoted", "com.apple.mobiletimerd", "com.apple.biomed"];
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[83..], tail);
+        assert!(SLIM[83..].iter().all(|j| !j.saves.is_empty() && !j.breaks.is_empty()));
+        assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
+        // The column's keeps among the untried: app flows (MapKit, background tasks,
+        // ManagedConfiguration) and the home screen's icons stay on.
+        for kept in [
+            "com.apple.geod",
+            "com.apple.dasd",
+            "com.apple.managedconfiguration.profiled",
+            "com.apple.iconservices.iconservicesagent",
+            "com.apple.identityservicesd",
         ] {
             assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
         }
