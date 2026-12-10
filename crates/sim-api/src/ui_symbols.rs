@@ -242,9 +242,8 @@ pub fn fill_from(result: &mut Value, exec: &Path, dsym: Option<&Path>) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use serde_json::json;
+    use sim_android::testing::write_script;
 
     use super::*;
 
@@ -270,8 +269,7 @@ mod tests {
             std::fs::write(dir.join("nm.txt"), nm).expect("nm");
             let arch = host_arch();
             let script = format!(
-                r#"#!/bin/sh
-here="{here}"
+                r#"here="{here}"
 echo "$*" >> "$here/calls.log"
 tool="$1"; shift
 last=""; for a in "$@"; do last="$a"; done
@@ -307,16 +305,14 @@ esac
             );
             let mdfind = if spotlight {
                 format!(
-                    "#!/bin/sh\necho \"mdfind $*\" >> \"{here}/calls.log\"\necho \"{here}/DerivedData/UpdatesSample.app.dSYM\"\n",
+                    "echo \"mdfind $*\" >> \"{here}/calls.log\"\necho \"{here}/DerivedData/UpdatesSample.app.dSYM\"\n",
                     here = dir.display()
                 )
             } else {
-                format!("#!/bin/sh\necho \"mdfind $*\" >> \"{here}/calls.log\"\n", here = dir.display())
+                format!("echo \"mdfind $*\" >> \"{here}/calls.log\"\n", here = dir.display())
             };
             for (name, body) in [("xcrun", script), ("mdfind", mdfind)] {
-                let path = dir.join(name);
-                std::fs::write(&path, body).expect("script");
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+                write_script(&dir.join(name), &body);
             }
             Self { dir }
         }
@@ -358,6 +354,16 @@ esac
             ],
             "limits": ["skips: …", NO_LOCATIONS],
         })
+    }
+
+    #[test]
+    fn the_fakes_are_written_by_write_script() {
+        let fake = Fake::new("probe", UUID, NM, false);
+        for name in ["xcrun", "mdfind"] {
+            let text = std::fs::read_to_string(fake.dir.join(name)).expect("script");
+            assert!(text.contains("SIMEE_FAKE_PROBE"), "{name}: no probe guard: {text}");
+            assert_eq!(text.matches("#!/bin/sh").count(), 1, "{name}: one shebang: {text}");
+        }
     }
 
     #[test]

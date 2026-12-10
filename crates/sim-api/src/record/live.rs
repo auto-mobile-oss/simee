@@ -177,6 +177,8 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use sim_android::testing::write_script;
+
     use super::*;
 
     /// A fresh directory of this test's own.
@@ -188,8 +190,7 @@ mod tests {
 
     fn fake_adb(dir: &Path, body: &str) -> Adb {
         let path = dir.join("adb");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &format!("{body}\n"));
         Adb {
             adb: path,
             serial: "emulator-5554".into(),
@@ -198,6 +199,15 @@ mod tests {
             deadlines: sim_android::apps::Deadlines { query: Duration::from_secs(5), ..Default::default() },
             native: None,
         }
+    }
+
+    #[test]
+    fn the_fake_adb_is_written_by_write_script() {
+        let dir = tmp("probe");
+        let adb = fake_adb(&dir, "echo hi");
+        let text = std::fs::read_to_string(&adb.adb).unwrap();
+        assert!(text.contains("SIMEE_FAKE_PROBE"), "no probe guard: {text}");
+        assert_eq!(text.matches("#!/bin/sh").count(), 1, "one shebang: {text}");
     }
 
     #[test]
@@ -261,15 +271,13 @@ mod tests {
         }
         let marker = dir.join("su-ran");
         let su = dir.join("su");
-        std::fs::write(
+        write_script(
             &su,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = 0 ] || exit 1\nshift\ntouch \"{}\"\nfor a; do last=$a; done\nchmod 600 \"$last\"\nexec \"$@\"\n",
+            &format!(
+                "[ \"$1\" = 0 ] || exit 1\nshift\ntouch \"{}\"\nfor a; do last=$a; done\nchmod 600 \"$last\"\nexec \"$@\"\n",
                 marker.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&su, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let adb = fake_adb(&dir, &format!(r#"[ "$3" = shell ] && PATH="{}:$PATH" exec sh"#, dir.display()));
         let command = GUEST_CLOCK_COMMAND.replace("/proc/timer_list", &timer_list.display().to_string());
         assert!(command.contains("|| su 0 sed"), "the fallback is the command's own: {command}");
