@@ -856,7 +856,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
         match prompt.next(Duration::from_millis(200)).expect("the prompt watcher keeps reading") {
             Some(Update::Diff(_)) => prompt_diffs += 1,
             Some(Update::Reset(_)) => prompt_resets += 1,
-            None => {}
+            Some(Update::Event(_)) | None => {}
         }
     }
     let burst_took = burst.elapsed();
@@ -869,6 +869,7 @@ fn a_slow_watcher_is_resynced_and_nothing_hangs() {
         match u {
             Update::Diff(_) => diffs += 1,
             Update::Reset(_) => resets += 1,
+            Update::Event(_) => {}
         }
         assert!(drain.elapsed() < Duration::from_secs(120), "draining a slow watcher must end");
     }

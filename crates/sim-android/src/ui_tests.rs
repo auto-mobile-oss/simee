@@ -50,6 +50,7 @@ fn seq_of(update: &Update) -> (u64, u64) {
     match update {
         Update::Diff(d) => (d.base_seq, d.seq),
         Update::Reset(o) => (0, o.seq),
+        Update::Event(e) => panic!("an event, not a frame: {e:?}"),
     }
 }
 
@@ -217,6 +218,24 @@ fn watch_starts_from_a_frame_and_applies_each_diff() {
     assert_eq!(watch.next(Duration::from_millis(50)).expect("quiet"), None, "nothing more changed");
     let mut client = watch.stop().expect("unwatch");
     client.release().expect("release");
+}
+
+#[test]
+fn a_watch_gives_transient_ui_events_between_its_diffs() {
+    let toast = r#"{"t":"event","type":"notification_state_changed","package":"com.example","class":"android.widget.Toast","text":["Saved"],"uptime_ms":4242}"#;
+    let clicked = r#"{"t":"event","type":"view_clicked","text":["OK"]}"#;
+    let stream = fake_server(move |op| match op {
+        "watch" => vec![observe(1, "Off"), clicked.into(), toast.into(), diff(1, 2, "Off", "On")],
+        _ => vec![],
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let first = watch.next(Duration::from_secs(5)).expect("next").expect("the toast");
+    let Update::Event(e) = first else { panic!("the toast first (a click isn't transient UI): {first:?}") };
+    assert_eq!((e.kind, e.text.as_deref(), e.device_uptime_ms), (sim_core::ui_events::Kind::Toast, Some("Saved"), Some(4242)));
+    assert!(e.captured_ns > 0, "stamped on receipt");
+    assert_eq!(watch.frame().seq(), 1, "an event changes no frame");
+    let next = watch.next(Duration::from_secs(5)).expect("next").expect("the diff");
+    assert_eq!(seq_of(&next), (1, 2));
 }
 
 /// The bug a second watcher caused (#2124's review): the server moved its base to a new frame

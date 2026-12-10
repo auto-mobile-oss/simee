@@ -12,7 +12,7 @@
 //!   back (`docs/observe.md` "Automation mode"); where another simee process already asserts it, or
 //!   the runtime can't set it, the call reads as `off` does. `assert` is the same but answers that
 //!   as an error; `off` (or `report`) never sets them, and doesn't undo an assert already running.
-//! - **`watch {device, cursor?, wait_ms?, stop?, automation?}`** is a cursor long poll, as `prefs_watch` is: the
+//! - **`watch {device, cursor?, wait_ms?, stop?, kinds?, automation?}`** is a cursor long poll, as `prefs_watch` is: the
 //!   first call starts (or joins) the device's feed in this (long-running) process and answers
 //!   `{cursor, frames: [observe frame]}`; a call with the cursor answers the diff frames after it,
 //!   oldest first, waiting up to `wait_ms` (at most 60000) for one. A cursor the feed no longer
@@ -23,6 +23,13 @@
 //!   did). `ended: true` says the feed has ended, with `error` saying why when the reader failed;
 //!   a caller that comes back with the cursor of a feed that ended reads that, from the last
 //!   [`TOMBSTONES`] ended feeds this process remembers.
+//! - **`events`** (#3048): every `watch` answer carries the transient UI events after its cursor
+//!   (toasts, snackbars and other live regions, announcements, notifications;
+//!   `sim_core::ui_events`), oldest first, of the kinds `kinds?` names (all when left out); a join
+//!   answers none. An event takes a cursor position as a diff does and wakes a waiting caller, but
+//!   changes no frame and outlives a reset; the repeats of one appearance are dropped, and a caller
+//!   behind the last [`MAX_EVENTS`] kept is told (`events_dropped: true`). Android's reader sends
+//!   them; iOS's sends none yet.
 //!
 //! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
 //!   Android, the device's one UiAutomation connection; on iOS the helper, which puts back the
@@ -65,6 +72,7 @@ use sim_a11y::act::{Act, Acted, Global};
 use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
+use sim_core::ui_events::{Dedupe, Kind, UiEvent};
 
 use sim_core::backend::Requested;
 
@@ -86,6 +94,10 @@ const FEED_IDLE: Duration = Duration::from_secs(300);
 /// The bytes of diffs a feed keeps for callers that are behind; past it the oldest go, and a
 /// caller behind them is reset.
 const FEED_BYTES: usize = 16 << 20;
+
+/// The most transient UI events (#3048) a feed keeps for callers that are behind; a caller behind
+/// the ones it dropped is told (`events_dropped`).
+pub const MAX_EVENTS: usize = 256;
 
 /// The most feeds one process runs at once (each has a thread and a reader connection).
 pub const MAX_FEEDS: usize = 64;
@@ -145,6 +157,8 @@ pub enum Change {
     Diff(Value),
     /// [`Stream::frame`] was replaced whole: diffs before it don't lead to it.
     Reset,
+    /// A transient UI event (#3048): it changes no frame.
+    Event(Box<UiEvent>),
 }
 
 /// A device's reader.
@@ -528,6 +542,7 @@ impl Stream for AndroidStream {
                 serde_json::to_value(&*d).map(|v| Some(Change::Diff(v))).map_err(|e| coded(code::EXTRACT, e.to_string()))
             }
             Some(Update::Reset(_)) => Ok(Some(Change::Reset)),
+            Some(Update::Event(e)) => Ok(Some(Change::Event(e))),
         }
     }
 }
@@ -684,11 +699,12 @@ fn call_with(
         "watch" => {
             reader.available()?;
             let args = watch_args(p)?;
+            let kinds = sim_core::ui_events::parse_kinds(p.get("kinds"))?;
             let automation = automation_arg(p, platform)?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
             let key = FeedKey { platform, device: device.to_owned() };
             let ended = |error: Option<String>| {
-                let mut out = json!({"cursor": args.cursor, "frames": [], "ended": true});
+                let mut out = json!({"cursor": args.cursor, "frames": [], "events": [], "ended": true});
                 if let Some(e) = error {
                     out["error"] = e.into();
                 }
@@ -729,7 +745,7 @@ fn call_with(
                 reader.assert_automation(device, automation)?;
             }
             match found {
-                Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait)),
+                Found::Feed(feed) => Ok(feed.poll(args.cursor.as_deref(), args.wait, &kinds)),
                 Found::Ended(error) => Ok(ended(error)),
                 Found::Start => Err("a watch feed was neither found nor started".into()),
             }
@@ -1003,6 +1019,15 @@ struct FeedState {
     ended: bool,
     /// Why the reader's watch failed, when it did.
     error: Option<String>,
+    /// The position of the last diff dropped for the bytes: a cursor before it can't be brought
+    /// forward by diffs.
+    dropped: u64,
+    /// Each kept transient UI event with its position, oldest first, at most [`MAX_EVENTS`].
+    events: VecDeque<(u64, UiEvent)>,
+    /// The position of the last event dropped for the count.
+    events_dropped: u64,
+    /// The repeats of one appearance, dropped before they take a position.
+    dedupe: Dedupe,
 }
 
 impl FeedState {
@@ -1012,10 +1037,27 @@ impl FeedState {
         self.bytes += size;
         self.diffs.push_back((self.head, size, diff));
         while self.bytes > self.capacity {
-            let Some((_, size, _)) = self.diffs.pop_front() else { break };
+            let Some((seq, size, _)) = self.diffs.pop_front() else { break };
             self.bytes -= size;
+            self.dropped = seq;
         }
         self.frame = frame;
+    }
+
+    /// A transient UI event takes the next position, unless it repeats one just kept. It moves no
+    /// frame, and outlives a reset: what a caller missed is still its to read.
+    fn event(&mut self, event: UiEvent) -> bool {
+        if !self.dedupe.admit(&event) {
+            return false;
+        }
+        self.head += 1;
+        self.events.push_back((self.head, event));
+        while self.events.len() > MAX_EVENTS {
+            if let Some((seq, _)) = self.events.pop_front() {
+                self.events_dropped = seq;
+            }
+        }
+        true
     }
 
     fn reset(&mut self, frame: Frame) {
@@ -1026,10 +1068,10 @@ impl FeedState {
         self.frame = frame;
     }
 
-    /// Whether diffs can bring a caller at `at` to `head`: none before it were dropped and no
-    /// reset came after it.
+    /// Whether diffs can bring a caller at `at` to `head`: none after it were dropped and no
+    /// reset came after it. (Positions count events too, so the kept diffs aren't contiguous.)
     fn reaches(&self, at: u64) -> bool {
-        at >= self.base && (at == self.head || self.diffs.front().is_some_and(|(seq, ..)| *seq <= at + 1))
+        at >= self.base && at >= self.dropped
     }
 }
 
@@ -1046,6 +1088,10 @@ impl Feed {
             waiting: 0,
             ended: false,
             error: None,
+            dropped: 0,
+            events: VecDeque::new(),
+            events_dropped: 0,
+            dedupe: Dedupe::default(),
         };
         let (done, finished) = mpsc::channel::<()>();
         let feed =
@@ -1079,6 +1125,7 @@ impl Feed {
         state.ended = true;
         state.error = state.error.take().or(error);
         state.diffs.clear();
+        state.events.clear();
         state.bytes = 0;
         drop(state);
         self.changed.notify_all();
@@ -1099,17 +1146,20 @@ impl Feed {
             match got {
                 Ok(Some((Change::Diff(diff), frame))) => state.push(diff, frame),
                 Ok(Some((Change::Reset, frame))) => state.reset(frame),
+                Ok(Some((Change::Event(event), _))) => wake = state.event(*event),
                 Ok(None) => wake = false,
                 Err(e) => {
                     state.ended = true;
                     state.error = Some(e);
                     state.diffs.clear();
+                    state.events.clear();
                     state.bytes = 0;
                 }
             }
             if !state.ended && state.waiting == 0 && state.used.elapsed() >= idle {
                 state.ended = true;
                 state.diffs.clear();
+                state.events.clear();
                 state.bytes = 0;
                 wake = true;
             }
@@ -1124,13 +1174,26 @@ impl Feed {
         }
     }
 
-    /// The answer to one `watch` call (`docs/observe.md` "Watching").
-    fn poll(&self, cursor: Option<&str>, wait: Duration) -> Value {
+    /// The answer to one `watch` call (`docs/observe.md` "Watching"), with the events of `kinds`.
+    fn poll(&self, cursor: Option<&str>, wait: Duration, kinds: &[Kind]) -> Value {
         let mut state = self.state();
         state.used = Instant::now();
         let id = self.id;
         let answer = |state: &FeedState, frames: Vec<Value>, reset: bool| {
-            let mut out = json!({"cursor": format!("{id}:{}", state.head), "frames": frames});
+            // The events after the caller's position: none for a join, which starts from now.
+            let after = cursor.and_then(parse_cursor).filter(|(feed, at)| *feed == id && *at <= state.head).map(|(_, at)| at);
+            let events: Vec<Value> = after.map_or_else(Vec::new, |at| {
+                state
+                    .events
+                    .iter()
+                    .filter(|(seq, e)| *seq > at && kinds.contains(&e.kind))
+                    .filter_map(|(_, e)| serde_json::to_value(e).ok())
+                    .collect()
+            });
+            let mut out = json!({"cursor": format!("{id}:{}", state.head), "frames": frames, "events": events});
+            if after.is_some_and(|at| at < state.events_dropped) {
+                out["events_dropped"] = true.into();
+            }
             if reset {
                 out["reset"] = true.into();
             }

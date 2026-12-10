@@ -171,6 +171,9 @@ pub enum Message {
     Released,
     /// The answer to an `act` or a `global` request ([`super::act`]).
     Acted(super::act::Acted),
+    /// A transient UI event (#3048), pushed to watchers as it happens: `{"t": "event", "type",
+    /// ...}` as it arrived, which `sim_core::ui_events::from_android` reads.
+    Event(Value),
 }
 
 #[derive(Deserialize)]
@@ -197,6 +200,9 @@ impl Message {
                 "diff" => serde_json::from_value(value).map(|d| Message::Diff(Box::new(d))).map_err(|e| bad(&e)),
                 other => Err(bad(&format!("an unknown frame `{other}`"))),
             };
+        }
+        if value.get("t").and_then(Value::as_str) == Some("event") {
+            return Ok(Message::Event(value));
         }
         Ok(match serde_json::from_value(value).map_err(|e| bad(&e))? {
             Reply::Error { code, msg } => Message::Error { code, msg },
