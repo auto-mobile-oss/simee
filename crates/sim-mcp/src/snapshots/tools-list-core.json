@@ -707,7 +707,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -897,7 +897,7 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default 80; home and lock on an iPhone or iPad 10). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {

@@ -12,6 +12,7 @@ mod autostart;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
+mod fast_args;
 mod mcp_install;
 mod mcp_safety;
 mod observe_cli;
@@ -612,7 +613,7 @@ enum Cmd {
         device: String,
         x: f64,
         y: f64,
-        /// Hold time in milliseconds (default: the platform's, Android 60, iOS 10).
+        /// Hold time in milliseconds (default: the platform's, Android 8, iOS 10).
         #[arg(long)]
         hold: Option<u64>,
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
@@ -770,7 +771,7 @@ enum Cmd {
     Button {
         device: String,
         button: String,
-        /// Hold time in milliseconds (default: 10 for home and lock on an iPhone or iPad, else 80).
+        /// Hold time in milliseconds (default: Android 8; iOS 10 for home and lock on an iPhone or iPad, else 80).
         #[arg(long)]
         hold: Option<u64>,
     },
@@ -1956,7 +1957,12 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
+    let args = help_for_exec(std::env::args_os());
+    // The hot commands in their plain form skip building clap's whole tree (#3017).
+    let cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
+        Some(cli) => cli,
+        None => Cli::parse_from(args),
+    };
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");

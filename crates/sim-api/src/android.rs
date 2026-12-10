@@ -54,8 +54,11 @@ impl Session {
 }
 
 /// How long `tap` and `button` hold without `hold_ms` (iOS has its own, measured: `ios.rs`).
-const TAP_HOLD: Duration = Duration::from_millis(60);
-const BUTTON_HOLD: Duration = Duration::from_millis(80);
+/// 8 ms registered 30 of 30 taps on a Settings row and a Settings switch, and 30 of 30 volume
+/// presses, on API 34 and 36 (twice at 8 ms; #3015, docs/benchmarks-pending.md), so the hold is
+/// the shortest one measured, down from 60 and 80 ms.
+const TAP_HOLD: Duration = Duration::from_millis(8);
+const BUTTON_HOLD: Duration = Duration::from_millis(8);
 
 /// `boot` and `boot_many` parameters only iOS devices take, and why.
 const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
@@ -1625,6 +1628,22 @@ mod tests {
         }
         assert!(balloon_options(&json!({"balloon_mib": u64::MAX})).expect_err("too big").contains("balloon_mib"));
         assert!(balloon_options(&json!({"balloon": "yes"})).is_err());
+    }
+
+    /// The holds `tap` and `button` use without `hold_ms` (#3015), and that `hold_ms` still wins.
+    #[test]
+    fn tap_and_button_hold_their_defaults_and_hold_ms_overrides_them() {
+        assert_eq!((super::TAP_HOLD, super::BUTTON_HOLD), (Duration::from_millis(8), Duration::from_millis(8)));
+        let tap_hold = |p: Value| {
+            let samples = crate::params::tap_samples(&p, super::TAP_HOLD).expect("tap samples");
+            (samples.len(), samples[1].delay)
+        };
+        assert_eq!(tap_hold(json!({"x": 5, "y": 6})), (2, super::TAP_HOLD), "no hold_ms: the default");
+        assert_eq!(tap_hold(json!({"x": 5, "y": 6, "hold_ms": 600})), (2, Duration::from_millis(600)), "hold_ms wins");
+        assert_eq!(tap_hold(json!({"x": 5, "y": 6, "hold_ms": 0})), (2, Duration::ZERO), "an explicit 0 is not the default");
+        let button_hold = |p: Value| crate::params::button(&p, super::BUTTON_HOLD).expect("button").1;
+        assert_eq!(button_hold(json!({"button": "back"})), super::BUTTON_HOLD, "no hold_ms: the default");
+        assert_eq!(button_hold(json!({"button": "back", "hold_ms": 500})), Duration::from_millis(500), "hold_ms wins");
     }
 
     #[test]
