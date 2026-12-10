@@ -90,6 +90,16 @@ impl BreakpointRules {
         self.editor = Some(e);
     }
 
+    /// Opens a form that holds every request to a captured request's host, whatever the method and
+    /// path (the row menu's Break on this host).
+    pub fn create_for_host(&mut self, from: &Request) {
+        self.create(Some(from));
+        if let Some(e) = &mut self.editor {
+            e.method = TextEdit::default();
+            e.path = TextEdit::default();
+        }
+    }
+
     /// Opens the form on rule `id`.
     pub fn edit(&mut self, id: &str) {
         if let Some(rule) = self.rules.iter().find(|r| rule_id(r) == id) {

@@ -323,8 +323,11 @@ ring; macOS button order.
 - The desktop draws no scroll bars of its own, so the thin bar and "Always show scrollbars" (which
   Rune reads at the pin through `UISettings::AutoHideScrollBars`, anomalyco/rune#3876) wait for a
   pane that draws them. Owner: #2006 for the preference, #2021 for the style.
-- Context menus for tabs, Logs and Network rows, recordings and the stage; scripted keyboard
-  navigation tests in every pane.
+- Context menus for tabs and the stage. The Logs, Network and Recordings rows have theirs
+  (`row_menu.rs`: right-click, Shift+F10 or the Menu key on a focused row, as in-window cards like
+  the device menu's); the module is declared from `device_menu.rs` until `main.rs` can take its
+  `mod row_menu;`. Scripted keyboard navigation tests in every pane (Logs, Network and Recordings
+  rows have theirs for the menu keys).
 - Tooltips after Windows' 400-ms hover time.
 
 Guidance: [Geometry](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry),
