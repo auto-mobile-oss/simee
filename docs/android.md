@@ -1454,7 +1454,16 @@ guest's wall clock back to the host's.
 
 ## Performance notes
 
-**Resolving `device: "booted"`.** The default device query reads the discovery directory first. With a simee `emu` advertising and 100 or more AVDs, it loads and checks only the AVDs the advertisements name plus the AVDs the host's qemu processes run (one pass over the process table, which finds a stock emulator that advertises nothing), so the answer is the one the full scan gives and the cost no longer grows with the AVD count. Below 100 AVDs, or with no simee advertisement, it reads every AVD's lock (about 12 µs per AVD). Linux VM, synthetic home of ini files on tmpfs, 112 host processes, median of 51: at 200 AVDs and one advertisement 2.1 ms against 2.6 ms for the full scan; the process pass is about 1.9 ms of that, so the win is small until the home is large. The bench is `cargo test -p simee-android --release booted_candidates_bench -- --ignored --nocapture`.
+**Resolving `device: "booted"`.** The default device query reads the discovery directory first. With a simee `emu` advertising and more than 100 AVDs (more than 250 on macOS), it loads and checks only the AVDs the advertisements name plus the AVDs the host's qemu processes run (one pass over the process table, which finds a stock emulator that advertises nothing), so the answer is the one the full scan gives and its cost follows the host's process count, not the AVD count. At or below the threshold, or with no simee advertisement, it reads every AVD's lock. The pass reads every process's command line and asks for a start time only of a qemu (to remember it) or of a PID it remembers. Linux VM, synthetic home of ini files on tmpfs, 112 host processes, median of 51: at 200 AVDs and one advertisement 2.1 ms against 2.6 ms for the full scan; the process pass is about 1.9 ms of that and a lock about 12 µs. macOS (M3 Max, macOS 26.6, about 1,100 host processes, synthetic home in the temp dir, one advertisement, no emulator running, not quiet-gated), median of 51 per round, the median of 3 rounds shown:
+
+| AVDs | Process pass, before (start time of every PID) | Fast path, before | Process pass, now | Fast path, now | Lock scan |
+| --- | --- | --- | --- | --- | --- |
+| 101 | 8.1 ms | 9.1 ms | 4.2 ms | 4.3 ms | 1.4–2.0 ms |
+| 200 | 7.8 ms | 7.7 ms | 4.2 ms | 4.4 ms | 3.3–3.9 ms |
+| 400 | 7.6 ms | 7.6 ms | 4.2 ms | 4.4 ms | 6.4–7.8 ms |
+| 800 | 7.6 ms | 8.1 ms | 4.3 ms | 4.4 ms | 10.4–12.7 ms |
+
+The lock scan's two values are the two runs' medians (13 to 20 µs per lock on this host), so the macOS crossover is about 215 to 330 AVDs, and the threshold there is 250. Reading each command line (`KERN_PROCARGS2`) is the rest of the pass; filtering by process name first would make it cheaper but would miss a qemu whose executable is named otherwise, which the full scan finds. The benches are `cargo test -p simee-android --release booted_paths_bench -- --ignored --nocapture` (both paths and the pass at 101, 200, 400 and 800 AVDs) and `booted_candidates_bench`.
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
