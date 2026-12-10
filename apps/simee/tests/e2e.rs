@@ -282,3 +282,21 @@ fn an_import_resolves_app_containers_under_its_own_data_directory() {
     assert!(path.contains(&format!("/{import}/data/Containers/Data/Application/")), "{path} is not under the import's data");
     assert!(!path.contains(&source), "{path} is under the source device");
 }
+
+/// `logs` with `since` and `backend` (#2477): one `log show --start` through each path, a
+/// `regex` keeping only matching lines, and Android's `buffer` refused.
+#[test]
+fn logs_since_reads_the_unified_log_by_either_backend() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64 - 30_000;
+    for backend in ["native", "stock"] {
+        let p = serde_json::json!({"device": udid, "since": since, "backend": backend, "regex": "SpringBoard|backboardd|com\\.apple"});
+        let read = sim_api::call_method(&mut session, "logs", &p).expect("logs");
+        assert_eq!(read["backend_used"], backend, "{read}");
+        let lines = read["lines"].as_array().expect("lines");
+        assert!(!lines.is_empty(), "{backend}: a booted device logs in 30 s");
+    }
+    let e = sim_api::call_method(&mut session, "logs", &serde_json::json!({"device": udid, "buffer": "crash"})).expect_err("buffer");
+    assert!(e.contains("Android"), "{e}");
+}

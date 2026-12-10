@@ -820,7 +820,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             commands: [string], backend_used: "stock"}"#,
     ),
     ("exec", "{pid: number|null, stdout: string, stderr: string, exit_code?: number|null, truncated?: boolean}"),
-    ("logs", "[string] | {stream_stopped: boolean, lines: [string]}"),
+    (
+        "logs",
+        "[string] | {stream_stopped: boolean, lines: [string]} | {lines: [string], buffers?: [string], cleared?: boolean, backend_used: string, fallback_reason?: string}",
+    ),
     (
         "processes",
         "[{pid: number, ppid: number, cpu: number, rss_kb: number, elapsed: string, name: string, path: string, package?: string|null}]",
@@ -1345,6 +1348,21 @@ mod tests {
             assert_eq!(s.matches("\"admissible\":{").count(), 1, "{m}");
         }
         assert!(output_schema("admission_check").is_some_and(|s| s.to_string().contains("\"costs\"")));
+    }
+
+    /// A routed `logs` result (`{lines, buffers, cleared, backend_used}`) is a shape of its own: the
+    /// output schema must name it, or an MCP client checking `structuredContent` rejects it.
+    #[test]
+    fn logs_describes_the_routed_result_too() {
+        let logs = output_schema("logs").expect("logs");
+        let routed =
+            logs["anyOf"].as_array().expect("alternatives").iter().find(|a| a["properties"].get("backend_used").is_some()).expect("routed");
+        for key in ["lines", "buffers", "cleared", "backend_used", "fallback_reason"] {
+            assert!(routed["properties"].get(key).is_some(), "{key}");
+        }
+        let required: Vec<&str> = routed["required"].as_array().expect("required").iter().filter_map(Value::as_str).collect();
+        assert_eq!(required, ["lines", "backend_used"]);
+        assert!(!required.contains(&"stream_stopped"));
     }
 
     #[test]

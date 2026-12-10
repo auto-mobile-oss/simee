@@ -246,6 +246,20 @@ fn setting(g: &impl Guest, key: &str) -> Result<Vec<String>, String> {
     Ok(np::parse_list(&run(g, &Command::Setting { key: key.to_owned() }, |_| None)?))
 }
 
+/// The packages with do-not-disturb access: `dumpsys notification`'s condition provider approvals
+/// (`np::policy_access`), which record the grant on every API level, else, with no dump or one
+/// without that list, the secure setting API 30 also keeps and an API 36 image leaves unset (#2932).
+fn dnd_access(g: &impl Guest, dump: Option<&str>) -> Result<Vec<String>, String> {
+    match dump.and_then(np::policy_access) {
+        Some(packages) => Ok(packages),
+        None => setting(g, np::POLICY_ACCESS_SETTING),
+    }
+}
+
+fn dump_notification(g: &impl Guest) -> Result<String, String> {
+    run(g, &Command::DumpNotification, |_| None)
+}
+
 /// `notification_policy` on either path: each change made and read back, then the policy read.
 pub(crate) fn policy_run(g: &impl Guest, req: &PolicyRequest, api: Option<u32>) -> Result<Value, String> {
     let api = match req.package {
@@ -265,7 +279,9 @@ pub(crate) fn policy_run(g: &impl Guest, req: &PolicyRequest, api: Option<u32>) 
     }
     if let (Some(pkg), Some(allow)) = (&req.package, req.dnd_access) {
         run(g, &Command::Dnd { package: pkg.clone(), allow }, np::refusal)?;
-        if setting(g, np::POLICY_ACCESS_SETTING)?.iter().any(|c| c == pkg) != allow {
+        // Read back from the dump: one that fails is the error, as any read-back's failure is.
+        let dump = dump_notification(g)?;
+        if dnd_access(g, Some(&dump))?.iter().any(|c| c == pkg) != allow {
             return Err(format!("{pkg} {} do not disturb access after the call", if allow { "doesn't have" } else { "still has" }));
         }
         changes.push(json!({"dnd_access": allow, "bundle_id": pkg}));
@@ -289,9 +305,10 @@ pub(crate) fn policy_run(g: &impl Guest, req: &PolicyRequest, api: Option<u32>) 
         }
         changes.push(json!({"notifications_enabled": enabled, "bundle_id": pkg}));
     }
+    let dump = dump_notification(g);
     let mut out = json!({
         "listeners": setting(g, np::LISTENERS_SETTING)?,
-        "dnd_access": setting(g, np::POLICY_ACCESS_SETTING)?,
+        "dnd_access": dnd_access(g, dump.as_deref().ok())?,
         "changes": changes,
     });
     if let Some(pkg) = &req.package {
@@ -299,7 +316,6 @@ pub(crate) fn policy_run(g: &impl Guest, req: &PolicyRequest, api: Option<u32>) 
         // A read that fails (below API 33 there is no such op) leaves the posting state unknown,
         // with the reason beside it, rather than guessed. The app's importance on its record in
         // `dumpsys notification` counts too: NONE is blocked whatever the op and permission say.
-        let dump = run(g, &Command::DumpNotification, |_| None);
         match &dump {
             Ok(dump) => out["channels"] = json!(np::parse_channels(dump, pkg).iter().map(np::Channel::to_json).collect::<Vec<_>>()),
             Err(e) => {
@@ -395,9 +411,10 @@ mod tests {
             out("POST_NOTIFICATION: deny\n"),
             out(""),
             out("No operations.\n"),
-            none(),
-            none(),
+            // A dump without the condition providers' list: the setting is read for dnd_access.
             out("Current Notification Manager state:\n"),
+            none(),
+            none(),
             out("No operations.\n"),
         ]);
         let r = run_native(&agent, |g| policy_run(g, &req, Some(30))).expect("enabled");

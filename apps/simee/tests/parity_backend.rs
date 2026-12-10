@@ -9,6 +9,17 @@
 //! ```
 
 use serde_json::{Value, json};
+use std::sync::{Mutex, MutexGuard};
+
+/// The device tests change state one device shares (the front app, the keyboard, screen sleep and
+/// lock, the radios), so they run one at a time (#2946): this lock serializes them under plain
+/// `cargo test -- --ignored`, and `.config/nextest.toml`'s `device-parity` group does under nextest.
+static DEVICE: Mutex<()> = Mutex::new(());
+
+/// Holds the device for one test; a test that panicked while holding it does not poison the rest.
+fn device_lock() -> MutexGuard<'static, ()> {
+    DEVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// What one parity run found: each path's result and where they disagree.
 struct Parity {
@@ -70,6 +81,7 @@ fn help_lists_screenshots_two_backends_on_each_platform() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn screenshot_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -79,6 +91,7 @@ fn screenshot_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn screenshot_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -92,6 +105,7 @@ fn screenshot_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn settle_ready_ui_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -114,6 +128,7 @@ fn settle_ready_ui_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID with an app installed"]
 fn app_info_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -134,6 +149,7 @@ fn app_info_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn app_info_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -150,6 +166,7 @@ fn app_info_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn wait_idle_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -170,6 +187,7 @@ fn wait_idle_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn display_profile_stock_and_auto_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -187,6 +205,7 @@ fn display_profile_stock_and_auto_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn connectivity_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -202,6 +221,7 @@ fn connectivity_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn intent_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -237,6 +257,7 @@ fn intent_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn content_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -278,6 +299,89 @@ fn content_native_and_stock_agree_on_android() {
     }
 }
 
+/// `settings` both ways (#2444): a key put by stock (a value with a quote, a semicolon and spaces)
+/// reads the same by each path in each table, as the current user and as user 0, and lists the
+/// same; a put and a delete by each path answer alike and leave the same state.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn settings_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let key = format!("simee_parity_settings_{}", std::process::id());
+    let mut session = sim_api::Session::default();
+    for ns in ["system", "secure", "global"] {
+        let value = format!("it's {ns}; a b");
+        let put = json!({"device": avd, "action": "put", "namespace": ns, "key": key, "value": value, "backend": "stock"});
+        sim_api::call_method(&mut session, "settings", &put).expect("stock put");
+        for p in [
+            json!({"device": avd, "action": "get", "namespace": ns, "key": key}),
+            json!({"device": avd, "action": "get", "namespace": ns, "key": key, "user": "current"}),
+            json!({"device": avd, "action": "get", "namespace": ns, "key": key, "user": 0}),
+        ] {
+            let run = parity("settings", &p);
+            assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}", run.diffs);
+            assert_eq!(run.native["value"], value.as_str(), "{}", run.native);
+        }
+        // The whole table, by each path: the key is there with the same value in both, and both
+        // read the same rows but for any the system changed between the two reads.
+        let list = parity("settings", &json!({"device": avd, "action": "list", "namespace": ns}));
+        for r in [&list.native, &list.stock] {
+            assert_eq!(r["settings"][&key], value.as_str(), "{ns}: {r}");
+        }
+        let moved: Vec<_> = list.diffs.iter().filter(|d| !d.starts_with("/settings/") && !d.starts_with("/count:")).collect();
+        assert!(moved.is_empty(), "{ns}: the lists disagree beyond row values: {:?}", list.diffs);
+        assert!(list.diffs.len() <= 4, "{ns}: more rows differ than the system changes between two reads: {:?}", list.diffs);
+        // A put and a delete by each path: the same answer, the same state after.
+        for backend in ["native", "stock"] {
+            let again = format!("{value} by {backend}");
+            let put = json!({"device": avd, "action": "put", "namespace": ns, "key": key, "value": again, "backend": backend});
+            let r = sim_api::call_method(&mut session, "settings", &put).expect("put");
+            assert_eq!((&r["value"], &r["backend_used"]), (&json!(again), &json!(backend)), "{r}");
+            let read = parity("settings", &json!({"device": avd, "action": "get", "namespace": ns, "key": key}));
+            assert!(read.diffs.is_empty() && read.stock["value"] == again.as_str(), "{ns} after a {backend} put: {:?}", read.diffs);
+        }
+        let del = |backend: &str| {
+            let p = json!({"device": avd, "action": "delete", "namespace": ns, "key": key, "backend": backend});
+            sim_api::call_method(&mut sim_api::Session::default(), "settings", &p).expect("delete")
+        };
+        let (first, second) = (del("native"), del("stock"));
+        assert_eq!((&first["deleted"], &second["deleted"]), (&json!(true), &json!(false)), "{first} / {second}");
+        let gone = parity("settings", &json!({"device": avd, "action": "get", "namespace": ns, "key": key}));
+        assert!(gone.diffs.is_empty() && gone.native["value"].is_null(), "{ns}: {:?} {}", gone.diffs, gone.native);
+    }
+    let auto =
+        sim_api::call_method(&mut session, "settings", &json!({"device": avd, "action": "list", "namespace": "global"})).expect("auto");
+    assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30");
+}
+
+/// `users` and `getprop` both ways (#2474): the same users (a second one created first, so the
+/// list has more than user 0, and removed after) and the same properties, all and by name.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn users_and_getprop_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut exec = |program: &str, args: &[&str]| {
+        let r = sim_api::call_method(&mut session, "exec", &json!({"device": avd, "program": program, "args": args})).expect("exec");
+        r["stdout"].as_str().unwrap_or_default().to_owned()
+    };
+    let made = exec("pm", &["create-user", &format!("simee_parity_{}", std::process::id())]);
+    let id: String = made.trim().rsplit(' ').next().unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
+    let run = parity("users", &json!({"device": avd}));
+    exec("pm", &["remove-user", &id]);
+    assert!(run.diffs.is_empty(), "native and stock disagree: {:?}", run.diffs);
+    assert!(run.native["count"].as_u64().is_some_and(|n| n >= 2), "{}", run.native);
+    for p in [json!({"device": avd}), json!({"device": avd, "keys": ["ro.build.version.sdk", "ro.simee.nope"]})] {
+        let props = parity("getprop", &p);
+        assert!(props.diffs.is_empty(), "native and stock disagree: {:?}", props.diffs);
+    }
+}
+
 /// `ime` both ways (#2770): the enabled and installed lists, the default and `current` read the
 /// same by each path, as the current user and as user 0; then one change by each path, enabling,
 /// setting and disabling another installed method, leaves the same state, and the default is put
@@ -285,6 +389,7 @@ fn content_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn ime_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -338,6 +443,7 @@ fn ime_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
 fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -388,19 +494,23 @@ fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
             call("notification_policy", &policy, json!({"enabled": was, "backend": backend})).expect("put back");
         }
     }
-    // Do-not-disturb access fails or succeeds alike (an API 36 image keeps it out of the setting
-    // stock reads back, so there both paths report the same error).
+    // Do-not-disturb access taken away or given by each path, read alike by both after, and put
+    // back: read from `dumpsys notification`'s condition providers, which hold the grant on API 36
+    // as on API 30 (#2932).
     let dnd_app = std::env::var("SIMEE_E2E_DND_APP").unwrap_or_else(|_| "com.google.android.dialer".into());
     let dnd = json!({"device": avd, "bundle_id": dnd_app});
-    for on in [true, false] {
-        let by = |c: &mut dyn FnMut(&str, &Value, Value) -> Result<Value, String>, backend: &str| {
-            c("notification_policy", &dnd, json!({"dnd_access": on, "backend": backend})).map(|mut v| {
-                v.as_object_mut().map(|o| o.remove("backend_used"));
-                v
-            })
-        };
-        let (native, stock) = (by(&mut call, "native"), by(&mut call, "stock"));
-        assert_eq!(native, stock, "dnd_access {on}");
+    let has = |v: &Value| v["dnd_access"].as_array().is_some_and(|d| d.iter().any(|p| p == dnd_app.as_str()));
+    let start = parity("notification_policy", &dnd);
+    assert!(start.diffs.is_empty(), "{:?}", start.diffs);
+    let had = has(&start.native);
+    for backend in ["native", "stock"] {
+        for on in [!had, had] {
+            let set = call("notification_policy", &dnd, json!({"dnd_access": on, "backend": backend}))
+                .unwrap_or_else(|e| panic!("{backend} dnd_access {on}: {e}"));
+            assert_eq!(has(&set), on, "{backend}: {set}");
+            let after = parity("notification_policy", &dnd);
+            assert!(after.diffs.is_empty() && has(&after.native) == on, "{backend} dnd_access {on}: {:?} {}", after.diffs, after.native);
+        }
     }
     let back = parity("notification_policy", &policy);
     assert!(back.diffs.is_empty(), "{:?}", back.diffs);
@@ -413,6 +523,7 @@ fn app_ops_and_notification_policy_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
 fn app_links_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -431,6 +542,7 @@ fn app_links_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn foreground_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -446,10 +558,16 @@ fn foreground_native_and_stock_agree_on_ios() {
 #[test]
 #[ignore = "needs a booted AVD with no secure lock in SIMEE_E2E_AVD"]
 fn wake_and_unlock_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
     let mut session = sim_api::Session::default();
+    // A fresh AVD has its lock screen disabled, so SLEEP would not lock it: enable it for the test
+    // and put the setting back after (#2946).
+    let was_disabled = lock_screen_disabled(&mut session, &avd);
+    set_lock_screen_disabled(&mut session, &avd, false);
+    let _restore = RestoreLockScreen { avd: avd.clone(), disabled: was_disabled };
     let mut locked_run = |backend: &str| {
         sim_api::call_method(&mut session, "key", &json!({"device": avd, "android_keycode": "SLEEP", "backend": "stock"})).expect("sleep");
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -467,11 +585,39 @@ fn wake_and_unlock_native_and_stock_agree_on_android() {
     assert_eq!(again["steps"], json!([]), "an unlocked device is left alone: {again}");
 }
 
+/// Puts the lock-screen setting back when dropped, so a failed test leaves it as it found it.
+struct RestoreLockScreen {
+    avd: String,
+    disabled: bool,
+}
+
+impl Drop for RestoreLockScreen {
+    fn drop(&mut self) {
+        set_lock_screen_disabled(&mut sim_api::Session::default(), &self.avd, self.disabled);
+    }
+}
+
+/// `locksettings <args>` in the guest; its output.
+fn locksettings(session: &mut sim_api::Session, avd: &str, args: &[&str]) -> String {
+    let r = sim_api::call_method(session, "exec", &json!({"device": avd, "program": "locksettings", "args": args})).expect("locksettings");
+    r["stdout"].as_str().unwrap_or_default().trim().to_string()
+}
+
+/// Whether the AVD's lock screen is disabled (`locksettings get-disabled`).
+fn lock_screen_disabled(session: &mut sim_api::Session, avd: &str) -> bool {
+    locksettings(session, avd, &["get-disabled"]) == "true"
+}
+
+fn set_lock_screen_disabled(session: &mut sim_api::Session, avd: &str, disabled: bool) {
+    locksettings(session, avd, &["set-disabled", if disabled { "true" } else { "false" }]);
+}
+
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
 /// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn wake_and_unlock_unlocks_a_simulator() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
@@ -498,6 +644,7 @@ fn wake_and_unlock_unlocks_a_simulator() {
 #[test]
 #[ignore = "needs a booted Google APIs AVD (API 30+) in SIMEE_E2E_AVD"]
 fn keyboard_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -552,6 +699,7 @@ fn app_lifecycle_parity(device: &str, app: &str) {
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn app_lifecycle_native_and_stock_agree_on_android() {
+    let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_AVD to a booted AVD");
     };
@@ -562,9 +710,184 @@ fn app_lifecycle_native_and_stock_agree_on_android() {
 #[test]
 #[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
 fn app_lifecycle_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
     let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
         panic!("set SIMEE_E2E_UDID to a booted simulator");
     };
     let app = std::env::var("SIMEE_E2E_APP").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "com.apple.reminders".to_owned());
     app_lifecycle_parity(&udid, &app);
+}
+
+/// The Unix time now, in ms.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64
+}
+
+/// `logs` both ways (#2477): a marker logged after `since` reads back as the same lines (the
+/// guest agent's entries printed as logcat prints them), with an app filter and without, and the
+/// events buffer's older entries match line for line.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn logs_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let since = now_ms() - 2_000;
+    let marker = format!("simee-parity-logs-{}", std::process::id());
+    let mut session = sim_api::Session::default();
+    for (priority, text) in [("i", format!("{marker} one")), ("e", format!("{marker} two\nand a second line"))] {
+        let args = json!(["-t", "SimeeParity2477", "-p", priority, text]);
+        sim_api::call_method(&mut session, "exec", &json!({"device": avd, "program": "log", "args": args})).expect("log");
+    }
+    for p in [
+        json!({"device": avd, "buffer": "main", "since": since, "tag": "SimeeParity2477", "min_level": "verbose"}),
+        json!({"device": avd, "buffer": "all", "since": since, "regex": marker}),
+        json!({"device": avd, "buffer": "main", "since": since, "regex": marker, "bundle_id": "com.android.shell"}),
+    ] {
+        let run = parity("logs", &p);
+        assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}\nnative {}\nstock {}", run.diffs, run.native, run.stock);
+        eprintln!("logs parity on {avd}: {p} -> {}", run.native["lines"]);
+    }
+    // The second entry's two lines each carry its prefix; a regex keeps lines, so only its first.
+    let both = parity("logs", &json!({"device": avd, "buffer": "main", "since": since, "tag": "SimeeParity2477"}));
+    let lines = both.native["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 3, "two entries, the second of two lines: {}", both.native);
+    assert!(lines[2].as_str().is_some_and(|l| l.ends_with("E SimeeParity2477: and a second line")), "{}", both.native);
+    let matched = parity("logs", &json!({"device": avd, "buffer": "main", "since": since, "regex": marker}));
+    assert_eq!(matched.native["lines"].as_array().map(Vec::len), Some(2), "{}", matched.native);
+    // Events keep arriving: the entries both read before the native call match line for line.
+    let p = json!({"device": avd, "buffer": "events", "since": now_ms() - 600_000, "lines": 100_000});
+    let run = parity("logs", &p);
+    let (native, stock) = (run.native["lines"].as_array().expect("lines"), run.stock["lines"].as_array().expect("lines"));
+    let n = native.len().saturating_sub(20).min(stock.len());
+    assert!(n > 0, "the events buffer has entries: {}", run.native);
+    assert_eq!(native[..n], stock[..n], "events read alike");
+    eprintln!("logs events parity on {avd}: {n} lines alike");
+}
+
+/// `logs` both ways on iOS (#2477): a marker sent to the unified log after `since` reads back as
+/// the same lines through CoreSimulator's `log show` and `simctl spawn log show`.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn logs_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_UDID to a booted simulator");
+    };
+    let since = now_ms() - 2_000;
+    let marker = format!("simee-parity-logs-{}", std::process::id());
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "exec", &json!({"device": udid, "program": "syslog", "args": ["-s", "-l", "error", marker]}))
+        .expect("syslog");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // `log` logs its own arguments, the predicate among them: a later read would see the earlier
+    // one's, so the predicate names the sender too.
+    let predicate = format!("process == \"syslog\" AND eventMessage CONTAINS \"{marker}\"");
+    let p = json!({"device": udid, "since": since, "predicate": predicate, "regex": marker});
+    let run = parity("logs", &p);
+    assert!(run.diffs.is_empty(), "native and stock disagree on {p}: {:?}", run.diffs);
+    let lines = run.native["lines"].as_array().expect("lines");
+    assert!(lines.iter().any(|l| l.as_str().is_some_and(|l| l.contains(&marker))), "{}", run.native);
+    eprintln!("logs parity on {udid}: {}", run.native["lines"]);
+}
+
+/// `key {android_keycode}` both ways (#2437): the same answer (the keys and codes pressed), and the
+/// same effect on the guest: a raw keycode typed into Settings' search field by each path leaves
+/// the field holding the same text, and a CTRL+A, DEL combination on each empties it again.
+#[test]
+#[ignore = "needs a booted AVD (API 36) in SIMEE_E2E_AVD; holds UiAutomation while it runs"]
+fn key_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    use sim_a11y::wire::ObserveFrame;
+
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        panic!("set SIMEE_E2E_AVD to a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    for app in ["com.android.settings", "com.google.android.settings.intelligence"] {
+        call("terminate", json!({"device": avd, "bundle_id": app})).ok();
+    }
+    call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    let frame = |call: &mut dyn FnMut(&str, Value) -> Result<Value, String>| {
+        ObserveFrame::from_value(&call("observe", json!({"device": avd})).expect("observe")).expect("a frame")
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let bar = loop {
+        let f = frame(&mut call);
+        let found = f.windows.iter().find_map(|w| {
+            let n = w
+                .root
+                .as_ref()?
+                .walk()
+                .into_iter()
+                .find(|n| n.identifier.as_deref() == Some("com.android.settings:id/search_action_bar"))?;
+            Some((w.id, n.key.clone()))
+        });
+        if let Some(b) = found {
+            break b;
+        }
+        assert!(std::time::Instant::now() < deadline, "Settings' search bar never showed");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    call("act", json!({"device": avd, "window": bar.0, "key": bar.1, "action": "click"})).expect("click the search bar");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let field = frame(&mut call)
+        .windows
+        .iter()
+        .find_map(|w| {
+            let n = w.root.as_ref()?.walk().into_iter().find(|n| n.actions.iter().any(|a| a == "set_text"))?;
+            Some((w.id, n.key.clone()))
+        })
+        .expect("the search field");
+    let value = |call: &mut dyn FnMut(&str, Value) -> Result<Value, String>| {
+        frame(call)
+            .windows
+            .iter()
+            .find(|w| w.id == field.0)
+            .and_then(|w| w.root.as_ref())
+            .and_then(|r| {
+                r.walk()
+                    .into_iter()
+                    .find(|n| n.key == field.1)
+                    .map(|n| n.value.clone().filter(|v| Some(v) != n.hint.as_ref()).unwrap_or_default())
+            })
+            .unwrap_or_default()
+    };
+
+    let mut after = Vec::new();
+    for params in
+        [json!({"android_keycode": "Q"}), json!({"android_keycode": "KEYCODE_Z"}), json!({"android_keycode": 8, "long_press": false})]
+    {
+        let mut p = params.clone();
+        p["device"] = json!(avd);
+        let (mut native_p, mut stock_p) = (p.clone(), p);
+        native_p["backend"] = json!("native");
+        stock_p["backend"] = json!("stock");
+        let native = call("key", native_p).expect("native");
+        let after_native = value(&mut call);
+        let stock = call("key", stock_p).expect("stock");
+        let after_stock = value(&mut call);
+        assert_eq!((&native["backend_used"], &stock["backend_used"]), (&json!("native"), &json!("stock")));
+        let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored("key"));
+        eprintln!("key {params} on {avd}: native {native} stock {stock}; field {after_native:?} then {after_stock:?}");
+        assert!(diffs.is_empty(), "native and stock answer differently: {diffs:?}");
+        after.push((after_native, after_stock));
+    }
+    // Each press adds one character per path: q q, z z, 1 1 (KEYCODE_1 is 8).
+    let texts: Vec<_> = after.iter().flat_map(|(n, s)| [n.clone(), s.clone()]).collect();
+    assert_eq!(texts, ["q", "qq", "qqz", "qqzz", "qqzz1", "qqzz11"], "each path typed what the other did");
+
+    for backend in ["native", "stock"] {
+        let r = call("key", json!({"device": avd, "android_keycode": "A", "modifiers": ["CTRL"], "backend": backend})).expect("ctrl+a");
+        assert_eq!(r["keys"], json!(["KEYCODE_CTRL_LEFT", "KEYCODE_A"]), "{r}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        call("key", json!({"device": avd, "android_keycode": "DEL", "backend": backend})).expect("del");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(value(&mut call), "", "{backend}: select all and delete emptied the field");
+        call("key", json!({"device": avd, "android_keycode": "Q", "backend": backend})).expect("q");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    call("observe_stop", json!({"device": avd})).expect("stop");
 }

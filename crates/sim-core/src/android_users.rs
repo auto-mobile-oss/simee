@@ -4,6 +4,10 @@
 //! with no `UserInfo{...}` row (an `Error:`, an exception, a service that isn't up) is an error,
 //! never an empty list. A row reads `UserInfo{10:Work profile:1030} running`: the id, the name
 //! (which may hold colons), the flags in hex, and `running` when the user is started.
+//!
+//! The native path (simee's guest agent, `{"op": "users"}`) reads the same fields from
+//! IUserManager and ActivityManager; [`from_agent`] reads its reply into the same [`User`]s, so
+//! both paths build one result with [`to_json`].
 
 use serde_json::{Value, json};
 
@@ -98,6 +102,36 @@ pub fn parse_current(out: &str) -> Option<u32> {
     if line.contains('\n') { None } else { line.parse().ok() }
 }
 
+/// The guest agent's request for the users.
+pub fn agent_request() -> Value {
+    json!({"op": "users"})
+}
+
+/// The guest agent's reply to [`agent_request`] (`{users: [{id, name, flags, running}], current}`):
+/// the users and the current one. A reply with no user is an error, as `pm list users`' is.
+pub fn from_agent(reply: &Value) -> Result<(Vec<User>, Option<u32>), String> {
+    let rows = reply["users"].as_array().ok_or("the guest agent's users reply has no `users` list")?;
+    let users = rows
+        .iter()
+        .map(|u| {
+            let num = |k: &str| u[k].as_u64().and_then(|n| u32::try_from(n).ok());
+            Some(User {
+                id: num("id")?,
+                name: u["name"].as_str()?.to_owned(),
+                flags: num("flags")
+                    .or_else(|| u["flags"].as_i64().and_then(|n| i32::try_from(n).ok()).map(|n| u32::from_ne_bytes(n.to_ne_bytes())))?,
+                running: u["running"].as_bool()?,
+            })
+        })
+        .collect::<Option<Vec<User>>>()
+        .ok_or_else(|| format!("the guest agent sent a user row simee can't read: {reply}"))?;
+    if users.is_empty() {
+        return Err("the guest agent listed no users (a device always has user 0)".to_owned());
+    }
+    let current = reply["current"].as_u64().and_then(|n| u32::try_from(n).ok());
+    Ok((users, current))
+}
+
 /// `users`' result: `{count, current, users: [..]}`. `current` is null when `am` couldn't say.
 pub fn to_json(users: &[User], current: Option<u32>) -> Value {
     json!({"count": users.len(), "current": current, "users": users.iter().map(|u| u.to_json(current)).collect::<Vec<_>>()})
@@ -155,5 +189,31 @@ mod tests {
         assert_eq!(v["users"][1]["current"], true);
         assert_eq!(v["users"][0]["current"], false);
         assert_eq!(to_json(&users, None)["current"], Value::Null);
+    }
+
+    /// The agent's reply reads into the same users and result as `pm list users`' rows; a Java
+    /// `int` with the top bit set (a negative flags field) is the same bits.
+    #[test]
+    fn the_agents_reply_builds_the_same_result_as_pm() {
+        let reply = json!({"ok": true, "current": 10, "users": [
+            {"id": 0, "name": "Owner", "flags": 0xc13, "running": true},
+            {"id": 10, "name": "Work: profile", "flags": 0x1030, "running": true},
+            {"id": 11, "name": "Guest", "flags": 4, "running": false}]});
+        let (users, current) = from_agent(&reply).expect("reply");
+        assert_eq!(users, parse_list(LIST).expect("list"));
+        assert_eq!(to_json(&users, current), to_json(&parse_list(LIST).expect("list"), Some(10)));
+        let negative = json!({"current": 0, "users": [{"id": 0, "name": "x", "flags": -2147483648i64, "running": true}]});
+        assert_eq!(from_agent(&negative).expect("reply").0[0].flags, 0x8000_0000);
+        assert_eq!(agent_request(), json!({"op": "users"}));
+    }
+
+    #[test]
+    fn an_agent_reply_with_no_user_or_a_bad_row_is_an_error() {
+        assert!(from_agent(&json!({"users": [], "current": 0})).expect_err("empty").contains("listed no users"));
+        assert!(from_agent(&json!({"current": 0})).is_err());
+        assert!(
+            from_agent(&json!({"users": [{"id": "0", "name": "x", "flags": 0, "running": true}]})).expect_err("bad").contains("can't read")
+        );
+        assert_eq!(from_agent(&json!({"users": [{"id": 0, "name": "x", "flags": 0, "running": true}]})).expect("no current").1, None);
     }
 }

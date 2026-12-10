@@ -176,6 +176,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "rebuild" if method == "golden_ensure" => Bool,
         // Android's logs filters (#158)
         "tag" | "min_level" => Str,
+        // logs' buffers and line pattern (#2477); its `since` is Unix ms (the Int below), `clear` a Bool.
+        "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
         "max_bytes" => Int,

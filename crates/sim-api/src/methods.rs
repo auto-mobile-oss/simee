@@ -1230,15 +1230,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Android's users from `pm list users` and `am get-current-user`: {count, current, users: [{id, name, kind(full|guest|\
          profile|restricted|demo|system), flags, flag_names, running, current}]}. current is null when the release has no \
          `am get-current-user`; a `pm` that prints no user is an error (it exits 0 on failure). backend: stock is adb; native \
-         (emu's guest channel) isn't built yet, so auto runs stock. Not on iOS",
+         is simee's guest agent (the app_process server `settings` uses) calling IUserManager and ActivityManager, from API 30 \
+         (auto runs stock below it), with the same result. Not on iOS",
     ),
     (
         "getprop",
         "device, keys?, backend?(auto|native|stock)",
         "Android's system properties from one `getprop`: {count, properties: {key: value|null}, missing?: [key]}. With keys \
          (names like ro.build.version.sdk) one entry per key, null and listed in missing for a property the device doesn't \
-         have (an empty one is \"\"); without, every property. backend: stock is adb; native (emu's guest channel) isn't built \
-         yet, so auto runs stock. Not on iOS",
+         have (an empty one is \"\"); without, every property. backend: stock is the `adb` binary; native is \
+         the same `getprop` over simee's own adb client, for devices simee's emu runs (auto runs stock on a stock emulator). \
+         Not on iOS",
     ),
     // Android's settings provider (#2444).
     (
@@ -1561,9 +1563,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "logs",
-        "device, last?, stream?(false); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?",
+        "device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
-         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it)",
+         min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix \
+         ms, e.g. a session's start), buffer (comma-separated main, system, crash, events, radio; default or all) or clear \
+         (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: Android, simee's guest agent on logd's sockets (API 30+); iOS, log show via CoreSimulator. \
+         Stock: adb logcat -d -b (-c); simctl spawn log show",
     ),
     (
         "processes",
@@ -2153,7 +2158,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "notification_policy",
         "device, bundle_id?, enabled?, dnd_access?, listener?, listener_access?, backend?(auto|native|stock)",
-        "Android's notification policy. Reads {listeners: [component], dnd_access: [package], changes: [], and, with bundle_id, \
+        "Android's notification policy. Reads {listeners: [component], dnd_access: [package] (user 0's do-not-disturb grants, \
+         from `dumpsys notification`'s condition providers, else the secure setting), changes: [], and, with bundle_id, \
          notifications_enabled (the POST_NOTIFICATIONS permission, the POST_NOTIFICATION op's effective mode, API 33+, and the app's \
          importance in `dumpsys notification`, where NONE is blocked; null with notifications_error when they can't be read, as before \
          API 33), importance (the app's, as `dumpsys notification` prints it, or null), channels: [{id, name, importance}] from \
@@ -7327,7 +7333,7 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "app_ops" => vec![("backend", json!("stock"))],
+            "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
             _ => Vec::new(),

@@ -358,6 +358,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "logs" && params.get("stop_stream").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return Some(Effect::Set);
     }
+    // `clear: true` empties an Android device's log buffers (#2477): what was in them is gone.
+    if method == "logs" && params.get("clear").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Some(Effect::Destroy);
+    }
     // `watch` reads; `stop: true` ends the device's feed, which every caller in the process shares
     // (their next poll starts a new one and is reset), as `logs {stop_stream: true}` does.
     if method == "watch" && params.get("stop").and_then(serde_json::Value::as_bool).unwrap_or(false) {
@@ -672,6 +676,8 @@ mod tests {
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": false})), Some(Effect::Read));
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": null})), Some(Effect::Read));
         assert_eq!(call_effect("logs", &json!({"device": "d", "stop_stream": true})), Some(Effect::Set));
+        assert_eq!(call_effect("logs", &json!({"device": "d", "clear": false})), Some(Effect::Read));
+        assert_eq!(call_effect("logs", &json!({"device": "d", "clear": true})), Some(Effect::Destroy));
     }
 
     /// `observe` and `watch` read, until `watch {stop: true}` ends the device's shared feed.

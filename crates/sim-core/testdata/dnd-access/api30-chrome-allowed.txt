@@ -1,0 +1,18 @@
+Current Notification Manager state:
+  Notification listeners:
+    Allowed notification listeners:
+      com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener (user: 0 isPrimary: true)
+    All notification listeners (1) enabled for current profiles:
+      ComponentInfo{com.google.android.apps.nexuslauncher/com.android.launcher3.notification.NotificationListener}
+  Notification assistant services:
+    Allowed notification assistants:
+      com.google.android.ext.services/android.ext.services.notification.Assistant (user: 0 isPrimary: true)
+    All notification assistants (1) enabled for current profiles:
+      ComponentInfo{com.google.android.ext.services/android.ext.services.notification.Assistant}
+  Condition providers:
+    Allowed condition providers:
+      com.google.android.apps.safetyhub:com.google.intelligence.sense:com.google.android.apps.wellbeing:com.android.chrome:com.google.android.gms:com.google.android.settings.intelligence:com.google.android.GoogleCamera (user: 0 isPrimary: true)
+      com.google.android.ext.services:com.google.android.apps.nexuslauncher (user: 0 isPrimary: false)
+    All condition providers (2) enabled for current profiles:
+      ComponentInfo{com.google.android.gms/com.google.android.location.settings.DrivingConditionProvider}
+      ComponentInfo{com.google.android.apps.wellbeing/com.google.android.apps.wellbeing.dnd.impl.DndConditionProviderService}

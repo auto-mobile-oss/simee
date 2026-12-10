@@ -218,7 +218,7 @@ mod one_shot {
     fn an_app_on_api_30_and_up_is_filtered_by_its_uid_in_the_guest() {
         let rig = rig("uid", 34);
         let f = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "debug"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(120), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(120), 100).expect("lines");
         // The window by the guest's clock (`date` says 1000000), the uid, then the spec.
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999880.000 --uid=10123 MyApp:D *:S");
         assert!(rig.guest_calls().iter().any(|c| c == "pm list packages -U com.example.app"), "{:?}", rig.guest_calls());
@@ -234,14 +234,14 @@ mod one_shot {
             "11-29 10:00:00.000  4321  4321 I App     : main\n11-29 10:00:01.000  4400  4400 I App     : remote\n11-29 10:00:02.000   900   900 I Ui      : other\n",
         );
         let f = filters(json!({"bundle_id": "com.example.app"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100).expect("lines");
         assert_eq!(lines.len(), 2, "both of the app's processes, not SystemUI's: {lines:?}");
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 999940.000 *:I");
         // An app with no process has nothing that can be told apart: no logcat at all, and an
         // error that says why, not an empty list that reads as "no lines" (it just crashed).
         let none = filters(json!({"bundle_id": "com.example.gone"})).expect("filters");
         let before = rig.guest_calls().len();
-        let e = device_lines(&rig.adb(SERIAL), &none, Duration::from_secs(60), 100).expect_err("no process");
+        let e = device_lines(&rig.adb(SERIAL), &none, None, Duration::from_secs(60), 100).expect_err("no process");
         assert!(e.starts_with("com.example.gone has no running process: before API 30"), "{e}");
         assert!(e.contains("API 30 and up"), "{e}");
         assert!(!rig.guest_calls()[before..].iter().any(|c| c.starts_with("logcat ")), "{:?}", rig.guest_calls());
@@ -251,13 +251,13 @@ mod one_shot {
     fn a_tag_and_level_alone_ask_nothing_about_apps_and_an_uninstalled_app_is_an_error() {
         let rig = rig("tag", 36);
         let f = filters(json!({"tag": "Other", "min_level": "error"})).expect("filters");
-        let lines = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(86_400 * 30), 100).expect("lines");
+        let lines = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(86_400 * 30), 100).expect("lines");
         assert_eq!(lines, [LOG[5]]);
         assert_eq!(logcat_call(&rig), "logcat -d -v threadtime -t 0.000 Other:E *:S", "a window before the guest's epoch starts at 0");
         assert!(!rig.guest_calls().iter().any(|c| c.starts_with("pm ") || c.starts_with("getprop ")), "{:?}", rig.guest_calls());
         let f = filters(json!({"bundle_id": "com.example.missing"})).expect("filters");
         assert_eq!(
-            device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100),
+            device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100),
             Err("com.example.missing isn't installed on the device".into())
         );
     }
@@ -269,11 +269,11 @@ mod one_shot {
         let line = "11-29 10:00:00.000   100   100 I MyApp   : xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n";
         rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() + 2));
         let f = filters(json!({"tag": "MyApp"})).expect("filters");
-        let e = device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 100).expect_err("cut");
+        let e = device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 100).expect_err("cut");
         assert!(e.starts_with("logcat printed more than 16 MiB for this window"), "{e}");
         // Neighbor: just under the cap is answered.
         rig.guest_file("logcat.txt", &line.repeat(ONE_SHOT.max_bytes / line.len() - 1));
-        assert_eq!(device_lines(&rig.adb(SERIAL), &f, Duration::from_secs(60), 3).map(|l| l.len()), Ok(3));
+        assert_eq!(device_lines(&rig.adb(SERIAL), &f, None, Duration::from_secs(60), 3).map(|l| l.len()), Ok(3));
     }
 }
 
@@ -288,24 +288,36 @@ fn saved_logcat(tag: &str) -> sim_core::scratch::Scratch {
     dir
 }
 
+/// The regex is applied before the `lines` cap: the newest matches, not the matches among the newest.
+#[cfg(unix)]
+#[test]
+fn a_regex_keeps_the_newest_matches_not_the_matches_among_the_newest() {
+    let dir = saved_logcat("regex-cap");
+    let f = filters(json!({"tag": "Other"})).expect("filters");
+    let re = log_query::parse_regex(&json!({"regex": "warn"})).expect("regex");
+    // One line matches and it is older than the newest line: a cap before the regex would lose it.
+    assert_eq!(file_lines(Some(&dir), &f, re.as_ref(), 1, "off"), Ok(vec![LOG[3].to_owned()]));
+    assert_eq!(file_lines(Some(&dir), &f, None, 1, "off"), Ok(vec![LOG[5].to_owned()]));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_saved_logcat_answers_a_tag_and_level_and_refuses_what_it_cant_hold() {
     let dir = saved_logcat("refuse");
     let f = |p: Value| filters(p).expect("filters");
     let why = "phone isn't running";
-    let got = file_lines(Some(&dir), &f(json!({"tag": "Other"})), 100, why).expect("tag");
+    let got = file_lines(Some(&dir), &f(json!({"tag": "Other"})), None, 100, why).expect("tag");
     assert_eq!(got, [LOG[3], LOG[5]]);
-    assert_eq!(file_lines(Some(&dir), &f(json!({"min_level": "error"})), 100, why), Ok(vec![LOG[4].to_owned(), LOG[5].to_owned()]));
+    assert_eq!(file_lines(Some(&dir), &f(json!({"min_level": "error"})), None, 100, why), Ok(vec![LOG[4].to_owned(), LOG[5].to_owned()]));
     // Below info: the file never had those lines, so an empty answer would be a false "none".
     for level in ["debug", "verbose"] {
-        let e = file_lines(Some(&dir), &f(json!({"min_level": level})), 100, why).expect_err(level);
+        let e = file_lines(Some(&dir), &f(json!({"min_level": level})), None, 100, why).expect_err(level);
         assert!(e.starts_with("phone isn't running: emu's saved logcat holds info and up only (`*:I`)"), "{level}: {e}");
     }
-    let e =
-        file_lines(Some(&dir), &f(json!({"bundle_id": "com.example.app"})), 100, "adb can't reach phone (adb not found)").expect_err("app");
+    let e = file_lines(Some(&dir), &f(json!({"bundle_id": "com.example.app"})), None, 100, "adb can't reach phone (adb not found)")
+        .expect_err("app");
     assert_eq!(e, "adb can't reach phone (adb not found): an app's lines (com.example.app) are read from the running device over adb");
-    assert_eq!(file_lines(None, &f(json!({"tag": "Other"})), 100, why), Ok(Vec::new()), "no AVD directory, no file");
+    assert_eq!(file_lines(None, &f(json!({"tag": "Other"})), None, 100, why), Ok(Vec::new()), "no AVD directory, no file");
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -583,4 +595,215 @@ mod adb {
         let again = streams.lines(A, 1, DAY, 10, &source).expect_err("backoff");
         assert!(again.contains("just after it started"), "{again}");
     }
+}
+
+/// What a routed read (#2477) asks for, and what it refuses.
+#[test]
+fn backend_buffer_since_and_clear_route_a_read() {
+    assert_eq!(routed(&json!({})), Ok(false));
+    assert_eq!(routed(&json!({"clear": false, "buffer": null, "regex": "x"})), Ok(false), "regex alone filters the old answer");
+    for p in [json!({"backend": "auto"}), json!({"buffer": "crash"}), json!({"since": 1}), json!({"clear": true})] {
+        assert_eq!(routed(&p), Ok(true), "{p}");
+    }
+    let q = query(&json!({"buffer": "events,crash", "since": 1_000, "lines": 5})).expect("query");
+    assert_eq!((q.buffers, q.since_ms, q.clear, q.lines), (vec![Buffer::Events, Buffer::Crash], Some(1_000), false, 5));
+    assert_eq!(query(&json!({})).expect("default").buffers, Buffer::DEFAULT, "logcat's own default buffers");
+    assert!(query(&json!({"clear": true, "tag": "x"})).expect_err("clear+tag").starts_with("clear empties whole buffers"));
+    assert!(query(&json!({"clear": true, "regex": "x"})).is_err());
+    assert!(query(&json!({"since": 5, "stream": true})).expect_err("stream").contains("kept stream"));
+    assert!(query(&json!({"buffer": "kernel"})).is_err());
+}
+
+/// A guest agent that answers each request with `reply` and records it.
+struct FakeAgent {
+    reply: Value,
+    asked: std::cell::RefCell<Vec<Value>>,
+}
+
+impl crate::android_ime::Agent for FakeAgent {
+    fn request(&self, req: &Value) -> Result<Value, String> {
+        self.asked.borrow_mut().push(req.clone());
+        Ok(self.reply.clone())
+    }
+}
+
+/// A guest whose `logcat` prints `out` and records each command.
+struct FakeShell {
+    out: String,
+    api: u32,
+    ran: std::cell::RefCell<Vec<String>>,
+}
+
+impl Shell for FakeShell {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+        self.ran.borrow_mut().push(format!("{program} {}", args.join(" ")));
+        Ok(if args.first().is_some_and(|a| a == "-c") && program == "logcat" { String::new() } else { self.out.clone() })
+    }
+    fn api_level(&self) -> Result<u32, String> {
+        Ok(self.api)
+    }
+    fn app_uid(&self, _: &str) -> Result<u32, String> {
+        Ok(10_050)
+    }
+    fn app_pids(&self, _: &str) -> Result<Vec<i32>, String> {
+        Ok(vec![10])
+    }
+    fn uid_name(&self, uid: u32) -> Option<String> {
+        self.ran.borrow_mut().push(format!("id -un {uid}"));
+        (uid == 2000).then(|| "shell".to_owned())
+    }
+}
+
+/// The same log read both ways: the agent's entries and stock logcat's lines of them give one
+/// result, filtered by tag, level and regex alike.
+#[test]
+fn the_native_and_stock_paths_give_one_result() {
+    let agent = FakeAgent {
+        reply: json!({"ok": true, "uid": 10_050, "entries": [
+            [1_765_270_800, 1_000_000, 0, 10, 11, 10_050, "D", "App", "starting"],
+            [1_765_270_801, 2_000_000, 0, 10, 11, 10_050, "E", "App", "FATAL EXCEPTION: main\njava.lang.RuntimeException: boom"],
+            [1_765_270_802, 0, 0, 20, 20, 1_000, "E", "Other", "FATAL but not ours"],
+        ]}),
+        asked: Default::default(),
+    };
+    let shell = FakeShell {
+        out: [
+            "--------- beginning of crash",
+            "12-09 09:00:00.001    10    11 D App     : starting",
+            "12-09 09:00:01.002    10    11 E App     : FATAL EXCEPTION: main",
+            "12-09 09:00:01.002    10    11 E App     : java.lang.RuntimeException: boom",
+        ]
+        .join("\n"),
+        api: 36,
+        ran: Default::default(),
+    };
+    let p = json!({"bundle_id": "com.example.app", "buffer": "crash", "since": 1_765_270_799_000_i64, "regex": "FATAL|Runtime"});
+    let q = query(&p).expect("query");
+    let re = log_query::parse_regex(&p).expect("regex");
+    let native = run_native(&agent, &q, re.as_ref()).expect("native");
+    let stock = run_stock(&shell, &q, re.as_ref()).expect("stock");
+    assert_eq!(native, stock);
+    assert_eq!(native["lines"].as_array().map(Vec::len), Some(2), "{native}");
+    assert_eq!(native["buffers"], json!(["crash"]));
+    assert_eq!(
+        agent.asked.borrow()[0],
+        json!({"op": "logs", "lids": [4], "start_ms": 1_765_270_799_000_i64, "last_ms": null, "package": "com.example.app", "clear": false})
+    );
+    let ran = shell.ran.borrow()[0].clone();
+    assert!(ran.ends_with("sh 1765270799.000 -b crash --uid=10050 *:I"), "{ran}");
+}
+
+#[test]
+fn clear_empties_the_buffers_on_both_paths() {
+    let agent = FakeAgent { reply: json!({"ok": true, "cleared": [0, 2]}), asked: Default::default() };
+    let shell = FakeShell { out: String::new(), api: 36, ran: Default::default() };
+    let q = query(&json!({"clear": true, "buffer": "main,events"})).expect("query");
+    let native = run_native(&agent, &q, None).expect("native");
+    assert_eq!(native, run_stock(&shell, &q, None).expect("stock"));
+    assert_eq!(native, json!({"lines": [], "buffers": ["main", "events"], "cleared": true}));
+    assert_eq!(agent.asked.borrow()[0]["clear"], true);
+    assert_eq!(*shell.ran.borrow(), ["logcat -c -b main -b events"]);
+}
+
+/// Without `since` the stock read starts `last` back by the guest's clock, and before API 30 an
+/// app's lines are told by its pids.
+#[test]
+fn the_stock_window_and_an_old_apps_pids() {
+    let shell = FakeShell {
+        out: "12-09 09:00:00.001    10    11 I App     : mine\n12-09 09:00:00.002    99    99 I App     : not\n".into(),
+        api: 29,
+        ran: Default::default(),
+    };
+    let q = query(&json!({"bundle_id": "com.example.app", "backend": "stock", "last": "2m"})).expect("query");
+    let got = run_stock(&shell, &q, None).expect("stock");
+    assert_eq!(got["lines"], json!(["12-09 09:00:00.001    10    11 I App     : mine"]));
+    let ran = shell.ran.borrow()[0].clone();
+    assert!(ran.contains(" sh 120 -b main -b system -b crash *:I"), "{ran}");
+}
+
+/// The command a stock read of an app's lines builds, per API level: `--uid` from API 31, whose
+/// logcat has it; API 30's answers `Unknown option '--uid=..'`, so there `-v uid` labels each line
+/// and the uid column is filtered here; before, nothing (the app's pids are filtered here).
+#[test]
+fn an_apps_logcat_arguments_follow_the_api_level() {
+    assert_eq!(app_logcat_args(36, 10_050), ["--uid=10050"]);
+    assert_eq!(app_logcat_args(31, 10_050), ["--uid=10050"]);
+    assert_eq!(app_logcat_args(30, 10_050), ["-v", "uid"]);
+    assert!(app_logcat_args(29, 10_050).is_empty());
+    for (api, tail) in [(31, "-b main --uid=10050 *:I"), (30, "-b main -v uid *:I")] {
+        let shell = FakeShell { out: String::new(), api, ran: Default::default() };
+        let q = query(&json!({"bundle_id": "com.example.app", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+        run_stock(&shell, &q, None).expect("stock");
+        let ran = shell.ran.borrow().last().cloned().expect("ran");
+        assert!(ran.ends_with(tail), "API {api}: {ran}");
+        // An app's own uid is printed as a number: no name is asked for.
+        assert!(!shell.ran.borrow().iter().any(|c| c.starts_with("id ")), "API {api}: {:?}", shell.ran.borrow());
+    }
+}
+
+/// `-v uid`'s column (a number, or a name of at most five characters) right after the time.
+#[test]
+fn a_uid_column_line_is_the_apps_threadtime_line_or_none() {
+    let line = "12-09 09:00:00.001 10050:   10    11 I App     : mine";
+    assert_eq!(uid_column_line(line, 10_050, None).as_deref(), Some("12-09 09:00:00.001    10    11 I App     : mine"));
+    assert_eq!(uid_column_line(line, 10_051, None), None, "another app's");
+    // A five-digit pid right after the colon, and a name in place of the number.
+    let named = "12-09 09:00:00.001 shell:12345 12345 W Tag     : a: b";
+    assert_eq!(uid_column_line(named, 2000, Some("shell")).as_deref(), Some("12-09 09:00:00.001 12345 12345 W Tag     : a: b"));
+    assert_eq!(uid_column_line(named, 2000, None), None, "a name with none to match");
+    assert_eq!(uid_column_line(" root:    1     1 I init    : x", 0, Some("root")), None, "no time");
+    assert_eq!(uid_column_line("--------- beginning of main", 0, None), None);
+    assert_eq!(uid_column_line("12-09 09:00:00.001          10    11 I App     : no uid", 10_050, None), None);
+}
+
+/// API 30 reads an app's lines (#2957's device check: `--uid` is unknown there) by the uid column,
+/// printed as the threadtime lines the native path gives, and shell's by its name.
+#[test]
+fn api_30_keeps_an_apps_lines_by_the_uid_column() {
+    let agent = FakeAgent {
+        reply: json!({"ok": true, "uid": 10_050, "entries": [
+            [1_765_270_800, 1_000_000, 0, 10, 11, 10_050, "I", "App", "mine"],
+            [1_765_270_800, 2_000_000, 0, 20, 20, 1_000, "I", "App", "not"],
+        ]}),
+        asked: Default::default(),
+    };
+    let shell = FakeShell {
+        out: [
+            "--------- beginning of main",
+            "12-09 09:00:00.001 10050:   10    11 I App     : mine",
+            "12-09 09:00:00.002  1000:   20    20 I App     : not",
+        ]
+        .join("\n"),
+        api: 30,
+        ran: Default::default(),
+    };
+    let q = query(&json!({"bundle_id": "com.example.app", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+    let stock = run_stock(&shell, &q, None).expect("stock");
+    assert_eq!(stock, run_native(&agent, &q, None).expect("native"));
+    assert_eq!(stock["lines"], json!(["12-09 09:00:00.001    10    11 I App     : mine"]));
+    let mut shell = shell;
+    shell.out = "12-09 09:00:00.001 shell: 4321  4321 I Sh      : from shell\n12-09 09:00:00.002  root:    1     1 I init    : x\n".into();
+    struct ShellUid(FakeShell);
+    impl Shell for ShellUid {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+            self.0.run(program, args)
+        }
+        fn api_level(&self) -> Result<u32, String> {
+            self.0.api_level()
+        }
+        fn app_uid(&self, _: &str) -> Result<u32, String> {
+            Ok(2000)
+        }
+        fn app_pids(&self, p: &str) -> Result<Vec<i32>, String> {
+            self.0.app_pids(p)
+        }
+        fn uid_name(&self, uid: u32) -> Option<String> {
+            self.0.uid_name(uid)
+        }
+    }
+    let sh = ShellUid(shell);
+    let q = query(&json!({"bundle_id": "com.android.shell", "buffer": "main", "since": 1_765_270_799_000_i64})).expect("query");
+    let got = run_stock(&sh, &q, None).expect("stock");
+    assert_eq!(got["lines"], json!(["12-09 09:00:00.001  4321  4321 I Sh      : from shell"]));
+    assert!(sh.0.ran.borrow().iter().any(|c| c == "id -un 2000"), "{:?}", sh.0.ran.borrow());
 }

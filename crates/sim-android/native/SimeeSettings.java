@@ -85,6 +85,25 @@
 // out and err>","code":<the shell command's result|null for a dump>}; the host reads the output
 // as it reads the stock command's. A failure is "<cmd|dumpsys> <service> <verb>: <exception>".
 //
+// And `users`' native path (#2474), the users as `pm list users` and `am get-current-user` read them:
+//   {"v","op":"users"}
+// IUserManager's getUsers (pre-created users left out, as `pm list users` does), each user's
+// UserInfo id, name and flags, IActivityManager's isUserRunning for each, and
+// ActivityManager.getCurrentUser. Replies {"ok":true,"users":[{"id","name","flags","running"},..],
+// "current":<id>}.
+//
+// And `logs`' native path (#2477): the device's log read from logd's own sockets, as logcat reads
+// and clears it, with no `logcat` process:
+//   {"v","op":"logs","lids":[<logd log id>,..],"start_ms":<Unix ms>|null,"last_ms":<ms>|null,
+//    "package"?,"clear":<bool>}
+// A read is `dumpAndClose lids=.. start=..` on the seqpacket socket `logdr` (shell is in the log
+// group, so logd sends every uid's entries); each entry comes back as
+// [sec, nsec, utc_offset_s, pid, tid, uid|null, "P", tag, message] (an events entry's tag name from
+// EventLog and its values printed as logcat prints them), and the host prints them as logcat's
+// threadtime lines (`sim_core::log_query`). `package` adds "uid" (IPackageManager's, user 0), the
+// uid whose entries the host keeps. A clear is `clear <id>` per buffer on the stream socket `logd`.
+// Replies {"ok":true,"entries":[..],"uid"?} or {"ok":true,"cleared":[ids]}.
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
@@ -93,6 +112,7 @@ import android.content.Intent;
 import android.net.LocalServerSocket;
 import android.net.Uri;
 import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
@@ -114,12 +134,16 @@ import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -428,6 +452,12 @@ public final class SimeeSettings {
         }
         if (op.equals("svc")) {
             return Svc.run(req);
+        }
+        if (op.equals("users")) {
+            return Users.list();
+        }
+        if (op.equals("logs")) {
+            return Logs.run(req);
         }
         String ns = req.optString("ns");
         if (!ns.equals("system") && !ns.equals("secure") && !ns.equals("global")) {
@@ -1547,6 +1577,284 @@ public final class SimeeSettings {
                 throw failed[0] instanceof Exception ? (Exception) failed[0] : new IOException(failed[0]);
             }
             return new String(text.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+    static final class Users {
+        /**
+         * Every user, as `pm list users` lists them: IUserManager's getUsers with pre-created users
+         * left out (and, from API 31, where the list moved to the user service's own shell command,
+         * partially created ones too), and `running` from IActivityManager's isUserRunning(id, 0).
+         */
+        static JSONObject list() throws Exception {
+            JSONObject out = new JSONObject();
+            try {
+                Object um = systemService("user", "android.os.IUserManager$Stub");
+                Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+                Method getUsers = method(um, "getUsers", 3);
+                if (getUsers == null) {
+                    throw new IllegalStateException("users on API " + Build.VERSION.SDK_INT + ": IUserManager has no getUsers this agent knows");
+                }
+                boolean excludePartial = Build.VERSION.SDK_INT > 30;
+                java.util.List<?> users = (java.util.List<?>) invoke(getUsers, um, excludePartial, false, true);
+                Method running = method(am, "isUserRunning", 2);
+                JSONArray list = new JSONArray();
+                for (Object info : users == null ? java.util.Collections.emptyList() : users) {
+                    Class<?> c = info.getClass();
+                    int id = c.getField("id").getInt(info);
+                    JSONObject u = new JSONObject();
+                    u.put("id", id);
+                    Object name = c.getField("name").get(info);
+                    u.put("name", name == null ? "null" : name.toString());
+                    u.put("flags", c.getField("flags").getInt(info));
+                    u.put("running", running != null && Boolean.TRUE.equals(invoke(running, am, id, 0)));
+                    list.put(u);
+                }
+                out.put("users", list);
+                out.put("current", Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null));
+            } catch (Exception e) {
+                return thrown("users", e);
+            }
+            out.put("ok", true);
+            return out;
+        }
+    }
+
+    // ---- logs (#2477) ---------------------------------------------------------------------------
+
+    static final class Logs {
+        /** logd's events buffer: binary entries, a tag number and typed values. */
+        static final int EVENTS = 2;
+        /** The highest log id `logs` reads (crash). */
+        static final int MAX_LID = 4;
+        /** A seqpacket read's room: LOGGER_ENTRY_MAX_LEN (5 KiB) and the largest header. */
+        static final int ENTRY_ROOM = 5 * 1024 + 256;
+        /** How long logd may take to dump. */
+        static final int READ_TIMEOUT_MS = 20_000;
+        /** The most bytes of entries one read ships: the host's one-shot limit, as stock's `logcat -d`. */
+        static final int MAX_BYTES = 16 << 20;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            JSONArray lids = req.getJSONArray("lids");
+            if (lids.length() == 0) {
+                return error("bad", "logs needs at least one buffer");
+            }
+            StringBuilder ids = new StringBuilder();
+            for (int i = 0; i < lids.length(); i++) {
+                int lid = lids.getInt(i);
+                if (lid < 0 || lid > MAX_LID) {
+                    return error("bad", "log id " + lid + " isn't one logs reads (0 to " + MAX_LID + ")");
+                }
+                ids.append(i == 0 ? "" : ",").append(lid);
+            }
+            JSONObject out = new JSONObject();
+            if (req.optBoolean("clear")) {
+                for (int i = 0; i < lids.length(); i++) {
+                    String said = logd("clear " + lids.getInt(i));
+                    if (!said.startsWith("success")) {
+                        return error("failed", "logd didn't clear log id " + lids.getInt(i) + ": " + said);
+                    }
+                }
+                out.put("ok", true);
+                out.put("cleared", lids);
+                return out;
+            }
+            long startMs = req.isNull("start_ms") ? System.currentTimeMillis() - req.getLong("last_ms") : req.getLong("start_ms");
+            if (!req.isNull("package")) {
+                String pkg = req.getString("package");
+                int uid = packageUid(pkg);
+                if (uid < 0) {
+                    return error("failed", pkg + " isn't installed on the device");
+                }
+                out.put("uid", uid);
+            }
+            String command = "dumpAndClose lids=" + ids + " start=" + Math.max(0L, startMs / 1000) + "."
+                    + String.format(Locale.ROOT, "%09d", Math.max(0L, startMs % 1000) * 1_000_000L);
+            JSONArray entries = new JSONArray();
+            TimeZone zone = TimeZone.getDefault();
+            try (LocalSocket s = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
+                s.connect(new LocalSocketAddress("logdr", LocalSocketAddress.Namespace.RESERVED));
+                s.setSoTimeout(READ_TIMEOUT_MS);
+                OutputStream o = s.getOutputStream();
+                o.write(command.getBytes(StandardCharsets.US_ASCII));
+                o.flush();
+                InputStream in = s.getInputStream();
+                byte[] buf = new byte[ENTRY_ROOM];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > MAX_BYTES) {
+                        return error("failed", "logcat printed more than " + (MAX_BYTES >> 20)
+                                + " MiB for this window, so its newest lines were cut: ask a shorter `last`, a later `since` or a narrower filter");
+                    }
+                    JSONArray e = entry(ByteBuffer.wrap(buf, 0, n).order(ByteOrder.LITTLE_ENDIAN), n, zone);
+                    if (e != null) {
+                        entries.put(e);
+                    }
+                }
+            }
+            out.put("ok", true);
+            out.put("entries", entries);
+            return out;
+        }
+
+        /** One logger_entry (v3 or v4: len, hdr_size, pid, tid, sec, nsec, lid, uid) as the host's row. */
+        static JSONArray entry(ByteBuffer b, int n, TimeZone zone) throws Exception {
+            if (n < 20) {
+                return null;
+            }
+            int len = b.getShort(0) & 0xffff;
+            int hdr = b.getShort(2) & 0xffff;
+            if (hdr < 20 || hdr + len > n) {
+                return null;
+            }
+            int pid = b.getInt(4);
+            int tid = b.getInt(8);
+            long sec = b.getInt(12) & 0xffffffffL;
+            long nsec = b.getInt(16) & 0xffffffffL;
+            int lid = hdr >= 24 ? b.getInt(20) : 0;
+            Object uid = hdr >= 28 ? (Object) (b.getInt(24) & 0xffffffffL) : JSONObject.NULL;
+            ByteBuffer payload = ByteBuffer.wrap(b.array(), hdr, len).slice().order(ByteOrder.LITTLE_ENDIAN);
+            String priority;
+            String tag;
+            String message;
+            if (lid == EVENTS) {
+                if (len < 4) {
+                    return null;
+                }
+                int tagNumber = payload.getInt(0);
+                String name = android.util.EventLog.getTagName(tagNumber);
+                tag = name != null ? name : "[" + (tagNumber & 0xffffffffL) + "]";
+                priority = "I";
+                StringBuilder text = new StringBuilder();
+                payload.position(4);
+                if (payload.hasRemaining()) {
+                    value(payload, text);
+                }
+                message = text.toString();
+            } else {
+                if (len < 1) {
+                    return null;
+                }
+                priority = String.valueOf(priorityChar(payload.get(0)));
+                int tagEnd = nul(payload, 1);
+                tag = utf8(payload, 1, tagEnd);
+                int msgStart = Math.min(tagEnd + 1, len);
+                message = utf8(payload, msgStart, nul(payload, msgStart));
+            }
+            JSONArray row = new JSONArray();
+            row.put(sec);
+            row.put(nsec);
+            row.put(zone.getOffset(sec * 1000L) / 1000);
+            row.put(pid);
+            row.put(tid);
+            row.put(uid);
+            row.put(priority);
+            row.put(tag);
+            row.put(message);
+            return row;
+        }
+
+        /** The first NUL at or after `from` in `p`, or its end. */
+        static int nul(ByteBuffer p, int from) {
+            for (int i = from; i < p.limit(); i++) {
+                if (p.get(i) == 0) {
+                    return i;
+                }
+            }
+            return p.limit();
+        }
+
+        static String utf8(ByteBuffer p, int from, int to) {
+            byte[] bytes = new byte[Math.max(0, to - from)];
+            for (int i = 0; i < bytes.length; i++) {
+                bytes[i] = p.get(from + i);
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+
+        /** logcat's letter for a priority: V D I W E F, S for silent, ? otherwise. */
+        static char priorityChar(int p) {
+            switch (p) {
+                case 2: return 'V';
+                case 3: return 'D';
+                case 4: return 'I';
+                case 5: return 'W';
+                case 6: return 'E';
+                case 7: return 'F';
+                case 8: return 'S';
+                default: return '?';
+            }
+        }
+
+        /** One event value as logcat prints it: int and long as decimals, float as %f, a string as
+         * is, a list as [a,b,..]. A value cut short ends the text. */
+        static void value(ByteBuffer p, StringBuilder out) {
+            if (p.remaining() < 1) {
+                return;
+            }
+            int type = p.get();
+            switch (type) {
+                case 0:
+                    if (p.remaining() >= 4) out.append(p.getInt());
+                    break;
+                case 1:
+                    if (p.remaining() >= 8) out.append(p.getLong());
+                    break;
+                case 2: {
+                    if (p.remaining() < 4) break;
+                    int n = Math.min(Math.max(p.getInt(), 0), p.remaining());
+                    byte[] bytes = new byte[n];
+                    p.get(bytes);
+                    out.append(new String(bytes, StandardCharsets.UTF_8));
+                    break;
+                }
+                case 3: {
+                    if (p.remaining() < 1) break;
+                    int count = p.get() & 0xff;
+                    out.append('[');
+                    for (int i = 0; i < count && p.hasRemaining(); i++) {
+                        if (i > 0) out.append(',');
+                        value(p, out);
+                    }
+                    out.append(']');
+                    break;
+                }
+                case 4:
+                    if (p.remaining() >= 4) out.append(String.format(Locale.ROOT, "%f", p.getFloat()));
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        /** One command on logd's control socket (`logd`): its answer, up to its NUL. */
+        static String logd(String command) throws IOException {
+            try (LocalSocket s = new LocalSocket(LocalSocket.SOCKET_STREAM)) {
+                s.connect(new LocalSocketAddress("logd", LocalSocketAddress.Namespace.RESERVED));
+                s.setSoTimeout(READ_TIMEOUT_MS);
+                OutputStream o = s.getOutputStream();
+                o.write((command + "\0").getBytes(StandardCharsets.US_ASCII));
+                o.flush();
+                InputStream in = s.getInputStream();
+                ByteArrayOutputStream said = new ByteArrayOutputStream();
+                int c;
+                while ((c = in.read()) > 0 && said.size() < 4096) {
+                    said.write(c);
+                }
+                return new String(said.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+
+        /** The package's uid as user 0's IPackageManager.getPackageUid gives it (-1 when none). */
+        static int packageUid(String pkg) throws Exception {
+            Object pm = systemService("package", "android.content.pm.IPackageManager$Stub");
+            Method m = method(pm, "getPackageUid", 3);
+            if (m == null) {
+                throw new IllegalStateException("IPackageManager has no getPackageUid(package, flags, user)");
+            }
+            Object flags = m.getParameterTypes()[1] == long.class ? (Object) 0L : (Object) 0;
+            return (Integer) invoke(m, pm, pkg, flags, 0);
         }
     }
 }

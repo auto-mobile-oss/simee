@@ -1619,12 +1619,28 @@
         "readOnlyHint": true,
         "title": "logs"
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?. Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: one kept stream (iOS: stop_stream stops it). regex keeps matching lines. backend, since (Unix ms, e.g. a session's start), buffer (comma-separated main, system, crash, events, radio; default or all) or clear (empties them) read the running device's log once, with backend_used (Android: buffers, cleared). Native: Android, simee's guest agent on logd's sockets (API 30+); iOS, log show via CoreSimulator. Stock: adb logcat -d -b (-c); simctl spawn log show. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "buffer": {
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android only; Android: or `package`",
             "type": "string"
+          },
+          "clear": {
+            "default": false,
+            "type": "boolean"
           },
           "cursor": {
             "description": "A previous page's `next_cursor`: the page after it, of the same list (kept 10 minutes)",
@@ -1662,8 +1678,14 @@
           "predicate": {
             "type": "string"
           },
+          "regex": {
+            "type": "string"
+          },
           "set": {
             "type": "string"
+          },
+          "since": {
+            "type": "integer"
           },
           "stop_stream": {
             "default": false,
@@ -1708,6 +1730,36 @@
                 "required": [
                   "stream_stopped",
                   "lines"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "backend_used": {
+                    "type": "string"
+                  },
+                  "buffers": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "cleared": {
+                    "type": "boolean"
+                  },
+                  "fallback_reason": {
+                    "type": "string"
+                  },
+                  "lines": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "lines",
+                  "backend_used"
                 ],
                 "type": "object"
               }

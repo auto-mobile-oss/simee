@@ -979,8 +979,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             ),
             (|_: &mut ()| d.adb(&android), |_: &mut (), adb: sim_android::apps::Adb| adb.foreground().map(|f| f.to_json())),
         ),
-        // The settings provider (#2444). Two backends (#2428): native, the guest channel's
-        // provider call, is missing; stock is `adb shell settings`.
+        // The settings provider (#2444). Two backends (#2428): native is simee's settings agent
+        // in the guest (#2603, API 30+), a provider call over its socket; stock is `adb shell
+        // settings`. Both run through `android_settings_provider::run`.
         "settings" => crate::backend::run(
             "settings",
             sim_core::platform::Platform::Android,
@@ -1248,16 +1249,17 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::tasks::window_mode_stock(&adb, &req, d.api_level(&android)),
             ),
         ),
-        // Users and system properties (#2474): adb's path only so far.
+        // Users and system properties (#2474): stock adb, or the guest agent (users) and simee's own
+        // adb client (properties).
         "users" => crate::backend::run(
             "users",
             sim_core::platform::Platform::Android,
             p,
             &mut (),
-            |_| None,
+            |_| d.api_level(&android),
             (
-                |_: &mut ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
-                |_: &mut (), ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+                |_: &mut ()| crate::android_users::users_native_check(&d, &android),
+                |_: &mut (), agent| crate::android_users::users_native(&agent),
             ),
             (|_: &mut ()| crate::android_users::stock_adb(&d, &android), |_: &mut (), adb| crate::android_users::users_stock(&adb)),
         ),
@@ -1268,12 +1270,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             &mut (),
             |_| None,
             (
-                |_: &mut ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
-                |_: &mut (), ()| Err(crate::android_users::NATIVE_MISSING.to_owned()),
+                |_: &mut ()| Ok((crate::android_users::keys(p)?, d.adb_native()?)),
+                |_: &mut (), (keys, adb)| crate::android_users::getprop(&adb, keys.as_deref()),
             ),
             (
                 |_: &mut ()| Ok((crate::android_users::keys(p)?, crate::android_users::stock_adb(&d, &android)?)),
-                |_: &mut (), (keys, adb)| crate::android_users::getprop_stock(&adb, keys.as_deref()),
+                |_: &mut (), (keys, adb)| crate::android_users::getprop(&adb, keys.as_deref()),
             ),
         ),
         // One app's version, SDKs, signing, filters and deep links (#2443): the same reads over
@@ -1812,7 +1814,9 @@ mod tests {
             }
             // Their native path is simee's adb client, which the fake emulator doesn't run an adbd
             // for: `connectivity_answers_by_either_backend` and
-            // `app_info_reads_dumpsys_and_the_signing_block` cover them; `display_profile` runs on a fake guest in
+            // `app_info_reads_dumpsys_and_the_signing_block` cover them (`getprop`'s, #2474, the
+            // e2e and parity tests; `logs`' (#2477) answers lines, not an object, and
+            // `android_logs/tests.rs` routes its backends); `display_profile` runs on a fake guest in
             // `android_display_profile.rs`, an app's lifecycle (#2442) in `android_app_state.rs`;
             // `wake_and_unlock` reads the keyguard with dumpsys, which the
             // fake adb's host sh lacks, and runs on a fake guest in `android_wake_unlock.rs`. `observe`
@@ -1823,6 +1827,8 @@ mod tests {
                     *method,
                     "connectivity"
                         | "app_info"
+                        | "getprop"
+                        | "logs"
                         | "display_profile"
                         | "screen_lock"
                         | "push_file"
@@ -1969,7 +1975,19 @@ mod tests {
         // Without the dump the app's importance is unknown, so whether it may post is too.
         assert_eq!(out["notifications_enabled"], Value::Null, "{out}");
         assert!(out["notifications_error"].as_str().is_some_and(|e| e.contains("Can't find service")), "{out}");
+        // Do-not-disturb access is read back from the dump's condition providers (#2932), so a
+        // change can't be read back without it.
+        let e = run(&mut s, "notification_policy", with(json!({"dnd_access": false}))).expect_err("no read-back");
+        assert!(e.contains("`dumpsys notification --noredact` failed: Can't find service"), "{e}");
         let _ = std::fs::remove_file(tools.join("notif.broken"));
+        assert_eq!(run(&mut s, "notification_policy", with(json!({}))).expect("by the dump")["dnd_access"], json!([]));
+        // A dump without that list: the secure setting is read, as an API 30 image keeps it.
+        std::fs::write(tools.join("notif.dnd-setting"), "").expect("setting");
+        for allow in [true, false] {
+            let out = run(&mut s, "notification_policy", with(json!({"dnd_access": allow}))).expect("by the setting");
+            assert_eq!(out["dnd_access"], if allow { json!(["com.example.app"]) } else { json!([]) }, "{out}");
+        }
+        let _ = std::fs::remove_file(tools.join("notif.dnd-setting"));
         let listener = json!({"listener": "com.example.app/.Svc$Inner", "listener_access": true});
         let out = run(&mut s, "notification_policy", listener).expect("allow listener");
         assert_eq!(out["listeners"], json!(["com.example.app/.Svc$Inner"]), "{out}");
@@ -2700,8 +2718,12 @@ mod tests {
         std::fs::write(tools.join("users.broken"), "").expect("broken");
         let e = run(&mut s, "users", json!({})).expect_err("pm failed on a zero exit");
         assert!(e.contains("listed no users") && e.contains("system server is dead"), "{e}");
-        let e = run(&mut s, "users", json!({"backend": "native"})).expect_err("no native");
-        assert!(e.contains("native"), "{e}");
+        // No agent answers here (whether this host can build one or not): native fails, never
+        // running `pm`.
+        let pm = |adb: &FakeAdb| adb.calls().iter().filter(|c| c.contains("pm list users")).count();
+        let before = pm(&adb);
+        let e = run(&mut s, "users", json!({"backend": "native"})).expect_err("no agent here");
+        assert!(!e.is_empty() && pm(&adb) == before, "native never runs `pm`: {e}");
 
         let all = run(&mut s, "getprop", json!({})).expect("getprop");
         assert_eq!((all["count"].as_u64(), all["properties"]["ro.build.version.sdk"].as_str()), (Some(5), Some("36")), "{all}");
@@ -2715,6 +2737,33 @@ mod tests {
         }
         assert!(!adb.calls().iter().any(|c| c.contains("reboot")), "{:?}", adb.calls());
         assert!(adb.calls().iter().all(|c| !c.contains("ro.nope")), "keys are picked here, not sent");
+        // Native is simee's own adb client, which the fake has no adbd for: the binary never runs.
+        let calls = adb.calls().len();
+        run(&mut s, "getprop", json!({"backend": "native"})).expect_err("no adbd in the fake");
+        assert_eq!(adb.calls().len(), calls, "native never runs the adb binary: {:?}", adb.calls());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `users`' native path (#2474) through the dispatcher on a fake guest agent: the same result
+    /// as stock's `pm list users` but for which path ran, auto prefers it, and the agent was asked
+    /// once per call with no `pm` or `am` run.
+    #[test]
+    fn users_run_natively_through_the_guest_agent_and_match_stock() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("users-native");
+        let native = run(&mut s, "users", json!({"backend": "native"})).expect("native");
+        let stock = run(&mut s, "users", json!({"backend": "stock"})).expect("stock");
+        assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));
+        assert!(sim_core::backend::parity_diff(&native, &stock, crate::backend::parity_ignored("users")).is_empty(), "{native} vs {stock}");
+        assert_eq!(
+            native["users"][1],
+            json!({"id": 10, "name": "Work", "kind": "profile", "flags": 0x1030,
+            "flag_names": ["initialized", "managed_profile", "profile"], "running": false, "current": false})
+        );
+        let pm = adb.calls().iter().filter(|c| c.contains("pm list users")).count();
+        let auto = run(&mut s, "users", json!({})).expect("auto");
+        assert_eq!((auto["backend_used"].as_str(), auto.get("fallback_reason")), (Some("native"), None), "{auto}");
+        assert_eq!(adb.calls().iter().filter(|c| c.contains("pm list users")).count(), pm, "auto ran no `pm`");
+        assert_eq!(agent.requests.lock().expect("requests").iter().filter(|r| r["op"] == "users").count(), 2);
         let _ = std::fs::remove_dir_all(root);
     }
 
