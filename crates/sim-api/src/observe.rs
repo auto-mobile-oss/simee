@@ -434,7 +434,7 @@ impl AndroidReader {
     /// built here: `ui_start` builds it only when the device lacks the current server, so a host
     /// with no JDK can read a device that already runs it.
     fn ready(&mut self, device: &str) -> Result<(sim_android::apps::Adb, Option<PathBuf>), String> {
-        let android = self.android.get_or_insert_with(Android::from_env);
+        let android = self.android.get_or_insert_with(crate::host_android);
         let d = android.device(device)?;
         if d.running.is_none() {
             return Err(coded(code::NOT_BOOTED, format!("{} isn't running; boot it first", d.info.name)));

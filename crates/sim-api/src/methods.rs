@@ -2665,7 +2665,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 ];
 
 /// Per-connection state: each backend's service connection, created on first use.
-#[derive(Default)]
+#[cfg_attr(not(test), derive(Default))]
 pub struct Session {
     /// This session's identity in the device lease table (`lease.rs`).
     pub(crate) lease: crate::lease::Conn,
@@ -2695,6 +2695,30 @@ pub struct Session {
     /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
     #[cfg(test)]
     pub(crate) fake_processes: Option<Option<Vec<(i32, String)>>>,
+}
+
+/// Under test every session is private: the process's own state directory (park ledgers, farm,
+/// finishes) and, lazily, an Android backend over a private AVD home and discovery directory
+/// ([`crate::host_android`]), so no test reads or resumes the user's devices (#3112).
+#[cfg(test)]
+impl Default for Session {
+    fn default() -> Session {
+        crate::isolate_for_tests();
+        Session {
+            lease: Default::default(),
+            ios: Default::default(),
+            android: Default::default(),
+            prefs: Default::default(),
+            observe: Default::default(),
+            camera: Default::default(),
+            fake_host: None,
+            fake_env_set: None,
+            fake_farm_dir: None,
+            fake_running: None,
+            fake_state_dir: None,
+            fake_processes: None,
+        }
+    }
 }
 
 impl Session {
