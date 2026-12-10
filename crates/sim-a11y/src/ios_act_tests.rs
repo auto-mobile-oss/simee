@@ -159,11 +159,12 @@ use crate::ios_ax::{Observation, Reply, Screen, Window, WindowKind};
 
 const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
 
-/// The helper's captures: Settings searching with the keyboard up (iOS 27.2), and Maps under
-/// SpringBoard's location alert (iOS 26.5).
+/// The helper's captures: Settings searching with the keyboard up (iOS 27.2), Safari's share sheet
+/// (iOS 27.2), and Maps under SpringBoard's location alert (iOS 26.5).
 fn capture(name: &str) -> Observation {
     let text = match name {
         "keyboard" => include_str!("../testdata/a11y-axserver-keyboard-ios27.2.json"),
+        "share" => include_str!("../testdata/a11y-axserver-share-ios27.2.json"),
         _ => include_str!("../testdata/a11y-axserver-alert-ios26.5.json"),
     };
     let Reply::Observation(o) = crate::ios_ax::parse(text.as_bytes(), IPHONE_17).expect("parses") else { panic!("not an observation") };
@@ -492,8 +493,62 @@ fn a_node_under_a_sheets_dimming_view_is_not_pressed() {
 }
 
 #[test]
+fn a_share_sheet_item_placed_in_the_windows_space_is_pressed_inside_its_box() {
+    // #2838: observe moves the sheet's items to where the sheet shows (News at 86, 1828 pixels,
+    // 246 x 361), so its box is the screen's and the press lands on it, not on the page behind.
+    let o = capture("share");
+    let (id, news) = find(&o, "MobileSafariWindow", &|n| n.role == Role::ListItem && n.label.as_deref() == Some("News"));
+    assert_eq!(news.native.get("remote_view"), Some(&json!(true)));
+    let b = news.bounds.expect("a box");
+    let (x, y) = press_point(&o, id, news, IPHONE_17, 0).expect("pressed");
+    assert!(x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height, "({x}, {y}) outside {b:?}");
+    assert_eq!((x, y), (b.x + b.width / 2, b.y + b.height / 2));
+    // The sheet's floating Toolbar spans the sheet and draws nothing there: Copy, past it in the
+    // tree, is pressed on its own box too.
+    let (_, copy) = find(&o, "MobileSafariWindow", &|n| n.role == Role::ListItem && n.label.as_deref() == Some("Copy"));
+    let b = copy.bounds.expect("a box");
+    let (x, y) = press_point(&o, id, copy, IPHONE_17, 0).expect("pressed");
+    assert!(x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height, "({x}, {y}) outside {b:?}");
+    // The page behind the sheet stays covered (by the sheet's dimming view).
+    let (_, link) = find(&o, "MobileSafariWindow", &|n| n.label.as_deref() == Some("Learn more"));
+    assert_eq!(covered_by(press_point(&o, id, link, IPHONE_17, 0)).label.as_deref(), Some("dismiss popup"));
+}
+
+#[test]
+fn a_dimming_view_spanning_a_placed_remote_view_still_covers() {
+    // The spanning exemption inside a placed remote view (#2838) leaves dimming views covering,
+    // as `host` does for the app's own window.
+    fn holds_news(n: &A11yNode) -> bool {
+        (n.role == Role::ListItem && n.label.as_deref() == Some("News")) || n.children.iter().any(holds_news)
+    }
+    fn has_remote(n: &A11yNode) -> bool {
+        n.native.contains_key("remote_offset") || n.children.iter().any(has_remote)
+    }
+    // The innermost placed remote view holding News.
+    fn remote_host(n: &mut A11yNode) -> Option<&mut A11yNode> {
+        if !holds_news(n) {
+            return None;
+        }
+        if n.children.iter().any(|c| holds_news(c) && has_remote(c)) {
+            return n.children.iter_mut().find_map(remote_host);
+        }
+        n.native.contains_key("remote_offset").then_some(n)
+    }
+    let mut o = capture("share");
+    let host = o.windows.iter_mut().find_map(|w| remote_host(&mut w.root)).expect("a placed remote view");
+    // Over the whole window, so it spans the remote view and every point of the item.
+    let mut dim = boxed(Role::Group, "dim", "app/UIWindow[0]/remote/dim", (0, 0, 1206, 2622), vec![]);
+    dim.native.insert("class".into(), json!("UIDimmingView"));
+    dim.native.insert("remote_view".into(), json!(true));
+    host.children.push(dim);
+    let (id, news) = find(&o, "MobileSafariWindow", &|n| n.role == Role::ListItem && n.label.as_deref() == Some("News"));
+    assert_eq!(covered_by(press_point(&o, id, news, IPHONE_17, 0)).label.as_deref(), Some("dim"));
+}
+
+#[test]
 fn a_node_a_remote_view_draws_is_not_pressed() {
-    // The sheet's Copy box is in the sheet's space: its center (182, 952) is the page behind.
+    // The sheet's Copy box is in the sheet's space (an answer observe couldn't place: no
+    // `remote_view`): its center (182, 952) is the page behind.
     let o = share_sheet();
     let id = crate::ios_wire::window_ids(&o)[0].1;
     let copy = &o.windows[0].root.children[1].children[1].children[0];
