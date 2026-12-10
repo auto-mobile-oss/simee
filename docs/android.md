@@ -498,7 +498,7 @@ emu -create-avd NAME -sysdir ... -profile software-lite # a phone for software m
 ```
 
 `-create-avd` (and `-provision ... -create-avd`) also keeps one settled "golden" user data per
-system image: the first AVD of an image boots once to the launcher and is stopped, and every later
+system image: the first AVD of an image boots to the launcher (with adb, twice: #2720) and is stopped, and every later
 AVD of that image starts from a copy-on-write clone of it, skipping the first boot's extra minutes
 (apexd decompressing the image's compressed APEX files, `system_server`'s first-boot work). How it
 is keyed, locked and invalidated, and what it saves, is in [farm-android.md](farm-android.md#golden-user-data-per-system-image).
@@ -2398,6 +2398,81 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     interrupts sampling needs, are not yet measured.
   - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
     callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
+
+### Post-boot tail of a golden clone (#2720)
+
+What a clone of a settled golden does between `sys.boot_completed` and settled (the API's
+`settle` rule: the guest's processes under 10% of one core over 10 s), per guest process. Smoke
+numbers: 2026-12-10, M3 Max, release emu with `-no-window -no-audio -logcat '*:I'`, 4 vCPUs and
+2 GB per AVD, `google_apis` arm64 images, one device at a time through the boot slot, on a shared
+host whose 1-minute load stayed between 40 and 70; the quiet gate wasn't run, so nothing here is a
+[benchmarks.md](benchmarks.md) row ([benchmarks-pending.md](benchmarks-pending.md) has the owed
+run). Each probe is the API's own (`sim_android::settle::PROBE`, one `adb shell` a second reading
+every `/proc/<pid>/stat`); a process's CPU-seconds are its `utime + stime` at settle less at
+`boot_completed` (all of it for one started in between). Process names are the kernel's 15-byte
+`comm`.
+
+| Clone's first boot | API 36 before | API 36 after | API 35 before | API 35 after |
+|---|---|---|---|---|
+| tail, `boot_completed` to settled, median | 27.9 s (n=6, 23.2-38.5) | 27.2 s (n=6, 23.1-29.6) | 25.9 s (n=3) | 25.0 s (n=3) |
+| guest CPU in the tail, median | 28.8 CPU-s | 26.9 CPU-s | 19.9 CPU-s | 16.9 CPU-s |
+
+"Before" is a golden built by `main` (one boot, stopped at under 25% of the guest busy), "after"
+one built with this change (the same, then one reboot and a second settle). API 35's arms and
+three of API 36's were interleaved (before, after, before...); API 36's other three per arm ran
+one arm after the other. API 35 is lower in all three pairs; API 36 is within its run-to-run
+spread, so its tail length doesn't move measurably.
+
+Top processes by CPU-seconds in the tail (medians of the same runs):
+
+| Process (`comm`) | What it is | API 36 before | API 36 after | API 35 before | API 35 after |
+|---|---|---|---|---|---|
+| `system_server` | the framework | 3.22 | 2.75 | 2.33 | 1.98 |
+| `.gms.persistent` | Play services, persistent process | 3.16 | 2.71 | 3.68 | 2.12 |
+| `kswapd0` | the kernel reclaiming memory (2 GB guest) | 3.02 | 2.46 | 1.71 | 1.36 |
+| `s.nexuslauncher` | the launcher | 2.00 | 2.51 | 1.06 | 1.59 |
+| `gle.android.gms` | Play services, main process | 1.42 | 1.35 | 1.20 | 1.05 |
+| `.apps.messaging` | Google Messages | 1.36 | 1.04 | 0.89 | 0.69 |
+| `surfaceflinger` | the compositor | 1.29 | 2.39 | 0.34 | 0.47 |
+| `.android.dialer` | the Phone app (not in API 35's tail) | 0.89 | 0.77 | 0 | 0 |
+| `logcat` | the `-logcat` stream to `logcat.txt` | 0.71 | 0.71 | 0.16 | 0.14 |
+| `gle.android.tts` | text-to-speech | 0.70 | 0.70 | 0.92 | 0.65 |
+| `earchbox:search` | the Google app's search process | 0.69 | 0.61 | 0.85 | 0.73 |
+
+What the tail is: a burst of about 7 s at 3.5 of the 4 cores just after `boot_completed` (the
+`BOOT_COMPLETED` broadcast starting every app that listens for it), then 15 to 20 s at 10 to 25%
+of one core, which is what keeps the 10 s window from reading quiet. In the last 15 s before
+settle the CPU is `system_server` (0.34 CPU-s), Messages (0.34), the launcher (0.20) and
+SurfaceFlinger (0.13). None of the work the issue suspected shows up: no `dex2oat` (background
+dexopt doesn't run in the tail), the media provider under 0.35 CPU-s, no package scan. The older
+"20-90 s at 100-200%" in [farm-android.md](farm-android.md#settled-and-the-benchmark) is from a
+loaded Linux host and an older build.
+
+Each top job, and what was done:
+
+- **The golden builds it (taken).** A clone's later boots used 20 to 26 CPU-s against 26 to 33 for
+  its first (API 36, same clones rebooted; 180 s more uptime before a reboot changed nothing), so
+  a user data's second boot does one-time work of its own. The golden build now reboots the
+  guest once and settles it again before keeping it (`apps/emu/src/golden.rs`): about 30 s more,
+  once per image (API 36: 74 s against 42 s; API 35: 102 s against 81 s). Settling the golden
+  harder instead (the API's 10% of a core, not 25% of the guest) cost 26 s and changed nothing
+  (29.1 s, 27.9 CPU-s on 3 clones) and isn't kept.
+- **`profile slim` (one entry added).** On the third boot of API 36 clones (n=3 each, so the same
+  boot count): no profile 26.2 s and 24.1 CPU-s; `slim` as it was 26.7 s and 23.2; `slim` plus the
+  Google app, Settings' search, Safety Center and Android Auto 26.1 s and 21.4, with `kswapd0`
+  from 2.41 to 1.00 CPU-s. Slim shortens no tail: the processes that set its length are kept on
+  purpose (Messages for the console's `sms send`, the launcher, the framework). It saves CPU and
+  memory pressure, so the Google app (three processes, about 1.3 CPU-s a boot, and the launcher
+  keeps working without it: home screen and Settings checked on the clone) is now in it. Settings'
+  search stays (a test of Settings may use it); Safety Center (0.12 CPU-s) and Android Auto (0.02)
+  save too little to add.
+- **Left alone.** `system_server`, Play services, SurfaceFlinger, the launcher, Messages, the
+  dialer and TTS: every profile keeps them (`crates/sim-android/src/profile.rs` says why).
+  `kswapd0` is the 2 GB guest's memory pressure, a shape choice. `logcat` is the `-logcat '*:I'`
+  stream simee starts every device with (0.7 CPU-s a boot on API 36).
+
+Reproduce: the per-process sampler and its run scripts are not in the repository; the probe is
+`sim_android::settle::PROBE`, and `settle {settle_trace: true}` gives the same window from the API.
 
 ## Whole-system profiler (in progress, #186)
 

@@ -8,7 +8,7 @@ usage: emu -avd NAME [options]
        emu -avd NAME -dry-run   (print the boot plan without booting; any host)
        emu -list-avds | -version | -accel-check
        emu -create-avd NAME -sysdir system-images/android-36/google_apis/arm64-v8a [-lcd 720x1280@320] [-cores N] [-memory MB] [-profile software-lite]
-                  (-create-avd boots the first AVD of an image once and keeps its settled user data to
+                  (-create-avd boots the first AVD of an image to settle it and keeps its settled user data to
                    start the image's later AVDs from; -no-golden skips that for a pristine first boot)
        emu -clone-avd NAME -from GOLDEN   (copy-on-write clone of a stopped AVD's settled simee disks)
        emu -delete-avd NAME               (refused while any emulator, simee or stock, runs it)

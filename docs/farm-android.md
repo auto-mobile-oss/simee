@@ -52,7 +52,12 @@ every later AVD of that image from a clone of it (#226).
   then waits until the home app (the one `cmd package resolve-activity` names for the HOME
   category) is the resumed activity and the guest's CPUs are under 25% busy in two samples 5 s
   apart, for at most 10 minutes; a guest that doesn't settle in that time, or an adb that never
-  answers, fails the build (no golden is kept from an unsettled guest). Without adb in the SDK
+  answers, fails the build (no golden is kept from an unsettled guest). With adb it then reboots
+  the guest once (`adb shell reboot`), waits for the second `emu: boot completed` (at most 5
+  minutes) and settles it the same way: the second boot of a user data does one-time work of its
+  own, which every clone used to repeat (#2720: 9 CPU-s and 2.5 s of each API 36 clone's post-boot
+  tail; [android.md](android.md#post-boot-tail-of-a-golden-clone-2720)). It costs the build about
+  30 s, once per image. Without adb in the SDK
   the guest gets a fixed 120 s. It is then stopped: with adb, `adb shell reboot -p` (the guest
   syncs, unmounts user data and powers off, emu exits when it does; if it hasn't within 2 minutes
   the console stops it instead), without adb emu's console `kill` (the stock text protocol with
@@ -166,7 +171,9 @@ down cleanly now, so the AVDs cloned from it boot about 30 s sooner than from th
 Settled = `sys.boot_completed=1`, then the emu process using under 60% of one host core over 5 s
 (host-side, so a busy guest isn't loaded further by adb). Every boot shows a long tail after
 `boot_completed`: 20–90 s of post-boot jobs at 100–200% CPU before the device quiets. That tail,
-not the boot, dominates time-to-settled.
+not the boot, dominates time-to-settled. On a current build on Apple silicon a golden clone's tail
+is shorter, 23 to 38 s by the API's `settle` rule, and docs/android.md has it per guest process
+([#2720](android.md#post-boot-tail-of-a-golden-clone-2720); smoke numbers).
 
 The script reports per run: time to all settled, median boot and settle (each from the device's
 own launch, which is also where its `BOOT_TIMEOUT` starts: with K < N, later devices start
@@ -188,15 +195,19 @@ SpringBoard. It measures the guest, not the emu process around it (the script ab
 figure doesn't include the emulator's own idle work; the probe's shell is left out, adbd is not.
 There is no QoS split to read, so all of it counts as foreground. The golden build's settle
 (`apps/emu/src/golden.rs`: the launcher resumed and the whole guest under 25% busy, twice 5 s
-apart) stays as it is: it runs in emu before the API exists.
+apart, then once more after a reboot: #2720) stays as it is: it runs in emu before the API
+exists, and the API's stricter rule there cost 26 s a build and saved clones nothing measurable.
 
 `profile {name: "slim"}` turns off, for user 0 (`pm disable-user`, kept in
 `package-restrictions.xml`, so across reboots and into clones and exports), Google packages that
 run their own scheduled work and that nothing AutoMobile or an app under test reaches: Device
-Health Services, Digital Wellbeing, the Data Restore Tool and Google Partner Setup
+Health Services, Digital Wellbeing, the Data Restore Tool, Google Partner Setup and the Google app
 (`crates/sim-android/src/profile.rs` says why each, and what is kept). One an image doesn't have
-is reported in `not_loaded`. What each saves isn't measured yet (benchmarks.md, "Not yet
-measured"); an entry that saves nothing measurable comes out.
+is reported in `not_loaded` (API 36 `google_apis` has no Device Health Services). It saves CPU
+and memory pressure, not settle time: on API 36 clones the four first entries saved about
+0.9 CPU-s a boot, and the tail's length is set by packages every profile keeps
+([android.md](android.md#post-boot-tail-of-a-golden-clone-2720), smoke numbers); an entry that
+saves nothing measurable comes out.
 
 ## The console (88% of all vCPU exits)
 

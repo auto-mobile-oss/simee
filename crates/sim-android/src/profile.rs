@@ -27,8 +27,11 @@ pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: SLIM }];
 
 /// The `slim` profile: Google packages that run their own scheduled work on a booted phone, with
 /// no account signed in, and that nothing an app under test, AutoMobile or simee's own methods
-/// call reaches. What each saves in settle time and memory is not measured yet
-/// (docs/benchmarks.md, "Not yet measured"); an entry that saves nothing measurable comes out.
+/// call reaches. On an API 36 `google_apis` clone (#2720, docs/android.md "Performance notes",
+/// smoke numbers) none of them shortens the post-boot tail, which System Server, Play services and
+/// Messaging set; they save CPU and memory pressure in it: the first four below about 0.9 CPU-s a
+/// boot (API 36 has no `apps.turbo`), the Google app with three smaller packages in the same run
+/// 1.9 more, and `kswapd0` half its CPU. An entry that saves nothing measurable comes out.
 ///
 /// - Device Health Services (`apps.turbo`): adaptive battery and brightness models, retrained in
 ///   background jobs.
@@ -36,18 +39,23 @@ pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: SLIM }];
 /// - Data Restore Tool (`apps.restore`): restoring a backup after setup, which a fresh device
 ///   never has.
 /// - Google Partner Setup (`partnersetup`): first-boot partner customization.
+/// - The Google app (`googlequicksearchbox`): three processes started at every boot (search,
+///   interactor, app) for the launcher's search bar and the assistant; the launcher works without
+///   it.
 ///
 /// Kept on purpose: the launcher, System UI, the keyboards (`com.android.inputmethod.latin`,
 /// `com.google.android.inputmethod.latin`), Google Play services and its framework, the WebView,
 /// the Play Store (billing, review and integrity APIs apps call), Settings, the package installer
 /// and permission controller (`install`, privacy dialogs), the phone and messaging apps (the
 /// console's `gsm call` and `sms send`), text-to-speech (TalkBack), Android System Intelligence
-/// (text selection) and the shell.
+/// (text selection), Settings' search (`settings.intelligence`, 0.5 CPU-s a boot, which a test of
+/// Settings may use) and the shell.
 const SLIM: &[&str] = &[
     "com.google.android.apps.turbo",
     "com.google.android.apps.wellbeing",
     "com.google.android.apps.restore",
     "com.google.android.partnersetup",
+    "com.google.android.googlequicksearchbox",
 ];
 
 /// The profile named `name`.
@@ -250,6 +258,7 @@ mod tests {
             "com.google.android.as",
             "com.android.providers.settings",
             "com.android.providers.media.module",
+            "com.google.android.settings.intelligence",
         ] {
             assert!(!slim.disabled.contains(&kept), "{kept} is needed");
         }
