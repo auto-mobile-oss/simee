@@ -222,11 +222,14 @@ pub struct Display {
     pub rotation: u8,
 }
 
-/// A process whose read failed (iOS: an app or SpringBoard whose accessibility server didn't
-/// answer); the other processes' windows are still in the frame.
+/// A read that failed (iOS: an app or SpringBoard whose accessibility server didn't answer, or the
+/// interface orientation); the other processes' windows are still in the frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadError {
-    pub pid: i64,
+    /// The process whose read failed; `None` for a read that isn't one process's (the interface
+    /// orientation).
+    #[serde(default)]
+    pub pid: Option<i64>,
     /// The process's bundle id, when the helper knows it.
     #[serde(default)]
     pub app: Option<String>,

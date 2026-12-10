@@ -22,7 +22,9 @@
 //!   interface's clockwise quarter turns from portrait ([`Read::rotation`]). The helper's bounds are
 //!   already in the interface's space (an app's window is 2622x1206 in landscape on a 1206x2622
 //!   screen, checked on iOS 26.5 and 27.2), so they are sent as read.
-//! - `errors`: one `{pid, app, error}` per process whose read failed ([`errors`]), `[]` when none.
+//! - `errors`: one `{pid, app, error}` per process whose read failed ([`errors`]), `[]` when none,
+//!   and one `{pid: null, app: null, error}` when the interface orientation couldn't be read
+//!   ([`Read::rotation_error`]; `rotation` is then the last one read, [`kept_rotation`]).
 
 use std::collections::HashSet;
 
@@ -49,6 +51,19 @@ pub struct Read<'a> {
     pub device_uptime_ms: u64,
     /// The interface's clockwise quarter turns from portrait, 0 to 3 (`Orientation::wire_rotation`).
     pub rotation: u8,
+    /// Why the interface orientation couldn't be read for this frame, when it couldn't: `rotation`
+    /// is then the last one read ([`kept_rotation`]), and the frame's `errors` say so.
+    pub rotation_error: Option<&'a str>,
+}
+
+/// The rotation a frame sends from this frame's orientation read and the last one that worked
+/// (`last`, `None` before any did), and why the read failed when it did: a failed read keeps the
+/// last known rotation (0 before any) instead of turning the display to portrait.
+pub fn kept_rotation(read: Result<u8, String>, last: Option<u8>) -> (u8, Option<String>) {
+    match read {
+        Ok(rotation) => (rotation % 4, None),
+        Err(e) => (last.unwrap_or(0), Some(e)),
+    }
 }
 
 /// The display's size in pixels as the interface is turned by `rotation` quarter turns: a sideways
@@ -60,6 +75,11 @@ pub fn display_size(screen: Screen, rotation: u8) -> (u32, u32) {
 /// `o`'s failed processes as the frame's `errors`, in the helper's order.
 pub fn errors(o: &Observation) -> Vec<Value> {
     o.errors.iter().map(|e| json!({"pid": e.pid, "app": e.bundle_id, "error": e.error})).collect()
+}
+
+/// A failed interface orientation read as an entry of the frame's `errors`: no process's.
+pub fn rotation_error(error: &str) -> Value {
+    json!({"pid": null, "app": null, "error": format!("the interface orientation couldn't be read: {error}")})
 }
 
 /// `kind` on the wire.
@@ -184,7 +204,7 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
         "read_ms": read_ms(o.helper_ms),
         "displays": [{"id": 0, "width": display_w, "height": display_h, "scale": screen.scale, "rotation": rotation}],
         "focus": focus,
-        "errors": errors(o),
+        "errors": errors(o).into_iter().chain(read.rotation_error.map(rotation_error)).collect::<Vec<_>>(),
         "windows": windows,
     });
     if let Some(on) = o.automation {

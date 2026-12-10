@@ -70,6 +70,9 @@ pub(crate) struct Helper {
     order: Arc<Mutex<AppOrder>>,
     /// Whether the default's assert gave way on this helper, and to what ([`Yield`]).
     yielded: Arc<Mutex<Yield>>,
+    /// The interface rotation the last orientation read that worked gave (`None` before one did):
+    /// what a failed read keeps (#2824). The screen's, so a restart keeps it.
+    rotation: Arc<Mutex<Option<u8>>>,
 }
 
 /// What a default's assert gave way to on a helper (#2706).
@@ -95,6 +98,7 @@ impl Helper {
             seq: Arc::new(AtomicU64::new(0)),
             order: Arc::new(Mutex::new(AppOrder::default())),
             yielded: Arc::new(Mutex::new(yielded)),
+            rotation: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -137,14 +141,18 @@ impl Helper {
     }
 
     /// The interface's clockwise quarter turns from portrait now (`Orientation::wire_rotation`): the
-    /// screen's own orientation through CoreSimulator, read at every frame (a rotation by anyone,
-    /// the desktop or Simulator.app included, shows in the next one). 0 where the device or its
-    /// screen can't be opened: the frame is then the portrait one the helper's bounds don't match
-    /// only until the next read.
-    fn interface_rotation(&self) -> u8 {
-        Context::open(self.set.as_deref())
-            .and_then(|ctx| ctx.device(&self.udid))
-            .map_or(0, |device| crate::ios::interface_orientation(&device).wire_rotation())
+    /// screen's own orientation through CoreSimulator ([`read_rotation`]), read at every frame (a
+    /// rotation by anyone, the desktop or Simulator.app included, shows in the next one). Where the
+    /// device can't be opened, the last rotation read (0 before any, `ios_wire::kept_rotation`),
+    /// with why (#2824): the frame's `errors` say it rather than a silent portrait.
+    fn interface_rotation(&self) -> (u8, Option<String>) {
+        let read = read_rotation(self.set.as_deref(), &self.udid);
+        let mut last = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+        let (rotation, error) = ios_wire::kept_rotation(read, *last);
+        if error.is_none() {
+            *last = Some(rotation);
+        }
+        (rotation, error)
     }
 
     /// The helper's reader instance now.
@@ -162,8 +170,16 @@ impl Helper {
         let now = sim_hostclock::mono_ns();
         let epoch = format!("{:016x}", self.epoch());
         // A simulator's uptime is the host's: its processes read the host's mach clock.
-        let rotation = self.interface_rotation();
-        let read = Read { device: &self.udid, epoch: &epoch, seq, captured_ns: now, device_uptime_ms: now / 1_000_000, rotation };
+        let (rotation, rotation_error) = self.interface_rotation();
+        let read = Read {
+            device: &self.udid,
+            epoch: &epoch,
+            seq,
+            captured_ns: now,
+            device_uptime_ms: now / 1_000_000,
+            rotation,
+            rotation_error: rotation_error.as_deref(),
+        };
         ios_wire::observe_frame(o, server.screen(), &read)
     }
 
@@ -184,6 +200,15 @@ impl Helper {
         self.seq.store(0, Ordering::SeqCst);
         Ok(())
     }
+}
+
+/// `udid`'s interface rotation in the device set `set` now (`Orientation::wire_rotation`), or why
+/// the device couldn't be opened (`crate::ios::interface_orientation` itself always answers). Costs
+/// a service connection per call: 5.5 ms p50 on an iOS 27.2 iPhone 17 Pro, 0.5% of a warm `observe`
+/// on a loaded host (#2824, `tests::orientation_read_cost`), so it is read per frame, uncached.
+fn read_rotation(set: Option<&str>, udid: &str) -> Result<u8, String> {
+    let device = Context::open(set).and_then(|ctx| ctx.device(udid)).map_err(|e| e.to_string())?;
+    Ok(crate::ios::interface_orientation(&device).wire_rotation())
 }
 
 /// The helpers `observe` and `watch` keep, one per device, while this process outlives each call.
@@ -481,7 +506,8 @@ impl Reader for IosReader {
             h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
             // The interface's turn, read as `observe`'s frame reads it: the helper's boxes and
             // `input tap`'s pixels are both the turned display's.
-            let rotation = h.interface_rotation();
+            // A failed read keeps the last turn; the action's answer has no `errors` to say it in.
+            let (rotation, _) = h.interface_rotation();
             let mut acted = match act_on(server, &o, act, rotation) {
                 Ok(acted) => acted,
                 Err(e) => return Ok(Err(e)),
@@ -729,5 +755,42 @@ mod tests {
         assert!(!retakes(Yield::Held, true, Some(true)), "the holder still holds it");
         assert!(!retakes(Yield::Unsettable, true, Some(false)), "a runtime that can't set it isn't asked again");
         assert!(!retakes(Yield::No, true, Some(false)), "a helper that never gave way (an `off` one) is left as it is");
+    }
+
+    /// The per-frame orientation read's cost beside a whole warm `observe` (#2824), on a booted
+    /// simulator: `SIMEE_E2E_UDID=<udid> cargo test -p sim-api --lib observe_ios -- --ignored --nocapture`.
+    /// `SIMEE_BENCH_N` reads (default 200).
+    #[test]
+    #[ignore = "needs a booted simulator"]
+    fn orientation_read_cost() {
+        use crate::observe::Reader;
+        let udid = std::env::var("SIMEE_E2E_UDID").expect("SIMEE_E2E_UDID");
+        let n: usize = std::env::var("SIMEE_BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            (v[v.len() / 2], v[v.len() * 9 / 10])
+        };
+        let (mut reads, mut turns, mut last) = (Vec::with_capacity(n), 0, None);
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            let r = super::read_rotation(None, &udid).expect("reads");
+            reads.push(t.elapsed().as_secs_f64() * 1e3);
+            turns += usize::from(last.is_some_and(|l| l != r));
+            last = Some(r);
+        }
+        let mut reader = super::IosReader::default();
+        reader.observe(&udid, Automation::Default).expect("first observe");
+        let mut frames = Vec::with_capacity(n);
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            reader.observe(&udid, Automation::Default).expect("observe");
+            frames.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        let ((read_p50, read_p90), (frame_p50, frame_p90)) = (median(reads), median(frames));
+        println!(
+            "orientation read: p50 {read_p50:.3} ms p90 {read_p90:.3} ms; warm observe: p50 {frame_p50:.3} ms p90 {frame_p90:.3} ms; \
+             share {:.1}%; changes {turns} in {n} reads",
+            100.0 * read_p50 / frame_p50
+        );
     }
 }
