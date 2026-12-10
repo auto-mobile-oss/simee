@@ -132,9 +132,9 @@ fn a_file_over_the_byte_cap_is_refused_before_it_is_read() {
     assert!(e.contains(&format!("{} bytes is more than audio_transcribe reads", MAX_BYTES + 1)), "{e}");
     // A small cap: one byte past it is refused, exactly at it is read whole.
     std::fs::write(&path, [0u8; 11]).expect("write");
-    let e = read_capped(&path.display().to_string(), 10).expect_err("past the cap");
+    let e = crate::params::read_capped(&path.display().to_string(), 10, "audio_transcribe").expect_err("past the cap");
     assert!(e.contains("11 bytes is more than audio_transcribe reads (10)"), "{e}");
-    assert_eq!(read_capped(&path.display().to_string(), 11).expect("at the cap").len(), 11);
+    assert_eq!(crate::params::read_capped(&path.display().to_string(), 11, "audio_transcribe").expect("at the cap").len(), 11);
     assert!(fake.got.is_empty());
 }
 

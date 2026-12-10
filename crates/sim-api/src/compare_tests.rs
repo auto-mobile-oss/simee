@@ -473,3 +473,61 @@ fn a_capture_asks_for_the_device_and_its_ios_device_set() {
     assert_eq!(capture_params(None, None), json!({}));
     assert_eq!(capture_params(Some("Pixel_9"), Some("farm")), json!({"device": "Pixel_9", "set": "farm"}));
 }
+
+/// A header that claims `width`x`height` and is followed by nothing: 33 bytes.
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(width.to_be_bytes());
+    png.extend(height.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    png
+}
+
+#[test]
+fn a_png_whose_header_claims_a_huge_size_is_refused_before_it_is_decoded() {
+    let dir = Scratch::new("compare-bomb");
+    let bomb = png_header(100_000, 100_000);
+    assert!(bomb.len() < 40);
+    let path = dir.join("bomb.png");
+    std::fs::write(&path, &bomb).unwrap();
+    let e = call("screenshot_compare", json!({"a": path.display().to_string(), "b": fixture("screen.png")})).expect_err("bomb");
+    assert!(e.starts_with("`a`:") && e.contains("100000x100000") && e.contains("pixels"), "{e}");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bomb);
+    let e = call("screenshot_compare", json!({"a": fixture("screen.png"), "b": format!("base64:{b64}")})).expect_err("inline bomb");
+    assert!(e.starts_with("`b`:") && e.contains("100000x100000"), "{e}");
+    // Just inside the cap passes the header check (and then fails to decode: there is no image data).
+    let e = decode_capped(&png_header(6_000, 6_000)).expect_err("no data");
+    assert!(!e.contains("pixels are compared"), "{e}");
+    assert!(decode_capped(&png_header(7_000, 6_000)).expect_err("over").contains("pixels are compared"));
+    assert_eq!(decode_capped(b"nope").expect_err("not png"), "not a PNG");
+}
+
+#[test]
+fn a_file_source_is_an_absolute_regular_file_within_the_cap() {
+    for method in ["screenshot_compare", "screen_compare"] {
+        let e = call(method, json!({"a": "relative/x.png", "b": fixture("screen.png")})).expect_err("relative");
+        assert!(e.contains("relative/x.png: give an absolute path"), "{method}: {e}");
+        let dir = Scratch::new("compare-dir");
+        let e = call(method, json!({"a": dir.display().to_string(), "b": fixture("screen.png")})).expect_err("directory");
+        assert!(e.contains("not a regular file"), "{method}: {e}");
+        let big = dir.join("big.png");
+        std::fs::File::create(&big).and_then(|f| f.set_len(MAX_SOURCE_BYTES + 1)).unwrap();
+        let e = call(method, json!({"a": big.display().to_string(), "b": fixture("screen.png")})).expect_err("too big");
+        assert!(e.contains("is more than") && e.contains("reads"), "{method}: {e}");
+    }
+}
+
+/// `/dev/zero` passes any size check and never ends; a FIFO would block the open waiting for a writer.
+#[cfg(unix)]
+#[test]
+fn a_device_or_fifo_is_refused_without_reading_it() {
+    let dir = Scratch::new("compare-fifo");
+    let fifo = dir.join("shot.png");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    for method in ["screenshot_compare", "screen_compare"] {
+        let e = call(method, json!({"a": "/dev/zero", "b": fixture("screen.png")})).expect_err("device");
+        assert!(e.contains("/dev/zero: not a regular file"), "{method}: {e}");
+        let e = call(method, json!({"a": fifo.display().to_string(), "b": fixture("screen.png")})).expect_err("fifo");
+        assert!(e.contains("not a regular file"), "{method}: {e}");
+    }
+}

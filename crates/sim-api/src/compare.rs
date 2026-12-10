@@ -12,7 +12,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_a11y::Bounds;
 use sim_a11y::wire::ObserveFrame;
-use sim_core::frame::{Frame, decode_png};
+use sim_core::frame::{Frame, decode_png, png_size};
 use sim_plan::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
 use sim_plan::diff::screen;
 
@@ -72,7 +72,7 @@ impl Capture for Live<'_> {
         let out = crate::params::inline_bytes(|| crate::methods::call(self.session, "screenshot", &p))?;
         let png = out["png"].as_str().ok_or("the screenshot has no PNG")?;
         let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("the screenshot's PNG: {e}"))?;
-        decode_png(&png)
+        decode_capped(&png)
     }
 
     fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String> {
@@ -131,30 +131,32 @@ impl<'a> Source<'a> {
     }
 }
 
-/// The bytes of a file source, refused past [`MAX_SOURCE_BYTES`].
+/// The bytes of a file source: the regular file at an absolute path, at most [`MAX_SOURCE_BYTES`].
 fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    if meta.len() > MAX_SOURCE_BYTES {
-        return Err(format!("{path} is {} bytes: at most {MAX_SOURCE_BYTES} are read", meta.len()));
+    crate::params::read_capped(path, MAX_SOURCE_BYTES, "screenshot_compare and screen_compare")
+}
+
+/// Decodes a PNG once its header says it has at most [`MAX_PIXELS`] pixels: the decoder allocates
+/// the whole image, and a few bytes of header can claim gigabytes.
+fn decode_capped(png: &[u8]) -> Result<Frame, String> {
+    let (width, height) = png_size(png).ok_or("not a PNG")?;
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(format!("the PNG is {width}x{height}: at most {MAX_PIXELS} pixels are compared"));
     }
-    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+    decode_png(png)
 }
 
 fn image(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<Frame, String> {
-    let frame = match source {
+    match source {
         Source::Device(q) => capture.shot(*q),
         Source::Inline(data) => {
             let clean: String = data.chars().filter(|c| !c.is_whitespace()).collect();
             let bytes = base64::engine::general_purpose::STANDARD.decode(clean).map_err(|e| format!("not base64: {e}"))?;
-            decode_png(&bytes)
+            decode_capped(&bytes)
         }
-        Source::Path(path) => decode_png(&read_file(path)?),
+        Source::Path(path) => decode_capped(&read_file(path)?),
     }
-    .map_err(|e| format!("`{name}`: {e}"))?;
-    if u64::from(frame.width) * u64::from(frame.height) > MAX_PIXELS {
-        return Err(format!("`{name}` is {}x{}: at most {MAX_PIXELS} pixels are compared", frame.width, frame.height));
-    }
-    Ok(frame)
+    .map_err(|e| format!("`{name}`: {e}"))
 }
 
 fn observed(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<ObserveFrame, String> {
