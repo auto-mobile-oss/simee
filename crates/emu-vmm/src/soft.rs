@@ -537,7 +537,7 @@ fn registry(
     r.register("refcount", Box::new(devices::goldfish_pipe::RefCount { on_last_ref }));
     r.register("GLProcessPipe", Box::new(devices::goldfish_pipe::GlProcess::default()));
     r.register("QemuMiscPipe", Box::new(pipe::misc::MiscService { on_event: cfg.on_guest_event.clone() }));
-    r.register("qemud:sensors", Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone() }));
+    r.register("qemud:sensors", Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone(), clock: None }));
     r.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
     r.register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
     r.register("qemud:gps", Box::new(pipe::gps::GpsService { gps: cfg.gps.clone() }));

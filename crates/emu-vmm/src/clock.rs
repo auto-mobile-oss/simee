@@ -339,6 +339,10 @@ pub struct GuestClock {
     driver: (Mutex<bool>, Condvar),
     /// Whether the driver thread runs.
     driving: AtomicBool,
+    /// Whether guest time stands still with the vCPUs held (a bound `clock freeze`), and the
+    /// signal a resume gives: what a host-side feed waits on so it doesn't queue events for a
+    /// guest that can't read them ([`GuestClock::wait_thawed`]).
+    frozen: (Mutex<bool>, Condvar),
     /// Host time when unbound: nanoseconds since this.
     origin: Instant,
 }
@@ -366,6 +370,7 @@ impl GuestClock {
             freq_hz: AtomicU64::new(1_000_000_000),
             driver: (Mutex::new(false), Condvar::new()),
             driving: AtomicBool::new(false),
+            frozen: (Mutex::new(false), Condvar::new()),
             origin: Instant::now(),
         }
     }
@@ -382,7 +387,30 @@ impl GuestClock {
         *locked(&self.held_at) = None;
         self.plain.store(true, Ordering::SeqCst);
         *locked(&self.bound) = Some(Arc::new(Bound { backend, gate: gate.clone() }));
+        self.set_frozen(false);
         gate
+    }
+
+    /// Whether guest time stands still and the vCPUs are held (`clock freeze` on a bound clock),
+    /// so the guest runs nothing. An unbound clock's freeze applies nothing: never frozen.
+    pub fn is_frozen(&self) -> bool {
+        *locked(&self.frozen.0)
+    }
+
+    /// Waits while the guest is frozen, at most `limit`; returns whether it still is. A host-side
+    /// feed calls it instead of queuing events the guest would only read, stale, at its resume.
+    pub fn wait_thawed(&self, limit: Duration) -> bool {
+        let frozen = locked(&self.frozen.0);
+        let (frozen, _) = self.frozen.1.wait_timeout_while(frozen, limit, |f| *f).unwrap_or_else(PoisonError::into_inner);
+        *frozen
+    }
+
+    fn set_frozen(&self, now: bool) {
+        let mut frozen = locked(&self.frozen.0);
+        if *frozen != now {
+            *frozen = now;
+            self.frozen.1.notify_all();
+        }
     }
 
     fn bound(&self) -> Option<Arc<Bound>> {
@@ -449,12 +477,16 @@ impl GuestClock {
             return Err(ClockError::NotApplied(m.status(host, false)));
         };
         let floor = self.hold(&b)?;
-        {
+        let frozen = {
             let mut m = locked(&self.model);
             f(&mut m, b.backend.host_ticks(), floor);
             self.plain.store(m.is_plain(), Ordering::SeqCst);
-        }
-        self.try_release(&b)?;
+            matches!(m.mode(), guest_time::Mode::Frozen(_))
+        };
+        // A release that failed ran the guest on in real time: not frozen.
+        let released = self.try_release(&b);
+        self.set_frozen(frozen && released.is_ok());
+        released?;
         self.wake_driver();
         Ok(self.status())
     }

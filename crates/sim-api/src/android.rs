@@ -70,7 +70,6 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
-    ("park_spare", "an Android boot doesn't settle; `park` each spare once `settle` says it has"),
 ];
 
 /// `launch` parameters only iOS devices take, and why.
@@ -644,6 +643,38 @@ impl sim_android::BootHook for Outcomes<'_> {
     }
 }
 
+/// `boot_many {park_spare}` on Android (#2717): an Android boot returns at `sys.boot_completed`,
+/// before the device settles, so each of the last `n` devices that booted is settled here first,
+/// all at once (`settle`'s defaults), its entry given `settled` and `settle_s` (or `settle_error`).
+/// [`crate::park::park_spares`] then parks those that settled, as on iOS. A device that didn't
+/// boot, and one that isn't a spare, are left as they are.
+fn settle_spares(results: &mut [Value], n: usize, settle: impl Fn(&str) -> Result<Value, String> + Sync) {
+    let first = results.len().saturating_sub(n);
+    let settle = &settle;
+    std::thread::scope(|scope| {
+        let waits: Vec<_> = results[first..]
+            .iter()
+            .map(|r| {
+                let udid = r.get("error").is_none().then(|| r["device"].as_str().map(str::to_owned)).flatten()?;
+                Some(scope.spawn(move || settle(&udid)))
+            })
+            .collect();
+        for (r, wait) in results[first..].iter_mut().zip(waits) {
+            let Some(wait) = wait else { continue };
+            match wait.join().unwrap_or_else(|_| Err("its settle wait panicked".into())) {
+                Ok(settled) => {
+                    r["settled"] = json!(true);
+                    r["settle_s"] = settled["settle_s"].clone();
+                }
+                Err(e) => {
+                    r["settled"] = json!(false);
+                    r["settle_error"] = json!(e);
+                }
+            }
+        }
+    });
+}
+
 /// `boot_many` for AVDs (`udids`, already resolved): [`Android::boot_many_hooked`], at most
 /// `concurrency` emulators starting at once, each on its own console port, with `hook` asked and
 /// told about each.
@@ -654,6 +685,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     }
     let concurrency = crate::params::concurrency(p)?;
     let (timeout, first) = boot_many_options(p)?;
+    let spares = crate::park::park_spare(p, udids.len())?;
     let balloon = balloon_options(p)?;
     let start = std::time::Instant::now();
     let blocked = udids
@@ -685,8 +717,23 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
         });
     }
     let failed = outcomes.iter().filter(|o| o.result.is_err()).count();
-    Ok(json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
-        "unsettled": 0, "devices": devices}))
+    let mut parked = None;
+    if spares > 0 {
+        let android = s.backend().clone();
+        settle_spares(&mut devices, spares, |avd| settle(&android, &android.device(avd)?, &json!({})));
+        // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
+        parked = Some(crate::park::park_spares(&mut devices, spares, |avd| {
+            crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({})))
+        }));
+    }
+    let unsettled = devices.iter().filter(|d| d["settled"] == json!(false)).count();
+    let mut r = json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
+        "unsettled": unsettled});
+    if let Some(parked) = parked {
+        r["parked"] = json!(parked);
+    }
+    r["devices"] = Value::Array(devices);
+    Ok(r)
 }
 
 /// `import`: the bundle at `from` as a new AVD `name`, its system image found by content (with
@@ -1648,6 +1695,38 @@ mod tests {
         let button_hold = |p: Value| crate::params::button(&p, super::BUTTON_HOLD).expect("button").1;
         assert_eq!(button_hold(json!({"button": "back"})), super::BUTTON_HOLD, "no hold_ms: the default");
         assert_eq!(button_hold(json!({"button": "back", "hold_ms": 500})), Duration::from_millis(500), "hold_ms wins");
+    }
+
+    #[test]
+    fn boot_many_settles_the_spares_that_booted_before_parking_them() {
+        let mut results = vec![
+            json!({"device": "a", "boot_s": 4.0}),
+            json!({"device": "b", "boot_s": 4.1}),
+            json!({"device": "c", "error": "boot failed"}),
+            json!({"device": "d", "boot_s": 4.2}),
+        ];
+        let asked = std::sync::Mutex::new(Vec::new());
+        // The last three are spares: `c` never booted, so only `b` and `d` are settled.
+        super::settle_spares(&mut results, 3, |u| {
+            asked.lock().expect("asked").push(u.to_owned());
+            if u == "d" { Err("device did not settle within 120s".into()) } else { Ok(json!({"settle_s": 12.5, "cpu_s": 3.0})) }
+        });
+        let mut asked = asked.into_inner().expect("asked");
+        asked.sort();
+        assert_eq!(asked, ["b", "d"]);
+        assert!(results[0].get("settled").is_none(), "not a spare: left as booted");
+        assert_eq!((&results[1]["settled"], &results[1]["settle_s"]), (&json!(true), &json!(12.5)));
+        assert!(results[2].get("settled").is_none() && results[2]["error"] == "boot failed");
+        assert_eq!(results[3]["settled"], false);
+        assert_eq!(results[3]["settle_error"], "device did not settle within 120s");
+        // The shared park step then parks only the settled spare.
+        let mut parked = Vec::new();
+        let n = crate::park::park_spares(&mut results, 3, |u| {
+            parked.push(u.to_owned());
+            Ok(json!({"frozen": true}))
+        });
+        assert_eq!((n, parked), (1, vec!["b".to_owned()]));
+        assert_eq!(results[3]["park_error"], "not settled, so not parked");
     }
 
     #[test]

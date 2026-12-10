@@ -164,6 +164,10 @@ impl Default for Sensors {
 
 pub struct SensorService {
     pub sensors: Arc<Sensors>,
+    /// The guest's clock: while it is frozen (`clock freeze`, a parked device) the stock feed
+    /// sends nothing, as the guest can't read its pipe and would get the backlog, stale, at its
+    /// resume. `None` (software mode, tests): always running.
+    pub clock: Option<Arc<crate::clock::GuestClock>>,
 }
 
 impl PipeService for SensorService {
@@ -175,7 +179,7 @@ impl PipeService for SensorService {
         if shared.on_change {
             self.sensors.watch(&shared);
         }
-        let (s, sensors, start) = (shared.clone(), self.sensors.clone(), Instant::now());
+        let (s, sensors, start, clock) = (shared.clone(), self.sensors.clone(), Instant::now(), self.clock.clone());
         let _ = std::thread::Builder::new().name(format!("sensors-{}", ctx.conn)).spawn(move || {
             crate::device_thread();
             if s.on_change {
@@ -199,6 +203,12 @@ impl PipeService for SensorService {
             // `magnetic-field[-uncalibrated]` but parses `magnetic[-uncalibrated]:` events, and
             // logs "don't know how to parse" (~90 times per rotate) for the echoed spelling.
             while let Some(enabled) = s.next_tick() {
+                if let Some(clock) = clock.as_ref().filter(|c| c.is_frozen()) {
+                    // Parked: the guest reads nothing, so ticks would pile up in its pipe and
+                    // arrive stale at the resume. Wait for it (a close is seen within a second).
+                    while clock.wait_thawed(THAW_CHECK) && !s.stop.load(Ordering::SeqCst) {}
+                    continue;
+                }
                 let mut out = Vec::new();
                 for name in enabled {
                     if let Some(vals) = sensors.get(&name) {
@@ -214,6 +224,9 @@ impl PipeService for SensorService {
         Some(Box::new(SensorPipe { stream: shared, mask: self.sensors.mask, buf: Vec::new() }))
     }
 }
+
+/// How often a stock feed waiting out a frozen guest checks that its pipe is still open.
+const THAW_CHECK: Duration = Duration::from_secs(1);
 
 /// `<protocol name>:<v>[:<v>...]`, the event line for sensor `name` (as the HAL enabled it).
 fn event_line(name: &str, vals: &[f32]) -> String {
@@ -406,11 +419,61 @@ impl PipeHandler for SensorPipe {
 mod tests {
     use super::*;
 
+    /// A host counter in nanoseconds of real time, for a clock bound to no vCPUs.
+    struct Host(Instant);
+
+    impl crate::clock::ClockBackend for Host {
+        fn host_ticks(&self) -> u64 {
+            1_000_000_000_000 + self.0.elapsed().as_nanos() as u64
+        }
+        fn freq_hz(&self) -> u64 {
+            1_000_000_000
+        }
+        fn kick_all(&self) {}
+        fn apply_offset(&self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frozen_guest_gets_no_sensor_events_until_it_resumes() {
+        // A parked device (#2717): its sensors thread formatted and queued a batch every tick for
+        // a guest that couldn't read it (0.3 CPU-s per 120 s parked, the backlog arriving stale).
+        let clock = Arc::new(crate::clock::GuestClock::new());
+        let _gate = clock.bind(Arc::new(Host(Instant::now())), 0);
+        clock.freeze().expect("freeze");
+        assert!(clock.is_frozen());
+        let sensors = Arc::new(Sensors::phone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let svc = SensorService { sensors, clock: Some(clock.clone()) };
+        let mut pipe = svc.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut req = Vec::new();
+        frame(&mut req, b"set-delay:10");
+        frame(&mut req, b"set:acceleration:1");
+        assert!(pipe.guest_data(&req, &mut Vec::new()));
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "nothing queued while frozen");
+        clock.resume().expect("resume");
+        assert!(!clock.is_frozen());
+        let resumed = Instant::now();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "events again after the resume");
+        assert!(resumed.elapsed() < Duration::from_secs(1), "a resume wakes the feed: {:?}", resumed.elapsed());
+        pipe.closed();
+    }
+
+    #[test]
+    fn an_unbound_clock_never_counts_as_frozen() {
+        // KVM and software mode don't bind the clock: a freeze applies nothing, the guest runs on.
+        let clock = crate::clock::GuestClock::new();
+        assert!(clock.freeze().is_err());
+        assert!(!clock.is_frozen());
+        assert!(!clock.wait_thawed(Duration::from_millis(1)));
+    }
+
     #[test]
     fn handshake_enable_and_console_values() {
         let sensors = Arc::new(Sensors::phone());
         let (tx, rx) = std::sync::mpsc::channel();
-        let svc = SensorService { sensors: sensors.clone() };
+        let svc = SensorService { sensors: sensors.clone(), clock: None };
         let mut pipe = svc.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
         frame(&mut req, b"list-sensors");
@@ -483,7 +546,7 @@ mod tests {
     /// One batch of event lines after the guest enables `enable` (a name as the HAL spells it).
     fn lines_after_enabling(sensors: Arc<Sensors>, enable: &[&str]) -> Vec<String> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pipe = SensorService { sensors }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe = SensorService { sensors, clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
         frame(&mut req, b"set-delay:10");
         for name in enable {
@@ -546,7 +609,8 @@ mod tests {
         enable: &[&str],
     ) -> (Box<dyn PipeHandler>, std::sync::mpsc::Receiver<crate::pipe::WorkerEvent>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe =
+            SensorService { sensors: sensors.clone(), clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
         frame(&mut req, b"set-delay:10");
         for name in enable {
@@ -609,7 +673,8 @@ mod tests {
     fn the_on_change_feed_never_beats_the_guests_rate() {
         let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe =
+            SensorService { sensors: sensors.clone(), clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
         frame(&mut req, b"set-delay:1000");
         frame(&mut req, b"set:light:1");
@@ -652,7 +717,8 @@ mod tests {
     fn the_on_change_feed_follows_a_set_delay_change_mid_stream() {
         let sensors = Arc::new(Sensors::phone().with_feed(Feed::OnChange));
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pipe = SensorService { sensors: sensors.clone() }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe =
+            SensorService { sensors: sensors.clone(), clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let send = |pipe: &mut Box<dyn PipeHandler>, msgs: &[&str]| {
             let mut req = Vec::new();
             for m in msgs {
@@ -725,7 +791,7 @@ mod tests {
         assert!(!sensors.advertised("hinge-angle0") && !sensors.advertised("nope"));
         assert!(sensors.set("wrist-tilt", vec![1.0]) && sensors.set("hinge-angle1", vec![90.0]), "every sensor has a value");
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut pipe = SensorService { sensors }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
+        let mut pipe = SensorService { sensors, clock: None }.open("qemud:sensors", PipeCtx { conn: 1, events: tx }).expect("open");
         let mut req = Vec::new();
         frame(&mut req, b"list-sensors");
         let mut out = Vec::new();
