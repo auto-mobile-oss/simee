@@ -226,6 +226,86 @@ does and run the script: `cargo build -p simee-api -v` reports only `simee-api` 
 appending to `crates/sim-core/src/lib.rs` rebuilds `simee-core` and the 11 crates from it up to
 `simee-api`, and leaves the 6 that don't depend on it fresh.
 
+### Warm before and after in CI (measured 2026-12-10)
+
+GitHub runner, not quiet-host (see "Comparing a CI change"). Pull request runs of `ci.yml`, every
+run whose `linux` job succeeded (the run as a whole may have failed or been cancelled elsewhere).
+Before: the 22 such runs created between #2647's merge (2026-12-08 19:58Z, which last changed the
+`linux` job's steps) and #2684's (21:56Z); no earlier run is comparable, so there are 22, not 30.
+After: the first 30 created after main's first green run following #2715 (48188468709, 23:37Z),
+up to 2026-12-09 01:26Z. Each pull request run builds the merge with the current main, so every
+"after" run has the script. Medians with the range and the number of jobs; "Compiling" is cargo's
+`Compiling` lines in the job log, all cargo commands and dependencies included, then the distinct
+workspace crates among them. A pull request "touches" a crate when `compare/main...<head sha>`
+names a file under its `crates/` or `apps/` directory.
+
+| Runs | `linux` | Compiling (lines / workspace crates) | `mediamtx` | Compiling (lines / workspace crates) |
+|---|---|---|---|---|
+| Before, touches `sim-core` | 297 s [255-365] (17) | 35 / 24 | 156 s [135-181] (16) | 129 / 20 |
+| Before, leaves `sim-core` alone (none touched one crate only) | 272 s [260-335] (5) | 35 / 24 | 167 s [146-221] (5) | 129 / 20 |
+| Before, all | 289 s [255-365] (22) | 35 / 24 | 157 s [135-221] (21) | 129 / 20 |
+| After, touches `sim-core` | 307 s [219-324] (21) | 25 / 19 | 156 s [129-194] (21) | 143 / 21 |
+| After, touches one other crate | 286 s [248-318] (4) | 34 / 25 | 163 s [149-169] (4) | 146 / 24 |
+| After, leaves `sim-core` alone | 281 s [231-318] (9) | 25 / 19 | 161 s [135-169] (6) | 145 / 23 |
+| After, all | 302 s [219-324] (30) | 25 / 19 | 157 s [129-194] (27) | 143 / 21 |
+| After, the script diffed (incremental) | 298 s [219-321] (17) | 20 / 17 | 154 s [129-194] (15) | 143 / 21 |
+| After, the script fell back (full workspace build) | 307 s [235-324] (13) | 41 / 29 | 159 s [130-174] (12) | 147 / 25 |
+
+Neither job got faster: the medians moved by less than the runner's 20% noise. Two reasons, both
+in the logs:
+
+- **The cached commit trails main.** An incremental run still compiles 17 workspace crates,
+  `simee-core` and its dependents among them, whatever the pull request touches. Run 48199322461
+  changes one file, `crates/sim-api/src/ios.rs`, and compiles 17: its cached commit was 07ad9df,
+  and main had changed `crates/sim-core/src/lib.rs` and three other `sim-core` files since. The
+  13 it skips (`simee-emu`, `simee-emu-vmm`, `simee-debug`, `simee-rtc`, `simee-trace` and
+  others) are the ones the changed files don't reach. A one-crate pull request rebuilds only its
+  crate only when main has changed nothing below that crate since the last save; in both such
+  runs here, it had.
+- **13 of 30 runs fell back** (`cache-mtimes: Cargo.toml changed` or `Cargo.lock changed since the
+  cached commit`): main changed a manifest after the save without changing rust-cache's key, so
+  those runs deleted the restored artifacts and built the whole workspace, as before the change.
+
+`mediamtx` restores `linux`'s entry but compiles the same 20-25 workspace crates as before: it
+builds `simee-rtc` with `rust-crypto` and `simee-whep-tests` with `openh264`, feature sets `linux`
+doesn't build, so the units it needs are not in the entry.
+
+Cache size: the `linux` entry is 594-619 MB with the workspace crates against 630 MB without
+(the `cache-usage` jobs of runs 48154551657, before, and 48336197916 and 48520604310, after), so
+the crates did not measurably grow it. The repository's total is over the 10 GB cap: 10.29 GB in
+11 entries on 2026-12-10 10:25Z (run 48520604310) and 12.05 GB on 2026-12-09 20:56Z
+(48400186135), against 9.41 GB before. The desktop entries hold most of it (Windows 3.3 GB,
+Linux x64 2.0 GB, Linux arm64 1.5 GB in run 48520604310), with an `ondevice-gradle` entry of up to
+2.8 GB (run 48326561121); the `linux` entry is about 6%.
+
+The runs: before 48148799239 48149264356 48149310792 48150119939 48152576973 48152694552
+48153786938 48154863859 48154974424 48155149850 48157024682 48158725254 48160195430 48160969572
+48162792464 48164509801 48165105873 48165319304 48165400802 48165410290 48167426604 48169411605;
+after 48189147286 48189293933 48189319799 48190109127 48190610977 48190979322 48191240433
+48191288387 48192155363 48194076002 48195179491 48195221698 48195710455 48195875220 48198601496
+48198796274 48199322461 48200445893 48201202495 48201296932 48201363691 48201446540 48201653055
+48203098253 48204262314 48204525283 48204531414 48204613573 48204793152 48204918756.
+Reproduce (`R=repos/auto-mobile-oss/simee`):
+
+```sh
+# Pull request runs in a window (page with &page=N)
+gh api "$R/actions/workflows/ci.yml/runs?event=pull_request&created=2026-12-08T19:58:43Z..2026-12-09T03:14:00Z&per_page=100" \
+  --jq '.workflow_runs[]|[.id,.created_at,.head_sha]|@tsv'
+# Per run: the successful linux and mediamtx jobs and their seconds
+gh api "$R/actions/runs/<run>/jobs?per_page=100" --jq '.jobs[]
+  | select((.name=="linux" or .name=="mediamtx") and .conclusion=="success")
+  | [.id,.name,((.completed_at|fromdate)-(.started_at|fromdate))]|@tsv'
+# Per job: Compiling lines, distinct workspace crates, the script's mode
+gh api "$R/actions/jobs/<job>/logs" | sed 's/\x1b\[[0-9;]*m//g' > job.log
+grep -c 'Compiling [^ ]* v' job.log
+grep -o 'Compiling [^ ]* v[^ ]* (/home/runner' job.log | cut -d' ' -f2 | sort -u | wc -l
+grep -m1 -o 'cache-mtimes: .*' job.log
+# Per run: the files its pull request changes (sim-core, one crate, or other)
+gh api "$R/compare/main...<head sha>" --jq '.files[].filename'
+# Cache size: a main push run's cache-usage job
+gh api "$R/actions/jobs/<cache-usage job>/logs" | sed 's/\x1b\[[0-9;]*m//g' | grep -A12 'Actions cache:'
+```
+
 ## Folding the small jobs into `plan` (#2790)
 
 `ci.yml` had `changes`, `mac-route`, `fmt`, `docs-scripts` and `mac-runner-lost` as jobs of 4 to 90

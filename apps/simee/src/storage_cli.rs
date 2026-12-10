@@ -57,8 +57,12 @@ pub struct ReclaimArgs {
     pub platform: Option<String>,
     /// Trim instead of delete: shut-down iOS simulators lose their logs and caches (and, on slim
     /// devices, rendered wallpapers) and stay. Alone, every one of them.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "dedupe")]
     pub trim: bool,
+    /// Share instead of delete: files of shut-down iOS simulators identical to another's of the
+    /// same runtime become APFS clones of one copy, and the devices stay. Alone, every one of them.
+    #[arg(long)]
+    pub dedupe: bool,
     /// Plan only (the default; says so explicitly in scripts).
     #[arg(long, conflicts_with_all = ["run", "plan_token"])]
     pub dry_run: bool,
@@ -210,6 +214,7 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
         "kinds": (!a.kinds.is_empty()).then_some(&a.kinds),
         "platform": a.platform,
         "trim": a.trim.then_some(true),
+        "dedupe": a.dedupe.then_some(true),
     });
     let plan = call("reclaim", params.clone())?;
     let runs = a.run || a.plan_token.is_some();
@@ -239,6 +244,8 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
     if !a.yes {
         let question = if a.trim {
             "Trim the devices selected above? They stay; their logs, caches and the pieces listed go."
+        } else if a.dedupe {
+            "Dedupe the devices selected above? They stay; their files identical to another's become clones of one copy."
         } else {
             "Delete everything selected above? Devices go with everything on them."
         };
@@ -263,7 +270,13 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
             let why = i["reason"].as_str().map_or(String::new(), |w| format!("  {w}"));
             writeln!(out, "{:<9} {:<9} {}{freed}{why}", text(&i["status"]), text(&i["kind"]), text(&i["id"]))?;
         }
-        let done = if a.trim { "trimmed" } else { "deleted" };
+        let done = if a.trim {
+            "trimmed"
+        } else if a.dedupe {
+            "deduped"
+        } else {
+            "deleted"
+        };
         writeln!(out, "freed {} ({} {done})", human_bytes(r["freed_bytes"].as_u64().unwrap_or(0)), r["done"].as_u64().unwrap_or(0))?;
     }
     Ok(())
@@ -299,8 +312,15 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "nothing to reclaim")?;
     }
     for i in selected {
-        // A trim (#2751) frees what its pieces hold, not the device.
-        let bytes = if i["trim"].is_object() { &i["trim"]["bytes"] } else { &i["bytes"] };
+        // A trim (#2751) frees what its pieces hold, a dedupe (#2750) at most the files it
+        // replaces: not the device.
+        let bytes = if i["trim"].is_object() {
+            &i["trim"]["bytes"]
+        } else if i["dedupe"].is_object() {
+            &i["dedupe"]["bytes"]
+        } else {
+            &i["bytes"]
+        };
         writeln!(
             out,
             "{:<14} {:<9} {:>9}  {}",
@@ -313,6 +333,18 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
             let size = p["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes);
             writeln!(out, "{:<14} {:<9} {size:>9}    {} ({})", "", "", text(&p["path"]), text(&p["comes_back"]))?;
         }
+        if let Some(d) = i["dedupe"].as_object() {
+            let n = |k: &str| d.get(k).and_then(Value::as_u64).unwrap_or(0);
+            writeln!(
+                out,
+                "{:<14} {:<9} {:>9}    {} files replaced by clones, {} shared with others",
+                "",
+                "",
+                "",
+                n("files"),
+                n("source_of")
+            )?;
+        }
     }
     for k in r["kept"].as_array().into_iter().flatten() {
         writeln!(out, "{:<14} {:<9} {:>9}  {}: {}", "kept", text(&k["kind"]), "", text(&k["name"]), text(&k["why"]))?;
@@ -321,6 +353,9 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "unknown: {}", text(u))?;
     }
     writeln!(out, "would free {} ({} items; {})", human_bytes(r["reclaimable_bytes"].as_u64().unwrap_or(0)), r["count"], text(&r["note"]))?;
+    if let Some(n) = r["dedupe_note"].as_str() {
+        writeln!(out, "note: {n}")?;
+    }
     if r["count"].as_u64().unwrap_or(0) > 0 {
         writeln!(out, "plan token: {}", text(&r["plan_token"]))?;
     }
@@ -336,7 +371,7 @@ fn flags(rule: &Value) -> String {
     if let Some(d) = rule["unused_days"].as_u64() {
         f.push(format!("--unused {d}d"));
     }
-    for (key, flag) in [("orphaned", "--orphaned"), ("broken", "--broken"), ("trim", "--trim")] {
+    for (key, flag) in [("orphaned", "--orphaned"), ("broken", "--broken"), ("trim", "--trim"), ("dedupe", "--dedupe")] {
         if rule[key] == true {
             f.push(flag.into());
         }
@@ -417,6 +452,7 @@ mod tests {
             kinds: vec!["device".into()],
             platform: None,
             trim: false,
+            dedupe: false,
             dry_run: false,
             run: false,
             plan_token: None,
@@ -491,6 +527,45 @@ mod tests {
         assert!(question.starts_with("Trim") && question.contains("stay"), "{question}");
         assert!(out.contains("(1 trimmed)"), "{out}");
         assert_eq!(flags(&json!({"trim": true, "items": ["U"]})), "U --trim");
+    }
+
+    /// A dedupe's plan (#2750) shows the bytes each device's replaced files hold and how many
+    /// files it shares, and the run asks about a dedupe, not a deletion.
+    #[test]
+    fn a_dedupe_plan_shows_its_files_and_asks_about_a_dedupe() {
+        let dedupe_plan = json!({"rule": {"dedupe": true}, "plan_token": "0123456789abcdef", "count": 1, "reclaimable_bytes": 200_000_000u64,
+            "note": "upper bound", "dedupe_note": "copies already sharing blocks free nothing", "selected": [{"action": "dedupe",
+            "kind": "device", "bytes": 3_000_000_000u64, "id": "U", "name": "U",
+            "dedupe": {"runtime": "iOS-27-2", "files": 12, "bytes": 200_000_000u64, "source_of": 3}}]});
+        let mut calls: Vec<Value> = Vec::new();
+        let mut out = Vec::new();
+        let mut question = String::new();
+        reclaim(
+            ReclaimArgs { dedupe: true, unused: None, kinds: vec![], run: true, ..reclaim_args() },
+            &mut |_, p| {
+                calls.push(p.clone());
+                Ok(if p["dry_run"] == false {
+                    json!({"executed": true, "done": 1, "freed_bytes": 1, "results": []})
+                } else {
+                    dedupe_plan.clone()
+                })
+            },
+            &mut out,
+            &mut Vec::new(),
+            &mut |q| {
+                question = q.to_owned();
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        let out = String::from_utf8(out).expect("utf8");
+        assert_eq!((calls[0]["dedupe"].as_bool(), calls[0]["trim"].as_bool()), (Some(true), None));
+        assert!(out.contains("200.0 MB") && !out.contains("3.0 GB"), "the replaced files' bytes, not the device's: {out}");
+        assert!(out.contains("12 files replaced by clones, 3 shared with others"), "{out}");
+        assert!(out.contains("note: copies already sharing blocks free nothing"), "{out}");
+        assert!(question.starts_with("Dedupe") && question.contains("stay"), "{question}");
+        assert!(out.contains("(1 deduped)"), "{out}");
+        assert_eq!(flags(&json!({"dedupe": true})), "--dedupe");
     }
 
     #[test]
@@ -735,7 +810,9 @@ mod tests {
                 kinds: vec![Kind::Snapshot],
                 platform: Some(Platform::Android),
                 trim: true,
+                dedupe: false,
             },
+            Rule { dedupe: true, unused_days: Some(7), ..Rule::default() },
         ];
         for rule in rules {
             let command = flags(&serde_json::to_value(&rule).expect("json"));

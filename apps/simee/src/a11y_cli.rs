@@ -1,5 +1,5 @@
 //! `simee a11y` (#671): a device's accessibility tree over the `a11y_tree` and `a11y_element`
-//! methods (docs/api.md). Text output is one line per element, indented by depth, in reading order.
+//! methods (docs/api.md); `--backend` picks iOS's reader (#2746). Text output is one line per element, indented by depth, in reading order.
 
 use std::io::Write;
 
@@ -25,6 +25,10 @@ pub enum A11yCmd {
         /// Android: only this package's windows.
         #[arg(long)]
         app: Option<String>,
+        /// iOS: which reader: `native` (observe's in-device helper, the default), `stock` (the
+        /// host's accessibility translator) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
         /// The method's answer as is.
         #[arg(long)]
         json: bool,
@@ -34,6 +38,10 @@ pub enum A11yCmd {
         device: String,
         x: i64,
         y: i64,
+        /// iOS: which reader: `native` (observe's in-device helper, the default), `stock` (the
+        /// host's accessibility translator) or `auto` (native, else stock).
+        #[arg(long)]
+        backend: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -79,13 +87,16 @@ fn tree_lines(n: &Value, depth: usize, out: &mut dyn Write) -> Result<()> {
 
 pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write) -> Result<()> {
     match command {
-        A11yCmd::Tree { device, flat, interactive_only, max_nodes, app, json } => {
+        A11yCmd::Tree { device, flat, interactive_only, max_nodes, app, backend, json } => {
             let mut params = json!({"device": device, "flat": flat, "interactive_only": interactive_only});
             if let Some(n) = max_nodes {
                 params["max_nodes"] = json!(n);
             }
             if let Some(app) = app {
                 params["app"] = json!(app);
+            }
+            if let Some(backend) = backend {
+                params["backend"] = json!(backend);
             }
             let r = call("a11y_tree", params)?;
             if json {
@@ -102,8 +113,12 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let note = if truncated > 0 { format!(", {truncated} deeper left out (--max-nodes)") } else { String::new() };
             writeln!(out, "{} elements via {} in {} ms{note}", r["nodes"], r["source"].as_str().unwrap_or("?"), r["read_ms"])?;
         }
-        A11yCmd::Element { device, x, y, json } => {
-            let r = call("a11y_element", json!({"device": device, "x": x, "y": y}))?;
+        A11yCmd::Element { device, x, y, backend, json } => {
+            let mut params = json!({"device": device, "x": x, "y": y});
+            if let Some(backend) = backend {
+                params["backend"] = json!(backend);
+            }
+            let r = call("a11y_element", params)?;
             if json {
                 return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
             }
@@ -184,5 +199,16 @@ mod tests {
         assert_eq!(out, "in application\nbutton \"S\"\ntap at 285,555\n");
         let (out, _) = run_with(&["element", "booted", "1", "2"], json!({"element": null, "ancestors": []}));
         assert_eq!(out, "no element at 1,2\n");
+    }
+
+    /// iOS reads through observe's in-device helper by default (#2746); `--backend stock` asks for
+    /// the host's accessibility translator, and the summary line says which read it.
+    #[test]
+    fn backend_goes_to_both_methods() {
+        let (out, calls) = run_with(&["tree", "booted", "--backend", "stock"], tree());
+        assert_eq!(calls[0].1, json!({"device": "booted", "flat": false, "interactive_only": false, "backend": "stock"}));
+        assert!(out.ends_with("2 elements via ax in 9 ms, 3 deeper left out (--max-nodes)\n"), "{out}");
+        let (_, calls) = run_with(&["element", "booted", "1", "2", "--backend", "native"], json!({"element": null, "ancestors": []}));
+        assert_eq!(calls[0].1, json!({"device": "booted", "x": 1, "y": 2, "backend": "native"}));
     }
 }

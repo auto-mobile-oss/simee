@@ -179,6 +179,33 @@ fn hit_prefers_the_later_sibling_where_boxes_overlap() {
     assert_eq!(hit(&parent, 60, 20).expect("present").last().expect("present").role, Role::Group);
 }
 
+/// A bare container drawn over the content (iOS's floating bar container is the size of the
+/// screen, its search field at the bottom, #2746) doesn't take the hit from a control under it;
+/// with no control under the pixel either, the deepest container still answers.
+#[test]
+fn hit_passes_through_a_bare_container_over_a_control() {
+    let boxed = |role: Role, label: Option<&str>, b: (i32, i32, i32, i32), children: Vec<A11yNode>| {
+        let mut n = A11yNode::new(role);
+        n.label = label.map(str::to_owned);
+        n.bounds = Some(Bounds { x: b.0, y: b.1, width: b.2, height: b.3 });
+        n.children = children;
+        n
+    };
+    let row = boxed(Role::Button, Some("General"), (0, 40, 100, 10), vec![]);
+    let list = boxed(Role::Group, None, (0, 0, 100, 100), vec![row]);
+    let field = boxed(Role::TextField, Some("Search"), (0, 90, 100, 10), vec![]);
+    let mut floating = boxed(Role::Group, None, (0, 0, 100, 100), vec![field]);
+    // An identifier alone doesn't make a container something a person reads (Safari's).
+    floating.identifier = Some("CapsuleViewController".into());
+    let mut root = boxed(Role::Application, None, (0, 0, 100, 100), vec![list, floating]);
+    finish(&mut root, false);
+    let label = |x, y| hit(&root, x, y).and_then(|p| p.last().and_then(|n| n.label.clone()));
+    assert_eq!(label(50, 45).as_deref(), Some("General"), "under the bare container");
+    assert_eq!(label(50, 95).as_deref(), Some("Search"), "the container's own control");
+    let empty = hit(&root, 50, 20).expect("inside the root");
+    assert_eq!(empty.last().map(|n| n.id.as_str()), Some("0.1"), "no control: the topmost container, as before");
+}
+
 #[test]
 fn trim_removes_the_deepest_nodes_first_and_counts_them() {
     let mut root = android_form();

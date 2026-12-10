@@ -125,7 +125,9 @@ options:
                     last device leaves. Also SIMEE_BT_NETSIM=GROUP, and a bt-netsim link names its
                     own. Without a group (the default) Bluetooth is a controller with no peers
   -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
-                    stay free and emu gives them back to the host, so an idle device shrinks
+                    stay free and emu gives them back to the host, so an idle device shrinks.
+                    Its driver loads at first stage from the image's own system_dlkm (no root);
+                    the console's `memory target <MiB>` inflates it
   -thp on|off|auto  transparent huge pages for guest RAM on Linux KVM (madvise): fewer stage-2
                     faults and TLB misses. auto (the default) is on, and off with -balloon,
                     whose fine-grained discard huge pages work against

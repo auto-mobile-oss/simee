@@ -4,6 +4,7 @@
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
 pub mod adbkey;
+pub mod balloon_driver;
 mod bootconfig;
 pub mod bundle;
 mod cache;

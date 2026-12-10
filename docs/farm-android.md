@@ -291,8 +291,12 @@ device was listed, gone right after the server restarted, and listed again withi
   stock board has no balloon, so it sits in virtio-mmio slot 14, which stock leaves empty. Each
   range the guest reports free is given back with `GuestRam::discard` (`hv_vm_unmap`, fresh
   pages, `hv_vm_map`, whole 16 KiB granules) and reads as zeroes when the guest reuses it. The
-  API 36 image ships `virtio_balloon.ko` in system_dlkm but never loads it, so `memory` loads it
-  over adb as root (`no_driver` where it can't; [android.md](android.md#performance-notes), #914).
+  images ship `virtio_balloon.ko` in system_dlkm (API 35+) or vendor (API 33-34) but never load
+  it, so with `-balloon` emu reads it from the image and appends it to first-stage init's module
+  list on the initrd: bound before Android starts, no root, Play Store images included (#2719).
+  Where that can't be done, `memory` loads it over adb as root (`no_driver` where it can't;
+  [android.md](android.md#performance-notes), #914). `boot` and `boot_many` take `balloon` and
+  `balloon_mib` (the target once the device settles); `park` takes `balloon_mib`.
   Not yet measured: how far an idle device's footprint drops. The console's `memory` (and the
   API's `memory` method, #776) reports the emu process's host RSS, the guest's free, available
   and total memory from the balloon's stats queue (asked for fresh on each call), and the

@@ -355,7 +355,7 @@ fn target_mib(p: &Value) -> Result<Option<u64>, String> {
     }
 }
 
-fn memory_json(r: &emu_proto::memory::Report) -> Value {
+pub(crate) fn memory_json(r: &emu_proto::memory::Report) -> Value {
     json!({
         "host_rss_bytes": r.host_rss_bytes,
         "guest_ram_resident_bytes": r.guest_ram_resident_bytes,

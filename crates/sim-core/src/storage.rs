@@ -321,15 +321,26 @@ pub struct Rule {
     /// regenerable data ([`crate::device_trim`]) and stay. Alone, it selects every one of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim: bool,
+    /// Share instead of delete (#2750): files of the shut-down iOS simulators selected that are
+    /// identical to another's of the same runtime become APFS clones of one copy
+    /// ([`crate::device_dedupe`]), and the devices stay. Alone, it selects every one of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dedupe: bool,
 }
 
 impl Rule {
     /// The rule's keys, as its JSON names them: the only rule parameters `reclaim` takes.
-    pub const KEYS: [&'static str; 8] = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim"];
+    pub const KEYS: [&'static str; 9] = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim", "dedupe"];
 
     /// Whether it selects anything at all: named items or one rule.
     pub fn names_something(&self) -> bool {
-        !self.items.is_empty() || self.unused_days.is_some() || self.orphaned || self.broken || self.created_by.is_some() || self.trim
+        !self.items.is_empty()
+            || self.unused_days.is_some()
+            || self.orphaned
+            || self.broken
+            || self.created_by.is_some()
+            || self.trim
+            || self.dedupe
     }
 
     /// A canonical line naming the rule, for the plan token.
@@ -338,8 +349,9 @@ impl Rule {
         items.sort();
         let kinds: Vec<&str> = self.kinds.iter().map(|k| k.name()).collect();
         let trim = if self.trim { ";trim" } else { "" };
+        let dedupe = if self.dedupe { ";dedupe" } else { "" };
         format!(
-            "items={};unused_days={:?};orphaned={};broken={};created_by={:?};kinds={};platform={:?}{trim}",
+            "items={};unused_days={:?};orphaned={};broken={};created_by={:?};kinds={};platform={:?}{trim}{dedupe}",
             items.join(","),
             self.unused_days,
             self.orphaned,
@@ -356,8 +368,9 @@ pub fn matches(item: &Item, rule: &Rule, now_unix: u64) -> bool {
     if rule.platform.is_some_and(|p| item.platform != Some(p)) {
         return false;
     }
-    // A trim takes data off a simulator and keeps it: nothing else is trimmed (#2751).
-    if rule.trim && !is_trimmable(item) {
+    // A trim takes data off a simulator and keeps it, and a dedupe shares a simulator's files and
+    // keeps it: nothing else is trimmed or deduped (#2751, #2750).
+    if (rule.trim || rule.dedupe) && !is_trimmable(item) {
         return false;
     }
     if !rule.kinds.is_empty() && !item.kind.is_some_and(|k| rule.kinds.contains(&k)) {
@@ -446,6 +459,10 @@ pub enum Action {
     /// Removing a shut-down simulator's regenerable data and keeping the device, after checking
     /// again that it is shut down (#2751, [`crate::device_trim`]).
     Trim,
+    /// Replacing a shut-down simulator's files that are identical to another's with clones of one
+    /// copy and keeping the device, after checking again that it and its sources are shut down
+    /// (#2750, [`crate::device_dedupe`]).
+    Dedupe,
 }
 
 /// Whether a trim may select `item`: an iOS simulator (not a golden, not a stub).
@@ -453,9 +470,16 @@ pub fn is_trimmable(item: &Item) -> bool {
     item.source == "sim_device" && item.platform == Some(Platform::Ios) && item.broken.is_none()
 }
 
-/// How `rule` removes a selected `item`: [`Action::Trim`] for a trim, else [`action`].
+/// How `rule` removes a selected `item`: [`Action::Trim`] for a trim, [`Action::Dedupe`] for a
+/// dedupe, else [`action`].
 pub fn action_for(item: &Item, rule: &Rule) -> Action {
-    if rule.trim && is_trimmable(item) { Action::Trim } else { action(item) }
+    if rule.trim && is_trimmable(item) {
+        Action::Trim
+    } else if rule.dedupe && is_trimmable(item) {
+        Action::Dedupe
+    } else {
+        action(item)
+    }
 }
 
 pub fn action(item: &Item) -> Action {
@@ -1029,6 +1053,7 @@ mod tests {
             kinds: vec![Kind::Device, Kind::Image],
             platform: Some(Platform::Android),
             trim: true,
+            dedupe: true,
         };
         let v = serde_json::to_value(&full).expect("json");
         let keys: Vec<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
@@ -1117,6 +1142,26 @@ mod tests {
         assert_eq!(token_with(&trim, &[a], &[]), token(&trim, &[a]));
         // A rule without `trim` hashes as before, so plan tokens from before #2751 still match.
         assert!(!Rule::default().canonical().contains("trim"));
+    }
+
+    /// A dedupe (#2750) selects what a trim does, iOS simulators only, and shares their files
+    /// instead of deleting them: its action is a dedupe, and it is in the token.
+    #[test]
+    fn a_dedupe_selects_shut_down_simulators_and_keeps_them() {
+        let dedupe = Rule { dedupe: true, ..Rule::default() };
+        assert!(dedupe.names_something(), "alone, it selects every simulator");
+        let (selected, kept) = picked(dedupe.clone());
+        assert_eq!(selected, vec!["UDID-1"], "no AVD, image, runtime, golden or stub");
+        assert_eq!(kept, vec!["UDID-W"], "in a link");
+        let (selected, _) = picked(Rule { items: vec!["UDID-1".into(), "pixel".into()], ..dedupe.clone() });
+        assert_eq!(selected, vec!["UDID-1"], "a named AVD isn't deduped");
+        let items = items();
+        let a = items.iter().find(|i| i.id == "UDID-1").expect("UDID-1");
+        assert_eq!(action_for(a, &dedupe), Action::Dedupe);
+        let booted = Item { in_use: Some(true), in_use_by: vec!["booted".into()], ..a.clone() };
+        assert!(select(std::slice::from_ref(&booted), &dedupe, NOW).selected.is_empty(), "never a booted device");
+        assert_ne!(token(&dedupe, &[a]), token(&Rule { trim: true, ..Rule::default() }, &[a]));
+        assert!(!Rule::default().canonical().contains("dedupe"), "tokens from before #2750 still match");
     }
 
     #[test]
