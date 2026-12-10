@@ -343,28 +343,13 @@ pub fn system_file(system_img: &Path, paths: &[&str]) -> Result<Vec<u8>> {
     Err(what(last))
 }
 
-/// One `newc` cpio entry: a regular file of mode 0644 owned by root.
-fn cpio_entry(out: &mut Vec<u8>, ino: u32, name: &str, mode: u32, data: &[u8]) {
-    let fields = [ino, mode, 0, 0, 1, 0, data.len() as u32, 0, 0, 0, 0, name.len() as u32 + 1, 0];
-    out.extend_from_slice(b"070701");
-    for f in fields {
-        out.extend_from_slice(format!("{f:08X}").as_bytes());
-    }
-    out.extend_from_slice(name.as_bytes());
-    out.push(0);
-    out.resize(out.len().next_multiple_of(4), 0);
-    out.extend_from_slice(data);
-    out.resize(out.len().next_multiple_of(4), 0);
-}
-
 /// The uncompressed archive of the debug ramdisk's three files, then the trailer.
 pub fn debug_cpio(cil: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(cil.len() + 1024);
-    cpio_entry(&mut out, 1, "force_debuggable", 0o100644, &[]);
-    cpio_entry(&mut out, 2, "adb_debug.prop", 0o100644, ADB_DEBUG_PROP.as_bytes());
-    cpio_entry(&mut out, 3, "userdebug_plat_sepolicy.cil", 0o100644, cil);
-    cpio_entry(&mut out, 0, "TRAILER!!!", 0, &[]);
-    out
+    sim_core::initramfs::archive(&[
+        ("force_debuggable", &[]),
+        ("adb_debug.prop", ADB_DEBUG_PROP.as_bytes()),
+        ("userdebug_plat_sepolicy.cil", cil),
+    ])
 }
 
 /// `data` in the legacy LZ4 frame the image's own `ramdisk.img` uses, so the kernel unpacks it
@@ -379,6 +364,32 @@ pub fn lz4_legacy(data: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&block[..n]);
     }
     out
+}
+
+/// `framed` (a ramdisk in the legacy LZ4 frame, as [`lz4_legacy`] writes it and the SDK's images
+/// ship it) unpacked. Frames may follow one another; zero padding after the last is ignored.
+pub fn unlz4_legacy(framed: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let word = |at: usize| framed.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")));
+    if word(0) != Some(LZ4_LEGACY_MAGIC) {
+        return Err("not in the legacy LZ4 frame (magic 0x184c2102)".into());
+    }
+    let (mut out, mut at) = (Vec::new(), 4usize);
+    let mut chunk = vec![0u8; LZ4_LEGACY_CHUNK];
+    while let Some(n) = word(at) {
+        at += 4;
+        match n {
+            LZ4_LEGACY_MAGIC => continue,
+            0 => break,
+            n => {
+                let block =
+                    framed.get(at..at + n as usize).ok_or_else(|| format!("an LZ4 block of {n} bytes runs past the end at byte {at}"))?;
+                let len = lz4_flex::block::decompress_into(block, &mut chunk).map_err(|e| format!("an LZ4 block at byte {at}: {e}"))?;
+                out.extend_from_slice(&chunk[..len]);
+                at += n as usize;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What a debug boot appends after the image's ramdisk: `source`'s policy, archived and framed.
@@ -555,6 +566,21 @@ pub(crate) mod tests {
             at += 4 + n;
         }
         assert_eq!(out, data);
+        assert_eq!(unlz4_legacy(&framed).expect("unpacks"), data);
+    }
+
+    /// The SDK's ramdisks are one frame; the kernel also takes frames one after another, and the
+    /// zero padding an image may end with.
+    #[test]
+    fn unpacking_follows_frames_and_stops_at_padding() {
+        let mut two = lz4_legacy(b"first ");
+        two.extend_from_slice(&lz4_legacy(b"second"));
+        two.extend_from_slice(&[0; 12]);
+        assert_eq!(unlz4_legacy(&two).expect("unpacks"), b"first second");
+        assert!(unlz4_legacy(b"\x1f\x8b\x08\x00").expect_err("gzip").contains("legacy LZ4"));
+        let mut cut = lz4_legacy(b"some bytes to compress");
+        cut.truncate(cut.len() - 3);
+        assert!(unlz4_legacy(&cut).expect_err("cut").contains("runs past"));
     }
 
     #[test]

@@ -25,6 +25,9 @@ use crate::park::{BOARD, Flight, Prior, ms};
 const SETTLE_CHECK_S: u64 = 30;
 /// `unpark`'s `ready_timeout_s` default, and the readiness wait of a method that unparks first.
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `park` waits for the balloon to reach `balloon_mib` before it freezes the guest (a
+/// GiB took about 15 s on an idle API 36 phone, #2719).
+const INFLATE_WAIT: Duration = Duration::from_secs(30);
 /// One readiness probe's own limit: a guest still frozen never answers, so a probe gives up and
 /// the next one tries, until the readiness deadline.
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
@@ -119,6 +122,36 @@ pub(crate) fn park_options(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "force")?.unwrap_or(false))
 }
 
+/// `park`'s `balloon_mib` (#2719): what the balloon holds while the device is parked, in MiB.
+pub(crate) fn park_balloon(p: &Value) -> Result<Option<u64>, String> {
+    match p.get("balloon_mib") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let mib = v.as_u64().ok_or("balloon_mib must be a whole number of MiB: what the balloon holds while parked")?;
+            emu_proto::memory::target_pages(mib).map_err(|e| format!("balloon_mib: {e}"))?;
+            Ok(Some(mib))
+        }
+    }
+}
+
+/// Sizes `d`'s balloon to `mib` and waits up to [`INFLATE_WAIT`] for the guest to fill it, so the
+/// freeze holds that memory given back. Returns the target it had before, in MiB, and the report
+/// after. A device booted without the balloon is refused: it has nothing to inflate.
+fn inflate(android: &Android, d: &Device, mib: u64) -> Result<(u64, emu_proto::memory::Report), String> {
+    use emu_proto::memory::Balloon;
+    let before = d.memory(android, None)?;
+    if before.balloon == Balloon::None {
+        return Err("it was booted without the balloon (boot it with balloon: true)".into());
+    }
+    let mut r = d.memory(android, Some(mib))?;
+    let deadline = Instant::now() + INFLATE_WAIT;
+    while r.balloon == Balloon::Active && r.balloon_bytes < r.target_bytes && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+        r = d.memory(android, None)?;
+    }
+    Ok((before.target_bytes >> 20, r))
+}
+
 /// `unpark`'s `ready` (default true) and `ready_timeout_s` (default 30).
 pub(crate) fn unpark_options(p: &Value) -> Result<(bool, Duration), String> {
     let timeout = match p.get("ready_timeout_s") {
@@ -155,6 +188,7 @@ fn park_in(
     settle: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let force = park_options(p)?;
+    let balloon_mib = park_balloon(p)?;
     let pid = emu_pid(d)?;
     let avd = d.info.udid.clone();
     if already_parked(records, d, &avd, pid)? {
@@ -170,7 +204,21 @@ fn park_in(
         })?;
         checked = settled.get("settle_s").cloned();
     }
-    let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| format!("{} is {e}", d.info.name))?;
+    // Inflated while it still runs: frozen, the guest can't fill the balloon.
+    let inflated = match balloon_mib {
+        Some(mib) => {
+            Some(inflate(android, d, mib).map_err(|e| format!("{} wasn't parked: its balloon couldn't be inflated: {e}", d.info.name))?)
+        }
+        None => None,
+    };
+    // A park that fails after inflating gives the prior target back, best effort.
+    let deflate = |why: String| -> String {
+        if let Some((before, _)) = &inflated {
+            let _ = d.memory(android, Some(*before));
+        }
+        why
+    };
+    let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| deflate(format!("{} is {e}", d.info.name)))?;
     let wall_skew_s = guest_skew_s(android, d);
     let lock = records.lock(&avd)?;
     // Another process may have parked it while this one settled: checked again under the lock.
@@ -178,18 +226,24 @@ fn park_in(
         return Ok(already_parked_answer(&avd));
     }
     let started = Instant::now();
-    let status = clock(d, "freeze")?;
+    let status = clock(d, "freeze").map_err(deflate)?;
     let stop_ms = ms(started);
-    let record = Record { avd: avd.clone(), pid, since_s: now_s(), lead_ns: status.lead_ns, wall_skew_s };
+    let balloon_before_mib = inflated.as_ref().map(|(before, _)| *before);
+    let record = Record { avd: avd.clone(), pid, since_s: now_s(), lead_ns: status.lead_ns, wall_skew_s, balloon_before_mib };
     if let Err(e) = records.write(&record) {
         // Unrecorded, nothing would ever step its clock back: let it run again.
         let _ = clock(d, "resume");
-        return Err(format!("{} wasn't parked: its record couldn't be written: {e}", d.info.name));
+        return Err(deflate(format!("{} wasn't parked: its record couldn't be written: {e}", d.info.name)));
     }
     drop(lock);
     let mut r = json!({"device": avd, "frozen": true, "stop_ms": stop_ms});
     if let Some(at) = checked {
         r["settle_check_s"] = at;
+    }
+    if let (Some(mib), Some((_, report))) = (balloon_mib, &inflated) {
+        let mut b = crate::android_controls::memory_json(report);
+        b["target_mib"] = json!(mib);
+        r["balloon"] = b;
     }
     Ok(r)
 }
@@ -263,6 +317,14 @@ fn unpark_device(records: &Records, android: &Android, d: &Device, wait: bool, t
     }
     if resumed.is_none() {
         return Ok(r);
+    }
+    // The park inflated the balloon: the device gets that memory back to work in (emu's console
+    // sets the target; the running guest deflates).
+    if let Some(before) = trusted.and_then(|r| r.balloon_before_mib) {
+        match d.memory(android, Some(before)) {
+            Ok(_) => r["balloon_target_mib"] = json!(before),
+            Err(e) => r["balloon_error"] = json!(format!("the balloon still holds what the park gave it: {e}")),
+        }
     }
     // The wall clock is set through adb's shell, so it waits for the device to answer anyway.
     let step = frozen_ms.filter(|&f| f >= MIN_STEP_MS);
@@ -407,7 +469,7 @@ mod tests {
         let root = sim_core::scratch::Scratch::short("sim-api-android-park-records");
         let records = Records::at(root.join("android"));
         assert!(!records.any(), "no directory yet");
-        let r = Record { avd: "spare-1".into(), pid: 7, since_s: 1_795_000_000, lead_ns: -5, wall_skew_s: None };
+        let r = Record { avd: "spare-1".into(), pid: 7, since_s: 1_795_000_000, lead_ns: -5, wall_skew_s: None, balloon_before_mib: None };
         let lock = records.lock("spare-1").expect("lock");
         records.write(&r).expect("write");
         drop(lock);
@@ -492,6 +554,40 @@ mod tests {
         assert_eq!((&u["parked"], &u["frozen_ms"], &u["ready_ms"]), (&json!(false), &Value::Null, &Value::Null), "{u}");
     }
 
+    /// `balloon_mib` (#2719): the balloon is inflated before the freeze, so the parked guest holds
+    /// that much less of the host, and the unpark gives the prior target back.
+    #[test]
+    #[cfg(unix)]
+    fn a_park_with_balloon_mib_inflates_first_and_the_unpark_lets_it_go() {
+        let (android, _root, records) = rig("balloon");
+        let n = "pk-balloon";
+        let emu = fake_emulator(&android, n);
+        let d = android.device(n).expect(n);
+        let memory = |emu: &FakeEmulator| -> Vec<String> {
+            emu.console
+                .lock()
+                .expect("console")
+                .iter()
+                .filter(|c| c.starts_with("memory") || c.starts_with("clock freeze"))
+                .cloned()
+                .collect()
+        };
+        let r = park_in(&records, &android, &d, &json!({"force": true, "balloon_mib": 1024}), unsettled).expect("park");
+        assert_eq!((&r["balloon"]["target_mib"], &r["balloon"]["balloon_bytes"]), (&json!(1024), &json!(1u64 << 30)), "{r}");
+        let order = memory(&emu);
+        let target = order.iter().position(|c| c == "memory target 1024").expect("target set");
+        assert!(target < order.iter().position(|c| c == "clock freeze").expect("frozen"), "inflated before the freeze: {order:?}");
+        assert_eq!(records.read(n).expect("read").expect("record").balloon_before_mib, Some(0));
+        let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
+        assert_eq!(u["balloon_target_mib"], json!(0), "{u}");
+        assert_eq!(memory(&emu).last().map(String::as_str), Some("memory target 0"));
+        // Bad values are refused before anything is asked of the device.
+        for bad in [json!("lots"), json!(-1)] {
+            let e = park_in(&records, &android, &d, &json!({"force": true, "balloon_mib": bad}), unsettled).expect_err("bad");
+            assert!(e.contains("balloon_mib"), "{e}");
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn an_unpark_after_a_long_freeze_steps_the_wall_clock_or_says_why_not() {
@@ -516,13 +612,17 @@ mod tests {
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
         let lock = records.lock(n).expect("lock");
-        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None }).expect("write");
+        records
+            .write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None, balloon_before_mib: None })
+            .expect("write");
         drop(lock);
         // A method that needs the device finds the record stale and drops it.
         assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Untouched));
         assert_eq!(records.read(n).expect("read"), None);
         let lock = records.lock(n).expect("lock");
-        records.write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None }).expect("write");
+        records
+            .write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_s: None, balloon_before_mib: None })
+            .expect("write");
         drop(lock);
         let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
         assert_eq!((&u["parked"], &u["stale_record"], &u["parked_s"]), (&json!(false), &json!(true), &Value::Null), "{u}");

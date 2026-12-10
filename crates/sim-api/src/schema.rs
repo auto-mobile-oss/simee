@@ -384,6 +384,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
+        // boot, boot_many and park on Android (#2719): a balloon, and what it holds.
+        "balloon" => Bool,
+        "balloon_mib" => Int,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,

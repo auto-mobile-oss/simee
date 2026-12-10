@@ -141,3 +141,35 @@ pub fn system_img_erofs(dir: &Path, footer: bool) -> (PathBuf, u64, u64) {
     std::fs::write(&img, &disk).expect("disk");
     (img, at as u64, len)
 }
+
+/// A system image in `dir` (`system.img`) whose super holds an EROFS `system_dlkm` with `files`
+/// in `/lib/modules`, as API 35 and later images keep their GKI modules (#2719).
+pub fn system_img_dlkm(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, image};
+    let ctx = "u:object_r:system_dlkm_file:s0";
+    let kids = files.iter().map(|(n, b)| ((*n).to_owned(), Node::File(ctx, b.to_vec()))).collect();
+    let lib = Node::Dir(ctx, vec![("modules".into(), Node::Dir(ctx, kids))]);
+    let (fs, _) = image(Node::Dir(ctx, vec![("lib".into(), lib)]), 1 << 20);
+    let (super_lba, at) = (2048u64, 2048u64);
+    let sectors = super_lba + at + fs.len() as u64 / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    let meta = lp(&[("system_dlkm", &[(at, fs.len() as u64 / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let o = s + (at * 512) as usize;
+    disk[o..o + fs.len()].copy_from_slice(&fs);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
+/// A ramdisk as the SDK ships one (the legacy LZ4 frame) whose first stage loads `load`'s modules
+/// with `dep`'s dependencies.
+pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {
+    crate::debug_boot::lz4_legacy(&sim_core::initramfs::archive(&[
+        ("init", b"\x7fELF"),
+        ("lib/modules/modules.load", load.as_bytes()),
+        ("lib/modules/modules.dep", dep.as_bytes()),
+        ("lib/modules/virtio_mmio.ko", b"mmio"),
+    ]))
+}

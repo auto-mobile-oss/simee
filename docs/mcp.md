@@ -170,7 +170,7 @@ crate:
   reads are scanned from their source, since that backend only builds on macOS.
 - The output schema says what the result is (`sim_api::output_schema`, from a line per method in
   `crates/sim-api/src/outputs.rs`, which a test checks against the results of fake Android devices
-  and the listings), and every result carries it as `structuredContent` beside the JSON text. A
+  and the listings), and every result carries it as `structuredContent` beside the JSON text (a one-line summary instead, for a big result, when `SIMEE_MCP_SHORT_TEXT=1`). A
   method with nothing to report answers `ok` and `{}`. For the current revision `structuredContent`
   is the result as it is (an array for `devices`); for 2025-11-25 and 2025-06-18 it is an object,
   with anything else under `result`, and the output schema says the same. 2025-03-26 has no output
@@ -208,7 +208,7 @@ crate:
   the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
-  `structuredContent`.
+  `structuredContent` (the text a summary line with `SIMEE_MCP_SHORT_TEXT=1`, for a big result).
 - `screenshot` and `contrast_check` take `simulate` (a color-vision deficiency or `blur`) and `severity`: the image, and for `contrast_check` the judgment, are of the screen as that viewer sees it, computed on the host (docs/api.md "screenshot").
 - `contrast_check` is held to the same rule: no `path`, and each annotated PNG (one per appearance
   with `appearance: both`) is an image block, so the findings, a few lines of JSON, are the only
@@ -564,8 +564,9 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,000 bytes, about 8,000 tokens: the list was 29,762 bytes
-  when it was set, so a few tools fit and a dozen don't);
+- a hard ceiling, `core_budget_bytes` (32,200 bytes, about 8,050 tokens: the list was 29,762 bytes
+  when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
+  `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -659,7 +660,7 @@ reverse):
 | `hang_watch` | iOS (Android's ANRs are in `crash_reports`, with the blocking stack) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `repair_input` | iOS (brings back the legacy HID path after Xcode 27's Device Hub switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task, which sends the app in front to the background. You rarely need it: while the flag is set, touches, keys and buttons go through `dtuhidd` itself, and only what it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay and Vision touches and keys) fails with an error naming `dtuhidd`; `repair: true` on an input call repairs first (10 to 45 s inline: only `type` runs as a task) and sends it the legacy way; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
-| `park`, `unpark` | Android, iOS (iOS: a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; Android on simee's emu: the guest's clock frozen with the console's `clock freeze` and resumed, its wall clock then set to host time plus the skew recorded at the park. A device tool that needs the device running unparks it first and says `unparked: true` (with a `warning` when the readiness wait ran out or the clock wasn't stepped); `info` and `screen` and `screenshot` answer with `parked: true` on iOS (`processes` answers as usual), `info` and `thumbnail` on Android, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
+| `park`, `unpark` | Android, iOS (iOS: a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; Android on simee's emu: the guest's clock frozen with the console's `clock freeze` and resumed, its wall clock then set to host time plus the skew recorded at the park; `balloon_mib` inflates the balloon of a device booted with `balloon` before the freeze, and the unpark gives the prior target back. A device tool that needs the device running unparks it first and says `unparked: true` (with a `warning` when the readiness wait ran out or the clock wasn't stepped); `info` and `screen` and `screenshot` answer with `parked: true` on iOS (`processes` answers as usual), `info` and `thumbnail` on Android, and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
 
@@ -861,6 +862,8 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `fault`
 - `audio_transcribe`
 - `foreground`
+- `a11y_tree`
+- `a11y_element`
 - `wake_and_unlock`
 - `biometric`
 - `keyboard`
@@ -975,14 +978,16 @@ inside a device's boot (settled), bytes for `install`, `export` and `import`, an
 `memtools.rs`) and are not here yet.
 - A `boot`, `boot_many`, `create` or `clone` result carries `admission` (and `pacing`) in
   `structuredContent` only; the text is one line, such as `ok (admit)`, so it doesn't repeat them.
-- A result over 4 KB of JSON (an `observe` tree, `logs`, `devices`, `info`) is not sent twice to a
-  current-revision client: the text is one line, such as `ok: 1432 nodes, 3 windows; full result in
-  structuredContent`, and the whole result is `structuredContent`. Clients on the older revisions,
-  which may not read `structuredContent`, keep the full JSON as text, and so does any result at or
-  under 4 KB. The gate is the request's era: the current revision requires clients to accept
-  `structuredContent`, and MCP has no finer capability flag to check. It halves the bytes of each such
-  result (Linux VM, unoptimized build: 100 nodes 27.0 KB to 13.6 KB, 500 nodes 136.6 KB to 68.4 KB,
-  2000 nodes 553.6 KB to 276.9 KB).
+- A result's text is its full JSON by default, because the specification only says a server
+  returning `structuredContent` SHOULD also return the JSON as text, and a host may pass the model
+  nothing but `content`. A server started with `SIMEE_MCP_SHORT_TEXT=1` (or `true`) sends a
+  current-revision client a result over 4 KB of JSON (an `observe` tree, `logs`, `devices`, `info`) as
+  one line of text and the whole result as `structuredContent`, such as `ok: 1432 nodes, 3 windows;
+  full result in structuredContent`. The line keeps every top-level scalar (`next_cursor`, `total`,
+  `truncated`, ids): `ok: 100 items, next_cursor="c-42", total=900; full result in structuredContent`.
+  Use it only with a host that reads `structuredContent`. Older revisions and results at or under
+  4 KB always keep the full text. It halves the bytes of each such result (Linux VM, unoptimized
+  build: 100 nodes 27.0 KB to 13.6 KB, 500 nodes 136.6 KB to 68.4 KB, 2000 nodes 553.6 KB to 276.9 KB).
 - At most 8 task calls run at once; a ninth is refused with a tool error until one ends. A
   canceled task's call counts until it has stopped (an install until it ends), so cancelling
   makes room only as calls stop. Finished tasks are kept for an hour.

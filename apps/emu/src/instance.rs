@@ -980,6 +980,10 @@ pub struct BootPlan {
     /// the system disk with [`Self::system_ca`]'s writes, or why this boot goes without them. None
     /// when no fix is for the image's API level.
     pub vendor_fix: Option<std::result::Result<emu_avd::vendor_fix::Patch, String>>,
+    /// `-balloon` (#2719): the balloon's driver from the image (`emu_avd::balloon_driver`), which
+    /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
+    /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
+    pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
 }
 
 impl BootPlan {
@@ -1049,7 +1053,16 @@ impl BootPlan {
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             system_ca: system_ca(avd),
             vendor_fix: emu_avd::vendor_fix::for_avd(avd),
+            // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
+            balloon_driver: (opts.balloon && !avd.is_x86_64())
+                .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
         };
+        if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
+            // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
+            // kernel's default (4 MiB blocks) reports nothing on a settled guest. Kernels from 6.0
+            // keep a value set here when the driver registers; 5.15 (API 33) overwrites it.
+            plan.cmdline.push_str(&format!(" page_reporting.page_reporting_order={order}"));
+        }
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
         if simulated_mic(avd.api_level(), plan.hda) {
             bc.set(SIMULATE_INPUT, "1");
@@ -1123,11 +1136,26 @@ impl BootPlan {
     }
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
-    /// then the bootconfig block (which must come last).
+    /// then `-balloon`'s driver archive, then the bootconfig block (which must come last). A driver
+    /// that can't go in is said on stderr and the boot goes on without it.
     #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
+        let balloon = match &self.balloon_driver {
+            Some(Ok(driver)) => match driver.archive(&initrd) {
+                Ok(archive) => archive,
+                Err(why) => {
+                    eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
+                    None
+                }
+            },
+            Some(Err(why)) => {
+                eprintln!("emu: -balloon: the driver isn't loaded at boot: {why}; a root shell can load it (`memory`)");
+                None
+            }
+            None => None,
+        };
         match &self.debug_boot {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1139,6 +1167,7 @@ impl BootPlan {
                 );
             }
         }
+        initrd.extend(balloon.unwrap_or_default());
         if !self.bootconfig.entries().is_empty() {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
@@ -1223,6 +1252,15 @@ impl std::fmt::Display for BootPlan {
             Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
             Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
             _ => {}
+        }
+        match &self.balloon_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                let release = d.release.as_deref().map(|r| format!(" ({r})")).unwrap_or_default();
+                writeln!(f, "balloon   {} from {}{release}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -2389,6 +2427,49 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let err = refused.initrd().expect_err("no match").to_string();
         assert!(err.contains("emu -provision 36 -tag google_apis -abi arm64-v8a"), "{err}");
         assert!(refused.to_string().contains("-debug-boot refused"));
+    }
+
+    /// `-balloon` loads the balloon's driver at first stage from the image's own system_dlkm, with
+    /// no root (#2719), and sizes free page reporting to the host's page on the command line.
+    #[test]
+    fn balloon_appends_the_images_driver_to_the_first_stage_module_list() {
+        const KO: &[u8] = b"\x7fELF\0vermagic=6.6.66-android15-8-gd0c43a640eab-ab13812146-4k SMP preempt mod_unload aarch64\0";
+        let s = sdk("balloon-driver");
+        let dir = s.root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio_balloon.ko", KO), ("modules.dep", b"")]);
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let avd = s.env.load("phone").expect("load");
+
+        // Off by default: the image's ramdisk as it is, the kernel's own reporting order.
+        let normal = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(normal.balloon_driver.is_none());
+        assert!(!normal.cmdline.contains("page_reporting"), "{}", normal.cmdline);
+        assert!(normal.initrd().expect("initrd").starts_with(&ramdisk));
+
+        let plan = BootPlan::new(&avd, &Opts { balloon: true, ..Opts::default() }, None);
+        assert!(plan.cmdline.contains(" page_reporting.page_reporting_order=2"), "{}", plan.cmdline);
+        let driver = plan.balloon_driver.clone().expect("asked").expect("found");
+        assert_eq!(driver.partition, "system_dlkm");
+        assert!(plan.to_string().contains("balloon   virtio_balloon.ko from system_dlkm"), "{plan}");
+        // The image's ramdisk, then the driver's archive, then the bootconfig.
+        let initrd = plan.initrd().expect("initrd");
+        let added = driver.archive(&ramdisk).expect("ramdisk").expect("added");
+        assert!(initrd.starts_with(&ramdisk) && initrd[ramdisk.len()..].starts_with(&added));
+        assert!(initrd.ends_with(b"#BOOTCONFIG\n"));
+        let mut unpacked = emu_avd::debug_boot::unlz4_legacy(&ramdisk).expect("image");
+        unpacked.extend(emu_avd::debug_boot::unlz4_legacy(&added).expect("added"));
+        let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+        assert_eq!(sim_core::initramfs::file(&es, "lib/modules/modules.load"), Some(&b"virtio_mmio.ko\nvirtio_balloon.ko\n"[..]));
+        assert_eq!(sim_core::initramfs::file(&es, "lib/modules/virtio_balloon.ko"), Some(KO));
+
+        // An image without the module still boots with the balloon; the plan says why it waits.
+        emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);
+        let missing = BootPlan::new(&avd, &Opts { balloon: true, ..Opts::default() }, None);
+        assert!(matches!(missing.balloon_driver, Some(Err(_))));
+        assert!(!missing.cmdline.contains("page_reporting"));
+        assert_eq!(missing.initrd().expect("boots").len(), normal.initrd().expect("initrd").len());
+        assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
     #[test]

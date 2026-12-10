@@ -2532,12 +2532,23 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on a simulator (#671): the host's accessibility translator reads
-/// the frontmost app in points; the screen's width in pixels says the scale, so bounds come out
-/// in the space `tap` takes.
+/// Which reader `a11y_tree` and `a11y_element` use on a simulator (#2746).
+#[derive(Clone, Copy)]
+enum A11yReader {
+    /// observe's in-device helper (`crate::observe_ios::on_screen`): the device's kept helper, or
+    /// one started for the call. Its windows are already in screen pixels.
+    Helper,
+    /// The host's accessibility translator (`Device::accessibility_tree`, #671): the frontmost
+    /// app in points; the screen's width in pixels says the scale.
+    Translator,
+}
+
+/// `a11y_tree` and `a11y_element` on a simulator: the frontmost app's tree in the space `tap`
+/// takes, read by `reader`.
 struct A11yTarget<'a> {
     s: &'a mut Session,
     p: &'a Value,
+    reader: A11yReader,
 }
 
 impl crate::a11y::Target for A11yTarget<'_> {
@@ -2546,8 +2557,18 @@ impl crate::a11y::Target for A11yTarget<'_> {
             return Err("`app` isn't supported on iOS: the tree is the frontmost app's; launch it first".into());
         }
         let device = self.s.device(self.p)?;
+        if device.state() != DeviceState::Booted {
+            return Err(format!("{} isn't booted", device.info().name));
+        }
+        let (width, height) = screen_size(self.s, self.p)?;
+        if let A11yReader::Helper = self.reader {
+            let o = crate::observe_ios::on_screen(self.s.set()?, &device.info().udid)?;
+            let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
+            let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
+            let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
+            return Ok(crate::a11y::Reading { tree, source: "axserver", scale });
+        }
         let root = device.accessibility_tree().map_err(err)?;
-        let (width, _) = screen_size(self.s, self.p)?;
         let points = root.frame.map(|f| f.width).filter(|w| *w > 0.0).ok_or("the accessibility tree has no application frame")?;
         let scale = f64::from(width) / points;
         if !(0.5..=8.0).contains(&scale) {
@@ -5539,7 +5560,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "frame_stats" => frame_stats(s, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
-        "a11y_tree" | "a11y_element" => crate::a11y::run(&mut A11yTarget { s, p }, method, p),
+        // Native: observe's in-device helper; stock: the host's accessibility translator (#2746).
+        "a11y_tree" | "a11y_element" => crate::backend::run(
+            method,
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Helper }, method, p)),
+            (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Translator }, method, p)),
+        ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
         "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),
