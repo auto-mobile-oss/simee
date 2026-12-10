@@ -154,13 +154,16 @@ mod tests {
         }
     }
 
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     type ParameterSets = Option<(Vec<u8>, Vec<u8>)>;
 
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     /// A moving gradient with a hard edge: enough that the encoder splits work across slices.
     fn picture(n: u32, (w, h): (u32, u32)) -> Vec<u8> {
         (0..w * h).flat_map(|i| [((i % w + n * 7) % 256) as u8, ((i / w + n * 3) % 256) as u8, (i % 97) as u8, 255]).collect()
     }
 
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     fn take(size: (u32, u32)) -> (Vec<Vec<u8>>, ParameterSets) {
         let mut e = RgbaEncoder::new(size, 30, 30).expect("encoder");
         let mut out = Vec::new();
@@ -171,11 +174,10 @@ mod tests {
         (out, e.parameter_sets())
     }
 
+    // OpenH264 only: VideoToolbox's bytes are its own.
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
     #[test]
     fn the_same_pictures_encode_to_the_same_bytes_and_parameter_sets() {
-        if !available() {
-            return;
-        }
         let (a, b) = (take((1280, 800)), take((1280, 800)));
         assert!(a.1.is_some(), "a keyframe is out");
         assert_eq!(a.1, b.1, "parameter sets");
