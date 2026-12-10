@@ -58,6 +58,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms, screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
+| [CLI cold start](#cli-cold-start) | forwarded `screenshot` 4.66 ms, `--version` 3.48 ms | simee before: 6.62, 3.56 ms | Linux VM (cloud), 4-vCPU Xeon, 2026-12-10 | `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline …` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
 | [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
 | [Emulator internals](#emulator-internals) | before/after rows | | various | see the section |
@@ -874,6 +875,31 @@ Median of 50 calls (5 rounds of 10); the SDK emulator booted with `-no-snapshot-
 simee reads emu's display socket, which the SDK emulator doesn't have, so the SDK emulator's only
 command is `adb screencap`. Reproduce: `scripts/bench/android-command.sh --rounds 5 --calls 10`,
 then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
+
+### CLI cold start
+
+What one `simee` process costs a script step besides the device (#3017). Linux VM (cloud): a
+4-vCPU Xeon @ 2.10 GHz, 15.7 GB, Ubuntu 24.04.5 (kernel 6.18), not the Mac the sections around it
+use. Release builds of simee d811722 (before) and d811722 with the clap fast path (after),
+2026-12-10, quiet gate passed (1-minute load 0.73 to 0.85). Medians of 5 rounds, each the median
+of 30 runs after 5 warm-ups (hyperfine `-N`), the builds alternating. The screenshot is forwarded
+to that build's `simee serve` on a private socket, with a fake emu console behind it that writes
+a 2x1 PNG at once, so the row is the CLI process and one socket round trip, not a device:
+
+| Command | simee | simee before |
+| --- | --- | --- |
+| `simee screenshot <avd> <file>`, forwarded | 4.66 ms | 6.62 ms |
+| `simee --version` | 3.48 ms | 3.56 ms |
+| `simee help` | 4.39 ms | 4.22 ms |
+| `/bin/true` (starting any process) | 1.32 ms | |
+
+Before the change, every command built clap's whole tree (every subcommand's arguments) before
+looking at one: `perf stat` on the forwarded screenshot counted 4.68 ms of task clock and 855
+page faults; with the hot commands (`screenshot`, `tap`, `swipe`, `button`, `type`, `key`,
+`open-url`, `launch`, `terminate`) parsed without the tree when they carry only positional
+arguments, 2.73 ms and 366. `--version`, `help` and any command with a flag still build it, so
+their rows don't move. Reproduce: `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline
+<before>/simee`, then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
 ### Frame pacing, iOS
 

@@ -71,6 +71,7 @@ build-times|host|build-times.sh|Build times (local)
 cargo-host|host|cargo-host.sh|Cloud agent hosts
 desktop-environment|host|environment.sh|Desktop: environment effects
 mcp-build|host|mcp-build.sh|MCP server
+cli-start|host|cli-start.sh|CLI cold start
 EOF
 }
 only=""

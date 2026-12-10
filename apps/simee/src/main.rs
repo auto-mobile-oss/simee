@@ -12,6 +12,7 @@ mod autostart;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
+mod fast_args;
 mod mcp_install;
 mod mcp_safety;
 mod observe_cli;
@@ -1939,7 +1940,12 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse_from(help_for_exec(std::env::args_os()));
+    let args = help_for_exec(std::env::args_os());
+    // The hot commands in their plain form skip building clap's whole tree (#3017).
+    let cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
+        Some(cli) => cli,
+        None => Cli::parse_from(args),
+    };
     let set = command_set(cli.set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
