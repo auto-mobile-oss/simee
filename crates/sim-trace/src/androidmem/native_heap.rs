@@ -214,6 +214,9 @@ mod tests {
     use super::*;
 
     const DUMP: &str = include_str!("../../testdata/androidmem/native-heap-api35.txt");
+    /// A real `am dumpheap -n` of the leak app (`crates/sim-android/testdata/leakapp`) launched with
+    /// `malloc_stack_logging` on an API 35 `google_apis` AVD (#698), trimmed (see the README).
+    const CAPTURED: &str = include_str!("../../testdata/androidmem/native-heap-api35-captured.txt");
 
     #[test]
     fn a_dump_reads_its_header_sites_and_maps() {
@@ -254,6 +257,50 @@ mod tests {
         assert_eq!(s.iter().map(|x| x.bytes).sum::<u64>(), d.live_bytes());
         let mixed = s.iter().find(|x| x.sizes.len() > 1).expect("a stack with two sizes");
         assert_eq!(mixed.sizes, vec![(4096, 9), (128, 4)]);
+    }
+
+    #[test]
+    fn a_captured_dump_has_the_leak_apps_4096_by_50_site() {
+        let d = parse(CAPTURED).expect("parse");
+        assert_eq!((d.version.as_str(), d.total_bytes, d.record_count), ("1.2", 12_523_557, 15));
+        assert_eq!(d.sites.len(), 15);
+        // The record the device run asserts: 50 live blocks of 4096 bytes, from before the fork.
+        let leak_a = d.sites.iter().find(|s| s.size == 4096 && s.count == 50).expect("the 4096 x 50 site");
+        assert!(leak_a.zygote);
+        assert_eq!(leak_a.frames, vec![0x77_7dec_c61c, 0x74_d9be_505c, 0x74_d9be_5028, 0x74_de17_8f70, 0x74_de57_e408]);
+        let stacks = d.stacks();
+        let a = stacks.iter().find(|s| s.bytes == 4096 * 50).expect("leakA's stack");
+        assert_eq!((a.count, a.zygote_count, a.sizes.clone()), (50, 50, vec![(4096, 50)]));
+        // Innermost first: libc's malloc, then libleak.so at +0x405c and +0x4028 in the file.
+        let image = |f: &Frame| f.image.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_owned());
+        assert_eq!(image(&a.frames[0]).as_deref(), Some("libc.so"));
+        assert_eq!((image(&a.frames[1]).as_deref(), a.frames[1].offset), (Some("libleak.so"), Some(0x405c)));
+        assert_eq!((image(&a.frames[2]).as_deref(), a.frames[2].offset), (Some("libleak.so"), Some(0x4028)));
+        assert_eq!(image(&a.frames[3]).as_deref(), Some("libart.so"));
+    }
+
+    #[test]
+    fn a_captured_dump_has_the_8192_site_whose_records_fold_into_one_stack() {
+        let d = parse(CAPTURED).expect("parse");
+        // One leak stays reachable, so the capture has 29 live blocks, in two records (1 and 29).
+        let b = d.stacks().into_iter().find(|s| s.sizes == vec![(8192, 30)]).expect("leakB's stack");
+        assert_eq!((b.count, b.bytes), (30, 8192 * 30));
+        assert_eq!((b.frames[1].offset, b.frames[2].offset), (Some(0x40d0), Some(0x409c)));
+        assert!(b.frames[1].image.as_deref().is_some_and(|p| p.ends_with("/lib/arm64/libleak.so")));
+    }
+
+    #[test]
+    fn a_captured_dump_orders_stacks_by_bytes_and_keeps_its_header_apart_from_the_trim() {
+        let d = parse(CAPTURED).expect("parse");
+        let s = d.stacks();
+        assert!(s.windows(2).all(|w| w[0].bytes >= w[1].bytes));
+        assert_eq!(s.iter().map(|x| x.bytes).sum::<u64>(), d.live_bytes());
+        // The header's total is the whole process's; the trim keeps 15 of its 11 765 records.
+        assert!(d.live_bytes() < d.total_bytes);
+        assert_eq!(s[0].bytes, 375_080);
+        assert_eq!(d.maps.iter().filter(|m| m.path.as_deref().is_some_and(|p| p.ends_with("/libleak.so"))).count(), 3);
+        // Every captured pc is in a kept mapping or has none (the trim dropped the others').
+        assert!(d.frame(0x77_7dec_c61c).image.is_some());
     }
 
     #[test]

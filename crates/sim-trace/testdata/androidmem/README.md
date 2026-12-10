@@ -28,6 +28,25 @@ targetSdk 28). The others came first, with no emulator at hand.
   README (android.googlesource.com/platform/system/memory/libmemunreachable), verbatim. The format's other lines (`referencing`, `similar`, contents,
   `Failed to get unreachable memory`) are tested from `Leak::ToString` and
   `GetUnreachableMemoryString` in that directory's `MemUnreachable.cpp`.
+The `native-heap-api35-captured.txt`, `*-api34-*`, `*-api35-*` and `*-playstore-*` files are from the
+device lane dv-dl (2026-12-09, main f7170e113, `emu` AVDs API 34 and 35 `google_apis` (userdebug) and
+API 36 `google_apis_playstore` (user), arm64; #698, #699). The app is the repo's `leakapp`
+(`crates/sim-android/testdata/leakapp`, package `com.rl01.leak`, debuggable). No host path or serial is in them.
+
+- `native-heap-api35-captured.txt`: a real `am dumpheap -n` of the leak app launched with
+  `malloc_stack_logging` (what `mem_alloc_sites` runs), trimmed from 11 765 records to 15 (the
+  4096 x 50 site, the 8192 site's two records, 12 large others) and to the mappings of libleak.so,
+  libc.so, libart.so and boot.oat. `Total memory` is the whole process's; `Allocation records` is the
+  15 kept. Records, pcs and the build fingerprint are verbatim.
+- `smaps-api34-google-apis-excerpt.txt`, `smaps-api35-google-apis-excerpt.txt`: the first whole
+  mapping block of each kind of name out of the leak app's `su 0 cat /proc/<pid>/smaps` (about 3 000
+  blocks, 2 MB each), in order. API 35's has a `[page size compat]` guard: 4 KiB, `---p`, every
+  counter 0 (507 of them in the whole file).
+- `smaps_rollup-api34-google-apis.txt`, `smaps_rollup-api35-google-apis.txt`: the same processes'
+  `smaps_rollup`, verbatim.
+- `smaps-api36-playstore-no-su.txt`: what the same read prints on the user build (no `su`).
+- `meminfo-d-api34-google-apis-leakapp.txt`, `meminfo-d-api35-google-apis-leakapp.txt`,
+  `meminfo-d-api36-playstore-leakapp.txt`: `dumpsys meminfo -d <pid>` of the leak app on each image, verbatim.
 - hprof: no dump is committed (the test app's is 42 MB: the boot image's objects are in every one).
   `hprof.rs`'s tests build a file with the record layout `art/runtime/hprof/hprof.cc` writes
   (identifier size 4) and one in the JVM's layout (identifier size 8); `mem_heap` read the device's

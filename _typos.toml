@@ -12,6 +12,8 @@ extend-exclude = [
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
   "crates/sim-trace/testdata/xctrace-*.xml",
+  # smaps excerpts of API 34 and 35 emulators (#698): hex addresses (`72dbe00000`) as the kernel prints them.
+  "crates/sim-trace/testdata/androidmem/smaps-*.txt",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
