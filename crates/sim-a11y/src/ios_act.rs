@@ -648,9 +648,11 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     let whole = w.bounds.unwrap_or(screen);
     // In a remote view placed in the window (#2838), the view is the service's window: an element
     // of it spanning the view (the service's root and the containers it stacks over it, the share
-    // sheet's floating `Toolbar` on iOS 27.2) draws nothing of its own there either.
+    // sheet's floating `Toolbar` on iOS 27.2) draws nothing of its own there either. A dimming view
+    // still covers ([`dims`]), as in [`host`].
     let view = lineage.iter().rev().find(|n| n.native.contains_key("remote_offset")).and_then(|n| n.bounds);
-    let in_view = |n: &A11yNode| view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
+    let in_view =
+        |n: &A11yNode| !dims(n) && view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
     let mut path = Vec::new();
     if !top(&w.root, x, y, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;

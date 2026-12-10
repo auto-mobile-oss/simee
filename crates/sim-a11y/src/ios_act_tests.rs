@@ -515,6 +515,37 @@ fn a_share_sheet_item_placed_in_the_windows_space_is_pressed_inside_its_box() {
 }
 
 #[test]
+fn a_dimming_view_spanning_a_placed_remote_view_still_covers() {
+    // The spanning exemption inside a placed remote view (#2838) leaves dimming views covering,
+    // as `host` does for the app's own window.
+    fn holds_news(n: &A11yNode) -> bool {
+        (n.role == Role::ListItem && n.label.as_deref() == Some("News")) || n.children.iter().any(holds_news)
+    }
+    fn has_remote(n: &A11yNode) -> bool {
+        n.native.contains_key("remote_offset") || n.children.iter().any(has_remote)
+    }
+    // The innermost placed remote view holding News.
+    fn remote_host(n: &mut A11yNode) -> Option<&mut A11yNode> {
+        if !holds_news(n) {
+            return None;
+        }
+        if n.children.iter().any(|c| holds_news(c) && has_remote(c)) {
+            return n.children.iter_mut().find_map(remote_host);
+        }
+        n.native.contains_key("remote_offset").then_some(n)
+    }
+    let mut o = capture("share");
+    let host = o.windows.iter_mut().find_map(|w| remote_host(&mut w.root)).expect("a placed remote view");
+    // Over the whole window, so it spans the remote view and every point of the item.
+    let mut dim = boxed(Role::Group, "dim", "app/UIWindow[0]/remote/dim", (0, 0, 1206, 2622), vec![]);
+    dim.native.insert("class".into(), json!("UIDimmingView"));
+    dim.native.insert("remote_view".into(), json!(true));
+    host.children.push(dim);
+    let (id, news) = find(&o, "MobileSafariWindow", &|n| n.role == Role::ListItem && n.label.as_deref() == Some("News"));
+    assert_eq!(covered_by(press_point(&o, id, news, IPHONE_17, 0)).label.as_deref(), Some("dim"));
+}
+
+#[test]
 fn a_node_a_remote_view_draws_is_not_pressed() {
     // The sheet's Copy box is in the sheet's space (an answer observe couldn't place: no
     // `remote_view`): its center (182, 952) is the page behind.
