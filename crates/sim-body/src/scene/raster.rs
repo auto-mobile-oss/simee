@@ -30,7 +30,7 @@ pub const MAX_SIDE: u32 = 4096;
 /// The shortest.
 pub const MIN_SIDE: u32 = 16;
 /// Samples per pixel along each axis when a render doesn't say (any size: a render is drawn in
-/// bands of at most [`BAND_SAMPLES`] samples, so a 4K frame supersamples as a small one does).
+/// bands of at most `BAND_SAMPLES` samples, so a 4K frame supersamples as a small one does).
 pub const DEFAULT_SUPERSAMPLE: u32 = 2;
 /// The most samples along each axis a render may take per pixel.
 pub const MAX_SUPERSAMPLE: u32 = 4;
