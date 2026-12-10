@@ -146,6 +146,7 @@ mod tasks;
 mod thumbnail;
 mod tooling;
 mod transcode;
+mod transcribe;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;

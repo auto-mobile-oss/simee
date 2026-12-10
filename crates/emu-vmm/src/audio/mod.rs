@@ -1,5 +1,5 @@
 //! Host audio for the virtio-snd card: guest PCM to and from stereo `f32` frames, rate
-//! conversion, and the lock-free rings between the card's worker and the host's audio callbacks.
+//! conversion (sim-core's [`Resampler`]), and the lock-free rings between the card's worker and the host's audio callbacks.
 //!
 //! Playback: the worker decodes each buffer the guest queues into the stream's [`Ring`] at the
 //! guest's rate; the host output callback ([`host`]) pulls from it through a [`Reader`] at the
@@ -90,8 +90,8 @@ impl Format {
     }
 }
 
-/// One stereo frame: left, right.
-pub type Frame = [f32; 2];
+/// One stereo frame and the rate converter, shared with front ends through sim-core (#2952).
+pub use sim_core::resample::{Frame, Resampler};
 
 /// Decodes interleaved guest PCM (`channels` 1 or 2) into stereo frames appended to `out`; mono
 /// goes to both sides. A trailing partial frame is ignored.
@@ -271,39 +271,6 @@ impl Ring {
     }
 }
 
-/// Linear-interpolating rate converter over a stream of stereo frames.
-#[derive(Clone, Debug)]
-pub struct Resampler {
-    /// Input frames per output frame.
-    step: f64,
-    /// Position between `prev` (0) and `next` (1).
-    t: f64,
-    prev: Frame,
-    next: Frame,
-}
-
-impl Resampler {
-    pub fn new(from_hz: u32, to_hz: u32) -> Resampler {
-        // t = 2: the first output pulls two input frames and is exactly the first one.
-        Resampler { step: f64::from(from_hz.max(1)) / f64::from(to_hz.max(1)), t: 2.0, prev: [0.0; 2], next: [0.0; 2] }
-    }
-
-    /// The next output frame, pulling input frames as needed; None (with nothing consumed past
-    /// what was pulled) when `pull` runs dry.
-    pub fn next(&mut self, mut pull: impl FnMut() -> Option<Frame>) -> Option<Frame> {
-        while self.t >= 1.0 {
-            let n = pull()?;
-            self.prev = self.next;
-            self.next = n;
-            self.t -= 1.0;
-        }
-        let t = self.t as f32;
-        let out = [self.prev[0] + (self.next[0] - self.prev[0]) * t, self.prev[1] + (self.next[1] - self.prev[1]) * t];
-        self.t += self.step;
-        Some(out)
-    }
-}
-
 /// The most frames a [`Reader`] lets wait before it skips back: 200 ms at `hz`, or the guest's
 /// whole buffer (`buffer_frames`) and the prime when that is more, so a guest that keeps a large
 /// buffer queued isn't cut.
@@ -451,29 +418,6 @@ mod tests {
             }
         }
         producer.join().expect("producer");
-    }
-
-    #[test]
-    fn resamples_linearly() {
-        let ramp = |n: usize| (0..n).map(|i| [i as f32, 0.0]).collect::<Vec<_>>();
-        let run = |from: u32, to: u32, input: Vec<Frame>| {
-            let mut it = input.into_iter();
-            let mut rs = Resampler::new(from, to);
-            std::iter::from_fn(|| rs.next(|| it.next())).map(|f| f[0]).collect::<Vec<_>>()
-        };
-        assert_eq!(run(48_000, 48_000, ramp(4)), [0.0, 1.0, 2.0], "same rate: input, less the last frame held back");
-        assert_eq!(run(24_000, 48_000, ramp(3)), [0.0, 0.5, 1.0, 1.5], "doubling interpolates");
-        assert_eq!(run(48_000, 24_000, ramp(7)), [0.0, 2.0, 4.0], "halving takes every other frame");
-        // 44.1 kHz to 48 kHz: 441 frames in, about 480 out, monotone.
-        let out = run(44_100, 48_000, ramp(441));
-        assert!((478..=481).contains(&out.len()), "{}", out.len());
-        assert!(out.windows(2).all(|w| w[1] > w[0]));
-
-        // Running dry consumes nothing: the next call resumes where it stopped.
-        let mut rs = Resampler::new(1, 1);
-        assert_eq!(rs.next(|| None), None);
-        let mut src = vec![[1.0, 1.0], [2.0, 2.0]].into_iter();
-        assert_eq!(rs.next(|| src.next()), Some([1.0, 1.0]));
     }
 
     #[test]

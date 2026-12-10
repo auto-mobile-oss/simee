@@ -4,11 +4,14 @@
 //! 32-bit (24 bits left-justified in a `WAVE_FORMAT_EXTENSIBLE` header) or float samples. [`parse`]
 //! reads any of those into floats in -1..1, [`Pcm::stats`] measures them the way the iOS capture
 //! helper does (frames, duration, RMS, peak, dBFS), and [`peak_frequency`] finds the loudest tone,
-//! so a test can say that a known tone the guest played is in the capture.
+//! so a test can say that a known tone the guest played is in the capture. [`Pcm::mono_at`]
+//! brings a capture to the 16 kHz mono a speech model takes (`audio_transcribe`, #2952).
 //!
 //! Input is untrusted: chunk sizes are checked against the bytes there are, and a data chunk whose
 //! size is the streaming "unknown" (`0xFFFFFFFF`) or larger than the file (a capture that was
 //! never finalized) is read as far as the file goes.
+
+use crate::resample::Resampler;
 
 /// The samples of a WAV file, interleaved, as floats in -1..1.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +112,57 @@ impl Pcm {
         let c = usize::from(self.channels.max(1));
         self.samples.chunks_exact(c).map(|f| f.iter().sum::<f32>() / c as f32).collect()
     }
+
+    /// The channels averaged into one, at `rate` (a speech model's [`SPEECH_HZ`]). Going down,
+    /// a low-pass first keeps what is above the new Nyquist rate from folding into the band that
+    /// is kept; then [`Resampler`] interpolates. Every input frame counts: the last one isn't held
+    /// back.
+    pub fn mono_at(&self, rate: u32) -> Vec<f32> {
+        let mono = self.mono();
+        if rate == 0 || rate == self.rate || mono.is_empty() {
+            return mono;
+        }
+        let mono = if rate < self.rate { low_pass(&mono, 0.45 * f64::from(rate) / f64::from(self.rate)) } else { mono };
+        let last = mono[mono.len() - 1];
+        let mut input = mono.into_iter().chain(std::iter::once(last)).map(|s| [s, s]);
+        let mut rs = Resampler::new(self.rate, rate);
+        std::iter::from_fn(|| rs.next(|| input.next())).map(|f| f[0]).collect()
+    }
+}
+
+/// The rate a speech model (Whisper) takes its audio at.
+pub const SPEECH_HZ: u32 = 16_000;
+
+/// Taps of [`low_pass`]'s filter: odd, so it is centered on a sample.
+const LOW_PASS_TAPS: usize = 63;
+
+/// `samples` through a Hann-windowed sinc low-pass with its cutoff at `cutoff` cycles per sample
+/// (0..0.5), unity gain at DC, centered (no delay); the edges are padded with silence.
+fn low_pass(samples: &[f32], cutoff: f64) -> Vec<f32> {
+    let half = (LOW_PASS_TAPS / 2) as isize;
+    let mut taps: Vec<f64> = (-half..=half)
+        .map(|i| {
+            let x = i as f64;
+            let sinc = if i == 0 { 2.0 * cutoff } else { (2.0 * std::f64::consts::PI * cutoff * x).sin() / (std::f64::consts::PI * x) };
+            let hann = 0.5 + 0.5 * (std::f64::consts::PI * x / (half as f64 + 1.0)).cos();
+            sinc * hann
+        })
+        .collect();
+    let sum: f64 = taps.iter().sum();
+    taps.iter_mut().for_each(|t| *t /= sum);
+    let n = samples.len() as isize;
+    (0..n)
+        .map(|at| {
+            let mut acc = 0.0;
+            for (k, t) in taps.iter().enumerate() {
+                let i = at + k as isize - half;
+                if (0..n).contains(&i) {
+                    acc += t * f64::from(samples[i as usize]);
+                }
+            }
+            acc as f32
+        })
+        .collect()
 }
 
 /// The frequency in Hz of the strongest tone in `samples` (mono, at `rate`), from a Hann-windowed
@@ -221,6 +275,39 @@ pub fn tone_s16(hz: f64, rate: u32, channels: u16, seconds: f64, amplitude: f64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mono_at_the_same_rate_is_every_frame() {
+        let pcm = Pcm { rate: 16_000, channels: 2, samples: vec![0.5, -0.5, 0.25, 0.75, 1.0, 0.0] };
+        assert_eq!(pcm.mono_at(16_000), [0.0, 0.5, 0.5], "averaged, the last frame not held back");
+        assert_eq!(Pcm { rate: 16_000, channels: 1, samples: Vec::new() }.mono_at(SPEECH_HZ), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn a_48k_stereo_tone_becomes_16k_mono_with_its_frequency_and_level() {
+        let pcm = parse(&encode_s16(48_000, 2, &tone_s16(440.0, 48_000, 2, 1.0, 0.5))).expect("parse");
+        let speech = pcm.mono_at(SPEECH_HZ);
+        assert!((15_998..=16_000).contains(&speech.len()), "{}", speech.len());
+        let hz = peak_frequency(&speech, SPEECH_HZ).expect("a tone");
+        assert!((hz - 440.0).abs() < 2.0, "{hz}");
+        let rms = (speech.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / speech.len() as f64).sqrt();
+        assert!((rms - 0.5 / 2f64.sqrt()).abs() < 0.01, "a speech-band tone keeps its level: {rms}");
+    }
+
+    #[test]
+    fn going_down_filters_what_would_fold_into_the_speech_band() {
+        // 15 kHz at 48 kHz folds to 1 kHz at 16 kHz if samples are only picked.
+        let pcm = parse(&encode_s16(48_000, 1, &tone_s16(15_000.0, 48_000, 1, 0.5, 0.5))).expect("parse");
+        let speech = pcm.mono_at(SPEECH_HZ);
+        let rms = (speech.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / speech.len() as f64).sqrt();
+        assert!(rms < 0.5 / 2f64.sqrt() / 4.0, "at least 12 dB down: {rms}");
+    }
+
+    #[test]
+    fn going_up_interpolates() {
+        let pcm = Pcm { rate: 8_000, channels: 1, samples: vec![0.0, 1.0, 0.0] };
+        assert_eq!(pcm.mono_at(16_000), [0.0, 0.5, 1.0, 0.5, 0.0, 0.0]);
+    }
 
     #[test]
     fn a_tone_reads_back_with_its_level_and_frequency() {

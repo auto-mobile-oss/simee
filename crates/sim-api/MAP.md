@@ -67,6 +67,7 @@ the JSON-lines unix socket API:
 - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834)
 - `tooling_policy` and `tooling_pin` (`tooling/policy.rs`: `<state dir>/tooling.json`, the lock file)
 - `tooling_stage`
+- `transcribe.rs` (`audio_transcribe`, #2952: a WAV file on the host to 16 kHz mono, then a `Transcriber`; the path, language and model are checked before an engine loads; `transcribe/whisper_engine.rs` is Whisper on candle behind the `transcribe` feature, off by default; `transcribe/tests.rs` drives it with a fake engine)
 - `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport").
   The CLI, the socket and the desktop panel all go through it; add a capability here once and every surface gets it.
 - `ui_symbols.rs` (`ui_updates` on iOS, #734: each view's body file and line from the build's dSYM, found by parameter, beside the bundle or by Spotlight; `nm`, `swift-demangle` and `atos` with a timeout, cached by UUID)
