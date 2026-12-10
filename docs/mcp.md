@@ -977,7 +977,7 @@ inside a device's boot (settled), bytes for `install`, `export` and `import`, an
   makes room only as calls stop. Finished tasks are kept for an hour.
 - `tasks/update` only acknowledges: nothing a simee task does needs the client's input.
 
-`provision` (SDK downloads) and recording are not API methods, so they are not tools or tasks yet;
+`create {install: true}` (#2374) installs a missing Android system image through `tooling_install`: with no `confirm` it answers `needs_confirmation` and creates nothing; `confirm: true` (after asking a person) installs and creates, and `boot: true` boots the result, so one task call goes from nothing to a booted device. `emu -provision` (SDK downloads) and recording are not API methods, so they are not tools or tasks yet;
 when they become methods they join the list above by a one-line change.
 
 ## The device view (app)
