@@ -102,6 +102,12 @@ impl PixelDiff {
     pub fn is_empty(&self) -> bool {
         self.regions.is_empty()
     }
+
+    /// The mismatch score: the share of compared pixels that differ, 0 (the same) to 1 (every
+    /// one), anti-aliased and masked pixels left out. 0 when nothing was compared.
+    pub fn mismatch(&self) -> f64 {
+        if self.compared == 0 { 0.0 } else { self.differing as f64 / self.compared as f64 }
+    }
 }
 
 /// Compares two same-size frames.

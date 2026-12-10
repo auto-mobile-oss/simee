@@ -365,3 +365,29 @@ fn a_faint_tint_is_noise_and_text_is_content_on_surfaces_of_every_color() {
         assert_eq!(d.content().count(), 1, "{base:?}");
     }
 }
+
+#[test]
+fn mismatch_is_the_share_of_compared_pixels_that_differ() {
+    let a = solid(10, 10, WHITE);
+    assert_eq!(diff(&a, &a.clone(), &Options::default()).unwrap().mismatch(), 0.0, "identical frames score 0");
+    let mut b = a.clone();
+    fill(&mut b, 0, 0, 5, 2, BLACK);
+    let d = diff(&a, &b, &Options::default()).unwrap();
+    assert_eq!(d.differing + d.antialiased, 10);
+    assert!((d.mismatch() - d.differing as f64 / 100.0).abs() < 1e-12, "differing over compared: {}", d.mismatch());
+    let all = diff(&a, &solid(10, 10, BLACK), &Options::default()).unwrap();
+    assert_eq!(all.mismatch(), 1.0, "every pixel differs");
+}
+
+#[test]
+fn mismatch_leaves_masked_pixels_out_and_is_zero_with_nothing_compared() {
+    let a = solid(10, 10, WHITE);
+    let mut b = a.clone();
+    fill(&mut b, 0, 0, 10, 5, BLACK);
+    let masks = vec![Bounds { x: 0, y: 5, width: 10, height: 5 }];
+    let d = diff(&a, &b, &Options { masks, ..Options::default() }).unwrap();
+    assert_eq!(d.compared, 50);
+    assert_eq!(d.mismatch(), d.differing as f64 / 50.0, "the masked half isn't in the denominator");
+    let none = PixelDiff { width: 0, height: 0, compared: 0, differing: 0, antialiased: 0, regions: Vec::new() };
+    assert_eq!(none.mismatch(), 0.0);
+}
