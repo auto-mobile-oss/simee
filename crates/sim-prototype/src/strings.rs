@@ -79,7 +79,7 @@ fn string_table_error(table: &Value, path: &str) -> Failure {
 }
 
 /// Members that hold data or other opaque JSON: never display text.
-const OPAQUE: [&str; 13] =
+pub(crate) const OPAQUE: [&str; 13] =
     ["context", "data", "state", "assets", "theme", "storage", "value", "repeat", "payload", "body", "headers", "query", "strings"];
 /// Display text members, bare or under their parent member (`semantics.label`).
 const DISPLAY: [&str; 12] = [
@@ -203,7 +203,7 @@ fn string_field_error(field: &TextField<'_>, tables: Option<&Map<String, Value>>
 
 /// `prototypeStringsError`: empty `semantics` and a `semantics.label` beside
 /// `contentDescription`, then every `{t:}` placeholder in display text against the default table.
-pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>], order: &KeyOrder) -> Failure {
+pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>], source: Option<&str>) -> Failure {
     for node in nodes {
         let semantics = node.value.get("semantics").and_then(Value::as_object);
         if semantics.is_some_and(Map::is_empty) {
@@ -214,10 +214,22 @@ pub(crate) fn strings_error(spec: &Value, nodes: &[crate::validate::Located<'_>]
         }
     }
     let tables = spec.get("strings").and_then(Value::as_object);
+    // The authored order matters only when one node holds two placeholders that could both fail;
+    // it is read from the text then, after the walk has bounded the tree, and at most once.
+    let mut order: Option<KeyOrder> = None;
     for (node, path) in crate::semantic::walk_nodes(spec) {
         let mut fields = Vec::new();
-        scan_members(node, &path, "", order, &mut fields);
-        if let Some(error) = fields.iter().filter(|f| f.text.contains("{t:")).find_map(|f| string_field_error(f, tables)) {
+        scan_members(node, &path, "", &KeyOrder::new(), &mut fields);
+        fields.retain(|f| f.text.contains("{t:"));
+        if fields.len() > 1
+            && let Some(text) = source
+        {
+            let order = order.get_or_insert_with(|| crate::order::key_order(text));
+            fields.clear();
+            scan_members(node, &path, "", order, &mut fields);
+            fields.retain(|f| f.text.contains("{t:"));
+        }
+        if let Some(error) = fields.iter().find_map(|f| string_field_error(f, tables)) {
             return Some(error);
         }
     }

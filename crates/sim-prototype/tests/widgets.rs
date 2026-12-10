@@ -438,3 +438,32 @@ fn tooltips_report_after_the_behavior_checks_and_before_pagers() {
     anchored["root"]["children"][0]["style"] = json!({});
     assert_eq!(refused(&anchored), pair("root.children[3].anchorTo", "Unknown anchorTo id \"target\""));
 }
+
+#[test]
+fn hostile_nesting_and_key_names_cost_no_order_table() {
+    use std::time::Instant;
+    // ~127 nested objects with 32 KiB key names: the walk refuses the unknown keys first.
+    let key = "k".repeat(32 * 1024);
+    let mut deep = String::from(r#""x""#);
+    for _ in 0..120 {
+        deep = format!(r#"{{"{key}": {deep}}}"#);
+    }
+    let attack = format!(
+        r#"{{"id": "a", "window": {{"placement": {{"type": "fullscreen"}}}}, "root": {{"type": "text", "text": "{{t:a}}", "semantics": {{"label": "{{t:b}}"}}, "{key}": {deep}}}}}"#
+    );
+    let start = Instant::now();
+    let large = ValidationOptions { large_budget: true, ..ValidationOptions::default() };
+    let e = validate_spec(&attack, &large).expect_err("refused");
+    assert!(e.message.starts_with("Unknown") || e.message.contains("key"), "{}", e.message);
+    // Opaque data with long keys is valid; the table never enters it.
+    let mut shallow = String::from(r#""x""#);
+    for _ in 0..6 {
+        shallow = format!(r#"{{"{key}": {shallow}}}"#);
+    }
+    let data = format!(
+        r#"{{"id": "a", "window": {{"placement": {{"type": "fullscreen"}}}}, "data": {shallow}, "root": {{"type": "text", "text": "{{t:a}}", "semantics": {{"label": "{{t:b}}"}}}}}}"#
+    );
+    let e = validate_spec(&data, &large).expect_err("refused");
+    assert_eq!(e.message, "String placeholders require strings");
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+}

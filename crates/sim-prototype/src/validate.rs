@@ -745,9 +745,8 @@ fn validate_text(text: &str, decoded: Option<&Value>, options: &ValidationOption
     }
     let strict = parse_strict(text).map_err(|_| fail("$", "Invalid JSON"))?;
     let value = decoded.unwrap_or(&strict);
-    // Only a spec read from text has an authored order, and only placeholders depend on it.
-    let order = if decoded.is_none() && text.contains("{t:") { crate::order::key_order(text) } else { Default::default() };
-    validate_decoded(value, options, limits, &order)
+    // Only a spec read from text has an authored order; the strings check reads it when it needs it.
+    validate_decoded(value, options, limits, decoded.is_none().then_some(text))
 }
 
 /// A bottom accessory is not part of the rendered tree: the checks after the walk do not see its
@@ -771,12 +770,7 @@ fn exclude_accessory_references(ctx: &mut Ctx<'_>) {
     ctx.actions.retain(rendered);
 }
 
-fn validate_decoded(
-    spec: &Value,
-    options: &ValidationOptions,
-    limits: &Limits,
-    order: &crate::order::KeyOrder,
-) -> Result<(), ValidationError> {
+fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits, source: Option<&str>) -> Result<(), ValidationError> {
     if let Some(error) = crate::semantic::list_limit_error(spec, limits) {
         return Err(error);
     }
@@ -800,7 +794,7 @@ fn validate_decoded(
         .or_else(|| crate::semantic::layout_errors(spec, &ctx, &repeats))
         .or_else(|| crate::widgets::scroll_motion_error(spec, &ctx.nodes, ctx.limits.count("MAX_PROTOTYPE_SCROLL_BINDINGS")))
         .or_else(|| crate::request_checks::action_errors(spec, &ctx))
-        .or_else(|| crate::strings::strings_error(spec, &ctx.nodes, order))
+        .or_else(|| crate::strings::strings_error(spec, &ctx.nodes, source))
         .or_else(|| crate::request_checks::reserved_test_tag_error(&ctx))
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::platform_errors(spec))

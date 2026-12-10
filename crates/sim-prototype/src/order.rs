@@ -78,6 +78,10 @@ fn collect(value: &Ordered, path: &str, order: &mut KeyOrder) {
         Ordered::Object(members) => {
             order.insert(path.to_owned(), members.iter().map(|(key, _)| key.clone()).collect());
             for (key, member) in members {
+                // The scan never enters opaque members (`data`, payloads), so no table entries there.
+                if crate::strings::OPAQUE.contains(&key.as_str()) {
+                    continue;
+                }
                 let at = if path.ends_with(".screens") {
                     format!("{path}[{}]", crate::json::stringify(&serde_json::Value::String(key.clone())))
                 } else {
