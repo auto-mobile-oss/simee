@@ -113,21 +113,32 @@ fn check_shut_down(dir: &Path, udid: &str, facts: &dyn Facts) -> Result<(), Stri
     Ok(())
 }
 
+/// Refuses `dir` unless lstat says it is a plain directory: a symlink is never followed.
+fn require_plain_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(format!("{} is a symlink or not a directory: device kept", dir.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
 /// The entries of `piece` under `data`, when its directory is a plain directory inside `data`.
 fn entries(data: &Path, piece: &'static Piece) -> Result<Vec<PathBuf>, String> {
-    let dir = data.join(piece.dir);
-    match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() => {}
-        Ok(_) => return Ok(Vec::new()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    }
     // A symlinked component on the way (`Library` pointing elsewhere) would take the trim out of
-    // the device: only a directory that resolves inside the data directory is read.
-    let (real_data, real_dir) = (data.canonicalize(), dir.canonicalize());
-    match (real_data, real_dir) {
-        (Ok(d), Ok(p)) if p.starts_with(&d) => {}
-        _ => return Ok(Vec::new()),
+    // the device: the device is refused. Nothing is canonicalized; each component is lstat'ed.
+    let mut dir = data.to_path_buf();
+    let parts: Vec<_> = Path::new(piece.dir).components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        dir.push(part);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            // The piece directory itself, a symlink or a file: that piece is skipped.
+            Ok(_) if i + 1 == parts.len() => return Ok(Vec::new()),
+            Ok(_) => return Err(format!("{} is a symlink or not a directory: device kept", dir.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
     }
     let mut out: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -144,6 +155,8 @@ pub(crate) fn plan(item: &Item, facts: &dyn Facts, sizes: bool) -> Result<Plan, 
     let dir = device_dir(item)?;
     let slim = trim::runs_slim(facts.ledger(&item.id)?.as_deref());
     let data = dir.join("data");
+    require_plain_dir(&dir)?;
+    require_plain_dir(&data)?;
     let mut found = Vec::new();
     for piece in trim::pieces(slim) {
         let entries = entries(&data, piece)?;

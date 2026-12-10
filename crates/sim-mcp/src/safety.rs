@@ -130,7 +130,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "reclaim" => {
-            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected; the default plan only reads)"
+            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them; the default plan only reads)"
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {

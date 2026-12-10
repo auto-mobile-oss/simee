@@ -153,6 +153,53 @@ fn a_symlinked_piece_or_entry_is_never_followed() {
     assert!(fs::symlink_metadata(d.join("var/db/diagnostics/link")).is_err(), "the link itself went");
 }
 
+/// Plan and run both refuse the device after `relink` pointed part of it at `outside`.
+fn assert_refused(tag: &str, relink: impl Fn(&Path, &Path)) {
+    let (root, item) = device(tag, 1);
+    let outside = root.join("outside");
+    write(&outside.join("Library/Caches/precious.txt"), 10);
+    write(&outside.join("var/db/diagnostics/precious.txt"), 10);
+    let dir = Path::new(item.path.as_deref().expect("path")).to_path_buf();
+    relink(&dir, &outside);
+    let e = plan(&item, &slim(), true).expect_err("plan refuses");
+    assert!(e.contains("symlink"), "{e}");
+    let e = run(&item, &["caches".to_owned(), "diagnostics".to_owned()], &slim()).expect_err("run refuses");
+    assert!(e.contains("symlink"), "{e}");
+    assert!(outside.join("Library/Caches/precious.txt").is_file());
+    assert!(outside.join("var/db/diagnostics/precious.txt").is_file());
+}
+
+#[test]
+fn a_symlinked_data_directory_refuses_the_device() {
+    assert_refused("sl-data", |dir, outside| {
+        fs::remove_dir_all(dir.join("data")).expect("rm");
+        std::os::unix::fs::symlink(outside, dir.join("data")).expect("symlink");
+    });
+}
+
+#[test]
+fn a_symlinked_device_directory_refuses_the_device() {
+    let (root, item) = device("sl-dev", 1);
+    let real = root.join("real");
+    fs::rename(root.join(UDID), &real).expect("mv");
+    std::os::unix::fs::symlink(&real, root.join(UDID)).expect("symlink");
+    assert!(plan(&item, &slim(), true).expect_err("plan").contains("symlink"));
+    assert!(run(&item, &["caches".to_owned()], &slim()).expect_err("run").contains("symlink"));
+    assert!(real.join("data/Library/Caches/com.apple.Safari/Cache.db").is_file());
+}
+
+#[test]
+fn a_symlinked_parent_of_a_piece_refuses_the_device() {
+    assert_refused("sl-parent", |dir, outside| {
+        fs::remove_dir_all(dir.join("data/Library")).expect("rm");
+        std::os::unix::fs::symlink(outside.join("Library"), dir.join("data/Library")).expect("symlink");
+    });
+    assert_refused("sl-parent2", |dir, outside| {
+        fs::remove_dir_all(dir.join("data/var/db")).expect("rm");
+        std::os::unix::fs::symlink(outside.join("var/db"), dir.join("data/var/db")).expect("symlink");
+    });
+}
+
 #[test]
 fn an_item_whose_path_isnt_its_device_directory_is_refused() {
     let (_root, mut item) = device("path", 1);
