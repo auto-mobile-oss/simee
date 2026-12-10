@@ -4866,7 +4866,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::keyboard::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
-            crate::keyboard::call(s, platform, &udid, m, p)
+            let result = crate::keyboard::call(s, platform, &udid, m, p);
+            note_input(s, platform, &udid, m, result)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
         m if crate::observe::is_method(m) => {
@@ -4874,19 +4875,18 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             if platform == Platform::Ios {
                 s.observe.ios.use_set(s.ios.set()?);
+            }
+            let result = match (platform, m) {
                 // Text edits focus and type through HID as well as read (#2434); node actions run
                 // in the accessibility helper, a long press through HID (#2429).
-                if m == "act" && crate::node_text::is_text_edit(p) {
-                    return crate::ios::act_text(&mut s.ios, &mut *s.observe.ios, &udid, p);
+                (Platform::Ios, "act") if crate::node_text::is_text_edit(p) => {
+                    crate::ios::act_text(&mut s.ios, &mut *s.observe.ios, &udid, p)
                 }
-                if m == "act" {
-                    return crate::ios::act_node(&mut s.ios, &mut *s.observe.ios, &udid, p);
-                }
-                if m == "global_action" {
-                    return crate::ios::global_action(&mut s.ios, &udid, p);
-                }
-            }
-            crate::observe::call(s.observe.reader(platform), platform, &udid, m, p)
+                (Platform::Ios, "act") => crate::ios::act_node(&mut s.ios, &mut *s.observe.ios, &udid, p),
+                (Platform::Ios, "global_action") => crate::ios::global_action(&mut s.ios, &udid, p),
+                _ => crate::observe::call(s.observe.reader(platform), platform, &udid, m, p),
+            };
+            note_input(s, platform, &udid, m, result)
         }
         m if METHODS.iter().any(|(name, ..)| *name == m) => {
             let (platform, udid) = resolve(s, p)?;
@@ -4916,13 +4916,34 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         let avds: Vec<String> = s.android.backend().devices().into_iter().map(|d| d.udid).collect();
                         sim_core::device::checked_name(need_str(&p, "name")?, "", [], avds.iter().map(String::as_str))?;
                     }
-                    crate::ios::call(&mut s.ios, m, &p)
+                    let result = crate::ios::call(&mut s.ios, m, &p);
+                    note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
-                Platform::Android => crate::android::call(&mut s.android, m, p, &udid),
+                Platform::Android => {
+                    let result = crate::android::call(&mut s.android, m, p, &udid);
+                    note_input(s, platform, &udid, m, result)
+                }
             }
         }
         other => Err(format!("unknown method `{other}`; call `help`")),
     }
+}
+
+/// Passes `result` through, first noting a successful input method (any in the catalog's input
+/// group, [`crate::idle::sends_input`]) on the device it ran on, for both platforms: a `wait_idle`
+/// soon after waits for its first frame (#2738). Every dispatch arm that runs an input method ends
+/// here. iOS stamps the simulator's UDID, as its `wait_idle` reads it (`booted` resolved).
+fn note_input(s: &mut Session, platform: Platform, udid: &str, method: &str, result: Result<Value, String>) -> Result<Value, String> {
+    if result.is_ok() && crate::idle::sends_input(method) {
+        let key = match platform {
+            Platform::Ios => s.ios.udid(&json!({"device": udid})).ok(),
+            Platform::Android => Some(udid.to_owned()),
+        };
+        if let Some(key) = key {
+            crate::idle::note_input(&key);
+        }
+    }
+    result
 }
 
 /// The iOS golden registry (#1100) for labeling `devices`: a test's state directory, else the
@@ -5052,6 +5073,31 @@ pub(crate) mod tests {
         }
         assert_eq!(subject("mem_heap", &json!({"device": "pixel", "pid": 42})), "pid 42 on pixel");
         assert_eq!(subject("mem_heap", &json!({"device": "pixel"})), "pixel");
+    }
+
+    /// The review of #3063: `act`, `global_action`, `rotate` and the rest of the catalog's input
+    /// group got no first-frame wait. Every input method in the catalog stamps its device (Android:
+    /// by AVD id, no lookup); a failed call and a non-input method don't.
+    #[test]
+    fn every_input_method_in_the_catalog_stamps_its_device_and_others_do_not() {
+        use crate::catalog::{Group, group};
+        let mut s = Session::default();
+        let inputs: Vec<&str> = METHODS.iter().map(|(m, ..)| *m).filter(|m| group(m) == Some(Group::Input)).collect();
+        for m in ["act", "global_action", "ime_action", "rotate", "fold", "wake_and_unlock", "touchpad", "xr", "keyboard"] {
+            assert!(inputs.contains(&m), "{m} is in the catalog's input group");
+        }
+        for m in inputs.iter().filter(|m| **m != "repair_input") {
+            let dev = format!("methods-test-stamp-{m}");
+            let failed = note_input(&mut s, Platform::Android, &dev, m, Err("no".into()));
+            assert!(failed.is_err() && crate::idle::input_at(&json!({}), &dev) == Ok(None), "{m}: a failed call");
+            note_input(&mut s, Platform::Android, &dev, m, Ok(json!({}))).expect("passed through");
+            assert!(crate::idle::input_at(&json!({}), &dev).expect("reads").is_some(), "{m} stamps");
+        }
+        for m in ["wait_idle", "screenshot", "launch", "repair_input", "a11y_tree", "help"] {
+            let dev = format!("methods-test-stamp-{m}");
+            note_input(&mut s, Platform::Android, &dev, m, Ok(json!({}))).expect("passed through");
+            assert_eq!(crate::idle::input_at(&json!({}), &dev), Ok(None), "{m} doesn't stamp");
+        }
     }
 
     #[test]

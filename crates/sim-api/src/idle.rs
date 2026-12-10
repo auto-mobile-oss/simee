@@ -46,13 +46,18 @@ pub(crate) fn options(p: &Value) -> Result<(Duration, Duration, bool), String> {
 /// connection (#2738): `wait_idle` waits for that input's first frame.
 static LAST_INPUT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
-/// Notes that `method` just finished on `device`, if it sends input
-/// ([`sim_core::idle::sends_input`]).
-pub(crate) fn note_call(device: &str, method: &str) {
-    if sim_core::idle::sends_input(method) {
-        let mut last = LAST_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
-        last.get_or_insert_with(HashMap::new).insert(device.to_owned(), Instant::now());
-    }
+/// Whether `method` sends input a later `wait_idle` should wait to see drawn: every method in the
+/// catalog's input group (`catalog::Group::Input`), on either platform, except `repair_input`,
+/// which restarts the input service and draws nothing of the caller's.
+pub(crate) fn sends_input(method: &str) -> bool {
+    crate::catalog::group(method) == Some(crate::catalog::Group::Input) && method != "repair_input"
+}
+
+/// Notes that an input method just succeeded on `device` (#2738): `methods` calls it once, for
+/// both platforms, after any method [`sends_input`] names.
+pub(crate) fn note_input(device: &str) {
+    let mut last = LAST_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    last.get_or_insert_with(HashMap::new).insert(device.to_owned(), Instant::now());
 }
 
 /// The input whose first frame `wait_idle` on `device` waits for: the last one simee sent it,
@@ -195,15 +200,40 @@ mod tests {
     fn an_input_is_noted_per_device_and_after_input_false_ignores_it() {
         let dev = "idle-test-input-noted";
         assert_eq!(input_at(&json!({}), dev), Ok(None));
-        note_call(dev, "screenshot");
-        assert_eq!(input_at(&json!({}), dev), Ok(None), "a read is not input");
         let before = Instant::now();
-        note_call(dev, "tap");
+        note_input(dev);
         let at = input_at(&json!({}), dev).expect("reads").expect("noted");
         assert!(at >= before);
         assert_eq!(input_at(&json!({"after_input": false}), dev), Ok(None));
         assert_eq!(input_at(&json!({}), "idle-test-another-device"), Ok(None));
         assert!(input_at(&json!({"after_input": "no"}), dev).is_err());
+    }
+
+    #[test]
+    fn the_catalogs_input_group_sends_input_and_reads_do_not() {
+        // The review of #3063: `act`, `global_action`, `rotate` and the rest of the input group
+        // were missed by a hand-kept list.
+        for m in [
+            "tap",
+            "swipe",
+            "key",
+            "type",
+            "act",
+            "global_action",
+            "ime_action",
+            "rotate",
+            "fold",
+            "wake_and_unlock",
+            "touchpad",
+            "xr",
+            "keyboard",
+            "multi_touch",
+        ] {
+            assert!(sends_input(m), "{m}");
+        }
+        for m in ["wait_idle", "screenshot", "launch", "repair_input", "a11y_tree", "help"] {
+            assert!(!sends_input(m), "{m}");
+        }
     }
 
     #[test]

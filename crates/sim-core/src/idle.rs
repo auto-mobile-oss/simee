@@ -78,35 +78,6 @@ pub fn first_frame_deadline(input: Option<Instant>, now: Instant, cap: Duration)
     input.map(|at| at + cap).filter(|deadline| *deadline > now)
 }
 
-/// The API methods that send input to a device's screen, on either platform: a `wait_idle` soon
-/// after one of them waits for its first frame ([`wait_idle_after`]). `repair_input` restarts the
-/// input service and draws nothing of the caller's.
-pub const INPUT_METHODS: &[&str] = &[
-    "tap",
-    "swipe",
-    "scroll",
-    "pinch",
-    "multi_touch",
-    "drag_path",
-    "drag_and_drop",
-    "touch",
-    "rotary",
-    "watch_gesture",
-    "remote_swipe",
-    "button",
-    "type",
-    "select",
-    "key",
-    "pointer",
-    "stylus",
-    "vision",
-];
-
-/// Whether `method` sends input a later `wait_idle` should wait to see drawn.
-pub fn sends_input(method: &str) -> bool {
-    INPUT_METHODS.contains(&method)
-}
-
 /// Waits until the screen has been still for `quiet`, at most `timeout`; fails, saying so, when
 /// it kept changing.
 pub fn wait_idle(probe: &mut impl Probe, quiet: Duration, timeout: Duration, hash_every: Duration) -> Result<Still, String> {
@@ -494,16 +465,6 @@ mod tests {
         let still = after_input(&mut fake, QUIET, TIMEOUT, Duration::ZERO).expect("idle");
         assert!(matches!(still.first_frame, FirstFrame::After(t) if t >= ms(420) && t <= ms(420) + HASH_EVERY), "{still:?}");
         assert!(still.waited >= ms(420) + QUIET, "{still:?}");
-    }
-
-    #[test]
-    fn touch_keys_buttons_and_text_send_input_and_reads_do_not() {
-        for m in ["tap", "swipe", "scroll", "key", "button", "type", "multi_touch"] {
-            assert!(sends_input(m), "{m}");
-        }
-        for m in ["wait_idle", "screenshot", "launch", "repair_input", "a11y_tree"] {
-            assert!(!sends_input(m), "{m}");
-        }
     }
 
     #[test]
