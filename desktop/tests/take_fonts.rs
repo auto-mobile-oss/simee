@@ -17,10 +17,10 @@ const SIDEBAR: [usize; 4] = [0, 0, 240, 640];
 const WIDTH: usize = 1340;
 
 /// FNV-1a over the sidebar's RGBA bytes, row by row, as measured on x86_64 Linux with Mesa's
-/// lavapipe. Another GPU or CPU architecture may round differently, so only that target asserts
+/// lavapipe (the bottom group gained the Health entry in #2382, so the value moved). Another GPU or CPU architecture may round differently, so only that target asserts
 /// it; the take-equals-take and take-differs-from-window checks run everywhere.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const TAKE_SIDEBAR_HASH: u64 = 0x8692_9a90_2670_3bef;
+const TAKE_SIDEBAR_HASH: u64 = 0x55f3_82a8_0d38_5b62;
 
 /// A PNG's RGBA bytes and size.
 fn rgba(path: &Path) -> (Vec<u8>, usize) {
