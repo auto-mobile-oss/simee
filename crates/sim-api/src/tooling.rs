@@ -116,6 +116,8 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 minute: change::local_minute(),
                 have: &|item, o| install::host_have(&sdk, item, o),
                 resolve: &|item, o| install::host_resolve(&sdk, item, o),
+                terms: &|d| install::host_terms(&sdk, d),
+                env_accepts: emu_sdk::license::env_accepts(),
             };
             install::run(&view, &o)
         }

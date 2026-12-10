@@ -8,6 +8,8 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 use serde_json::{Value, json};
 
+use crate::license_cli as license;
+
 #[derive(Subcommand)]
 pub enum ToolingCmd {
     /// What the host's tools take: Android's system images, simee's renderer, the SDK's own
@@ -160,9 +162,14 @@ pub struct InstallArgs {
     /// Say what would be downloaded and change nothing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Answer the policy's prompt: a person already agreed.
+    /// Answer the policy's prompt: a person already agreed. It does not accept a license.
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Accept the license of what is downloaded (the Android Software Development Kit License for
+    /// most packages). A run with no terminal, or with --yes, downloads nothing without it.
+    /// `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` does the same.
+    #[arg(long)]
+    pub accept_android_sdk_license: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -362,8 +369,9 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_xcode(&r, path.is_some() || unpin, out)?;
             }
         }
-        ToolingCmd::Install(InstallArgs { items, api, tag, abi, channel, dry_run, yes, json }) => {
-            let params = json!({"items": (!items.is_empty()).then_some(items), "api": api, "tag": tag, "abi": abi, "channel": channel, "dry_run": dry_run});
+        ToolingCmd::Install(InstallArgs { items, api, tag, abi, channel, dry_run, yes, accept_android_sdk_license, json }) => {
+            let mut params = json!({"items": (!items.is_empty()).then_some(items), "api": api, "tag": tag, "abi": abi, "channel": channel, "dry_run": dry_run});
+            license::param(&mut params, accept_android_sdk_license);
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Stage(StageArgs { items, channel, platform, yes, json }) => {
@@ -654,10 +662,13 @@ fn change(
         if method != "tooling_rollback" {
             params["items"] = json!(ids);
         }
-        r = call(method, params)?;
+        r = call(method, params.clone())?;
         if let Some(results) = r["results"].as_array_mut() {
             results.splice(0..0, done);
         }
+    }
+    if method == "tooling_install" {
+        r = license::accept(r, &mut params, yes, call, ask)?;
     }
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
