@@ -452,3 +452,21 @@ fn a_panicking_take_clears_its_slot() {
     assert!(run_lock().is_some());
     *run_lock() = None;
 }
+
+#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
+#[test]
+fn a_take_encodes_to_the_same_mp4_bytes_every_time() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-same");
+    let script = json!([{"view": "front"}, {"yaw": 90, "pitch": 20, "duration_ms": 1500}]);
+    let mut files = Vec::new();
+    for n in 0..2 {
+        let path = root.join(format!("take{n}.mp4"));
+        let out =
+            call_with(&mut s, json!({"script": script, "output": {"path": path, "fps": 30, "width": 640, "height": 400}})).expect("record");
+        assert_eq!(out["state"].as_str(), Some("finished"), "{out}");
+        files.push(std::fs::read(&path).expect("mp4"));
+    }
+    assert!(files[0] == files[1], "two takes of one call are the same file ({} and {} bytes)", files[0].len(), files[1].len());
+    std::fs::remove_dir_all(root).ok();
+}

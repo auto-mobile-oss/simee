@@ -34,6 +34,7 @@ impl RgbaEncoder {
             max_bitrate_bps: None,
             keyframe_interval: Duration::from_secs_f64(f64::from(keyframe_every.max(1)) / f64::from(fps.max(1))),
             max_size: None,
+            deterministic: true,
             ..crate::EncoderConfig::default()
         };
         imp::Inner::new(config).map(RgbaEncoder)
@@ -151,5 +152,33 @@ mod tests {
         if let Ok(mut e) = RgbaEncoder::new((16, 16), 30, 30) {
             assert!(matches!(e.encode(&[0; 10], (16, 16), Duration::ZERO, true), Err(Error::InvalidInput(_))));
         }
+    }
+
+    type ParameterSets = Option<(Vec<u8>, Vec<u8>)>;
+
+    /// A moving gradient with a hard edge: enough that the encoder splits work across slices.
+    fn picture(n: u32, (w, h): (u32, u32)) -> Vec<u8> {
+        (0..w * h).flat_map(|i| [((i % w + n * 7) % 256) as u8, ((i / w + n * 3) % 256) as u8, (i % 97) as u8, 255]).collect()
+    }
+
+    fn take(size: (u32, u32)) -> (Vec<Vec<u8>>, ParameterSets) {
+        let mut e = RgbaEncoder::new(size, 30, 30).expect("encoder");
+        let mut out = Vec::new();
+        for n in 0..12 {
+            let pts = Duration::from_millis(u64::from(n) * 1000 / 30);
+            out.extend(e.encode(&picture(n, size), size, pts, n == 0).expect("encode").into_iter().map(|u| u.data));
+        }
+        (out, e.parameter_sets())
+    }
+
+    #[test]
+    fn the_same_pictures_encode_to_the_same_bytes_and_parameter_sets() {
+        if !available() {
+            return;
+        }
+        let (a, b) = (take((1280, 800)), take((1280, 800)));
+        assert!(a.1.is_some(), "a keyframe is out");
+        assert_eq!(a.1, b.1, "parameter sets");
+        assert!(a.0 == b.0, "access units");
     }
 }

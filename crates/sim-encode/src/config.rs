@@ -37,6 +37,10 @@ pub struct EncoderConfig {
     pub keyframe_interval: Duration,
     /// The longest edge of the output in pixels: larger frames are scaled down (aspect kept).
     pub max_size: Option<u32>,
+    /// The same pictures at the same times give the same bytes on any host: the encoder runs on
+    /// one thread, not as many as the host has cores (which cut the picture into other slices).
+    /// Slower; for a file made frame by frame. OpenH264 only: VideoToolbox's output is its own.
+    pub deterministic: bool,
 }
 
 impl Default for EncoderConfig {
@@ -49,6 +53,7 @@ impl Default for EncoderConfig {
             max_bitrate_bps: Some(8_000_000),
             keyframe_interval: Duration::from_secs(2),
             max_size: None,
+            deterministic: false,
         }
     }
 }
