@@ -249,6 +249,12 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   frames (see the gaps).
   Where the device can't be opened for that read, the frame keeps the last `rotation` read (0
   before any) and says why in `errors` (`pid` and `app` null), rather than turning to portrait.
+- iOS, an unfolded iPhone Duo (#2998): the display is the inner screen, 2853x2007 at `rotation` 1
+  (its landscape panel is stored portrait, 2007x2853, and turns as its screenshot does). An app's
+  windows and their popovers and menus are laid out upright already; SpringBoard's inner-screen
+  windows (home screen, dock, switcher) are read in the stored panel's space and are turned to the
+  display's, so every box on that screen is in the pixels `tap --display inner` takes. The outer
+  screen's SpringBoard windows (1398x2034, dark while unfolded) are still listed as read.
 
 ## Windows
 
