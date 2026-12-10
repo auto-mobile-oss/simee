@@ -202,6 +202,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
         "keep" if method == "reset" => Strings,
+        // `reset` leaves the AutoMobile driver alone unless false (#3097).
+        "keep_driver" => Bool,
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,
@@ -998,6 +1000,7 @@ mod tests {
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
+            (_, "reset") => text(crate::device_reset::keep_param(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

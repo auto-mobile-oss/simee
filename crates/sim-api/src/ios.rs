@@ -6939,6 +6939,8 @@ mod tests {
         }
         let _spare = Spare(set.to_path_buf());
         let set_path = set.display().to_string();
+        // `delete` forgets the device's saved state: this process's, never the user's (#3107).
+        crate::isolate_for_tests();
         let mut s = crate::methods::Session::default();
         let ctx = s.ios.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");

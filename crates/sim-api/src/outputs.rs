@@ -455,7 +455,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "reset",
         "{action: string, device: string, clean?: boolean, uninstalled?: [string], cleared?: [string], missing?: [string],
-            settings_put?: number, settings_deleted?: number, ignored?: [string], failed?: [{step: string, target: string, error: string}],
+            settings_put?: number, settings_deleted?: number, ignored?: [string], kept?: [string], kept_rows?: [string], failed?: [{step: string, target: string, error: string}],
             read_ms?: number, apps_ms?: number, settings_ms?: number, reset_ms?: number, settings_path?: string, apps?: number,
             settings_rows?: number, record?: string, capture_ms?: number, captured_unix?: number, at_baseline?: boolean,
             plan?: object, forgot?: boolean}",
