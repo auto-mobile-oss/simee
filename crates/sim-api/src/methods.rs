@@ -2469,9 +2469,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shake",
-        "device, duration_ms?(1000), intensity?(30)",
-        "Shake the device: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for \
-         duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails",
+        "device; Android: duration_ms?(1000), intensity?(30); iOS: backend?(auto|native|stock), set?",
+        "Shake the device. Android: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for \
+         duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. \
+         iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no \
+         duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through \
+         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
     ),
     (
         "motion_trace",
@@ -2889,6 +2892,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ui_updates",
     // Key chords in the focused field: Android's Ctrl, Shift and Alt forms, iOS's Cmd, Option and Shift (#2435).
     "select",
+    // Android swings the accelerometer; iOS posts UIKit's shake notification (#2486).
+    "shake",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
@@ -2935,7 +2940,6 @@ const ANDROID_ONLY: &[&str] = &[
     "phone_call",
     "sms",
     "sensor",
-    "shake",
     "motion_trace",
     "memory",
     "xr",
