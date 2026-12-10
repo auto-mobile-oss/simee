@@ -1748,6 +1748,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only",
     ),
     (
+        "touch_latency",
+        "device, gesture?(tap|swipe), samples?(20), x?, y?",
+        "Touch-to-pixel latency (#2521): sends the gesture `samples` times and times each input (a tap's touch down, or each \
+         move of a swipe, 10 moves 60 px right and down per swipe) from the moment simee hands it to the device to the first \
+         display frame that changes the 64x64 region around the touch, as a frame client of emu's display socket sees it. \
+         Turns on the pointer location overlay (system/pointer_location, whose crosshairs mark every touch) for the run and \
+         puts the setting back afterwards, also when the run fails. Answers median, p90, p99 and max in ms over the inputs that \
+         changed a frame, and `missed`, those that changed none within 3 s. One warm-up gesture first is not counted. \
+         Gestures start at x, y (device pixels; default (700, 1500) scaled to the screen); a tap or swipe there acts on \
+         whatever is under it, so start on a still screen (a launcher's empty workspace; swipe on a list). samples is 1 to \
+         500; each tap takes about 0.4 s. simee's emu only. Not on iOS: nothing draws every touch into the framebuffer",
+    ),
+    (
         "containers",
         "device, sizes?; iOS: set?; Android: root?",
         "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
@@ -2896,6 +2909,8 @@ const ANDROID_ONLY: &[&str] = &[
     "method_trace",
     // The whole system sampled from the hypervisor (#186).
     "profile_vm",
+    // Touch to first changed frame, by the pointer location overlay (#2521).
+    "touch_latency",
     "console",
     "battery",
     "cellular",
@@ -4900,7 +4915,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         .chain(crate::android_state::UNSUPPORTED_WHY)
                         .find(|(name, _)| *name == m)
                         .map(|(_, why)| *why),
-                    Platform::Ios => None,
+                    Platform::Ios => (m == "touch_latency").then_some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
                 };
                 let why = why.map(|w| format!(": {w}")).unwrap_or_default();
                 return Err(format!("`{m}` isn't available on {} devices (it works on {}){why}", platform.label(), on.join(", ")));
@@ -7703,6 +7718,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "touch_latency",
+            "every parameter is optional and it touches the screen for seconds, timed on display frames the fake emulator never sends: touch_latency.rs runs it on a fake display",
+        ),
         (
             "observe",
             "takes only `device` and starts the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",

@@ -101,6 +101,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
         // lowered for one kallsyms read and put back; the profile's files go in the AVD's state dir.
         "profile_vm" => Read,
+        // Sends touches, and turns the pointer location overlay on for the run and back after (#2521).
+        "touch_latency" => Act,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
@@ -628,6 +630,7 @@ pub fn group(method: &str) -> Option<Group> {
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
+        "touch_latency" => Perf,
         m if crate::record::is_method(m) => Record,
         _ => return None,
     })

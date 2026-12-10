@@ -524,6 +524,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `perf_check`
   - `perf_baseline`
   - `perf_baselines`
+  - `touch_latency`
 - `record`
   - `record_start`
   - `record_stop`
@@ -857,6 +858,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `type`
 - `mem_alloc_sites`
 - `profile_vm`
+- `touch_latency`
 - `boot`
 - `boot_many`
 - `fault`

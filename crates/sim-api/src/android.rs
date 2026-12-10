@@ -1549,6 +1549,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "method_trace" => crate::android_method_trace::call(&android, &d, p),
         "profile_vm" => crate::android_vm_profile::call(&android, &d, p),
+        // Touch to first changed frame (#2521): the overlay on for the run, frames off emu's display socket.
+        "touch_latency" => {
+            let o = crate::touch_latency::Options::parse(p)?;
+            let mut rig = crate::touch_latency::android::Rig::start(&d)?;
+            let adb = d.adb(&android)?;
+            crate::touch_latency::with_pointer_location(&crate::touch_latency::android::Setting(&adb), || {
+                crate::touch_latency::measure(&mut rig, &o)
+            })
+        }
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);
@@ -3708,6 +3717,15 @@ mod tests {
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
         assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
+
+        // touch_latency (#2521) reads frames off emu's display socket: refused under the stock
+        // emulator, and a bad parameter before that, each before the overlay's setting is touched.
+        let before = adb.calls().len();
+        let e = run(&mut s, "touch_latency", json!({"samples": 0})).expect_err("samples");
+        assert!(e.contains("1 to 500"), "{e}");
+        let e = run(&mut s, "touch_latency", json!({"gesture": "swipe"})).expect_err("no display socket");
+        assert!(e.contains("needs simee's emu"), "{e}");
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("settings")), "{:?}", adb.calls());
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not

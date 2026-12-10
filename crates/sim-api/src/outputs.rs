@@ -895,6 +895,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             raw: string, folded: string, trace: string, limits: [string]}",
     ),
     (
+        "touch_latency",
+        r#"{gesture: "tap"|"swipe", n: number, missed: number, median_ms: number|null, p90_ms: number|null,
+            p99_ms: number|null, max_ms: number|null, x: number, y: number}"#,
+    ),
+    (
         "mem_history",
         "{...@mem, events: [{event: string, start: string, end: string, size: number|null, stack: [@frame]}], address: string}",
     ),

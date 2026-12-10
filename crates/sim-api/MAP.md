@@ -70,6 +70,7 @@ the JSON-lines unix socket API:
 - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834)
 - `tooling_policy` and `tooling_pin` (`tooling/policy.rs`: `<state dir>/tooling.json`, the lock file)
 - `tooling_stage`
+- `touch_latency.rs` (`touch_latency`, #2521: a gesture's inputs timed from the touch to the first display frame that changes the region around it, with the pointer location overlay on for the run and its setting put back after; the loop over a `Rig` (frames and touch), tested with a fake display, and Android's rig on emu's display socket; iOS is refused with the reason; the arithmetic is `sim_core::touch_latency`)
 - `transcribe.rs` (`audio_transcribe`, #2952: a WAV file on the host to 16 kHz mono, then a `Transcriber`; the path, language and model are checked before an engine loads; `transcribe/whisper_engine.rs` is Whisper on candle behind the `transcribe` feature, off by default; `transcribe/tests.rs` drives it with a fake engine)
 - `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport").
   The CLI, the socket and the desktop panel all go through it; add a capability here once and every surface gets it.

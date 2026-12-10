@@ -150,6 +150,7 @@ mod stream;
 mod tasks;
 mod thumbnail;
 mod tooling;
+mod touch_latency;
 mod transcode;
 mod transcribe;
 mod transport;
