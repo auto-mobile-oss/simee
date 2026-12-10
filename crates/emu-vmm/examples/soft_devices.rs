@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = PipeRegistry::default();
     registry.register("qemud:adb", Box::new(adb));
     registry.register("qemud:boot-properties", Box::new(BootProperties { props }));
-    registry.register("qemud:sensors", Box::new(sensors::SensorService { sensors: Arc::new(sensors::Sensors::default()) }));
+    registry.register("qemud:sensors", Box::new(sensors::SensorService { sensors: Arc::new(sensors::Sensors::default()), clock: None }));
     registry.register("QemuMiscPipe", Box::new(MiscService { on_event: None }));
     // What emu's own machine serves (crates/emu-vmm/src/machine.rs): a HAL whose pipe isn't
     // served retries it in a loop (the camera and fingerprint HALs took half a core each).

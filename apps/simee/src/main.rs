@@ -386,7 +386,8 @@ enum Cmd {
         /// Android: the first console port to hand out (default 5554).
         #[arg(long)]
         first_port: Option<u16>,
-        /// iOS: park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
+        /// Park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
+        /// Android: each spare is settled after its boot, then its guest's clock frozen.
         #[arg(long, value_name = "N")]
         park_spare: Option<u64>,
         /// What to do when the host lacks headroom: `ignore` (the default: boot and report it),
