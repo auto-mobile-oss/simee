@@ -975,6 +975,14 @@ inside a device's boot (settled), bytes for `install`, `export` and `import`, an
 `memtools.rs`) and are not here yet.
 - A `boot`, `boot_many`, `create` or `clone` result carries `admission` (and `pacing`) in
   `structuredContent` only; the text is one line, such as `ok (admit)`, so it doesn't repeat them.
+- A result over 4 KB of JSON (an `observe` tree, `logs`, `devices`, `info`) is not sent twice to a
+  current-revision client: the text is one line, such as `ok: 1432 nodes, 3 windows; full result in
+  structuredContent`, and the whole result is `structuredContent`. Clients on the older revisions,
+  which may not read `structuredContent`, keep the full JSON as text, and so does any result at or
+  under 4 KB. The gate is the request's era: the current revision requires clients to accept
+  `structuredContent`, and MCP has no finer capability flag to check. It halves the bytes of each such
+  result (Linux VM, unoptimized build: 100 nodes 27.0 KB to 13.6 KB, 500 nodes 136.6 KB to 68.4 KB,
+  2000 nodes 553.6 KB to 276.9 KB).
 - At most 8 task calls run at once; a ninth is refused with a tool error until one ends. A
   canceled task's call counts until it has stopped (an install until it ends), so cancelling
   makes room only as calls stop. Finished tasks are kept for an hour.
