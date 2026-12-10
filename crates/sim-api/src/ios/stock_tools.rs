@@ -167,7 +167,8 @@ mod tests {
         db
     }
 
-    /// A container directory whose metadata plist (XML, which both readers parse) names `id`.
+    /// A container directory whose metadata plist names `id`, in binary form as the container manager
+    /// writes it (the native reader reads only that).
     fn container(base: &Path, dir: &str, id: &str) {
         let path = base.join(dir);
         std::fs::create_dir_all(&path).expect("container");
@@ -179,6 +180,9 @@ mod tests {
             ),
         )
         .expect("plist");
+        let status =
+            std::process::Command::new(PLUTIL).args(["-convert", "binary1"]).arg(path.join(crate::db::METADATA)).status().expect("plutil");
+        assert!(status.success(), "plutil -convert binary1");
     }
 
     #[test]
@@ -202,7 +206,7 @@ mod tests {
         let read =
             |via, db: &Path| json!({"roots": roots(via, db).expect("roots"), "ab": count(via, db, "AB01"), "none": count(via, db, "0000")});
         let (n, s) = (read(Via::Native, &native), read(Via::Stock, &stock));
-        assert_eq!(n["ab"], json!(1), "{n}");
+        assert_eq!(n["ab"], json!({"Ok": 1}), "{n}");
         assert!(tool::disagreements(&n, &s).is_empty(), "{:?}", tool::disagreements(&n, &s));
         let removed = |via, db: &Path| json!({"first": remove(via, db, "AB01"), "again": remove(via, db, "AB01"), "roots": roots(via, db)});
         let (n, s) = (removed(Via::Native, &native), removed(Via::Stock, &stock));
