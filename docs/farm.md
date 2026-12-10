@@ -557,6 +557,16 @@ app, so host memory per reader is bounded at 8 x width x height x 4 bytes: about
 flight); the rest are made only while the app holds buffers. Count that per camera-reading app
 when sizing a farm, or have apps ask for a smaller size (`SIMEE_CAMERA_SIZE`, docs/ios.md).
 
+### A farm device set outside Spotlight
+
+A device set can be any directory (`--set <dir>` on every command, `SIMEE_IOS_DEVICE_SET` for a
+whole farm; `golden ensure --set` and `boot-many --set` work there). Spotlight skips a directory
+whose name ends in `.noindex`, so a farm set such as `~/Library/Developer/simee-farm.noindex`
+keeps the host's `mds_stores` and `mdworker` off what its devices write, at no cost on hosts that
+don't index. What that saves on a host that does index is not yet measured (#2737; this farm's Mac
+has indexing off on every volume). Xcode, `xcodebuild` and Simulator.app see only the default set,
+so devices in such a set are driven through simee or `simctl --set <dir>`.
+
 ### Benchmark
 
 ```bash
