@@ -2070,8 +2070,9 @@ was found and measured is in docs/research/swiftui-updates.md.
     as a displayed frame, and commits may outnumber them (`limits` says so). When the stream
     can't start, the window still answers, with `frames` null and the reason in `limits`.
   - `file` and `line` are an app view's `var body` line, from the build's dSYM: `dsym` (a `.dSYM`
-    bundle or its DWARF file on this host), else `<App>.app.dSYM` beside the app, else the one
-    Spotlight indexed for the executable's UUID (Xcode's DerivedData), each checked for that UUID.
+    bundle or its DWARF file on this host), else `<Executable>.dSYM` beside the executable in the
+    bundle (where `swiftc -g` and `dsymutil` write it), else `<App>.app.dSYM` beside the app, else
+    the one Spotlight indexed for the executable's UUID (Xcode's DerivedData), each checked for that UUID.
     Only types with a SwiftUI `View` conformance count, so a model's `var body: String` is never a
     view's line; `private` and `fileprivate` views and nested types of generic types are found by
     name. A framework's view, a stripped release build without a dSYM, a type local to a function,
