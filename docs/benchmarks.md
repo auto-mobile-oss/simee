@@ -71,6 +71,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
 | [MCP server](#mcp-server) | 1 crate | `rmcp`: 75 crates, 41 s build | Linux VM, 2026-11-26 | `scripts/bench/mcp-build.sh` |
+| [MCP `tools/list`](#mcp-toolslist) | all 275 tools 10.9 ms, core 0.51 ms | simee before: 22.3, 1.09 ms | Linux VM (cloud), 2026-12-10 | `cargo test --release -p simee-mcp --lib tools_list_overhead -- --ignored --nocapture` |
 | [MCP idle subscription](#mcp-idle-subscription) | 1 wake-up a second, 0 ms CPU in 10 s | simee before: 98.5 wake-ups a second, 40 ms | 4-vCPU Xeon VM, 2026-11-27 | `cargo test --release -p simee-mcp idle_subscription -- --ignored --nocapture` |
 | [Build times](#build-times-local) | 74–77 CPU s | simee before: 131–136 | Apple silicon, 2026-11-26 | `scripts/bench/build-times.sh` |
 
@@ -1343,6 +1344,28 @@ count is `cargo tree --prefix none -e normal | sort -u | wc -l` in it (145 with 
 dependencies). `Cargo.lock` has 140 packages in all. Reproduce: `scripts/bench/mcp-build.sh`
 (it downloads `rmcp` into cargo's cache; nothing is added to this repository). Why this decides the protocol layer:
 [mcp.md](mcp.md#why-the-protocol-layer-is-hand-written).
+
+### MCP tools/list
+
+What one `tools/list` costs through the server (`Server::handle_line`, parse to the reply's line
+written), against the real method table and the `sim-api` backend. Linux VM (cloud), 4 vCPUs
+(Xeon @ 2.30 GHz, Linux 6.18), 2026-12-10, release build; each figure is the median of 200 calls,
+and the table gives the median of 3 runs. Not run through the quiet-host gate (an ad hoc
+`cargo test`, load average under 2). "Before" is `main` at d811722, which built every tool's
+description, input schema, annotations and output schema on each call and looked a `tools/call`
+name up by scanning the table; "after" builds each list once per toolsets, era and output-schema
+flag and keeps the names in a set ([#3016](https://github.com/auto-mobile-oss/simee/issues/3016)).
+
+| Measure | before | after |
+| --- | ---: | ---: |
+| `tools/list`, all toolsets (275 tools) | 22.3 ms | 10.9 ms |
+| `tools/list`, `core` (22 tools) | 1.09 ms | 0.51 ms |
+| `is_tool`, per name | 0.075 µs | 0.016 µs |
+
+What is left is copying and writing the reply: the all-toolsets list is 565 KB of JSON, about
+3 ms to copy for the client's policy and 1.4 ms to serialize. A test checks the cached list is
+byte-identical to a built one for every toolset and revision. Reproduce:
+`cargo test --release -p simee-mcp --lib tools_list_overhead -- --ignored --nocapture`.
 
 ## MCP idle subscription
 

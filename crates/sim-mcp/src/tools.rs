@@ -3,8 +3,8 @@
 //! output schemas, annotations and toolset all come from `sim-api` (`METHODS`, `input_schema`,
 //! `output_schema`, `catalog`), the same text `help` and docs/api.md show.
 
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -633,8 +633,33 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
     tool
 }
 
+/// Built tool lists, by what decides them: the toolsets, the era and whether the revision has
+/// output schemas. Every input is static (`sim-api`'s table), so an entry never goes stale; the
+/// keys come from the server's toolsets and its clients' policies, a handful, and past
+/// [`LISTS_KEPT`] a list is built and not kept.
+type Lists = Vec<((Toolsets, Era, bool), Arc<Vec<Value>>)>;
+static LISTS: OnceLock<Mutex<Lists>> = OnceLock::new();
+const LISTS_KEPT: usize = 64;
+
 /// The tools `toolsets` serves, for this client: the method table in its order, then the view.
+/// Built once per toolsets, era and output-schema flag (#3016); [`build`] is the same uncached.
 pub fn list(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
+    let key = (toolsets.clone(), ctx.era, ctx.output_schemas());
+    let lists = LISTS.get_or_init(Mutex::default);
+    let kept = lists.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone());
+    let built = kept.unwrap_or_else(|| {
+        let built = Arc::new(build(toolsets, ctx));
+        let mut lists = lists.lock().unwrap_or_else(|e| e.into_inner());
+        if lists.len() < LISTS_KEPT && !lists.iter().any(|(k, _)| *k == key) {
+            lists.push((key, built.clone()));
+        }
+        built
+    });
+    built.as_ref().clone()
+}
+
+/// [`list`] without the cache.
+fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
     let mut tools: Vec<Value> = METHODS
         .iter()
         .filter(|(method, ..)| toolsets.contains(method))
@@ -663,7 +688,8 @@ pub fn list(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
 
 /// Whether `name` is a tool this server has: a method in `sim-api`'s table, or the device view.
 pub fn is_tool(name: &str) -> bool {
-    name == VIEW_TOOL || METHODS.iter().any(|(method, ..)| *method == name)
+    static NAMES: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    name == VIEW_TOOL || NAMES.get_or_init(|| METHODS.iter().map(|(method, ..)| *method).collect()).contains(name)
 }
 
 /// The tool's arguments as the method's params: a missing or null `arguments` is none, anything

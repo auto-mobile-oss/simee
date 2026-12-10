@@ -887,3 +887,28 @@ fn a_stop_stream_answer_pages_its_lines() {
     let rest = run(&fake, &pages, "me", "logs", &json!({"cursor": first["next_cursor"]})).expect("page 2");
     assert_eq!((rest["lines"].clone(), rest["next_cursor"].clone()), (json!(["c"]), Value::Null));
 }
+
+#[test]
+fn a_cached_list_is_byte_identical_to_a_built_one() {
+    let mut sets: Vec<Toolsets> = vec![Toolsets::default(), Toolsets::all()];
+    sets.extend(Group::ALL.iter().map(|g| Toolsets::parse(g.name()).expect("group")));
+    sets.push(Toolsets::all().intersect(&Toolsets::parse("core,debug").expect("sets")));
+    let mut eras = vec![ctx(Era::Modern, crate::rpc::MODERN)];
+    eras.extend(crate::rpc::LEGACY.iter().map(|v| ctx(Era::Legacy, v)));
+    for sets in &sets {
+        for ctx in &eras {
+            let built = serde_json::to_string(&build(sets, ctx)).expect("json");
+            // The first call fills the cache, the second reads it.
+            for _ in 0..2 {
+                assert_eq!(serde_json::to_string(&list(sets, ctx)).expect("json"), built, "{} {:?} {}", sets.label(), ctx.era, ctx.version);
+            }
+        }
+    }
+}
+
+#[test]
+fn is_tool_knows_every_method_and_the_view() {
+    assert!(METHODS.iter().all(|(m, ..)| is_tool(m)));
+    assert!(is_tool(VIEW_TOOL));
+    assert!(!is_tool("no_such_tool"));
+}
