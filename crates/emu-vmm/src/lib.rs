@@ -20,6 +20,7 @@ pub mod guest_ram;
 #[cfg(any(hv, hv_whpx))]
 pub mod hv;
 pub mod irq;
+pub mod launch;
 pub mod layout;
 #[cfg(hv)]
 mod machine;

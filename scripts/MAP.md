@@ -9,6 +9,7 @@
 - `automobile-farm.sh` (every device through one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the harnesses join it through `AM_DAEMON_ENV`)
 - `automobile-harness-android.sh`
 - `automobile-harness.sh`
+- `bench/android-boot-timeline.py` (a warm emu boot's launch and boot breakdown: `-verbose`'s `emu: launch +N ms` stages from the spawn, then the guest's `ro.boottime.*` and `boot_progress_*` on its own clock; docs/android.md "Launch and warm-boot breakdown") (#2724)
 - `bench/ios-clone.sh` (iOS device creation: a clone of a golden against `simctl create`, time to a booted device and disk per device; `bench/run-all.sh` lists it as `ios-clone`)
 - `bench/ios-disk.sh` (iOS disk growth of a clone's boot, default against the slim profile, private bytes by directory at settle, after idle and after shutdown; `bench/ios-disk.py` snapshots a device's files and diffs them)
 - `bench/linux-matrix.py` (the Linux KVM matrix of `.github/workflows/bench-linux-matrix.yml`: `plan` picks the cells (API, tag, vCPUs and RAM, renderer) and says which are left out and why, `cell` compares one `linux-kvm.sh --arms "emu stock"` result (medians, p95, simee over stock), `aggregate` writes the cells-by-measures table; `test` is its self-test)

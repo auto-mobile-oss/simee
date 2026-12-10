@@ -235,6 +235,19 @@ fn fence_for(h: &Hdr, id: u64) -> ((u32, u8), Fence) {
     (timeline, Fence { flags, fence_id: id, ctx_id: timeline.0, ring_idx: timeline.1 })
 }
 
+/// The device's feature bits. Event-idx: the worker drains both queues with kicks off, so
+/// commands the guest queues while one runs (a long SUBMIT_3D, a flush) cost it no exit.
+const FEATURES: u64 = F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT | F_RING_INDIRECT_DESC | F_RING_EVENT_IDX;
+/// Control and cursor.
+const QUEUES: usize = 2;
+const QUEUE_MAX: u16 = 1024;
+
+/// The GPU as the guest finds it before its renderer is ready: the [`Gpu`] `rx` delivers once
+/// it is (`super::deferred`).
+pub fn deferred(rx: std::sync::mpsc::Receiver<super::deferred::Built>, hooks: super::deferred::Hooks) -> super::deferred::Deferred {
+    super::deferred::Deferred::new(ID_GPU, FEATURES, QUEUES, QUEUE_MAX, rx, hooks)
+}
+
 pub struct Gpu {
     cfg: Arc<GpuConfig>,
     num_capsets: u32,
@@ -277,15 +290,13 @@ impl VirtioDevice for Gpu {
         ID_GPU
     }
     fn features(&self) -> u64 {
-        // Event-idx: the worker drains both queues with kicks off, so commands the guest
-        // queues while one runs (a long SUBMIT_3D, a flush) cost it no exit.
-        F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT | F_RING_INDIRECT_DESC | F_RING_EVENT_IDX
+        FEATURES
     }
     fn num_queues(&self) -> usize {
-        2
+        QUEUES
     }
     fn queue_max_size(&self) -> u16 {
-        1024
+        QUEUE_MAX
     }
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut cfg = [0u8; 16];

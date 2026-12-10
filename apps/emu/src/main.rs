@@ -644,6 +644,14 @@ fn boot(
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    if opts.verbose {
+        // The launch timeline (docs/android.md "Launch and warm-boot breakdown"): each stage's
+        // offset from `main`, and `main`'s time on the host's uptime clock, so a launcher that
+        // read that clock before it spawned this process can add the exec and dyld time before it.
+        emu_vmm::launch::timeline(launched);
+        let since = u64::try_from(launched.elapsed().as_nanos()).unwrap_or(0);
+        emu_vmm::launch::mark(&format!("main entered at host uptime {} ns", sim_hostclock::mono_ns().saturating_sub(since)));
+    }
     // Before anything is created or started: refusing takes milliseconds, and the error is the
     // last line front ends show (`emu exited … before booting: <line>`).
     for off in android_support(host_macos()).map_err(anyhow::Error::msg)? {
@@ -712,7 +720,9 @@ fn boot(
     }
 
     let avd = env.load(name)?;
+    emu_vmm::launch::mark("AVD config parsed");
     let inst = instance::Instance::prepare(&avd, opts)?;
+    emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
     }
@@ -772,6 +782,7 @@ fn boot(
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
+    emu_vmm::launch::mark("console listening");
     let _advert_guard = AdvertGuard(&held);
     // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
     // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
@@ -805,6 +816,7 @@ fn boot(
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {})", avd.name, inst.console_port, inst.console_port + 1);
     let mut cfg = inst.machine_config(opts, launched)?;
+    emu_vmm::launch::mark("boot plan built (disks, patches, command line)");
     announce_fold_at_boot(&mut cfg, fold.clone());
     // The cheap checks passed (console port bound, the boot files exist) and `prepare` has set
     // the renderer's environment: bring the renderer up beside kernel load and VM setup. Nothing
