@@ -185,6 +185,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du"
         | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle"
         | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
+        "audio_transcribe" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -616,7 +618,13 @@ pub fn group(method: &str) -> Option<Group> {
         | "network_env"
         | "cellular" => Network,
         "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,
-        "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
+        "audio_state"
+        | "audio_volume"
+        | "audio_route"
+        | "audio_capture_start"
+        | "audio_capture_stop"
+        | "audio_mute"
+        | "audio_transcribe" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,

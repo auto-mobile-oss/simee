@@ -2017,3 +2017,34 @@ fn retry_decision_retries_only_transient_failures() {
     // Out of retries.
     assert_eq!(retry_decision(Some(92), "", MAX_DOWNLOAD_RETRIES), None);
 }
+
+/// A pinned file (a speech model's weights, #2952) lands at its destination only when its size
+/// and SHA-256 match; a mismatch leaves nothing behind, and a file already there is kept.
+#[cfg(unix)]
+#[test]
+fn a_pinned_file_is_fetched_verified_and_kept() {
+    if !have_tools("a_pinned_file_is_fetched_verified_and_kept", &["curl"]) {
+        return;
+    }
+    let work = scratch("pinned");
+    let mut sdk = Sdk::new(work.join("cache")).expect("sdk");
+    sdk.quiet = true;
+    let src = work.join("model.bin");
+    std::fs::write(&src, b"weights").expect("write");
+    let url = format!("file://{}", src.display());
+    let sha = tracing::sha256_file(&src).expect("hash");
+    let dest = work.join("models/tiny/model.bin");
+
+    let e = sdk.fetch_pinned(&url, 7, &"0".repeat(64), &dest).expect_err("refused");
+    assert!(matches!(e, Error::Verify { what: "sha256", .. }), "{e}");
+    let e = sdk.fetch_pinned(&url, 8, &sha, &dest).expect_err("refused");
+    assert!(matches!(e, Error::Verify { what: "size", .. }), "{e}");
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(sdk.downloads()).expect("downloads").count(), 0, "no partial file is left");
+
+    assert_eq!(sdk.fetch_pinned(&url, 7, &sha, &dest).expect("fetched"), dest);
+    assert_eq!(std::fs::read(&dest).expect("read"), b"weights");
+    // Already there and the right size: not fetched again (the source is gone).
+    std::fs::remove_file(&src).expect("rm");
+    assert_eq!(sdk.fetch_pinned(&url, 7, &sha, &dest).expect("kept"), dest);
+}

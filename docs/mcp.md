@@ -468,6 +468,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `audio_capture_start`
   - `audio_capture_stop`
   - `audio_mute`
+  - `audio_transcribe`
 - `stream`
   - `stream_start`
   - `stream_status`
@@ -607,6 +608,7 @@ reverse):
 | `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
+| `audio_transcribe` | Android, iOS (a WAV file on the host, such as a capture's `path`; needs no device; Whisper on candle, in a simee built with `--features transcribe`, the model fetched on first use; a task for a tasks-capable client) |
 | `audio_capture_start`, `audio_capture_stop` | Android, iOS (Android: emu's playback tap writes the PCM the guest plays to a WAV, one capture per device, simee's emu only; its id names the AVD, so the stop needs no device; the stop adds `peak_hz`, the strongest tone, and `mute` is iOS's) |
 | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` | Android, iOS (Android: an app's SharedPreferences and DataStore files over adb, `run-as` for a debuggable app or root, a write stops the running app (every process of it) first; iOS: its domain and app-group suites; see [api.md](api.md#app-preferences-prefs_)) |
 | `observe`, `watch`, `observe_stop` | Android, iOS (the whole UI, every window with its accessibility tree, in wire format v1 ([observe.md](observe.md)). Android: simee's UiAutomation server, run with `app_process` and no APK, started by the first `observe` or `watch` and left running, holding the device's one UiAutomation connection, until `observe_stop` or a reboot ends it; `watch` is a cursor long poll that runs as a task. `observe` and `watch` are read-only, except `watch` with `stop: true`, a set (it ends the feed every caller shares); `observe_stop` is a set that also ends the device's watch feed. iOS: simee's accessibility helper in the simulator, one per device kept by the server and shared by `observe` and the watch feed; `observe` and `watch` turn the device's automation mode on by default (without it, no windows) and hold it until `observe_stop` or the server's shutdown puts it back; `automation: "off"` opts out, and `automation: "assert"`, which fails `busy` where another simee process asserts it, is a set. A read-only client's `observe` or `watch` turns the mode on too (left out, `automation` is a read), but it can't call `observe_stop`, so the mode stays on until the server shuts down: pass `automation: "off"` from such a client to leave the device as it is) |
@@ -857,6 +859,7 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `boot`
 - `boot_many`
 - `fault`
+- `audio_transcribe`
 - `foreground`
 - `wake_and_unlock`
 - `biometric`

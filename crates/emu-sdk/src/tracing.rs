@@ -138,18 +138,7 @@ impl Sdk {
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         let part = dl.join(format!("{}.part", d.file_name()));
-        self.fetch_archive(&d, &part)?;
-        let got = std::fs::metadata(&part).map_err(io(&part))?.len();
-        if got != pin.size {
-            let _ = std::fs::remove_file(&part);
-            return Err(Error::Verify { path: part, what: "size", expected: pin.size.to_string(), got: got.to_string() });
-        }
-        self.say(&format!("verifying {}", d.file_name()));
-        let sha = sha256_file(&part).map_err(io(&part))?;
-        if sha != pin.sha256 {
-            let _ = std::fs::remove_file(&part);
-            return Err(Error::Verify { path: part, what: "sha256", expected: pin.sha256.to_owned(), got: sha });
-        }
+        self.fetch_checked(&d, pin.sha256, &part)?;
 
         let members = self.archive_members(&part)?;
         let tmp = TempDir(dl.join(format!("tracing-{}", stage::unique())));

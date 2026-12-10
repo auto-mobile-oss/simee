@@ -13,6 +13,7 @@ pub mod adb;
 pub mod dhu;
 pub mod local;
 pub(crate) mod manifest;
+mod pinned;
 pub mod renderer;
 pub mod stage;
 pub mod tracing;

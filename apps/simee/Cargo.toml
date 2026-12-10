@@ -37,6 +37,8 @@ vp9 = ["sim-api/vp9"]
 av1 = ["sim-api/av1"]
 # HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
 inspect = ["sim-api/inspect"]
+# Speech to text for `audio_transcribe` (#2952): Whisper on candle, on the CPU. Off by default.
+transcribe = ["sim-api/transcribe"]
 
 [dependencies]
 anyhow.workspace = true

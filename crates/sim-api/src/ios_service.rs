@@ -72,6 +72,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
+    // A WAV file on the host (#2952).
+    "audio_transcribe",
     "camera_sources",
     // The 3D view's environment: a file on the host, keyed by device id (#1378).
     "environment",

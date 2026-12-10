@@ -28,8 +28,14 @@ av1 = ["sim-camera/av1"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.
 inspect = ["sim-netshape/inspect"]
+# Speech to text for `audio_transcribe` (#2952): Whisper on candle, on the CPU, with models fetched
+# on first use and checked against pinned SHA-256s. Off by default: without it the method says so.
+transcribe = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 
 [dependencies]
+candle-core = { workspace = true, optional = true }
+candle-nn = { workspace = true, optional = true }
+candle-transformers = { workspace = true, optional = true }
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
