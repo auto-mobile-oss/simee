@@ -916,6 +916,42 @@ so far, and what it doesn't:
   nextest run -p simee-emu-container` runs the namespace tests against the host's kernel;
   `cargo run -p simee-emu-container --example probe` prints what a host offers.
 
+### Does a Hive VM qualify? A probe, 2026-12-10
+
+Answers the owner's question on [#210](https://github.com/auto-mobile-oss/simee/issues/210) for
+the VM that ran this session. **No: it has no binder and no KVM, so `select` picks TCG, and a
+forced `-backend container` fails naming binder.** Same verdict as the 2026-11-27 reading in
+[research/container-backend.md](research/container-backend.md), now from the probe code itself.
+
+| | |
+| --- | --- |
+| VM shape | Firecracker microVM, 4 vCPUs (Intel Xeon @ 2.20 GHz), 8 GiB RAM, Ubuntu 22.04.5 LTS, `uname -r` 6.1.189, running as root |
+| Command | `cargo run -p simee-emu-container --example probe` (KVM: `ls /dev/kvm` fails, no such file) |
+
+```text
+linux: ok: kernel 6.1.189
+binder: missing: this kernel has no binder (not in /proc/filesystems) and can't load modules (fix: boot a kernel with CONFIG_ANDROID_BINDER_IPC=y, CONFIG_ANDROID_BINDERFS=y and CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder" (or CONFIG_MODULES=y and the redroid-modules package))
+memfd: ok: memfd_create works
+cgroups v2: ok: the unified hierarchy is mounted at /sys/fs/cgroup
+cgroup limits: ok: memory, cpu and pids controllers are available
+user namespaces: ok: available to unprivileged processes
+subordinate ids: ok: running as root: the container's ids map to a range of their own, not to root's
+networking: ok: a network namespace of its own through a veth pair; adb only on 127.0.0.1
+overlayfs: ok: overlay is registered
+dma-buf heaps: missing: no /dev/dma_heap/system and no /dev/ion (fix: sudo modprobe system_heap (CONFIG_DMABUF_HEAPS_SYSTEM); software rendering may still boot without it)
+container: -backend container: binder: missing: this kernel has no binder (not in /proc/filesystems) and can't load modules (fix: ...)
+```
+
+| Need | Here |
+| --- | --- |
+| binderfs | missing (the one blocker; the kernel has no module loading either) |
+| memfd, cgroups v2, user namespaces, overlayfs | ok |
+| KVM | no `/dev/kvm` (the example reports KVM as unchecked; `emu` checks it for real) |
+
+What would qualify it: an operator-built guest kernel with the binder options above; nothing a
+worker can change from inside the VM. The verdict is pinned by `select_on_a_hive_vm_probe_falls_to_tcg_for_want_of_binder`
+in `crates/emu-container/src/select.rs`.
+
 ## Bluetooth and netsimd
 
 By default each emu device's `bluetooth` port is a built-in controller with no peers
