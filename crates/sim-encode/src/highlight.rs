@@ -72,6 +72,10 @@ impl<S: Source<Picture = Picture>> Source for HighlightSource<S> {
     }
 
     fn picture(&mut self) -> Result<Option<&Picture>> {
+        // No live shapes: the source's picture goes straight through, read once.
+        if self.watcher.shapes((self.clock)()).is_empty() {
+            return self.inner.picture();
+        }
         if self.compose()? { Ok(self.drawn.as_ref()) } else { self.inner.picture() }
     }
 

@@ -70,10 +70,15 @@ fn shot_with(
     shoot: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let shapes = store.read(device, now_ms)?.shapes;
+    // The inner call never carries `highlights`: dispatch would hand it straight back here.
+    let mut inner = p.clone();
+    if let Value::Object(o) = &mut inner {
+        o.remove("highlights");
+    }
     let mut out = if shapes.is_empty() {
-        shoot(p)?
+        shoot(&inner)?
     } else {
-        let mut plain = p.clone();
+        let mut plain = inner;
         if let Value::Object(o) = &mut plain {
             for k in ["path", "scale", "max_size", "format", "quality", "simulate", "severity"] {
                 o.remove(k);
@@ -380,5 +385,20 @@ mod tests {
             shot_with(&st, "A1", 0, &json!({"highlights": true, "format": "jpeg", "quality": 0}), gray_shot).is_err(),
             "a bad image shape is refused"
         );
+    }
+
+    #[test]
+    fn a_highlights_screenshot_through_dispatch_does_not_recurse() {
+        // On a host with no simulator service or emulator this fails; it must fail, not overflow the stack.
+        let mut s = Session::default();
+        let p = json!({"device": "00000000-0000-0000-0000-000000000000", "highlights": true});
+        let _ = crate::methods::call(&mut s, "screenshot", &p);
+        let inner = std::cell::RefCell::new(None);
+        let st = temp("inner");
+        let _ = shot_with(&st, "A1", 0, &p, |q| {
+            *inner.borrow_mut() = Some(q.clone());
+            gray_shot(q)
+        });
+        assert!(inner.borrow().as_ref().is_some_and(|q| q.get("highlights").is_none()), "the inner call is plain");
     }
 }
