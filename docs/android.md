@@ -1458,6 +1458,60 @@ guest's wall clock back to the host's.
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
+- **Launch and warm-boot breakdown (#2724, 2026-12-10).** Where a warm API 36 `google_apis`
+  boot (arm64, 4 vCPUs, 2 GB, Vulkan-only renderer, `-no-window -no-audio -no-boot-anim`) spends
+  its time, from the spawn to `sys.boot_completed`. `-verbose` prints a launch timeline,
+  `emu: launch +N ms: <stage>`, each stage's offset from `main` (`emu_vmm::launch`), and `main`'s
+  own time on the host's uptime clock, so a launcher can add exec and dyld; the guest's
+  `ro.boottime.<service>` and `boot_progress_*` events are on its own clock from the vCPUs'
+  start. `python3 -I scripts/bench/android-boot-timeline.py --avd <avd> --rounds 3` boots an AVD
+  and gives each milestone's median in ms from the spawn. Medians of 3 warm boots of one AVD,
+  M3 Max, macOS 26.6.2, the two builds back to back; the host was not quiet (1-minute load 6 to
+  8 on 16 CPUs, other lanes' emulators running), so these are smoke numbers, not a
+  [benchmarks.md](benchmarks.md) row ([benchmarks-pending.md](benchmarks-pending.md)):
+
+  | Milestone, ms from the spawn | Before | After | The stage before it, share of the boot before |
+  | --- | --- | --- | --- |
+  | `main` entered (exec, dyld) | 5 | 5 | 0.2% |
+  | AVD parsed, instance prepared, console listening, boot plan built | 9 | 9 | 0.1% |
+  | VM created, guest RAM mapped, kernel loaded (cached), disks opened | 22 | 22 | 0.4% |
+  | vCPUs started (first guest instruction) | 336 | 22 | 10.4%: waiting for the renderer's init |
+  | Guest: first-stage init starts | 374 | 57 | 1.3%: the kernel |
+  | Guest: vold starts (ueventd, servicemanager before it) | 517 | 209 | 4.8% |
+  | Guest: probes the GPU (reads its config) | 576 | 264 | 2.0% |
+  | Guest: the GPU answers (after: its read waited for the renderer) | 576 | 345 | 0% (after: 2.7%) |
+  | Guest: zygote starts (apexd at 715 before, 488 after) | 1148 | 907 | 19.0%: init's own work |
+  | Guest: zygote's `boot_progress_start` | 1299 | 1070 | 5.0% |
+  | `adb` lists the device (adbd started at 1222 before, 974 after) | 1521 | 1188 | (to `adb`, not on the path below) |
+  | Guest: `boot_progress_enable_screen` (system_server) | 2628 | 2414 | 44.2%: the framework's start |
+  | `sys.boot_completed` read as 1 | 3005 | 2756 | 12.5%: the framework's finish |
+
+  Stages over about 10%, and what was done:
+  - *Waiting for the renderer (10.4%): fixed.* The host's own launch is 22 ms; the vCPUs then
+    waited 314 ms for gfxstream's init, which runs on its own thread from 9 ms. The guest first
+    touches the GPU (its driver's probe reads the config) 242 ms after its vCPUs start, so the
+    vCPUs now start at once, the GPU's slot holds a deferred device (`virtio/deferred.rs`), and
+    only that read waits, 81 ms. Boot completed 3005 → 2756 ms (−249 ms, −8%), `adb` 1521 →
+    1188 ms (−333 ms). A reboot, and a GLES-pipe guest (API 29 to 32, which opens the renderer
+    through its pipes, not a device probe), still wait as before.
+  - *Up to zygote (19.0%): the image's init, a reason.* `apexd` starts 139 ms after the GPU
+    probe and zygote 433 ms after `apexd`: APEX activation and `post-fs-data`, the image's own
+    work on its vCPUs and virtio-blk. emu has nothing pending by then (the GPU answered before
+    `apexd` started). It isn't split further: the kernel's log ring has wrapped by the time the
+    boot completes, so the mounts' own times are gone.
+  - *system_server (44.2%): the framework, a reason.* From zygote's `boot_progress_start` to
+    `enable_screen`: `system_run` 509 ms, PackageManager 308 ms, ActivityManager 318 ms, the
+    screen 194 ms. ART and Java work on the guest's vCPUs, the same before and after the fix
+    (1329 and 1344 ms).
+  - *enable_screen to boot completed (12.5%): the framework, a reason.* The framework's own
+    finish, which sets `sys.boot_completed`, plus up to 50 ms of the poll and an
+    `adb shell getprop` round trip.
+  - *Not over 10%, checked:* the vendor-fix ext4 walk (`emu_avd::vendor_fix`) doesn't run on API
+    36 (no fix is for it); on API 35, where it does, `emu -avd <api35> -dry-run` takes 6.1 ms
+    against API 36's 4.6 ms (`hyperfine -N`, 30 runs), so the walk is about 1.5 ms and isn't
+    cached. The kernel loads from its inflated cache in 3 to 6 ms. `adb` lists the device 200
+    to 300 ms after the guest starts adbd: the host's adb server finding and connecting to it.
+
 - **The GLES encoder's slow API 35 boot is SurfaceFlinger priming its shader cache on host Metal
   (#1542, 2026-12-08).** API 35 `google_apis` boots in about 15 s on `EMU_GUEST_EGL=emulation`
   against about 8 s on ANGLE (smoke timings: 16.4, 15.4, 14.7, 14.3, 14.8 s on the encoder on a busy
@@ -2087,12 +2141,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   --ignored --nocapture`): 115 ms before (miniz_oxide), 71–76 ms to inflate with zlib-rs, 86–95
   ms on a miss (the synced cache write adds 15–20 ms), 3.5–3.9 ms on a hit. The gfxstream
   renderer's load and init (about 400 ms, `renderer_init_off_thread`) now starts on its own
-  thread once the console port is bound and the boot files are found, and `run` waits for it
-  just before it creates the GPU device; a launch that fails before that point waits for the
-  init to finish before it exits, so the process never exits mid-dlopen. The thread stays
+  thread once the console port is bound and the boot files are found. The vCPUs no longer wait
+  for it (#2724): on a virtio-gpu guest the GPU slot holds a deferred device
+  (`virtio/deferred.rs`) whose first config read, the driver's probe, waits for the renderer
+  instead ("Launch and warm-boot breakdown" below); a GLES-pipe guest (API 29 to 32) and a
+  reboot still take the renderer before the vCPUs start. A launch that fails before its vCPUs
+  start waits for the init to finish before it exits, so the process never exits mid-dlopen,
+  and an init that fails after they started stops the machine with its error. The thread stays
   parked afterwards, as the main thread did. Reading the 1.8 MiB ramdisk straight into guest RAM instead of through a `Vec` saved
   0.06 ms, so it was left as it was. `-verbose` prints the kernel source and time, how long the
-  boot waited for the renderer, and when the vCPUs started relative to launch.
+  boot waited for the renderer (or how long after the vCPUs started it was ready), when the
+  vCPUs started relative to launch, and the launch timeline's `emu: launch +N ms` stages.
 - **Quiet console.** The PL011 traps twice per byte, and a boot printed ~230 KB on it: 88% of
   all vCPU exits. Without `-show-kernel` the cmdline now adds `loglevel=3`: only emergencies,
   alerts and criticals print, and dmesg still has everything. Stock passes `console=0` then and
