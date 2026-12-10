@@ -2,6 +2,9 @@
 //! host's Unix sockets and positional file I/O, or stand in where it has none): everything here is unit-tested.
 
 // Leaf crates below this one, re-exported so the old paths keep compiling.
+/// Fake executables for other crates' tests (`write_script`); on with the `testing` feature.
+#[cfg(all(unix, any(test, feature = "testing")))]
+pub use emu_proto::script;
 pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, segment, vhal};
 pub use sim_a11y as a11y;
 pub mod accessibility;
@@ -197,6 +200,7 @@ pub mod textedit;
 pub mod thumbnail;
 pub mod tooling_cleanup;
 pub mod tooling_policy;
+pub mod touch_latency;
 pub mod vendor_fix;
 pub mod vision;
 pub mod wake_unlock;

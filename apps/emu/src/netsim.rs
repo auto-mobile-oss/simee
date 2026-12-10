@@ -316,11 +316,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_netsimd_that_lost_the_lock_waits_for_the_winners_ini() {
-        use std::os::unix::fs::PermissionsExt;
         let (inis, logs, bin) = (scratch("lost-lock"), scratch("lost-lock-logs"), scratch("lost-lock-bin"));
         let fake = bin.join("netsimd");
-        std::fs::write(&fake, "#!/bin/sh\necho lost the instance lock\nexit 1\n").expect("test");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("test");
+        sim_core::script::write_script(&fake, "echo lost the instance lock\nexit 1\n");
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("test");
         let port = server.local_addr().expect("test").port();
         let g = "simee-test-lost-lock";
