@@ -277,7 +277,8 @@ fn ios_copies_into_on_my_iphone_under_the_hosts_name() {
     assert_eq!(std::fs::read(storage.join("Quarterly Report.pdf")).expect("copied"), PDF);
     assert_eq!(std::fs::read(storage.join("NOTES.txt")).expect("kept"), b"theirs");
     let uri = added[0]["uri"].as_str().expect("uri");
-    assert!(uri.starts_with("file://") && uri.ends_with("/File%20Provider%20Storage/Quarterly%20Report.pdf"), "{uri}");
+    // The host's separator is percent-encoded too (`%5C` on Windows, where no iOS device runs).
+    assert!(uri.starts_with("file://") && uri.contains("File%20Provider%20Storage") && uri.ends_with("Quarterly%20Report.pdf"), "{uri}");
     assert_eq!(added[0]["mime"], "application/pdf");
     assert_eq!(r["location"], "documents");
 }
