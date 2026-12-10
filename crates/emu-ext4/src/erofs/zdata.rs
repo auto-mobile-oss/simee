@@ -197,6 +197,9 @@ pub(super) fn lz4_block(src: &[u8], len: usize) -> io::Result<Vec<u8>> {
         if off == 0 || off > out.len() {
             return Err(corrupt());
         }
+        // A crafted 0xFF run makes `m` about 255 times the bytes that encode it: never copy past
+        // the `len` the extent decodes to, so a small image can't grow `out` without bound.
+        let m = m.min(len - out.len());
         let from = out.len() - off;
         for k in 0..m {
             out.push(out[from + k]);
@@ -273,6 +276,37 @@ pub(super) fn read(ed: &Editor, ino: &Inode) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Random and adversarial blocks (long 0xFF runs, offset 1, truncated tokens) decode to `Ok`
+    /// or `Err`, never panic, and never grow past the `len` asked for.
+    #[test]
+    fn lz4_block_never_outgrows_len_on_crafted_input() -> io::Result<()> {
+        // A literal, then a match at offset 1 whose length is a long 0xFF run: about 255 KiB
+        // of output from 1 KiB of input, where only 64 bytes are asked for.
+        let mut bomb = vec![0x1f, b'a', 0x01, 0x00];
+        bomb.extend(std::iter::repeat_n(0xff, 1024));
+        bomb.push(0);
+        let out = lz4_block(&bomb, 64)?;
+        assert_eq!(out, vec![b'a'; 64]);
+        // `truncate` keeps the allocation: an uncapped match would have grown it to ~255 KiB.
+        assert!(out.capacity() <= 64 + bomb.len(), "grew to {} bytes", out.capacity());
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for round in 0..20_000 {
+            let n = (round % 64) + 1;
+            let mut src = Vec::with_capacity(n);
+            for _ in 0..n {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                src.push(if x % 3 == 0 { 0xff } else { x as u8 });
+            }
+            let len = (x as usize >> 8) % 512 + 1;
+            if let Ok(out) = lz4_block(&src, len) {
+                assert_eq!(out.len(), len);
+            }
+        }
+        Ok(())
+    }
 
     /// A compact 4-byte pack (2 entries) or 2-byte pack (16): each entry's (type, low bits) at
     /// `encodebits` apart, the block address last.
