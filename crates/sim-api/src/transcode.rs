@@ -411,7 +411,7 @@ fn next_audio_pending(store: &RecordingStore, tried: &[(String, String)]) -> Res
 }
 
 /// How long [`retake_lock`] waits for a lock this process just released.
-const RETAKE_WAIT: Duration = Duration::from_secs(2);
+const RETAKE_WAIT: Duration = Duration::from_secs(10);
 
 /// Takes the host lock again right after this process released it, with work waiting. A child
 /// forked by another thread between its `fork` and `exec` holds a copy of the lock's descriptor

@@ -680,14 +680,23 @@ mod tests {
         let n = "pk-warn";
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
+        let parked_at = crate::android_system::host_epoch_s();
         park_in(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let mut record = records.read(n).expect("read").expect("record");
         // The host's clock and the fake's `date` are read at different instants, so a second
-        // boundary between them shows as 1 s: 0 s of real skew reads 0 or 1.
-        assert!(matches!(record.wall_skew_s, Some(0..=1)), "the fake guest's `date` reads the host's time: {record:?}");
+        // boundary between them shows as 1 s, and each second a loaded host takes between the two
+        // reads adds one: 0 s of real skew reads from 0 to the seconds the park took, plus 1.
+        let slack = crate::android_system::host_epoch_s() - parked_at + 1;
+        assert!(
+            record.wall_skew_s.is_some_and(|s| (0..=slack).contains(&s)),
+            "the fake guest's `date` reads the host's time (within {slack} s): {record:?}"
+        );
         // A guest that is really 100 s ahead is told apart from that.
         fake_adb(&android).guest_clock_offset(100);
-        assert!(matches!(guest_skew_s(&android, &d), Some(100..=101)), "a drifted guest clock shows its skew");
+        let read_at = crate::android_system::host_epoch_s();
+        let skew = guest_skew_s(&android, &d);
+        let slack = crate::android_system::host_epoch_s() - read_at + 1;
+        assert!(skew.is_some_and(|s| (100..=100 + slack).contains(&s)), "a drifted guest clock shows its skew: {skew:?}");
         fake_adb(&android).guest_clock_offset(0);
         // A skew that puts host time plus it before 1970 can't be set: the unpark says so.
         record.wall_skew_s = Some(-3_000_000_000);
