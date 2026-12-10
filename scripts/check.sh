@@ -141,6 +141,8 @@ if stub_tests; then
   # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
   step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
   step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
+  # The Android farm bench's settle rule (#2718), on synthetic CPU traces.
+  step "farm-bench-android test" bash scripts/test-farm-bench-android.sh
   # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
   step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
   # The winget manifests a release renders (#2013), from a fixture version and sha256.

@@ -9,7 +9,7 @@
 # (so its simee disks are settled), stops it, then for each farm size and round runs
 # scripts/farm-bench-android.sh, which clones the golden (`emu -clone-avd`, APFS copy-on-write),
 # boots the clones K at a time (default: all at once), waits until each is settled (boot complete
-# and the emu process under 60% of a core over 5 s), measures them idle and deletes them. The
+# and the emu process under 60% of a core over the trailing 5 s), measures them idle and deletes them. The
 # golden is deleted at the end. Per run: seconds until all were settled, failures, host memory
 # used per device (system-wide vm_stat delta / N), and the median device's idle CPU and footprint.
 # No stock comparison yet (docs/benchmarks.md, "Not yet measured").
