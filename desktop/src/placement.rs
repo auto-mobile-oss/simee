@@ -42,6 +42,7 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Memory
         | PaneId::Camera
         | PaneId::Performance
+        | PaneId::Storyboard
         // The playing recording's events: what was done to the device on the stage (#1056).
         | PaneId::Events => Scope::Device,
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and

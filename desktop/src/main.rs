@@ -118,6 +118,7 @@ mod signals;
 mod split;
 mod split_view;
 mod state_dir;
+mod storyboard;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -392,6 +393,8 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
+    /// The Storyboard pane's script, playhead and file watch ([`storyboard`], #2161).
+    pub storyboard: storyboard::State,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
@@ -925,6 +928,7 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         perf: perf_pane::Perf::default(),
+        storyboard: storyboard::State::default(),
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
         shortcuts: shortcuts::Ui::default(),
@@ -1969,6 +1973,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
     changed |= perf_pane::poll(s, t, tx);
+    changed |= storyboard::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
     changed |= record::poll_quit(s, tx);
@@ -2561,6 +2566,7 @@ scene_sets![
     sidebar::SCENES,
     sidebar::WIDTH_SCENES,
     split_view::SCENES,
+    storyboard::SCENES,
     tabs::SCENES,
     timeline::SCENES,
     tooling_pane::SCENES,

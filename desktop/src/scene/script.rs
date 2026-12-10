@@ -224,7 +224,7 @@ impl Run {
 }
 
 /// A planned call's `scene_set` parameters as the scene's edit (the plan checked them).
-fn edit_of(p: &Value) -> Edit {
+pub fn edit_of(p: &Value) -> Edit {
     let num = |k: &str| p.get(k).and_then(Value::as_f64).map(|v| v as f32);
     Edit {
         reset: p.get("reset").and_then(Value::as_bool).unwrap_or(false),

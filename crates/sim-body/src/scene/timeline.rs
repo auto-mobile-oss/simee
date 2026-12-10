@@ -139,6 +139,8 @@ pub struct Plan {
     /// When the last step ends.
     pub total_ms: u64,
     pub steps: usize,
+    /// Each step's `(start_ms, end_ms)`, in script order: a pause has a span and no action.
+    pub spans: Vec<(u64, u64)>,
 }
 
 impl Plan {
@@ -174,6 +176,7 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
     let (mut prev_start, mut prev_end) = (0u64, 0u64);
     let mut total = 0u64;
     let mut actions = Vec::new();
+    let mut spans = Vec::with_capacity(script.steps.len());
     for (i, s) in script.steps.iter().enumerate() {
         let at = |m: String| format!("step {}: {m}", i + 1);
         let start = match (s.at_ms, s.with_previous) {
@@ -214,6 +217,7 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
         }
         prev_start = start;
         prev_end = start + ms;
+        spans.push((start, prev_end));
         total = total.max(prev_end);
         if total > MAX_TOTAL_MS {
             return Err(at(format!("the script runs past {} s", MAX_TOTAL_MS / 1000)));
@@ -221,7 +225,7 @@ pub fn plan(script: &Script, device: Option<&str>) -> Result<Plan, String> {
     }
     // Stable: steps starting together keep their script order.
     actions.sort_by_key(|a| a.at_ms);
-    Ok(Plan { name: script.name.clone().unwrap_or_else(|| "script".into()), actions, total_ms: total, steps: script.steps.len() })
+    Ok(Plan { name: script.name.clone().unwrap_or_else(|| "script".into()), actions, total_ms: total, steps: script.steps.len(), spans })
 }
 
 /// The calls a step makes besides `scene_set`: its `environment` and its `finish`, for its device.

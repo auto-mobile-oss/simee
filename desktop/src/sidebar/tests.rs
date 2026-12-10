@@ -74,7 +74,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Recordings",
             "Performance",
             "Camera sources",
-            "Events"
+            "Events",
+            "Storyboard"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -187,6 +188,7 @@ fn every_pane_builds_on_both_platforms() {
             }
             // No recording plays in these scenes: the pane says how to get one.
             (PaneId::Events, _) => &["panel-events", "rec-events-empty"],
+            (PaneId::Storyboard, _) => &["panel-storyboard", "storyboard-path", "storyboard-play", "storyboard-step"],
         }
     };
     for pane in PaneId::ALL {

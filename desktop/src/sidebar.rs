@@ -70,6 +70,8 @@ pub enum PaneId {
     CameraSources,
     /// The playing recording's input, device, app and marker events (#1056, [`crate::events`]).
     Events,
+    /// A timeline script's steps as lanes, with play and scrub (#2161, [`crate::storyboard`]).
+    Storyboard,
 }
 
 impl PaneId {
@@ -79,7 +81,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 15] = [
+    pub const ALL: [PaneId; 16] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -95,6 +97,7 @@ impl PaneId {
         PaneId::Performance,
         PaneId::CameraSources,
         PaneId::Events,
+        PaneId::Storyboard,
     ];
 
     /// Its registration in [`PANES`].
@@ -182,7 +185,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 15] = [
+pub static PANES: [Pane; 16] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -247,6 +250,14 @@ pub static PANES: [Pane; 15] = [
         popout: None,
     },
     Pane { pane: PaneId::Events, id: "events", name: "Events", icon: &icons::EVENTS, body: crate::events::events_body, popout: None },
+    Pane {
+        pane: PaneId::Storyboard,
+        id: "storyboard",
+        name: "Storyboard",
+        icon: &icons::LAYERS,
+        body: crate::storyboard::body,
+        popout: None,
+    },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -886,6 +897,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if pane == PaneId::Performance {
         crate::perf_pane::demo(s);
     }
+    if pane == PaneId::Storyboard {
+        crate::storyboard::demo(s);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -900,7 +914,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 60] = pane_scenes![
+pub static SCENES: [crate::Scene; 64] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -916,6 +930,7 @@ pub static SCENES: [crate::Scene; 60] = pane_scenes![
     Performance "performance",
     CameraSources "camera-sources",
     Events "events",
+    Storyboard "storyboard",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

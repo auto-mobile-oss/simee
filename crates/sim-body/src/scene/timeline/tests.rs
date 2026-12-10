@@ -21,6 +21,16 @@ fn steps_run_one_after_another_by_default() {
 }
 
 #[test]
+fn every_step_has_a_span_a_pause_included() {
+    let p = plan(
+        &script(json!({"steps": [{"view": "front", "duration_ms": 500}, {"wait_ms": 100}, {"yaw": 90, "with_previous": true, "duration_ms": 50}, {"zoom": 1, "at_ms": 10, "duration_ms": 20}]})),
+        None,
+    )
+    .expect("plan");
+    assert_eq!(p.spans, vec![(0, 500), (500, 600), (500, 550), (10, 30)]);
+}
+
+#[test]
 fn a_step_with_previous_overlaps_and_at_ms_places_it() {
     let s = script(json!({"device": "d", "steps": [
         {"hinge": 180, "duration_ms": 2000},

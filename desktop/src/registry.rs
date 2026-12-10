@@ -99,6 +99,7 @@ pub fn about(pane: PaneId) -> &'static str {
              Xcode: simulator runtimes, SDK mismatches and a simulator cleanup plan"
         }
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
+        PaneId::Storyboard => "A timeline script's steps as lanes on a timeline, with play and scrub, previewed on the 3D view",
         PaneId::Events => "The playing recording's input, device, app and marker events, following its playhead",
         PaneId::Performance => "The device's recorded frame rate, jank and CPU, with its budget's breaches marked and a pass/fail line",
         PaneId::CameraSources => "The host's cameras and patterns with live previews, the camera permission, and which devices use each",

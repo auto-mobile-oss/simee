@@ -432,6 +432,24 @@ fn on_drag<S>(s: &mut S, d: &Drag, hidden: &[Track], hooks: Hooks<S>) {
 /// The timeline of `tl` with `cursor`, its hidden lanes left out, in the `dark` or light theme
 /// `t`, reaching its host through `hooks`.
 pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: Theme, dark: bool, hooks: Hooks<S>) -> El {
+    view_named(tl, cursor, hidden, t, dark, hooks, Names::RECORDING)
+}
+
+/// How a host names the lanes: a recording's own, or its own (the Storyboard's camera lane is
+/// the input lane's place), and whether hidden lanes have chips to bring them back.
+#[derive(Clone, Copy)]
+pub struct Names {
+    pub label: fn(Track) -> &'static str,
+    pub chips: bool,
+}
+
+impl Names {
+    /// A recording's lanes, hidden ones with their chips.
+    pub const RECORDING: Names = Names { label: lanes::label, chips: true };
+}
+
+/// [`view`] with the host's lane names.
+pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: Theme, dark: bool, hooks: Hooks<S>, names: Names) -> El {
     let layout = lanes::layout(hidden, GAP);
     let h = RULER_H + lanes_h(&layout);
     let w = tl.view.columns() as f32;
@@ -487,7 +505,7 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
                 .inert(),
         );
     }
-    let mut names = col().w(LABEL_W).pt(RULER_H).gap(GAP);
+    let mut lane_names = col().w(LABEL_W).pt(RULER_H).gap(GAP);
     for lane in &layout {
         let track = lane.track;
         let name = if track == Track::Perf {
@@ -500,13 +518,13 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
             }
             metrics
         } else {
-            text(lanes::label(track).to_owned()).font(type_::LABEL).color(t.text_secondary).h(lane.h).center_y()
+            text((names.label)(track).to_owned()).font(type_::LABEL).color(t.text_secondary).h(lane.h).center_y()
         };
-        names = names.child(
+        lane_names = lane_names.child(
             name.key(label_key(track))
                 .role("button")
-                .label(format!("Hide the {} lane", lanes::label(track)))
-                .help(format!("Hide the {} lane", lanes::label(track)))
+                .label(format!("Hide the {} lane", (names.label)(track)))
+                .help(format!("Hide the {} lane", (names.label)(track)))
                 .on_press(move |s: &mut S| (hooks.hide)(s, track, true)),
         );
     }
@@ -537,7 +555,7 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
     if let Some(status) = &tl.status {
         out = out.child(text(status.clone()).key(STATUS_KEY).font(type_::LABEL).color(t.text_secondary).wrap());
     }
-    out = out.child(row().w_full().child(names).child(el().grow(1.0).min_w(0.0).h(h).child(stage).on_layout(
+    out = out.child(row().w_full().child(lane_names).child(el().grow(1.0).min_w(0.0).h(h).child(stage).on_layout(
         move |s: &mut S, r: [f32; 4]| {
             if let Some((tl, _)) = (hooks.at)(s)
                 && (tl.view.width() - r[2].floor()).abs() >= 1.0
@@ -547,14 +565,14 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
             }
         },
     )));
-    if !hidden.is_empty() {
+    if names.chips && !hidden.is_empty() {
         let mut chips = row().w_full().gap(6.0).pl(LABEL_W).child(text("Hidden:".to_owned()).font(type_::LABEL).color(t.text_secondary));
         for &track in hidden {
             chips = chips.child(
-                text(format!("+ {}", lanes::label(track)))
+                text(format!("+ {}", (names.label)(track)))
                     .key(hidden_key(track))
                     .role("button")
-                    .help(format!("Show the {} lane", lanes::label(track)))
+                    .help(format!("Show the {} lane", (names.label)(track)))
                     .font(type_::LABEL)
                     .color(tok::accent(0, true))
                     .px(6.0)
