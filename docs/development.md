@@ -590,6 +590,11 @@ either side and run `cargo xtask docs`; never merge the lines by hand. The gener
 `crates/sim-mcp/src/docs_gen.rs` and the marker splice is `sim_core::generated`. Each tool is on
 its own line, so adding two to one toolset can't conflict.
 
+`.gitattributes` has no `merge=ours` or `linguist-generated` entry for these files: git applies
+attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so `merge=ours` would
+drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
+after the rebase and commits the result.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
