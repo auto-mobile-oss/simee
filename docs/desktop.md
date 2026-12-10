@@ -1704,6 +1704,30 @@ timeline, the scrubber and the transport all move the same one. Scenes: `timelin
 
 Not yet: filmstrip thumbnails (the player supplies them).
 
+## Storyboard pane (#2161)
+
+The right sidebar's Storyboard pane previews a timeline script (the `scene_play` JSON, #254) on
+the recording timeline's widget. Name a script file in its field and each step is a bar over its
+start and end on the lane of what it changes: Camera (`view`, `yaw`, `pitch`, `zoom`, pan, lens,
+focus), Device (`flip`, `spin`, `hinge`), Look (`studio`, `environment`, `finish`) and Pauses
+(`wait_ms`); a step that changes several things is a bar on each lane. A press on the ruler
+scrubs, Play runs the playhead at the script's speed and stops at its end, and the arrows step
+to the previous or next step start.
+
+- **The scene at the playhead.** The pane puts what a take would draw at that time on the 3D
+  view (`sim_body::scene::record::Track`, the sampler `scene_record` renders by): the camera,
+  the device's turn and the studio light. A `hinge` step is on its lane and not drawn (the
+  window's hinge is the device's own), and `environment` and `finish` are the API's, so they
+  show as points on Look and not on the view. Turn the 3D view on (⌘3) to see it.
+- **Reload.** The file is looked at twice a second while the pane shows; when it changes it is
+  read again and the playhead stays. A script that doesn't parse (an edit half done) is named in
+  the pane and the last good one stays. Scripts remain the source of truth.
+- **Set camera from the view.** For the step under the playhead, writes the 3D view's `yaw`,
+  `pitch`, `zoom` and pan into the file (dropping that step's `view` preset) and reloads it.
+  The file comes back as pretty JSON, so its own formatting isn't kept.
+- **Not yet.** The path isn't remembered between runs, and the preview moves the window's own
+  3D view (it doesn't come back to the camera it had).
+
 ## Events, Logs and Network while a recording plays (#1056)
 
 While a recording plays, the inspector's **Events** pane lists its input, device, app and marker
