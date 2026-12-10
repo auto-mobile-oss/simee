@@ -107,6 +107,8 @@ pub struct SplitView {
     /// The stage's rectangle with one pane: a drop near its edge splits it.
     pub stage_rect: Option<[f32; 4]>,
     pub drag: Option<Dragging>,
+    /// The compare sheet (#2499), the main window's.
+    pub compare: crate::compare::Compare,
     /// The pane whose menu is open.
     pub menu: Option<PaneId>,
     /// The pane whose 2D/3D choice the window's 3D view was last set from.
@@ -177,7 +179,7 @@ pub fn restore(s: &mut State) {
 }
 
 /// A device's name for a pane (its UDID or AVD name when it's not listed).
-fn name_of(s: &State, udid: &str) -> String {
+pub fn name_of(s: &State, udid: &str) -> String {
     s.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), crate::list::display_name)
 }
 
@@ -1105,6 +1107,11 @@ pub trait Host: crate::vision_nav::Host + Sized + 'static {
     fn screen_key(&self, id: PaneId) -> String;
     /// Queues a pointer sample for the window's device (a Vision Pro's gaze).
     fn push_input(&mut self, input: crate::Input);
+    /// Opens the compare sheet on pane `id`'s device (#2499): only the main window has it.
+    fn compare(&mut self, _id: PaneId) {}
+    fn can_compare(&self) -> bool {
+        false
+    }
 }
 
 impl Host for State {
@@ -1170,6 +1177,14 @@ impl Host for State {
 
     fn move_to_window(&mut self, id: PaneId, key: Option<String>) {
         crate::popout::move_from_main(self, Source::Pane(id), key, None, None);
+    }
+
+    fn compare(&mut self, id: PaneId) {
+        crate::compare::open(self, id);
+    }
+
+    fn can_compare(&self) -> bool {
+        true
     }
 
     fn queue(&mut self, a: Action) {
@@ -1829,6 +1844,9 @@ pub fn menu<S: Host>(s: &S, t: Theme) -> Option<El> {
             true,
             Box::new(move |s| s.toggle_pane_3d(id)),
         ));
+    if s.can_compare() && p.device.is_some() {
+        card = card.child(item("pane-menu-compare".into(), "Compare…".into(), true, Box::new(move |s| s.compare(id))));
+    }
     let others: Vec<(PaneId, String)> = sv
         .tree
         .panes()

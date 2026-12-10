@@ -63,6 +63,7 @@ mod breakpoint_rules;
 mod breakpoints;
 mod camera_tool;
 mod car;
+mod compare;
 mod controls;
 mod data;
 mod database;
@@ -2526,6 +2527,7 @@ scene_sets![
     bodies::SCENES,
     breakpoint_rules::SCENES,
     camera_tool::SCENES,
+    compare::SCENES,
     database::SCENES,
     device_menu::SCENES,
     disk_use::SCENES,

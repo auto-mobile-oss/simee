@@ -301,6 +301,7 @@ pub static VIEWS: &[(ViewSlot, ViewFn)] = &[
     // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
     (ViewSlot::WindowOverlay, |s, c| crate::split_view::menu(s, c.t).into_iter().collect()),
     (ViewSlot::WindowOverlay, |s, c| crate::split_view::ghost(s, c.t).into_iter().collect()),
+    (ViewSlot::WindowOverlay, |s, c| crate::compare::sheet(s, c.t).into_iter().collect()),
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
     (ViewSlot::WindowOverlay, |s, c| crate::tools::customize(s, c.t).into_iter().collect()),
