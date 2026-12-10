@@ -708,6 +708,11 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
                 slept_ns: sim_hostclock::continuous_offset_ns(),
             };
             let open = || {
+                // A running `frame_stats` stream carries these commits too (its predicate is wider):
+                // read it rather than start a second in-device `log` (#2747).
+                if let Some(shared) = crate::frames::signposts::join(&device.info().udid) {
+                    return Ok(ui_trace::LogStream { reader: shared.reader, stop: shared.stop });
+                }
                 let (stream_pid, reader) = device.exec_stream("log", &sim_core::signpost::log_args(log_pid), &[]).map_err(err)?;
                 // As frame_stats stops its stream: a signal, while the output is still open (#139).
                 let stop = move || {
@@ -7557,7 +7562,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 84);
+        assert_eq!(slim.disabled.len(), 83);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -7804,7 +7809,7 @@ mod tests {
     /// `boot {profile: "slim"}` as it was when the profile became a table (#199): the same 74
     /// labels in the same order, then the six the 2026-12-04 research added and the four #2735's footprint ranking added, each written disabled before the boot. A change to the profile
     /// changes this pin on purpose, with its evidence in the table.
-    const SLIM_AT_199: &str = "com.apple.PosterBoard com.apple.chronod com.apple.assistantd com.apple.assistant_cdmd \
+    const SLIM_AT_199: &str = "com.apple.PosterBoard com.apple.chronod com.apple.assistant_cdmd \
         com.apple.siriactionsd com.apple.siriinferenced com.apple.siriknowledged com.apple.sirittsd com.apple.siri.context.service \
         com.apple.corespeechd com.apple.voicebankingd com.apple.suggestd com.apple.textunderstandingd com.apple.generativeexperiencesd \
         com.apple.spotlightknowledged.updater com.apple.parsecd com.apple.photoanalysisd com.apple.mediaanalysisd com.apple.healthd \
@@ -7833,7 +7838,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 84);
+        assert_eq!(jobs.len(), 83);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -7932,29 +7937,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 84, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (84, 84, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 84);
+        assert_eq!(r, Applied { changed: 83, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (83, 83, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 83);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (84, 84, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (83, 83, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 84, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (84, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 83, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (83, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (83, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (82, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -7963,7 +7968,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 84 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
+        // 83 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

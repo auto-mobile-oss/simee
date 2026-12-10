@@ -12,6 +12,7 @@
 - `display.rs` (`FrameStore`)
 - `gdb/` (the GDB stub's backend-free half, #2569: `gdbstub`'s `Target` over the `Debuggee` trait a hypervisor backend implements, the VM-wide software breakpoint table, ESR decoding of debug exits, and a fake backend for tests; `docs/research/gdb-stub.md`)
 - `hv/` (the hypervisor seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and wakers; `whpx.rs` the x86 machine's backend on the Windows Hypervisor Platform: one vCPU in long mode, port I/O and MMIO through `vcpu.rs`, the IOAPIC's messages as `WHvRequestInterrupt`, EOIs back to it)
+- `launch.rs` (`-verbose`'s launch timeline: `emu: launch +N ms: <stage>` from the process's start; `scripts/bench/android-boot-timeline.py` reads it) (#2724)
 - `layout.rs`
 - `machine.rs` (`run`)
 - `modem/`
@@ -22,7 +23,7 @@
 - `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch, x86 port I/O dispatch onto `x86::pio::PioBus`, syndrome decoding)
 - `vfio_user.rs` (serves a PCI function over vfio-user: the goldfish address space, and the goldfish pipe's carrier)
 - `vhost_user.rs` (serves a device to QEMU over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`)
-- `virtio/` (mmio transport; `pci.rs` the modern virtio-pci transport with MSI-X through `irq::MsiSink` and INTx as fallback; `transport.rs` the negotiation, status and activation both share; queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd)
+- `virtio/` (mmio transport; `pci.rs` the modern virtio-pci transport with MSI-X through `irq::MsiSink` and INTx as fallback; `transport.rs` the negotiation, status and activation both share; queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd; `deferred.rs` a device whose identity the guest finds before the device is built, the GPU while its renderer initializes, #2724)
 - `wake.rs`
 - `x86/` (the backend-neutral x86_64 machine model, tested on every host: `layout.rs` the board's addresses, `acpi.rs` RSDP/XSDT/FADT/FACS/DSDT/MADT/HPET for a CPU count, `boot.rs` the 64-bit Linux boot protocol: bzImage header, e820, zero page, GDT, identity page tables and `LongModeState`, `inject.rs` the `Inject` seam (MSI-style `Interrupt` messages to a local APIC), `ioapic.rs` the IOAPIC (IOREGSEL/IOWIN, redirection table, remote IRR and EOI, `gsi(n)` lines), `hpet.rs` the HPET (counter on the guest clock, one-shot and periodic comparators, legacy replacement); the seam WHPX and Intel Macs' VMX share)
 - `x86/machine.rs` (the x86 machine: `load` lays a bzImage, initrd, command line, ACPI tables, zero page, GDT and page tables out in RAM; `Board` wires the legacy devices, the IOAPIC, the HPET and the PCI host bridge onto the port and MMIO buses, ISA IRQ n to the 8259 and GSI n (IRQ 0 to GSI 2); `Timers` polls the PIT, RTC and HPET; `start` runs it on `hv_whpx`; `examples/x86_boot.rs` boots a kernel to a console line)

@@ -16,8 +16,8 @@ fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
 }
 
 fn settle(rt: &mut Runtime<State>) {
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
+    for _ in 0..12 {
+        rt.frame(1.0 / 12.0);
     }
 }
 

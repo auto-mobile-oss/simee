@@ -95,6 +95,7 @@ pub fn start_renderer(spec: GpuSpec) {
         let r = init_renderer(&spec);
         if spec.verbose {
             eprintln!("emu: renderer initialized in {} ms (off the boot path)", t.elapsed().as_millis());
+            crate::launch::mark("renderer initialized");
         }
         let _ = tx.send(r);
         loop {
@@ -607,6 +608,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     if cfg.cpus == 0 || cfg.cpus > 16 {
         bail!("cpus must be in 1..=16 (got {})", cfg.cpus);
     }
+    crate::launch::mark("machine setup started");
     let vm = Arc::new(Hypervisor::new(cfg.cpus)?);
     if cfg.launched.is_some() {
         let why = match vm.granule_kib() {
@@ -622,6 +624,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     vm.map_ram(&mem)?;
     crate::guest_ram::register(&mem);
+    crate::launch::mark("VM created, guest RAM mapped");
     let gic = vm.create_gic(GIC_DIST_BASE, GIC_REDIST_BASE)?;
     let redist_size = u64::from(cfg.cpus) * 0x2_0000;
     if gic.redist_base + redist_size > GIC_REDIST_LIMIT || redist_size > gic.redist_region_size {
@@ -639,6 +642,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     if cfg.launched.is_some() {
         eprintln!("emu: kernel {:?}, {} MiB in {} ms", kernel.source, kernel.len >> 20, t.elapsed().as_millis());
     }
+    crate::launch::mark("kernel loaded");
     let initrd = match &cfg.initrd {
         Some(bytes) => {
             if INITRD_ADDR + bytes.len() as u64 > mem.end() {
@@ -744,6 +748,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         let slot = slots.get_mut(d.slot as usize).with_context(|| format!("virtio slot {} out of range", d.slot))?;
         *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone())));
     }
+    crate::launch::mark("disks opened");
     {
         // Port 0 is the console port (hvc0); named ports follow (qemu-props publishes them as
         // vendor.qemu.vport.<name>); the unnamed port 2 becomes hvc1, logcat's (init.ranchu.rc's
@@ -819,8 +824,12 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
             Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone()).with_inject(cfg.sound_inject.clone())));
     }
     #[cfg(target_os = "macos")]
-    let (dma_renderer, gpu_renderer) =
+    let Renderers { dma: dma_renderer, gpu: gpu_renderer, late: late_gpu } =
         attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), vm.granule_kib() * 1024, &mut slots)?;
+    #[cfg(target_os = "macos")]
+    if gpu_renderer.is_some() {
+        crate::launch::mark("renderer attached");
+    }
     #[cfg(not(target_os = "macos"))]
     if cfg.gpu.is_some() {
         bail!("host GPU rendering isn't available on this host yet (the Linux gfxstream renderer is #2239)");
@@ -856,10 +865,13 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         let mut registry = pipe::PipeRegistry::default();
         registry.register("qemud:adb", Box::new(svc));
         registry.register("qemud:boot-properties", Box::new(pipe::qemud::BootProperties { props: cfg.boot_props.clone() }));
+        // The process-wide renderer, looked up when a reference goes: it may still be initializing now.
         #[cfg(target_os = "macos")]
-        let on_last_ref = gpu_renderer.clone().map(|r| -> devices::goldfish_pipe::OnLastRef {
-            Arc::new(move |handle| {
-                let _ = r.release_color_buffer(handle);
+        let on_last_ref = cfg.gpu.is_some().then(|| -> devices::goldfish_pipe::OnLastRef {
+            Arc::new(|handle| {
+                if let Some(r) = RENDERER.get() {
+                    let _ = r.release_color_buffer(handle);
+                }
             })
         });
         #[cfg(not(target_os = "macos"))]
@@ -927,6 +939,16 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     // Unbound however this boot ends, so a failed start doesn't leave a sampler of dead vCPUs.
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
     let threads = vm.start_vcpus(&cpus, entry, DTB_ADDR)?;
+    crate::launch::mark("vCPUs started (first guest entry)");
+    #[cfg(target_os = "macos")]
+    let late_gpu = match late_gpu.map(|l| l.finish(Arc::downgrade(&cpus), cfg.launched.is_some())).transpose() {
+        Ok(handle) => handle,
+        Err(e) => {
+            // No thread to hand the guest its GPU: stop now rather than leave the guest's driver waiting.
+            cpus.request_stop(crate::vcpu::StopReason::Fault(format!("renderer-attach thread: {e}")));
+            None
+        }
+    };
     if let Some(launched) = cfg.launched {
         eprintln!(
             "emu: vCPUs started {} ms after launch ({} ms in machine setup)",
@@ -943,6 +965,12 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         teardown_step(Some(&format!("joining vcpu{i}")), verbose);
         let _ = t.join();
     }
+    // Done once the renderer is (it waits for nothing else); it holds guest RAM until then.
+    #[cfg(target_os = "macos")]
+    let late_dma = late_gpu.and_then(|h| {
+        teardown_step(Some("joining renderer-attach"), verbose);
+        h.join().ok().flatten()
+    });
     drop(profiler_bound);
     let exits = cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect();
     let kernel_notifies = vm.kernel_notifies();
@@ -958,6 +986,10 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     if let Some(r) = dma_renderer {
         let _ = r.set_dma_translator(None);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(r) = late_dma {
+        let _ = r.set_dma_translator(None);
+    }
     teardown_step(Some("destroying the VM"), verbose);
     drop(vm);
     teardown_step(Some("releasing guest RAM"), verbose);
@@ -970,12 +1002,25 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     Ok(Outcome { reason, uptime: started.elapsed(), exits, kernel_notifies })
 }
 
+/// What [`attach_gpu`] leaves the boot.
 #[cfg(target_os = "macos")]
-type Renderers = (Option<Arc<emu_gfxstream::Renderer>>, Option<Arc<emu_gfxstream::Renderer>>);
+#[derive(Default)]
+struct Renderers {
+    /// The renderer with its DMA translator installed, to remove at teardown.
+    dma: Option<Arc<emu_gfxstream::Renderer>>,
+    /// The renderer, when the boot waited for it (the GLES pipes take it).
+    gpu: Option<Arc<emu_gfxstream::Renderer>>,
+    /// A renderer init still running, which the guest's GPU waits for instead of the vCPUs:
+    /// [`LateGpu::finish`] once they run.
+    late: Option<LateGpu>,
+}
 
 /// The renderer, when the boot has a GPU, and its virtio-gpu device unless the guest draws through
-/// the pipe ([`GpuSpec::pipe_gles`]): returns the renderer with its
-/// DMA translator installed (to remove at teardown) and the renderer itself.
+/// the pipe ([`GpuSpec::pipe_gles`]). While the renderer is still initializing ([`start_renderer`])
+/// and the guest has a virtio-gpu, the boot doesn't wait for it: the slot gets a
+/// [`virtio::deferred::Deferred`] GPU, which [`LateGpu::finish`] completes. The init takes about
+/// 0.3 s and the guest first reads the GPU's config about 0.25 s after its vCPUs start
+/// (docs/android.md "Launch and warm-boot breakdown").
 #[cfg(target_os = "macos")]
 fn attach_gpu(
     spec: Option<&GpuSpec>,
@@ -985,39 +1030,123 @@ fn attach_gpu(
     granule: u32,
     slots: &mut [Option<Box<dyn virtio::VirtioDevice>>],
 ) -> Result<Renderers> {
-    let Some(spec) = spec else { return Ok((None, None)) };
+    let Some(spec) = spec else { return Ok(Renderers::default()) };
+    let make: GpuMaker = {
+        let (width, height, display, verbose) = (spec.width, spec.height, spec.display.clone(), spec.verbose);
+        Box::new(move |renderer| {
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
+                width,
+                height,
+                renderer,
+                shm: (GPU_SHM_BASE, GPU_SHM_SIZE),
+                window: Arc::new(virtio::gpu::HvWindow { base: GPU_SHM_BASE, page: granule }),
+                display,
+                verbose,
+            })
+        })
+    };
+    if !spec.pipe_gles && RENDERER.get().is_none() {
+        let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(init) = pending {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let hooks = virtio::deferred::Hooks {
+                waiting: Some(Box::new(|| crate::launch::mark("guest probed the GPU"))),
+                ready: Some(Box::new(|| crate::launch::mark("GPU ready for the guest"))),
+            };
+            slots[slots::GPU as usize] = Some(Box::new(virtio::gpu::deferred(rx, hooks)));
+            let late = LateGpu { init: Some(init), tx, make: Some(make), mem: mem.clone(), as_area: as_area.cloned() };
+            return Ok(Renderers { late: Some(late), ..Renderers::default() });
+        }
+    }
     let t = Instant::now();
     let r = renderer(spec)?;
     if timings {
         eprintln!("emu: renderer ready (boot waited {} ms)", t.elapsed().as_millis());
     }
-    let gpu_renderer = Some(r.clone());
-    // Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the
-    // goldfish address-space area; direct-mapped buffers may be anywhere in RAM).
-    let (ram, area) = (mem.clone(), as_area.cloned());
+    let dma = install_dma_translator(&r, mem.clone(), as_area.cloned());
+    if !spec.pipe_gles {
+        slots[slots::GPU as usize] = Some(Box::new(make(r.clone())));
+    }
+    Ok(Renderers { dma, gpu: Some(r), late: None })
+}
+
+/// Builds the virtio-gpu device on a ready renderer.
+#[cfg(target_os = "macos")]
+type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu + Send>;
+
+/// Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the goldfish
+/// address-space area; direct-mapped buffers may be anywhere in RAM). Returns the renderer when
+/// it took the translator, to remove at teardown.
+#[cfg(target_os = "macos")]
+fn install_dma_translator(
+    r: &Arc<emu_gfxstream::Renderer>,
+    ram: Arc<GuestRam>,
+    area: Option<Arc<GuestRam>>,
+) -> Option<Arc<emu_gfxstream::Renderer>> {
     let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
         ram.host_range(gpa, 1).or_else(|| area.as_ref().and_then(|a| a.host_range(gpa, 1))).map_or(std::ptr::null_mut(), |h| h.as_ptr())
     });
-    let dma_renderer = match r.set_dma_translator(Some(translate)) {
+    match r.set_dma_translator(Some(translate)) {
         Ok(()) => Some(r.clone()),
         Err(e) => {
             eprintln!("emu: renderer DMA hooks unavailable ({e}); guest CPU reads of color buffers will fail");
             None
         }
-    };
-    if !spec.pipe_gles {
-        let gpu = virtio::gpu::Gpu::new(virtio::gpu::GpuConfig {
-            width: spec.width,
-            height: spec.height,
-            renderer: r,
-            shm: (GPU_SHM_BASE, GPU_SHM_SIZE),
-            window: Arc::new(virtio::gpu::HvWindow { base: GPU_SHM_BASE, page: granule }),
-            display: spec.display.clone(),
-            verbose: spec.verbose,
-        });
-        slots[slots::GPU as usize] = Some(Box::new(gpu));
     }
-    Ok((dma_renderer, gpu_renderer))
+}
+
+/// The GPU of a boot whose vCPUs started while its renderer was still initializing.
+#[cfg(target_os = "macos")]
+struct LateGpu {
+    init: Option<RendererInit>,
+    tx: std::sync::mpsc::SyncSender<virtio::deferred::Built>,
+    make: Option<GpuMaker>,
+    mem: Arc<GuestRam>,
+    as_area: Option<Arc<GuestRam>>,
+}
+
+#[cfg(target_os = "macos")]
+impl LateGpu {
+    /// On a thread of its own: waits for the renderer, installs its DMA translator and hands the
+    /// guest its GPU. An init that failed stops the machine with the error (the boot used to fail
+    /// with it before the vCPUs started), and the GPU refuses to activate. The thread returns the
+    /// renderer whose DMA translator it installed, to remove at teardown.
+    fn finish(mut self, cpus: Weak<Cpus>, timings: bool) -> std::io::Result<std::thread::JoinHandle<Option<Arc<emu_gfxstream::Renderer>>>> {
+        let started = Instant::now();
+        std::thread::Builder::new().name("renderer-attach".into()).spawn(move || {
+            let init = self.init.take()?;
+            let make = self.make.take()?;
+            match init.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("the renderer init thread died"))) {
+                Ok(r) => {
+                    if timings {
+                        eprintln!("emu: renderer ready {} ms after the vCPUs started (they didn't wait)", started.elapsed().as_millis());
+                    }
+                    let dma = install_dma_translator(&r, self.mem.clone(), self.as_area.clone());
+                    let _ = self.tx.send(Ok(Box::new(make(r))));
+                    dma
+                }
+                Err(e) => {
+                    let why = format!("renderer: {e:#}");
+                    let _ = self.tx.send(Err(why.clone()));
+                    if let Some(cpus) = cpus.upgrade() {
+                        cpus.request_stop(crate::vcpu::StopReason::Fault(why));
+                    }
+                    None
+                }
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for LateGpu {
+    /// Not finished (the boot failed before its vCPUs started): the init goes back to
+    /// [`PENDING`], so [`settled`] waits it out and a later boot claims it.
+    fn drop(&mut self) {
+        if let Some(init) = self.init.take() {
+            *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(init);
+        }
+    }
 }
 
 /// QueueNotify for each of `transport`'s queues, at its slot `base`, for the hypervisor to
@@ -1451,6 +1580,48 @@ mod tests {
         // Nothing left pending or cached: a later claim tries again.
         assert!(PENDING.lock().expect("lock").is_none() && RENDERER.get().is_none());
         assert!(renderer(&bad).is_err());
+    }
+
+    /// A GPU device that waits for a renderer init no test runs: (the late GPU, the guest's
+    /// side, the init's sender).
+    #[cfg(target_os = "macos")]
+    fn late_gpu() -> (LateGpu, virtio::deferred::Deferred, std::sync::mpsc::SyncSender<Result<Arc<emu_gfxstream::Renderer>>>) {
+        let (init_tx, init) = std::sync::mpsc::sync_channel(1);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let make: GpuMaker = Box::new(|_| panic!("no renderer to build a GPU on"));
+        let late = LateGpu { init: Some(init), tx, make: Some(make), mem, as_area: None };
+        (late, virtio::gpu::deferred(rx, virtio::deferred::Hooks::default()), init_tx)
+    }
+
+    /// A boot that fails between attaching its late GPU and starting its vCPUs leaves the renderer
+    /// init pending, so `settled` waits it out and a later boot claims it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unfinished_late_gpu_gives_the_init_back() {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let (late, _gpu, _init_tx) = late_gpu();
+        assert!(PENDING.lock().expect("lock").is_none());
+        drop(late);
+        assert!(PENDING.lock().expect("lock").take().is_some(), "the init is pending again");
+    }
+
+    /// A renderer init that fails after the vCPUs started fails the guest's GPU with its error
+    /// (and would stop the machine with it), instead of leaving the driver waiting.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_late_renderer_failure_fails_the_gpu_with_its_error() {
+        use virtio::VirtioDevice as _;
+        let (late, mut gpu, init_tx) = late_gpu();
+        let attach = late.finish(std::sync::Weak::new(), false).expect("thread");
+        init_tx.send(Err(anyhow::anyhow!("no Vulkan device"))).expect("send");
+        let mut cfg = [0xFFu8; 16];
+        gpu.read_config(0, &mut cfg);
+        assert_eq!(cfg, [0; 16], "a GPU with no renderer reads as zeros");
+        let irq = Arc::new(virtio::Interrupt::new(Arc::new(crate::irq::TestLine::default())));
+        let act = virtio::Activation { mem: Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram")), irq, queues: vec![], features: 0 };
+        assert_eq!(gpu.activate(act).expect_err("refused"), "renderer: no Vulkan device");
+        assert!(attach.join().expect("join").is_none(), "no DMA translator to remove");
     }
 
     /// The renderer initialized on `start_renderer`'s thread serves the boot's threads, as one

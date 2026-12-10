@@ -212,7 +212,6 @@ pub const SLIM: &[Job] = &[
         "wallpaper and lock-screen editing; the home screen still draws",
     ),
     job("com.apple.chronod", "widgets' timelines", "home and lock screen widgets don't refresh"),
-    job("com.apple.assistantd", SIRI, NO_SIRI),
     job("com.apple.assistant_cdmd", SIRI, NO_SIRI),
     job("com.apple.siriactionsd", SIRI, NO_SIRI),
     job("com.apple.siriinferenced", SIRI, NO_SIRI),
@@ -433,6 +432,12 @@ pub const KEPT: &[Kept] = &[
     Kept { label: "com.apple.sharingd", needed_by: "kept on purpose with the app-flow daemons (docs/farm.md)" },
     Kept { label: "com.apple.WebBookmarks.webbookmarksd", needed_by: "Safari: `open_url`" },
     Kept { label: "com.apple.assetsd", needed_by: "the photo library and the photos picker" },
+    Kept {
+        label: "com.apple.assistantd",
+        needed_by: "settling a golden on iOS 26.5: without it the first boot never stores the Offline Dictation Status \
+                    preference and Spotlight loops on dictation availability (~90 % of a core) in the golden and every \
+                    clone (#2736, docs/farm.md); it runs on demand and idles once that is written",
+    },
     Kept { label: "com.apple.syslogd", needed_by: "`logs`" },
     Kept { label: "com.apple.logd", needed_by: "`logs`" },
     Kept { label: "com.apple.diagnosticd", needed_by: "the log stream `logs` reads" },
@@ -476,7 +481,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 84);
+        assert_eq!(SLIM.len(), 83);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -496,8 +501,8 @@ mod tests {
             "com.apple.ScreenTimeSettingsAgent",
         ];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[74..80], tail);
-        assert!(SLIM[74..80].iter().all(|j| !j.saves.is_empty()));
+        assert_eq!(labels[73..79], tail);
+        assert!(SLIM[73..79].iter().all(|j| !j.saves.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
     }
 
@@ -509,8 +514,8 @@ mod tests {
         // nanoregistryd) left CoreSimulator's boot status unfinished, so they stay on.
         let tail = ["com.apple.searchd", "com.apple.fileindexerd", "com.apple.accessibility.axassetsd", "com.apple.amsaccountsd"];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[80..], tail);
-        assert!(SLIM[80..].iter().all(|j| !j.saves.is_empty()));
+        assert_eq!(labels[79..], tail);
+        assert!(SLIM[79..].iter().all(|j| !j.saves.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
         for kept in [
             "com.apple.rapportd",
@@ -527,7 +532,7 @@ mod tests {
     fn the_labels_are_the_tables_in_order() {
         let labels: [&str; SLIM.len()] = labels(SLIM);
         assert!(labels.iter().zip(SLIM).all(|(l, j)| *l == j.label));
-        assert_eq!((labels[0], labels[79]), ("com.apple.PosterBoard", "com.apple.ScreenTimeSettingsAgent"));
+        assert_eq!((labels[0], labels[78]), ("com.apple.PosterBoard", "com.apple.ScreenTimeSettingsAgent"));
     }
 
     #[test]
@@ -569,6 +574,20 @@ mod tests {
         assert_eq!(check(AUTOMOBILE, SLIM_KEPT), Err(Rejected::Kept("com.apple.liveactivitiesd")));
         // A job is kept by one list or the other, never both.
         assert!(SLIM_KEPT.iter().all(|s| KEPT.iter().all(|k| k.label != s.label)));
+    }
+
+    #[test]
+    fn assistantd_stays_on_so_a_slim_golden_settles_on_ios_26_5() {
+        // #2736: on iOS 26.5 a golden first booted without assistantd never stores the Offline
+        // Dictation Status preference, and Spotlight's search header loops on dictation
+        // availability (~90 % of a core, with diagnosticd as busy logging it) in the golden and
+        // in every clone until assistantd runs and writes it.
+        assert!(KEPT.iter().any(|k| k.label == "com.apple.assistantd"));
+        assert!(SLIM.iter().all(|j| j.label != "com.apple.assistantd"));
+        // The rest of Siri stays off.
+        for off in ["com.apple.assistant_cdmd", "com.apple.corespeechd", "com.apple.siriactionsd"] {
+            assert!(SLIM.iter().any(|j| j.label == off), "{off}");
+        }
     }
 
     #[test]

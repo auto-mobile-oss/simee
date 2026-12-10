@@ -1341,8 +1341,8 @@ mod tests {
     }
 
     fn settle(rt: &mut Runtime<State>) {
-        for _ in 0..60 {
-            rt.frame(1.0 / 60.0);
+        for _ in 0..12 {
+            rt.frame(1.0 / 12.0);
         }
     }
 
