@@ -134,6 +134,111 @@ pub fn follow(shown: Screen, outer_lit: bool, inner_lit: bool) -> Screen {
     if outer_lit == inner_lit { shown } else { active(outer_lit, inner_lit) }
 }
 
+/// How long a two-screen device's view holds the turn it shows against a new interface
+/// orientation read on the same screen (#3054). A fold changes the interface orientation the
+/// screens report, and the read and the swap land in either order: measured on an iPhone Duo
+/// (iOS 27.2), an unfold set the outer screen's `uiOrientation` to landscape-right about 300 ms
+/// before the inner screen lit. Turned by that read, the outer screen's last frames showed
+/// sideways. A read that still disagrees once the hold has passed is the device really turning.
+pub const TURN_HOLD: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// How long a two-screen device's view waits, once the other screen has lit, for the read to
+/// change before showing it with the read it has (#3054): measured on an iPhone Duo (iOS 27.2),
+/// a fold lit the outer screen about 50 ms before its read went from landscape-right back to
+/// portrait. Meanwhile the old screen, black now, stays shown. A fold whose read doesn't change
+/// (a home screen that stays portrait while the device is held landscape) shows the new screen
+/// this much later.
+pub const SWAP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How soon a view holding a read or waiting on a swap ([`TurnHold`]) looks at the screens
+/// again: often enough to follow either within a few frames.
+pub const TURN_RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What a look at a two-screen device's screens found, for [`TurnHold::look`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Nothing of the device's shown yet: the screen in use, and its read is its turn.
+    First,
+    /// The screen shown is still the one in use; the read is its own.
+    Same,
+    /// The other screen is the one in use now ([`follow`]); the read is the new screen's.
+    Swap,
+}
+
+/// What the view does after a look ([`TurnHold::look`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Keep the screen and the turn shown.
+    Keep,
+    /// Show the screen the look was about (the new one, after a swap) at this turn.
+    Turn(Rotation),
+    /// Keep showing the old screen, at its turn: the swap waits for its read.
+    Wait,
+}
+
+/// The turn a two-screen device's view shows with each look at its screens, so a frame is never
+/// drawn with the turn of the other fold state (#3054). A read is the device's interface
+/// orientation, which every screen reports alike, so a fold's new read can't be told from the
+/// old screen's own: a read that changes while the old screen still shows waits [`TURN_HOLD`]
+/// for the swap, and a swap whose read hasn't changed yet waits [`SWAP_WAIT`] for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnHold {
+    /// A read on the screen shown that differs from its turn, and when it was first seen.
+    held: Option<(Rotation, std::time::Instant)>,
+    /// When a swap was first seen waiting for its read.
+    swap: Option<std::time::Instant>,
+}
+
+impl TurnHold {
+    /// One look: what it found (`look`), the turn shown now (`shown`) and the turn of the screen
+    /// in use as read now (`read`).
+    pub fn look(&mut self, look: Look, shown: Rotation, read: Rotation, now: std::time::Instant) -> Step {
+        let waited = |since: std::time::Instant, limit| now.saturating_duration_since(since) >= limit;
+        match look {
+            Look::First => {
+                *self = Self::default();
+                Step::Turn(read)
+            }
+            Look::Swap => {
+                self.held = None;
+                let since = *self.swap.get_or_insert(now);
+                if read != shown || waited(since, SWAP_WAIT) {
+                    self.swap = None;
+                    Step::Turn(read)
+                } else {
+                    Step::Wait
+                }
+            }
+            Look::Same => {
+                self.swap = None;
+                if read == shown {
+                    self.held = None;
+                    return Step::Keep;
+                }
+                match self.held {
+                    Some((held, since)) if held == read => {
+                        if !waited(since, TURN_HOLD) {
+                            return Step::Keep;
+                        }
+                        self.held = None;
+                        Step::Turn(read)
+                    }
+                    _ => {
+                        self.held = Some((read, now));
+                        Step::Keep
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a read is held or a swap waits: the view should look again within
+    /// [`TURN_RECHECK`].
+    pub fn holding(&self) -> bool {
+        self.held.is_some() || self.swap.is_some()
+    }
+}
+
 /// The bit SimulatorKit sets on a screen ID to address that screen's digitizer
 /// (`IndigoHIDTargetForScreen`); the guest's HID service refuses a screen target without it.
 pub const SCREEN_TARGET: u32 = 0x4000_0000;
@@ -868,6 +973,98 @@ fn angle_in(line: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_unfold_whose_read_lands_first_never_turns_the_outer_screen() {
+        // Measured (#3054): the read turns landscape-right while the outer screen still shows; the
+        // inner screen lights about 300 ms later, upright at that turn.
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::First, Rotation::Deg0, Rotation::Deg0, t0), Step::Turn(Rotation::Deg0));
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg90, ms(100)), Step::Keep, "the outer screen keeps its turn");
+        assert!(hold.holding());
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg90, ms(350)), Step::Keep, "still within the hold");
+        assert_eq!(
+            hold.look(Look::Swap, Rotation::Deg0, Rotation::Deg90, ms(400)),
+            Step::Turn(Rotation::Deg90),
+            "the inner screen, upright"
+        );
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_fold_whose_swap_lands_first_waits_for_its_read() {
+        // Measured (#3054): the outer screen lights while the read still says landscape-right,
+        // and the read goes back to portrait about 50 ms later.
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg90, Rotation::Deg90, t0), Step::Wait, "the old, black screen stays");
+        assert!(hold.holding());
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg90, Rotation::Deg90, ms(50)), Step::Wait);
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg90, Rotation::Deg0, ms(100)), Step::Turn(Rotation::Deg0), "the read caught up");
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_fold_whose_read_lands_first_never_turns_the_inner_screen() {
+        let t0 = Instant::now();
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Same, Rotation::Deg90, Rotation::Deg0, t0), Step::Keep, "the inner screen keeps its turn");
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg90, Rotation::Deg0, t0 + Duration::from_millis(180)), Step::Turn(Rotation::Deg0));
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_swap_whose_read_never_changes_shows_once_its_wait_ends() {
+        // Measured (#3054): held landscape-left, the home screen stays portrait folded and unfolded.
+        let t0 = Instant::now();
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg0, Rotation::Deg0, t0), Step::Wait);
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg0, Rotation::Deg0, t0 + SWAP_WAIT), Step::Turn(Rotation::Deg0));
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_swap_that_goes_away_starts_its_wait_over() {
+        // Both screens black mid-swap: the view keeps its screen, and the next swap waits anew.
+        let t0 = Instant::now();
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg0, Rotation::Deg0, t0), Step::Wait);
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg0, t0 + SWAP_WAIT), Step::Keep);
+        assert!(!hold.holding());
+        assert_eq!(hold.look(Look::Swap, Rotation::Deg0, Rotation::Deg0, t0 + SWAP_WAIT * 2), Step::Wait);
+    }
+
+    #[test]
+    fn a_turn_with_no_swap_shows_once_the_hold_ends() {
+        let t0 = Instant::now();
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg270, t0), Step::Keep);
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg270, t0 + TURN_HOLD), Step::Turn(Rotation::Deg270));
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_read_that_changes_again_restarts_its_hold_and_one_that_returns_drops_it() {
+        let t0 = Instant::now();
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg90, t0), Step::Keep);
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg270, t0 + TURN_HOLD), Step::Keep, "a different read starts over");
+        assert_eq!(hold.look(Look::Same, Rotation::Deg0, Rotation::Deg0, t0 + TURN_HOLD * 2), Step::Keep, "back where it was");
+        assert!(!hold.holding());
+    }
+
+    #[test]
+    fn a_steady_screen_keeps_its_turn() {
+        // Neighboring behavior: a read equal to the turn shown changes nothing.
+        let mut hold = TurnHold::default();
+        assert_eq!(hold.look(Look::Same, Rotation::Deg90, Rotation::Deg90, Instant::now()), Step::Keep);
+        assert!(!hold.holding());
+    }
+
     fn frame(w: usize, h: usize, px: [u8; 4]) -> Vec<u8> {
         px.repeat(w * h)
     }
