@@ -12,13 +12,22 @@
 //! A tap sends nothing while the device plays nothing (an iOS process tap before the first audio
 //! client, an Android guest whose mixer went to standby), so time with no buffers is silence:
 //! [`Detector::idle_until`] counts it once it is more than [`IDLE_SLACK_NS`] old, and a buffer
-//! that starts past where the last ended counts the hole before it the same way.
+//! that starts past where the last ended counts the hole before it the same way. A tap that has not
+//! delivered yet is not known to be quiet (the iOS helper takes a while to start, and again after
+//! a rebuild): idle time counts only once a buffer has arrived, or [`STARTUP_GRACE_NS`] has passed
+//! for a device that sends nothing at all. [`Detector::rebuilt`] skips a rebuild's gap, which is
+//! unknown, not quiet. [`arrival_start_ns`] places buffers by arrival for hosts whose stamps are
+//! on another process's clock.
 
 /// The share of a window's energy (its channels averaged) a tone must carry to count as present.
 pub const TONE_SHARE: f64 = 0.4;
 
 /// How far behind the host clock a tap's buffers may arrive before the time with none is silence.
 pub const IDLE_SLACK_NS: u64 = 200_000_000;
+
+/// How long a tap may send nothing before a device that plays nothing counts as quiet from the
+/// start: an iOS tap's helper needs well under this to deliver its first buffer.
+pub const STARTUP_GRACE_NS: u64 = 1_000_000_000;
 
 /// The floor of every level: the iOS helper's and `wav::Stats::dbfs`'s for silence.
 pub const FLOOR_DBFS: f64 = -160.0;
@@ -104,6 +113,8 @@ pub struct Detector {
     origin_ns: u64,
     /// Where the next sample is expected (host ns).
     cursor_ns: u64,
+    /// Whether idle time counts: a buffer has arrived, or the startup grace has passed.
+    live: bool,
     rate: u32,
     /// The current window: its start, sum of squares of every sample, sample count, frames.
     win_start_ns: u64,
@@ -127,6 +138,7 @@ impl Detector {
             cfg,
             origin_ns,
             cursor_ns: origin_ns,
+            live: false,
             rate: 0,
             win_start_ns: origin_ns,
             win_sum_sq: 0.0,
@@ -155,6 +167,7 @@ impl Detector {
         if rate == 0 || channels == 0 || pcm.len() < channels {
             return self.matched;
         }
+        self.live = true;
         if rate != self.rate {
             self.drop_window();
             self.rate = rate;
@@ -185,8 +198,40 @@ impl Detector {
         self.matched
     }
 
-    /// Counts the time with no buffers up to `now_ns` less [`IDLE_SLACK_NS`] as silence.
+    /// Where the next sample is expected (the clock the buffers are placed on).
+    pub fn cursor_ns(&self) -> u64 {
+        self.cursor_ns
+    }
+
+    /// The tap was rebuilt (a buffer's `discontinuity`): the time from the cursor to `t_ns` is
+    /// unknown, so it is skipped rather than counted as quiet.
+    pub fn rebuilt(&mut self, t_ns: u64) {
+        self.live = true;
+        self.drop_window();
+        self.cursor_ns = self.cursor_ns.max(t_ns);
+    }
+
+    /// Whether a tone wait can be measured at `rate`: its frequency must be under half the rate
+    /// (above it, the measurement aliases and reads another frequency).
+    pub fn check_rate(&self, rate: u32) -> Result<(), String> {
+        match self.cfg.until {
+            Until::Tone(hz) if hz >= f64::from(rate) / 2.0 => {
+                Err(format!("tone_hz {hz} is at or above half the stream's sample rate ({rate} Hz): it can't be heard"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts the time with no buffers up to `now_ns` less [`IDLE_SLACK_NS`] as silence, once the
+    /// tap is known to be live: a buffer has arrived, or [`STARTUP_GRACE_NS`] has passed since the
+    /// origin.
     pub fn idle_until(&mut self, now_ns: u64) -> Option<Match> {
+        if !self.live {
+            if now_ns.saturating_sub(self.origin_ns) < STARTUP_GRACE_NS {
+                return self.matched;
+            }
+            self.live = true;
+        }
         let until = now_ns.saturating_sub(IDLE_SLACK_NS);
         if until > self.cursor_ns {
             self.quiet_span(until);
@@ -276,6 +321,16 @@ impl Detector {
                 Some(Match { at_ms: self.run_start_ns.saturating_sub(self.origin_ns) / 1_000_000, duration_ms: held / 1_000_000 });
         }
     }
+}
+
+/// Where a buffer of `frames` at `rate` starts when the host's stamps can't be trusted (another
+/// process's clock, as emu's on Windows): it ended when it arrived at `arrival_ns`. It continues
+/// at `cursor_ns` unless that leaves a hole of more than [`IDLE_SLACK_NS`], which is real
+/// silence; delivery jitter is never a hole.
+pub fn arrival_start_ns(arrival_ns: u64, frames: usize, rate: u32, cursor_ns: u64) -> u64 {
+    let len = if rate == 0 { 0 } else { frames as u64 * 1_000_000_000 / u64::from(rate) };
+    let start = arrival_ns.saturating_sub(len);
+    if start > cursor_ns.saturating_add(IDLE_SLACK_NS) { start } else { cursor_ns }
 }
 
 /// A mean square (0..1 of full scale squared) in dBFS, floored at [`FLOOR_DBFS`].
@@ -482,10 +537,10 @@ mod tests {
         assert_eq!(d.idle_until(t + 400 * MS), None, "200 ms counted, under the hold");
         let m = d.idle_until(t + 600 * MS).expect("400 ms counted");
         assert_eq!(m.at_ms, 200);
-        // A device that never played: silence from the origin.
+        // A device that never played: silence from the origin, once past the startup grace.
         let mut d = detector(Until::Silence);
         assert_eq!(d.idle_until(T0 + 600 * MS), None);
-        assert_eq!(d.idle_until(T0 + 800 * MS).map(|m| m.at_ms), Some(0));
+        assert_eq!(d.idle_until(T0 + 1_100 * MS).map(|m| m.at_ms), Some(0));
         // A hole between buffers counts too.
         let mut d = Detector::new(Config { min_ms: 300, ..Config::new(Until::Silence) }, T0);
         let (_, t) = feed_all(&mut d, T0, &tone_s16(1000.0, RATE, 2, 0.2, 0.5));
@@ -494,6 +549,65 @@ mod tests {
         // And sound is never made of idle time.
         let mut d = detector(Until::Sound);
         assert_eq!(d.idle_until(T0 + 10_000 * MS), None);
+    }
+
+    #[test]
+    fn a_tap_that_has_not_delivered_is_not_known_to_be_quiet() {
+        // An iOS helper still starting: 700 ms with no buffer must not meet a 500 ms silence wait.
+        let mut d = detector(Until::Silence);
+        assert_eq!(d.idle_until(T0 + 700 * MS), None);
+        assert_eq!(d.idle_until(T0 + 990 * MS), None);
+        // A device that sends nothing at all is quiet once the grace has passed.
+        let m = d.idle_until(T0 + 1_800 * MS).expect("quiet once the grace passed");
+        assert_eq!(m.at_ms, 0);
+        // A buffer proves the tap live: idle time counts from then on.
+        let mut d = Detector::new(Config { min_ms: 300, ..Config::new(Until::Silence) }, T0);
+        let (_, t) = feed_all(&mut d, T0, &tone_s16(1000.0, RATE, 2, 0.05, 0.5));
+        assert!(d.idle_until(t + 600 * MS).is_some());
+        // A rebuild's gap is skipped, not counted as quiet.
+        let mut d = Detector::new(Config { min_ms: 300, ..Config::new(Until::Silence) }, T0);
+        let (_, t) = feed_all(&mut d, T0, &tone_s16(1000.0, RATE, 2, 0.1, 0.5));
+        d.rebuilt(t + 2_000 * MS);
+        assert_eq!(d.cursor_ns(), t + 2_000 * MS);
+        assert_eq!(d.matched(), None);
+    }
+
+    #[test]
+    fn a_tone_is_found_at_44100_and_16000_hz() {
+        for rate in [44_100u32, 16_000] {
+            let mut d = detector(Until::Tone(1000.0));
+            let pcm = tone_s16(1000.0, rate, 2, 0.2, 0.5);
+            let per = (rate / 100) as usize * 2;
+            let mut t = T0;
+            let mut m = None;
+            for chunk in pcm.chunks(per) {
+                m = m.or(d.feed(t, rate, 2, chunk));
+                t += (chunk.len() / 2) as u64 * 1_000_000_000 / u64::from(rate);
+            }
+            assert_eq!(m.map(|m| m.at_ms), Some(0), "{rate} Hz");
+            let hz = d.level().peak_hz.expect("a tone");
+            assert!((hz - 1000.0).abs() < 10.0, "{rate} Hz: {hz}");
+            let mut d = detector(Until::Tone(1500.0));
+            assert_eq!(d.feed(T0, rate, 2, &pcm), None, "{rate} Hz: no 1.5 kHz in it");
+        }
+    }
+
+    #[test]
+    fn a_tone_at_or_over_half_the_rate_is_refused() {
+        let d = detector(Until::Tone(24_000.0));
+        assert!(d.check_rate(48_000).expect_err("at Nyquist").contains("half"));
+        assert!(d.check_rate(44_100).is_err());
+        assert!(detector(Until::Tone(18_000.0)).check_rate(48_000).is_ok());
+        assert!(detector(Until::Sound).check_rate(8_000).is_ok());
+    }
+
+    #[test]
+    fn arrival_placement_ignores_the_stamp_and_keeps_jitter_out_of_holes() {
+        // 10 ms of 48 kHz arriving at 1 s: it started at 990 ms.
+        assert_eq!(arrival_start_ns(T0 + 1_000 * MS, 480, RATE, T0 + 100 * MS), T0 + 990 * MS);
+        // A late arrival within the slack continues the cursor.
+        assert_eq!(arrival_start_ns(T0 + 130 * MS, 480, RATE, T0 + 100 * MS), T0 + 100 * MS);
+        assert_eq!(arrival_start_ns(5, 480, 0, 0), 0);
     }
 
     #[test]

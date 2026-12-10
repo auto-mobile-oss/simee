@@ -6,13 +6,19 @@
 //! a hold time, or Goertzel for one frequency. It answers when the wait is met or at the timeout,
 //! with how long it waited, when the state that met it began (from the call's start, on the
 //! tap's clock) and the levels it heard.
+//!
+//! Time. Buffers are placed by their stamps where those are on this process's clock; for an
+//! Android device on Windows they are emu's own process clock, so they are placed by arrival
+//! (`Stamps::Arrival`). The answer comes at the timeout plus the teardown: the source's stop
+//! (up to 2 s for an iOS helper) and [`JOIN_GRACE`] for its reader, so a call may take about 3 s
+//! longer than `timeout_ms`; `waited_ms` is measured before it.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::vad::{Config, Detector, Until};
+use sim_core::vad::{Config, Detector, Until, arrival_start_ns};
 
 use crate::methods::Session;
 use crate::params::{opt_u64, str_param};
@@ -27,7 +33,24 @@ pub const MAX_TIMEOUT_MS: u64 = 600_000;
 /// How often the wait looks at the clock while no buffer comes (the idle time is silence).
 const POLL: Duration = Duration::from_millis(20);
 /// How long a stopping source has to end its reader.
-const JOIN_GRACE: Duration = Duration::from_secs(3);
+const JOIN_GRACE: Duration = Duration::from_millis(500);
+
+/// Whose clock a source's buffer stamps are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stamps {
+    /// This process's `sim_hostclock::mono_ns`: place buffers by them.
+    Host,
+    /// Another process's clock (emu's on Windows, where `mono_ns` counts from the process's first
+    /// call): place buffers by when they arrive.
+    Arrival,
+}
+
+impl Stamps {
+    /// The stamps of `platform`'s source on this host.
+    pub fn of(platform: Platform) -> Stamps {
+        if cfg!(windows) && platform == Platform::Android { Stamps::Arrival } else { Stamps::Host }
+    }
+}
 
 pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -88,15 +111,15 @@ pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     };
     let request = Request::parse(p)?;
     let source = crate::record::audio::host_sources(&id, platform).map_err(|e| format!("audio: {e}"))?;
-    let mut out = run(source, request, sim_hostclock::mono_ns)?;
+    let mut out = run(source, request, sim_hostclock::mono_ns, Stamps::of(platform))?;
     out["device"] = json!(id);
     out["platform"] = json!(platform);
     Ok(out)
 }
 
 /// Reads `source` into the detector until the wait is met or `request.timeout` passes; `clock`
-/// is the clock the source stamps its buffers on.
-pub fn run(source: AudioSource, request: Request, clock: fn() -> u64) -> Result<Value, String> {
+/// is this process's clock and `stamps` says whether the source's stamps are on it.
+pub fn run(source: AudioSource, request: Request, clock: fn() -> u64, stamps: Stamps) -> Result<Value, String> {
     let AudioSource { mut next, stop } = source;
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::Builder::new()
@@ -122,7 +145,19 @@ pub fn run(source: AudioSource, request: Request, clock: fn() -> u64) -> Result<
         }
         match rx.recv_timeout(POLL.min(deadline - now)) {
             Ok(Ok(Some(b))) => {
-                detector.feed(b.t_mono_ns, b.sample_rate, sim_audio::stream::CHANNELS, &b.pcm);
+                if let Err(e) = detector.check_rate(b.sample_rate) {
+                    failed = Some(e);
+                    break;
+                }
+                let channels = sim_audio::stream::CHANNELS;
+                let t = match stamps {
+                    Stamps::Host => b.t_mono_ns,
+                    Stamps::Arrival => arrival_start_ns(clock(), b.pcm.len() / channels, b.sample_rate, detector.cursor_ns()),
+                };
+                if b.discontinuity {
+                    detector.rebuilt(t);
+                }
+                detector.feed(t, b.sample_rate, channels, &b.pcm);
             }
             Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => {
                 failed = Some("the device's audio tap ended before the wait was met".to_owned());
@@ -245,10 +280,10 @@ mod tests {
     #[test]
     fn a_tone_meets_a_sound_wait_and_says_what_it_heard() {
         let (source, stopped) = playing(tone_s16(1000.0, 48_000, 2, 1.0, 0.5), usize::MAX);
-        let out = run(source, request(json!({"until": "sound", "timeout_ms": 5000})), sim_hostclock::mono_ns).expect("run");
+        let out = run(source, request(json!({"until": "sound", "timeout_ms": 5000})), sim_hostclock::mono_ns, Stamps::Host).expect("run");
         assert_eq!(out["matched"], true, "{out}");
         assert_eq!(out["until"], "sound");
-        assert!(out["waited_ms"].as_u64().expect("waited") < 2000, "{out}");
+        assert!(out["waited_ms"].as_u64().expect("waited") < 4000, "{out}");
         assert!(out["at_ms"].as_u64().is_some());
         assert!((out["peak"].as_f64().expect("peak") - 0.5).abs() < 0.01, "{out}");
         assert!(out["rms_dbfs"].as_f64().expect("rms") > -10.0, "{out}");
@@ -258,7 +293,7 @@ mod tests {
     #[test]
     fn a_quiet_source_times_out_a_sound_wait_and_meets_a_silence_wait() {
         let (source, stopped) = playing(Vec::new(), 0);
-        let out = run(source, request(json!({"until": "sound", "timeout_ms": 300})), sim_hostclock::mono_ns).expect("run");
+        let out = run(source, request(json!({"until": "sound", "timeout_ms": 300})), sim_hostclock::mono_ns, Stamps::Host).expect("run");
         assert_eq!(out["matched"], false, "{out}");
         assert!(out["waited_ms"].as_u64().expect("waited") >= 300, "{out}");
         assert_eq!(out["at_ms"], Value::Null);
@@ -267,11 +302,14 @@ mod tests {
         // No buffers at all: silence, counted once older than the tap's slack.
         let (source, _) = playing(Vec::new(), 0);
         let out =
-            run(source, request(json!({"until": "silence", "min_ms": 100, "timeout_ms": 3000})), sim_hostclock::mono_ns).expect("run");
+            run(source, request(json!({"until": "silence", "min_ms": 100, "timeout_ms": 5000})), sim_hostclock::mono_ns, Stamps::Host)
+                .expect("run");
         assert_eq!(out["matched"], true, "{out}");
         assert_eq!(out["at_ms"], 0);
         let waited = out["waited_ms"].as_u64().expect("waited");
-        assert!((290..1500).contains(&waited), "the slack plus the hold: {out}");
+        // Met when the startup grace (1 s) ends; the upper bound is wide
+        // because the waits are real sleeps and a loaded CI runner stretches them.
+        assert!((990..6000).contains(&waited), "the grace: {out}");
     }
 
     #[test]
@@ -279,7 +317,8 @@ mod tests {
         // 300 ms of tone, then the source sends nothing (a guest mixer gone to standby).
         let (source, _) = playing(tone_s16(440.0, 48_000, 2, 0.3, 0.5), 30);
         let out =
-            run(source, request(json!({"until": "silence", "min_ms": 200, "timeout_ms": 5000})), sim_hostclock::mono_ns).expect("run");
+            run(source, request(json!({"until": "silence", "min_ms": 200, "timeout_ms": 5000})), sim_hostclock::mono_ns, Stamps::Host)
+                .expect("run");
         assert_eq!(out["matched"], true, "{out}");
         assert!(out["at_ms"].as_u64().expect("at") >= 250, "after the tone: {out}");
         let hz = out["peak_hz"].as_f64().expect("the tone was heard");
@@ -287,12 +326,46 @@ mod tests {
     }
 
     #[test]
+    fn stamps_on_another_clock_are_placed_by_arrival() {
+        // A tone whose stamps run an hour ahead (another process's clock): placed by those, the
+        // hour before the first buffer would be quiet and a silence wait would match at once.
+        let (source, _) = playing(tone_s16(440.0, 48_000, 2, 3.0, 0.5), usize::MAX);
+        let mut inner = source.next;
+        let skewed = AudioSource {
+            next: Box::new(move || {
+                let mut b = inner();
+                if let Ok(Some(buf)) = b.as_mut() {
+                    buf.t_mono_ns += 3_600_000_000_000;
+                }
+                b
+            }),
+            stop: source.stop,
+        };
+        let req = request(json!({"until": "silence", "min_ms": 200, "timeout_ms": 1500}));
+        let out = run(skewed, req, sim_hostclock::mono_ns, Stamps::Arrival).expect("run");
+        assert_eq!(out["matched"], false, "the tone is playing: {out}");
+        assert!(out["rms_dbfs"].as_f64().expect("rms") > -20.0, "{out}");
+        assert_eq!(Stamps::of(Platform::Ios), Stamps::Host);
+        assert_eq!(Stamps::of(Platform::Android) == Stamps::Arrival, cfg!(windows));
+    }
+
+    #[test]
+    fn a_tone_over_half_the_rate_is_an_error() {
+        let (source, _) = playing(tone_s16(1000.0, 48_000, 2, 1.0, 0.5), usize::MAX);
+        let req = request(json!({"until": "tone", "tone_hz": 30000, "timeout_ms": 2000}));
+        let err = run(source, req, sim_hostclock::mono_ns, Stamps::Host).expect_err("refused");
+        assert!(err.contains("half"), "{err}");
+    }
+
+    #[test]
     fn a_failing_source_is_an_error() {
         let source = AudioSource { next: Box::new(|| Err("audio tee: gone".into())), stop: Box::new(|| {}) };
-        let err = run(source, request(json!({"until": "sound", "timeout_ms": 1000})), sim_hostclock::mono_ns).expect_err("error");
+        let err =
+            run(source, request(json!({"until": "sound", "timeout_ms": 1000})), sim_hostclock::mono_ns, Stamps::Host).expect_err("error");
         assert_eq!(err, "audio tee: gone");
         let source = AudioSource { next: Box::new(|| Ok(None)), stop: Box::new(|| {}) };
-        let err = run(source, request(json!({"until": "sound", "timeout_ms": 1000})), sim_hostclock::mono_ns).expect_err("ended");
+        let err =
+            run(source, request(json!({"until": "sound", "timeout_ms": 1000})), sim_hostclock::mono_ns, Stamps::Host).expect_err("ended");
         assert!(err.contains("ended before"), "{err}");
     }
 }

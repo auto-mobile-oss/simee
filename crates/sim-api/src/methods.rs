@@ -2443,7 +2443,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (#2951), on the tap audio_capture_start uses (iOS: a process tap; Android: emu's tee, simee's emu only). 20 ms windows \
          are measured by RMS (a tone: its frequency's share by Goertzel, at least 40% of the window); a window at or above \
          threshold_dbfs (default -50) is sound, and it takes one 6 dB lower to be quiet again. min_ms is how long the state \
-         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence. Answers at \
+         must hold (default 500 for silence, 0 for sound and a tone); time with no audio from the tap is silence once it has delivered (or after 1 s of nothing), and a tone_hz at or above half the stream rate is refused; the answer can come a few seconds after timeout_ms while the tap stops. Answers at \
          once when met, else at timeout_ms (default 10000, at most 600000): matched, waited_ms, at_ms and duration_ms (when \
          the state that met it began, from the call's start, and how long it had held; null when not met), rms_dbfs (the \
          last window), loudest_dbfs, peak, peak_dbfs and peak_hz (the strongest frequency in what was loud; null when \
