@@ -232,7 +232,7 @@ pub(super) fn serve(path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
                     let handler = handler.clone();
                     if stream.set_nonblocking(false).is_ok() {
                         let _ = std::thread::Builder::new().name("simee-record-owner-conn".into()).spawn(move || {
-                            crate::serve_stream(stream, |m, p| handler(m, p));
+                            crate::serve_stream(stream, false, |m, p| handler(m, p));
                         });
                     }
                 }

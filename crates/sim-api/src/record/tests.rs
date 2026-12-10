@@ -1557,6 +1557,10 @@ mod owners {
             owner::call(&info, "devices", &json!({})).unwrap_err().contains("isn't served on owner.sock"),
             "only the owner's methods are served"
         );
+        for method in ["help", "form_factors"] {
+            let err = owner::call(&info, method, &json!({})).unwrap_err();
+            assert!(err.contains(&format!("`{method}` isn't served on owner.sock")), "{err}");
+        }
         let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:events"), "{stopped}");
     }

@@ -562,11 +562,13 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, |m, p| methods::call(&mut session, m, p));
+    serve_stream(stream, true, |m, p| methods::call(&mut session, m, p));
 }
 
-/// Answers the requests on `stream` with `call`, one at a time, until it closes.
-fn serve_stream(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
+/// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own
+/// connections (`canned`) let a method with a static answer skip `call`: another server's handler
+/// (the recorder's `owner.sock`) decides for itself what it serves.
+fn serve_stream(stream: Stream, canned: bool, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
     let Ok(reader) = stream.try_clone() else { return };
     let mut writer = stream;
     let mut out = Vec::new();
@@ -582,7 +584,7 @@ fn serve_stream(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Val
             let _ = writer.write_all(&out);
             break;
         };
-        let bytes = reply(&line, true, true, &mut out, |m, p| shutdown::outcome(call(m, p)));
+        let bytes = reply(&line, true, canned, &mut out, |m, p| shutdown::outcome(call(m, p)));
         // The bytes go out from the result's own buffer, not copied after the line.
         if writer.write_all(&out).and_then(|()| bytes.map_or(Ok(()), |b| writer.write_all(&b))).is_err() {
             break;
@@ -1323,7 +1325,7 @@ mod tests {
     /// `fake_method`.
     fn fake_pair() -> Client {
         let (ours, theirs) = transport::pair();
-        std::thread::spawn(move || serve_stream(theirs, fake_method));
+        std::thread::spawn(move || serve_stream(theirs, false, fake_method));
         Client::from_stream(ours)
     }
 
@@ -1348,7 +1350,7 @@ mod tests {
     fn a_binary_reply_is_the_json_line_then_exactly_its_bytes() {
         use base64::Engine as _;
         let (mut ours, theirs) = transport::pair();
-        std::thread::spawn(move || serve_stream(theirs, fake_method));
+        std::thread::spawn(move || serve_stream(theirs, false, fake_method));
         ours.write_all(b"{\"id\":1,\"method\":\"screenshot\",\"binary\":true}\n{\"id\":2,\"method\":\"screenshot\"}\n").expect("write");
         ours.write_all(b"{\"id\":3,\"method\":\"screen\",\"binary\":true}\n").expect("write");
         let n = PNG.len();
@@ -1390,7 +1392,7 @@ mod tests {
     #[cfg(unix)]
     fn served(input: &[u8]) -> Vec<u8> {
         let (mut ours, theirs) = transport::pair();
-        std::thread::spawn(move || serve_stream(theirs, |m, _| if m == "fail" { Err("it failed".into()) } else { Ok(json!(m)) }));
+        std::thread::spawn(move || serve_stream(theirs, false, |m, _| if m == "fail" { Err("it failed".into()) } else { Ok(json!(m)) }));
         ours.write_all(input).expect("write");
         half_close(&ours);
         let mut wire = Vec::new();
@@ -1446,17 +1448,32 @@ mod tests {
 
     #[test]
     fn a_static_reply_is_the_line_a_method_call_serializes_to() {
+        let path = transport::test_endpoint(&format!("simee-api-canned-{}.sock", std::process::id()));
+        serve_in_background(path.clone()).expect("bind");
+        let mut stream = BufReader::new(Stream::connect(&path).expect("connect"));
         let mut s = methods::Session::default();
+        // Ids that are numbers, plain and escaped strings, null and missing (a missing one is `null`).
+        let ids = [Some(json!(7)), Some(json!("x")), Some(json!("a\"b\\c\n\u{1}é\u{2028}")), Some(Value::Null), None];
         for (method, params) in [("help", Value::Null), ("help", json!({})), ("form_factors", Value::Null), ("form_factors", json!({}))] {
-            for id in [json!(7), json!("x"), Value::Null] {
-                let line = json!({"id": id, "method": method, "params": params}).to_string();
+            for id in &ids {
+                let mut request = json!({"method": method, "params": params});
+                if let Some(id) = id {
+                    request["id"] = id.clone();
+                }
+                let line = request.to_string();
                 let mut slow = Vec::new();
-                respond(&id, &methods::call(&mut s, method, &params), None, &mut slow);
+                respond(id.as_ref().unwrap_or(&Value::Null), &methods::call(&mut s, method, &params), None, &mut slow);
                 let mut fast = Vec::new();
                 handle_line_into(&mut s, &line, &mut fast);
                 assert_eq!(String::from_utf8_lossy(&fast), String::from_utf8_lossy(&slow), "{line}");
+                // The socket server writes the same line.
+                stream.get_mut().write_all(format!("{line}\n").as_bytes()).expect("write");
+                let mut served = String::new();
+                stream.read_line(&mut served).expect("read");
+                assert_eq!(served, String::from_utf8_lossy(&slow), "served: {line}");
             }
         }
+        std::fs::remove_file(path).ok();
     }
 
     /// A session maker that records which thread made each session.
@@ -1575,7 +1592,7 @@ mod tests {
             std::sync::Arc::new((0..LEN as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect());
         let (ours, theirs) = transport::pair();
         let served = png.clone();
-        std::thread::spawn(move || serve_stream(theirs, move |_, p| params::png_result(1206, 2622, served.as_slice(), p)));
+        std::thread::spawn(move || serve_stream(theirs, false, move |_, p| params::png_result(1206, 2622, served.as_slice(), p)));
         let mut client = Client::from_stream(ours);
         let dir = sim_core::scratch::Scratch::new("simee-binary-bench");
         let file = dir.join("shot.png");
