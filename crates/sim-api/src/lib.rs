@@ -76,6 +76,7 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+mod device_reset;
 mod farm;
 mod finish;
 mod forward;

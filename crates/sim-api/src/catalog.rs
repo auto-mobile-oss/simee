@@ -317,6 +317,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" | "app_import" => Destroy,
+        // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
+        "reset" => Destroy,
         _ => return None,
     })
 }
@@ -393,6 +395,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `settings` changes the device only with put and delete (#2444).
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
+        return Some(Effect::Read);
+    }
+    // `reset` changes nothing with `status` (#2464).
+    if method == "reset" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
         return Some(Effect::Read);
     }
     // `content` query only reads (#2476).
@@ -548,7 +554,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim"
         | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark"
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
         | "device_lease" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

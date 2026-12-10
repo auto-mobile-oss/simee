@@ -5743,6 +5743,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 .collect())
         }
         "reset_keychain" => ok(s.device(p)?.reset_keychain()),
+        // A device back at its baseline (#2464): its apps through the service, data containers on the host.
+        "reset" => {
+            let d = s.device(p)?;
+            let dir = crate::device_reset::default_dir("ios")?;
+            crate::device_reset::run(&IosResetTarget(&d), "ios", &d.udid(), &dir, p)
+        }
         "memory_warning" => ok(s.device(p)?.memory_warning()),
         "notify" => {
             let d = s.device(p)?;
@@ -6195,6 +6201,45 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
         car = device.external_display().and_then(|d| d.size()).ok();
     }
     serde_json::to_value(sim_core::framebuffer::phone_displays(main, car, Some(plan_size))).ok()
+}
+
+/// `reset`'s iOS side (#2464): the user's apps, uninstalled through the service; an app's
+/// data cleared by stopping it and emptying its data container on the host. No settings.
+struct IosResetTarget<'a>(&'a Device);
+
+impl crate::device_reset::Target for IosResetTarget<'_> {
+    /// The user's apps: those with a bundle container in the device's data (a system app's
+    /// bundle is the runtime's, never uninstalled or cleared).
+    fn apps(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        let user = crate::device_reset::ios_user_apps(Path::new(&self.0.data_path()));
+        Ok(self.0.installed_apps().map_err(err)?.into_iter().filter(|a| user.contains(a)).collect())
+    }
+
+    fn namespaces(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
+        Err(format!("iOS has no `{namespace}` settings table"))
+    }
+
+    fn uninstall(&self, app: &str) -> Result<(), String> {
+        self.0.uninstall(app).map_err(err)
+    }
+
+    fn clear(&self, app: &str) -> Result<(), String> {
+        // Not running is not an error: the data is cleared either way.
+        let _ = self.0.terminate(app);
+        crate::device_reset::clear_ios_container(Path::new(&self.0.data_path()), app)
+    }
+
+    fn put(&self, namespace: &str, key: &str, _: &str) -> Result<(), String> {
+        Err(format!("iOS has no `{namespace}/{key}` setting"))
+    }
+
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        Err(format!("iOS has no `{namespace}/{key}` setting"))
+    }
 }
 
 #[cfg(test)]

@@ -658,6 +658,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files \
          are left alone (its `-wipe-data` clears them)",
     ),
+    // A booted device back at its baseline between sessions, in place (#2464).
+    (
+        "reset",
+        "device, action?(capture|apply|status|forget), keep?; iOS: set?",
+        "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
+         device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
+         provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
+         `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
+         data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
+         settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
+         adb's `settings`); keep lists apps left alone (never uninstalled or cleared, as a test driver). A step that fails \
+         doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
+         cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
+         (system-managed Android rows that changed on their own, left alone and not counted against clean: \
+         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
+         `forget` drops the record. Every changed row is restored, not only those a session changed: a restore \
+         scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't \
+         reset: `reset_keychain`, `privacy` and `erase` cover those",
+    ),
     // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
     // records (#535, #445).
     (
@@ -2744,6 +2763,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "shutdown",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
+    // A device back at its baseline in place (#2464).
+    "reset",
     "status_bar",
     "clear_status_bar",
     "increase_contrast",
@@ -7666,6 +7687,8 @@ pub(crate) mod tests {
             "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
+            // Its default needs a captured baseline; dropping none is a call that works.
+            "reset" => vec![("action", json!("forget"))],
             // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
             "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
