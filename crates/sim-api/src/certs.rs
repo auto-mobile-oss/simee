@@ -195,6 +195,7 @@ pub(crate) fn now() -> i64 {
 
 /// The Android methods.
 pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    crate::backend::refuse_on_bypass(method, p, "on Android")?;
     let key = format!("android:{}", d.info.udid);
     let adb = d.adb(android)?;
     match method {

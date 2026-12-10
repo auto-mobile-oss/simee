@@ -27,6 +27,9 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         pm_clear: method == "clear_container" && opt_bool(p, "pm_clear")?.unwrap_or(false),
         offer_adb_root: true,
     };
+    if method == "containers" {
+        crate::backend::refuse_on_bypass(method, p, "on Android")?;
+    }
     match method {
         "containers" => {
             let sizes = opt_bool(p, "sizes")?.unwrap_or(false);

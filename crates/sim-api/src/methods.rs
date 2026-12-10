@@ -1809,12 +1809,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "containers",
-        "device, sizes?; iOS: set?; Android: root?",
+        "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
         "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
-         adbd and drops the device's adb forwards and open shells",
+         adbd and drops the device's adb forwards and open shells. iOS: each app's containers found by their metadata; \
+         native reads it in process, stock runs `plutil` per container (the list is the same either way and, being a list, names no backend_used)",
     ),
     ("ls", "device, path?; iOS: set?; Android: root?", "List a directory under the device data dir (Android: in an app's container)"),
     ("read", "device, path; iOS: set?; Android: root?", "Read a file (base64; Android: at most 128 MiB)"),
@@ -2308,14 +2309,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
     (
         "certs",
-        "device; iOS: set?",
+        "device; iOS: backend?(auto|native|stock), set?",
         "The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, \
          Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS), declared (Android: declared for the AVD's image, #713; null on iOS) and simee \
          (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, \
          trusted (iOS: null, its per-root trust settings aren't read). Android: the \
          store apps read (Android 14+: Conscrypt's APEX store, or `/system/etc/security/cacerts` when `dalvik.vm.extra-opts` sets \
          `-Dsystem.certs.enabled=true`, as a CA declared through the image does) and the user store, which needs root (a google_apis image); \
-         iOS: the roots added to the device's trust store, and its runtime's system roots",
+         iOS: the roots added to the device's trust store, and its runtime's system roots; native reads the store in process, stock \
+         runs the `sqlite3` CLI (backend_used says which)",
     ),
     (
         "cert_install",
@@ -2328,11 +2330,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "cert_remove",
-        "device, fingerprint; iOS: set?",
+        "device, fingerprint; iOS: backend?(auto|native|stock), set?",
         "Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's \
          user store and simee's system-store tmpfs (with the last CA in it, simee's tmpfs and APEX binds are unmounted, an older \
          simee's this boot included; another tool's mount stays and the answer's `note` says so; a CA under a mount simee can't \
-         prove is its own is an error that says to reboot), iOS's trust store (trustd restarts). A CA \
+         prove is its own is an error that says to reboot), iOS's trust store (trustd restarts; native edits it in process, stock runs `sqlite3`). A CA \
          the image or runtime ships is refused",
     ),
     (
