@@ -25,8 +25,10 @@
 //! own space, from its own origin, though the view shows elsewhere in the window (#2838). The
 //! helper sends the remote element's own frame there (`remote_frame`), and [`parse`] moves the
 //! subtree by the host's frame minus it (`place_remote`), so every box is in the window's space.
-//! Web content's own frame is the host's, so it doesn't move. The nodes drawn by another process
-//! carry `native.remote_view` and the host `native.remote_offset`, the move in pixels.
+//! Web content gives its page's elements in its host process's window space already, so it moves
+//! only as its host does (#3049). The nodes drawn by another process carry `native.remote_view`, the
+//! host `native.remote_offset`, the move in pixels, and `native.remote_app`, the drawing process's
+//! bundle id when that process is read in the same answer.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -430,6 +432,7 @@ pub fn parse(body: &[u8], screen: Screen) -> Result<Reply, String> {
 fn observation(answer: Answer, screen: Screen) -> Observation {
     let mut windows = Vec::new();
     let mut errors = Vec::new();
+    let apps: HashMap<i32, String> = answer.processes.iter().filter_map(|p| Some((p.pid, p.bundle.as_deref().and_then(clean)?))).collect();
     for mut p in answer.processes {
         if let Some(tree) = p.tree.as_mut() {
             place_remote(tree, [0.0, 0.0]);
@@ -450,6 +453,9 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             windows.push(window(w, p.pid, bundle_id.clone(), springboard, key, screen));
         }
     }
+    for w in &mut windows {
+        name_remote_apps(w, &apps);
+    }
     let focus = focus(&mut windows);
     Observation {
         windows,
@@ -461,16 +467,30 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
     }
 }
 
+/// The class of a web view's page in WebContent, the root of its accessibility tree.
+const WEB_PAGE_CLASS: &str = "WKAccessibilityWebPageObject";
+
 /// Moves `raw`'s frame by `offset` (points), then each read remote element's subtree from its
 /// process's space into the host's (#2838): by where the element is here (its frame, already
 /// moved) less where its own process puts it (`remote_frame`). A remote view in a remote view
 /// moves by both. One the helper gave no frame for, here or there, stays where it is.
+///
+/// Web content is the exception (#3049): WebContent gives its own root from (0, 0) but its page's
+/// elements already in the host process's window space, so it moves only as its host does. In
+/// Safari the web view is at the window's origin and the two agree; in a sheet that shows lower
+/// (ASWebAuthenticationSession's, 62 points down) moving by the host would put every element that
+/// much too low.
 fn place_remote(raw: &mut RawNode, offset: [f64; 2]) {
     if let Some(f) = raw.frame.as_mut() {
         f[0] += offset[0];
         f[1] += offset[1];
     }
+    let web = raw.children.iter().any(|c| c.class.as_deref() == Some(WEB_PAGE_CLASS));
     let inner = match (raw.frame, raw.remote_frame) {
+        (Some(_), Some(_)) if web => {
+            raw.remote_offset = Some(offset);
+            offset
+        }
         (Some(host), Some(own)) if own.iter().all(|v| v.is_finite()) => {
             let o = [host[0] - own[0], host[1] - own[1]];
             raw.remote_offset = Some(o);
@@ -541,6 +561,24 @@ fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
         3 => Bounds::from_corners(y0, w - x1, y1, w - x0),
         _ => b,
     }
+}
+
+/// Names the process that draws each remote element's subtree in `w` (#3049): a host
+/// (`native.remote_offset`) whose `native.pid` is another app read in the same answer gets that
+/// app's bundle id as `native.remote_app` (SafariViewService under an app's
+/// SFSafariViewController). A process with no window of its own there, such as WebContent, keeps
+/// only its pid.
+fn name_remote_apps(w: &mut Window, apps: &HashMap<i32, String>) {
+    let own = w.pid;
+    each_node(&mut w.root, &mut |n| {
+        if !n.native.contains_key("remote_offset") {
+            return;
+        }
+        let pid = n.native.get("pid").and_then(Value::as_i64).and_then(|p| i32::try_from(p).ok()).filter(|&p| p != own);
+        if let Some(bundle) = pid.and_then(|p| apps.get(&p)) {
+            n.native.insert("remote_app".into(), json!(bundle));
+        }
+    });
 }
 
 fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {

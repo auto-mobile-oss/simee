@@ -657,6 +657,82 @@ fn a_remote_view_in_a_remote_view_moves_by_both_and_an_older_helpers_answer_by_n
     assert!(all(&o.windows[0].root).iter().all(|n| !n.native.contains_key("remote_offset") && !n.native.contains_key("remote_view")));
 }
 
+// A sample app's ASWebAuthenticationSession and SFSafariViewController on a local sign-in page
+// (#3049, iOS 27.2). SafariViewService draws both: its own window is read, and the app's window
+// hangs the same tree under the scene it hosts. Its web content is WebContent's.
+const WEB_AUTH: &str = include_str!("../testdata/a11y-axserver-webauth-ios27.2.json");
+const SAFARI_VC: &str = include_str!("../testdata/a11y-axserver-safarivc-ios27.2.json");
+
+/// The sign-in page's username field in each window that shows it, by app.
+fn username_fields(o: &Observation) -> Vec<(&str, Bounds)> {
+    o.windows
+        .iter()
+        .flat_map(|w| {
+            all(&w.root)
+                .into_iter()
+                .filter(|n| n.role == Role::TextField && n.label.as_deref() == Some("Username"))
+                .filter_map(move |n| Some((w.bundle_id.as_deref()?, n.bounds?)))
+        })
+        .collect()
+}
+
+#[test]
+fn web_content_in_a_sheet_stays_where_its_page_puts_it() {
+    // The auth sheet shows from 62 points down; WebContent gives its own root at (0, 0) but its
+    // page's elements already in the window's space: the field is at 232 points (696 pixels) on
+    // screen. Moving it by the host's 62 points put it at 882, and a tap there missed it.
+    let o = observe(WEB_AUTH);
+    let fields = username_fields(&o);
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    for (app, b) in fields {
+        assert_eq!((b.x, b.y, b.width, b.height), (24, 696, 969, 132), "{app}");
+    }
+    // The web view's host moved nothing; it is still content another process draws.
+    let service = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.SafariViewService")).expect("the service");
+    let host = all(&service.root).into_iter().find(|n| n.native.contains_key("remote_offset")).expect("the web content's host");
+    assert_eq!(host.native["remote_offset"], json!([0, 0]));
+    let sign_in = all(host).into_iter().find(|n| n.label.as_deref() == Some("Sign in") && n.role == Role::Button).expect("Sign in");
+    assert_eq!(sign_in.native.get("remote_view"), Some(&json!(true)));
+    assert_eq!(sign_in.bounds.map(|b| b.y), Some(825));
+}
+
+#[test]
+fn a_full_screen_safari_view_controllers_page_is_where_it_shows() {
+    // SFSafariViewController covers the screen: its field is at 216 points in both windows.
+    let o = observe(SAFARI_VC);
+    let fields = username_fields(&o);
+    assert_eq!(fields.len(), 2, "{fields:?}");
+    for (app, b) in fields {
+        assert_eq!((b.x, b.y, b.width, b.height), (24, 648, 969, 132), "{app}");
+    }
+}
+
+#[test]
+fn a_hosted_view_services_host_names_the_service() {
+    // The app's window hangs SafariViewService's tree under the scene it hosts: that host names
+    // the process that draws it, by the bundle id of its window in the same answer.
+    let o = observe(WEB_AUTH);
+    let app = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("dev.simee.remoteprobe")).expect("the app");
+    let hosts: Vec<_> = all(&app.root).into_iter().filter(|n| n.native.contains_key("remote_app")).collect();
+    assert!(!hosts.is_empty());
+    for h in &hosts {
+        assert_eq!(h.native["remote_app"], json!("com.apple.SafariViewService"), "{}", key(h));
+        assert!(h.native.contains_key("remote_offset"), "{}", key(h));
+    }
+    // WebContent has no window of its own in the answer: its host carries only its pid.
+    let web_host = all(&app.root)
+        .into_iter()
+        .find(|n| {
+            n.native.contains_key("remote_offset")
+                && n.children.iter().any(|c| c.native.get("class") == Some(&json!("WKAccessibilityWebPageObject")))
+        })
+        .expect("the web content's host");
+    assert_eq!(web_host.native.get("remote_app"), None);
+    assert!(web_host.native.contains_key("pid"));
+    // The app's own nodes aren't labeled.
+    assert_eq!(app.root.native.get("remote_app"), None);
+}
+
 // Settings' Privacy & Security on iOS 27.2 (#2431): the header's "Learn more…" is a SwiftUI
 // `LinkElement` child of the header's text, with no range of its own.
 const LINKS: &str = include_str!("../testdata/a11y-axserver-links-ios27.2.json");

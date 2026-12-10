@@ -367,8 +367,11 @@ each when not empty. A client that needs both reads them there.
 draws, under a remote element), `remote` and `remote_error`. A remote view's content (a share
 sheet's items, drawn by a view service) is read in that process's own space and moved into the
 window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
-`remote_offset`, `[dx, dy]` in pixels, the move (`[0, 0]` for web content, which shares its host's
-space). `act`'s tap fallback presses a placed node on its box, where an element of the remote view
+`remote_offset`, `[dx, dy]` in pixels, the move, and `remote_app`, the bundle id of the process that
+draws it when that process has a window of its own in the read (`com.apple.SafariViewService` under
+an app's `SFSafariViewController` or `ASWebAuthenticationSession`, #3049). Web content (WebContent,
+named by `pid` only) gives its page's elements in its host process's window space, so it moves only
+as its host does (`[0, 0]` in a window at the screen's origin). `act`'s tap fallback presses a placed node on its box, where an element of the remote view
 spanning the view (the service's root, the share sheet's floating `Toolbar`) covers nothing; one
 in another window context that observe couldn't place (no `remote_view`) is refused, nothing sent.
 
