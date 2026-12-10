@@ -98,6 +98,39 @@ fn a_key_that_types_and_an_unknown_action_are_refused() {
     assert_eq!(Refusal::Types("shift+r".into()).message_on(Host::Windows), "Shift+R types: add Ctrl or Alt");
 }
 
+/// Ctrl+Alt is AltGr on Windows, which types (ł, €): the editor refuses it there and says why;
+/// the same chord is ⌘⌥ on macOS and binds. The host is data, so this runs on every build.
+#[test]
+fn ctrl_alt_is_refused_on_windows_only() {
+    for spelling in ["mod+alt+e", "ctrl+alt+e", "mod+alt+shift+r"] {
+        let mut k = Keymap::new();
+        let canon = Chord::parse(spelling).expect("parses").to_string();
+        assert_eq!(bind(&mut k, Host::Windows, "record", spelling), Err(Refusal::AltGr(canon.clone())), "{spelling}");
+        assert!(k.is_empty(), "{spelling}: the keymap is kept");
+        let why = Refusal::AltGr(canon).message_on(Host::Windows);
+        assert!(why.contains("AltGr") && why.starts_with("Ctrl+Alt+"), "{why}");
+    }
+    let mut k = Keymap::new();
+    assert_eq!(bind(&mut k, Host::Macos, "record", "mod+alt+e"), Ok(()), "⌘⌥E is free on macOS");
+    let mut k = Keymap::new();
+    assert_eq!(bind(&mut k, Host::Windows, "record", "alt+shift+e"), Ok(()), "Alt+Shift is not AltGr");
+}
+
+/// Every shortcuts scene's rebinding is one Windows accepts.
+#[test]
+fn the_scenes_keymap_binds_on_every_host() {
+    for (name, scene) in SCENES {
+        let mut s = crate::init();
+        scene(&mut s);
+        for h in [Host::Macos, Host::Windows, Host::Linux] {
+            for (id, chord) in &s.prefs.current.keymap {
+                let mut k = Keymap::new();
+                assert_eq!(bind(&mut k, h, id, chord), Ok(()), "{name}: {id} = {chord} on {h:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn binding_the_default_drops_the_rebinding() {
     let mut k = Keymap::new();
@@ -224,7 +257,7 @@ fn the_cheat_sheet_is_written_for_windows_there() {
     let mut rt = window(scene);
     settle(&mut rt);
     assert_eq!(label(&rt, "shortcuts-row-palette"), "Command palette: Ctrl+Shift+P");
-    assert_eq!(label(&rt, "shortcuts-row-record"), "Record or stop: Ctrl+Alt+Shift+R", "the scene's rebinding");
+    assert_eq!(label(&rt, "shortcuts-row-record"), "Record or stop: Alt+Shift+R", "the scene's rebinding");
 }
 
 #[test]

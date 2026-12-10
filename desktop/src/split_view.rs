@@ -1011,8 +1011,16 @@ pub fn on_key<S: Host>(s: &mut S, k: &KeyEvent, tx: &mut Tx) -> bool {
     let is = |spec: &str| shortcut_label::matches_tx(spec, k, tx);
     let focus = s.sv().tree.focus;
     let split = s.sv().tree.is_split();
-    let done = if is(SPLIT_RIGHT.spelling()) || is(SPLIT_DOWN.spelling()) {
-        s.split_pane(focus, if k.mods.shift { Edge::Bottom } else { Edge::Right });
+    // The direction is the matched action's, not Shift's: either may be rebound to any chord.
+    let split_to = if is(SPLIT_RIGHT.spelling()) {
+        Some(Edge::Right)
+    } else if is(SPLIT_DOWN.spelling()) {
+        Some(Edge::Bottom)
+    } else {
+        None
+    };
+    let done = if let Some(edge) = split_to {
+        s.split_pane(focus, edge);
         true
     } else if split && is(CLOSE_PANE.spelling()) {
         s.close_pane(focus);
@@ -2367,6 +2375,33 @@ mod tests {
         key(&mut rt, Key::Command('w'), false, true);
         assert_eq!(rt.state.split.tree.len(), 1);
         assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN), "one pane is the default, not saved");
+    }
+
+    /// A split shortcut splits the way its action says, whatever modifiers its chord holds: Split
+    /// down rebound to ⌘⌥E (no ⇧) splits below, and Split right rebound to ⌘⇧E splits right.
+    #[test]
+    fn a_rebound_split_splits_the_way_its_action_says() {
+        let column = |rt: &Runtime<State>| match &rt.state.split.tree.root {
+            crate::split::Node::Split(sp) => sp.axis == crate::split::Axis::Column,
+            crate::split::Node::Pane(_) => panic!("not split"),
+        };
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+            s.prefs.current.keymap.insert("split-down".into(), "mod+alt+e".into());
+        });
+        key(&mut rt, Key::Command('e'), false, true);
+        assert_eq!(rt.state.split.tree.len(), 2, "⌘⌥E is Split down now");
+        assert!(column(&rt), "it splits below, though ⇧ isn't held");
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+            s.prefs.current.keymap.insert("split-right".into(), "mod+shift+e".into());
+        });
+        key(&mut rt, Key::Command('e'), true, false);
+        assert_eq!(rt.state.split.tree.len(), 2, "⌘⇧E is Split right now");
+        assert!(!column(&rt), "it splits right, though ⇧ is held");
+        crate::shortcuts::sync(&crate::shortcuts::Keymap::new());
     }
 
     /// #2015: on Windows Ctrl+Shift+W closes the focused pane and Alt and an arrow moves the

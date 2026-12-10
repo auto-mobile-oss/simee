@@ -175,6 +175,14 @@ pub const fn platform(h: Host) -> KeyPlatform {
     }
 }
 
+/// Whether `c` holds Ctrl and Alt on `h`: on Windows that is AltGr, which types (ł, €), so no
+/// shortcut there may use it.
+pub fn is_altgr_on(h: Host, c: &Chord) -> bool {
+    use rune::ChordMod;
+    let mods = c.mods_on(platform(h));
+    h == Host::Windows && mods.iter().any(|m| matches!(m, ChordMod::Primary | ChordMod::Ctrl)) && mods.contains(&ChordMod::Alt)
+}
+
 fn chord(spelling: &str) -> Chord {
     Chord::parse(spelling).unwrap_or_else(|e| panic!("shortcut {spelling:?}: {e}"))
 }
@@ -322,12 +330,7 @@ mod tests {
         }
         all.extend(('1'..='9').map(sidebar_pane));
         for spelling in &all {
-            let c = chord(spelling);
-            let mods = c.mods_on(KeyPlatform::Windows);
-            assert!(
-                !(mods.contains(&rune::ChordMod::Primary) && mods.contains(&rune::ChordMod::Alt)),
-                "{spelling} is Ctrl+Alt on Windows, which AltGr types"
-            );
+            assert!(!is_altgr_on(Host::Windows, &chord(spelling)), "{spelling} is Ctrl+Alt on Windows, which AltGr types");
             assert!(!label_on(Host::Windows, spelling).contains(MAC_GLYPHS), "{spelling}");
         }
     }

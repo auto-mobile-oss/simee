@@ -7,7 +7,8 @@
 //! - **Keymap editor**: the sheet's Customize… lists the shortcuts that can be rebound
 //!   ([`REBINDABLE`]). Pressing one's chord records the next key press as its new chord; Escape
 //!   cancels. A chord another shortcut (or the host: copy, paste, quit) already has is refused and
-//!   says whose it is ([`bind`]). The changes are the settings' `keymap`
+//!   says whose it is ([`bind`]); so is Ctrl+Alt on Windows, which is AltGr there
+//!   ([`crate::shortcut_label::is_altgr_on`]). The changes are the settings' `keymap`
 //!   ([`crate::settings::Settings::keymap`]), action id to chord in Rune's spelling, written like
 //!   every other setting; Reset drops one, Reset All drops them all.
 //!
@@ -253,6 +254,8 @@ pub enum Refusal {
     Unreadable(String),
     /// A key alone, or with Shift alone, types: a shortcut needs ⌘, Ctrl or Alt, or a function key.
     Types(String),
+    /// Ctrl+Alt on Windows, which is AltGr there and types (ł, €) ([`sl::is_altgr_on`]).
+    AltGr(String),
     /// Another shortcut, or the host, has these keys: its name and the chord.
     Taken { by: String, chord: String },
 }
@@ -264,19 +267,25 @@ impl Refusal {
             Refusal::Unknown(id) => format!("No shortcut is called {id}"),
             Refusal::Unreadable(c) => format!("{c} isn't a key simee can bind"),
             Refusal::Types(c) => format!("{} types: add {} or Alt", label_on(h, c), sl::modifier_on(h, "mod")),
+            Refusal::AltGr(c) => {
+                format!("{} is AltGr on Windows, which types characters: use Ctrl+Shift or Alt instead", label_on(h, c))
+            }
             Refusal::Taken { by, chord } => format!("{} is already {by}'s", label_on(h, chord)),
         }
     }
 }
 
 /// Binds the rebindable shortcut `id` to `spelling` on `h` in `keymap`, unless another shortcut
-/// or the host has its keys. Binding the default drops the rebinding.
+/// or the host has its keys, or it is Ctrl+Alt on Windows (AltGr). Binding the default drops the rebinding.
 pub fn bind(keymap: &mut Keymap, h: Host, id: &str, spelling: &str) -> Result<(), Refusal> {
     let r = REBINDABLE.iter().find(|r| r.id == id).ok_or_else(|| Refusal::Unknown(id.into()))?;
     let chord = Chord::parse(spelling).map_err(|_| Refusal::Unreadable(spelling.into()))?;
     let spelling = chord.to_string();
     if !commands(&chord, h) {
         return Err(Refusal::Types(spelling));
+    }
+    if sl::is_altgr_on(h, &chord) {
+        return Err(Refusal::AltGr(spelling));
     }
     let taken = rows_on(h, keymap)
         .into_iter()
@@ -727,7 +736,8 @@ fn button(key: &str, label: &str, enabled: bool, t: Theme, press: impl Fn(&mut S
 fn scene_on(s: &mut State, mode: Mode) {
     crate::demo(s);
     s.shortcuts = Ui { open: Some(mode), ..Ui::default() };
-    s.prefs.current.keymap.insert("record".into(), "mod+alt+shift+r".into());
+    // Ctrl+Alt is AltGr on Windows, so the rebinding is one every host can bind.
+    s.prefs.current.keymap.insert("record".into(), "alt+shift+r".into());
     s.actions.clear();
     s.status = None;
 }
