@@ -455,6 +455,7 @@ pub const KEPT: &[Kept] = &[
     Kept { label: "com.apple.locationd", needed_by: "`location`" },
     Kept { label: "com.apple.sharingd", needed_by: "kept on purpose with the app-flow daemons (docs/farm.md)" },
     Kept { label: "com.apple.WebBookmarks.webbookmarksd", needed_by: "Safari: `open_url`" },
+    Kept { label: "com.apple.swcd", needed_by: "universal links: `app_links` and `open_url {route: \"app\"}` on iOS" },
     Kept { label: "com.apple.assetsd", needed_by: "the photo library and the photos picker" },
     Kept {
         label: "com.apple.assistantd",

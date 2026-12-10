@@ -198,6 +198,7 @@ pub mod storage_page;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod swc;
 pub use sim_trace::swift_symbols;
 pub mod tasks;
 pub mod textedit;

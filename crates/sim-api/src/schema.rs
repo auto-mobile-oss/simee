@@ -259,6 +259,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "activity" => Str,
         "wait_foreground" => Bool,
         "categories" | "domains" => Strings,
+        // open_url on iOS (#3052): where a universal link goes (auto, app).
+        "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
         "reset_data" if method == "install" => Bool,

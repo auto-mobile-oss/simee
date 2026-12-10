@@ -2138,6 +2138,93 @@ fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
 }
 
+/// The associated domains `bundle_id`'s entitlement declares, read from its installed bundle.
+fn declared_domains(data: &Path, bundle_id: &str) -> Result<Vec<String>, String> {
+    let app = crate::app_info::ios_native_find(data, &json!({"bundle_id": bundle_id}))?;
+    let info = crate::app_info::ios_bundle(&app, bundle_id)?;
+    Ok(info["associated_domains"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
+/// `app_links` on iOS (#3052): swcd's entries for the app, and `set`, `reset` and `verify` as
+/// changes to its database. swcd is stopped (SIGKILL: it saves its own copy on SIGTERM) before
+/// the database is read for a change and again after it is written; launchd restarts it on demand.
+fn app_links(d: &Device, call: &sim_core::app_links::Call) -> Result<Value, String> {
+    let data = std::path::PathBuf::from(d.data_path());
+    let declared = declared_domains(&data, &call.package);
+    let booted = d.state() == DeviceState::Booted;
+    let mut stop = || -> Result<Option<String>, String> {
+        if !booted {
+            return Ok(None);
+        }
+        let args = ["kill", "SIGKILL", "system/com.apple.swcd"].map(str::to_owned);
+        // Its exit status says only whether swcd was running; either way it isn't now.
+        d.exec_within("launchctl", &args, &[], Duration::from_secs(10)).map_err(err)?;
+        Ok(Some(format!("launchctl {}", args.join(" "))))
+    };
+    let out = crate::ios_links::links(&data, call, declared.as_deref().unwrap_or_default(), &mut stop)?;
+    match declared {
+        // A system app has no bundle container; its built-in entries are still read.
+        Err(e) if out["links"]["domains"].as_array().is_none_or(Vec::is_empty) => Err(e),
+        _ => Ok(out),
+    }
+}
+
+/// How long `open_url` waits for the app that received the URL to come to the foreground.
+const OPEN_URL_SETTLE: Duration = Duration::from_secs(5);
+
+/// `open_url` on iOS (#3052): `route` auto opens the URL as the system routes it; app approves
+/// `bundle_id`'s associated domain for the URL's host in swcd first (`app_links set verified`,
+/// unless approved already), so the link reaches the app as a universal link with no
+/// `apple-app-site-association` fetch. Answers with the app in the foreground afterwards.
+fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let url = need_str(p, "url")?;
+    let route = str_param(p, "route").unwrap_or("auto");
+    let bundle = str_param(p, "bundle_id");
+    let d = s.device(p)?;
+    let mut links = Value::Null;
+    match route {
+        "auto" => {}
+        "app" => {
+            let bundle = bundle.ok_or("`route: \"app\"` needs `bundle_id`: the app the link is for")?;
+            let data = std::path::PathBuf::from(d.data_path());
+            let declared = declared_domains(&data, bundle)?;
+            let entries = crate::ios_links::entries(&data)?;
+            if let Some(domain) = sim_core::swc::route_domain(url, bundle, &declared, &entries)? {
+                let set = sim_core::app_links::Call::parse(
+                    &json!({"bundle_id": bundle, "action": "set", "domains": [domain], "state": "verified"}),
+                )?;
+                links = app_links(&d, &set)?;
+            }
+        }
+        "browser" => {
+            return Err("`route: \"browser\"` has no path on iOS yet: MobileSafari ignores a URL it is launched with, and \
+                        openURL routes an approved domain to its app (`app_links reset` drops simee's override)"
+                .into());
+        }
+        other => return Err(format!("unknown route `{other}` (auto, app)")),
+    }
+    let before = foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned));
+    d.open_url(url).map_err(err)?;
+    let deadline = Instant::now() + OPEN_URL_SETTLE;
+    let mut app = None;
+    loop {
+        app = foreground(s, &d).ok().and_then(|f| f["bundle_id"].as_str().map(str::to_owned)).or(app);
+        let landed = match (route, bundle) {
+            ("app", Some(b)) => app.as_deref() == Some(b),
+            _ => app.is_some() && app != before,
+        };
+        if landed || Instant::now() >= deadline {
+            break;
+        }
+        sleep(Duration::from_millis(250));
+    }
+    let mut out = json!({"url": url, "route": route, "app": app});
+    if !links.is_null() {
+        out["links"] = links;
+    }
+    Ok(out)
+}
+
 /// `screenshot`'s stock path (#2428): `xcrun simctl io <udid> screenshot --type=png` (in the
 /// device's own set) to a scratch file, within [`SIMCTL_SHOT_LIMIT`], then shaped and written as
 /// the framebuffer's PNG is.
@@ -5614,7 +5701,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let size = carplay_screen(plan);
             Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
-        "open_url" => ok(s.device(p)?.open_url(need_str(p, "url")?)),
+        // Universal links (#3052): `route: "app"` approves the app's domain in swcd first.
+        "open_url" => open_url(s, p),
+        // One path (#3052): swcd's database in process; simctl has no associated-domains command.
+        "app_links" => crate::backend::run(
+            "app_links",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (
+                |s: &mut Session| Ok((s.device(p)?, sim_core::app_links::Call::parse(p)?)),
+                |_: &mut Session, (d, call): (Device, sim_core::app_links::Call)| app_links(&d, &call),
+            ),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("simctl has no associated-domains command: no stock app_links".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> {
+                    Err("simctl has no associated-domains command: no stock app_links".into())
+                },
+            ),
+        ),
         "install" => {
             crate::backend::refuse_on_bypass("install", p, "on iOS")?;
             for key in ["paths", "downgrade", "grant_all", "test", "user", "existing"] {
@@ -7471,7 +7577,8 @@ mod tests {
         ("hardware_keyboard", &["com.apple.InputUI", "com.apple.backboardd"]),
         ("keyboard_layout", &["com.apple.TextInput.kbd", "com.apple.InputUI", "com.apple.cfprefsd.xpc.daemon", "com.apple.notifyd"]),
         ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd", "com.apple.pasteboard.pasted"]),
-        ("open_url", &["com.apple.lsd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.SpringBoard"]),
+        ("open_url", &["com.apple.lsd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.SpringBoard", "com.apple.swcd"]),
+        ("app_links", &["com.apple.swcd"]),
         ("biometric", &["com.apple.notifyd", "com.apple.CoreAuthentication.daemon", "com.apple.SpringBoard"]),
         ("status_bar", &["com.apple.SpringBoard", "com.apple.systemstatusd"]),
         ("clear_status_bar", &["com.apple.SpringBoard", "com.apple.systemstatusd"]),

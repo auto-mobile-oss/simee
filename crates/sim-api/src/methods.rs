@@ -1140,7 +1140,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: \
          legacy|dtuhidd|unknown}) and elapsed_ms",
     ),
-    ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
+    (
+        "open_url",
+        "device, url; iOS: route?(auto|app), bundle_id?, set?",
+        "Open a URL (Android: `am start -a VIEW`; iOS: route app is a universal link to bundle_id)",
+    ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
@@ -1654,8 +1658,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "app_links",
-        "device, bundle_id, action(get|set|verify|reset), domains?, state?, user?, backend?(auto|native|stock)",
-        "Android 12+ (API 31): a package's app links. get reads `pm get-app-links` (id, signatures, each domain's verification \
+        "device, bundle_id, action(get|set|verify|reset), domains?, state?, backend?(auto|native|stock); Android: user?; iOS: set?",
+        "A package's app links. iOS (#3052; native only: simctl has no associated-domains command): the app's applinks \
+         entries in swcd's database, in Android's shape: each domain's state (verified: approved, denied, or none), its site and user \
+         approvals, mode, last check, error and override; a domain the entitlement claims that swcd hasn't registered reads \
+         registered false. set verified (or approved) is simee's override: the site approved, every path matched and no \
+         re-check, so an https link to the domain opens the app with no apple-app-site-association fetch; denied denies it the \
+         same way; selected and unselected set the user's approval; no_response, reset and verify drop the approvals so swcd \
+         checks again. swcd is stopped around a write; reinstalling the app makes swcd check again, so set it after an install. \
+         Android 12+ (API 31): get reads `pm get-app-links` (id, signatures, each domain's verification \
          state, each user's link handling and selected and unselected domains); set takes domains (host names, or all) and a \
          state: selected or unselected (the user's choice, `set-app-links-user-selection`, for user, default 0) or a \
          verification state (no_response 0, verified 1, approved 2, denied 3, or that code; `set-app-links`); verify asks the system to \
@@ -2918,6 +2929,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Android over `pm` (#2440); iOS through swcd's database (#3052).
+    "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
     "logs",
     "crash_reports",
@@ -3077,9 +3090,8 @@ const ANDROID_ONLY: &[&str] = &[
     "content",
     // Input methods over adb (`android_ime.rs`, #2438).
     "ime",
-    // Intents and app links over adb (`android_intent.rs`, #2440).
+    // Intents over adb (`android_intent.rs`, #2440). `app_links` is on both since #3052.
     "intent",
-    "app_links",
     "jobs",
     "alarms",
     "phone_call",

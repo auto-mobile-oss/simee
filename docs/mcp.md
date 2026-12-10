@@ -570,12 +570,13 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,700 bytes, about 8,175 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (32,800 bytes, about 8,200 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
   `appearance`'s `follow_host`, #2463, which with #3051's growth brings the list to about 32,638
-  bytes, 62 under it);
+  bytes, 62 under it, and by 100 for `open_url`'s `route` and `bundle_id`, #3052, which bring it
+  to 32,760 bytes, 40 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -634,7 +635,8 @@ reverse):
 | `fault`, `fault_state` | Android (fault injection over adb's shell: Doze, an app's standby bucket or inactive flag, battery saver, data saver, a thermal status, always-finish, a filled `/data`, `am send-trim-memory` and `am kill`, package disable, hide and hibernation, SELinux permissive and a read-only `/data` (root), held memory, named kill profiles, and a reset that clears every condition; what simee set per app is kept in the AVD's `simee/fault.json`; iOS has none) |
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
-| `intent`, `app_links` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+; stock over adb, native through simee's guest agent: the intent's binder calls from API 30, `DomainVerificationManager` for get and set to verified from API 31, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617)) |
+| `intent` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; stock over adb, native through simee's guest agent's binder calls from API 30, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617)) |
+| `app_links` | Android, iOS (Android: `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+, stock over adb, native through `DomainVerificationManager` for get and set to verified, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617); iOS: swcd's associations read and overridden in its database, so a universal link opens the app with no apple-app-site-association fetch, [#3052](https://github.com/auto-mobile-oss/simee/issues/3052)) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
 | `memory_sample`, `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `wait_idle` | Android, iOS (a still screen: no frame for `quiet_ms`. iOS follows the display's frame callback. Android reads a frame count on a short poll, by `backend`: native is emu's count of the frames the guest posts, every window, over its console (simee's emu only); stock is the app's own `dumpsys gfxinfo` count for `bundle_id` or the app in front, one adb shell a read, so another process's animation isn't seen; auto prefers native and says `fallback_reason` when it falls back; within 500 ms of an input simee sent, it first waits for that input's first frame (`after_input=false` skips it, `first_frame_ms` says when it came); a task) |

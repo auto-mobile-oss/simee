@@ -100,6 +100,9 @@ mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_hang;
+// `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ios_links;
 #[cfg(test)]
 mod ios_service;
 mod keyboard;
