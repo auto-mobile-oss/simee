@@ -17,7 +17,15 @@ fn observe(json: &str) -> Observation {
 }
 
 fn read(seq: u64) -> Read<'static> {
-    Read { device: "UDID-1", epoch: "00000000000000aa", seq, captured_ns: 1000 * seq, device_uptime_ms: 10 * seq, rotation: 0 }
+    Read {
+        device: "UDID-1",
+        epoch: "00000000000000aa",
+        seq,
+        captured_ns: 1000 * seq,
+        device_uptime_ms: 10 * seq,
+        rotation: 0,
+        rotation_error: None,
+    }
 }
 
 fn frame(o: &Observation, seq: u64) -> Value {
@@ -221,12 +229,34 @@ fn a_failed_process_is_in_the_frames_errors_and_a_clean_read_has_none() {
     );
     let typed = ObserveFrame::from_value(&v).expect("typed");
     assert_eq!(typed.errors.len(), 2);
-    assert_eq!((typed.errors[1].app.as_deref(), typed.errors[1].pid), (None, 9));
+    assert_eq!((typed.errors[1].app.as_deref(), typed.errors[1].pid), (None, Some(9)));
     Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
     // The other processes' windows are still there.
     assert_eq!(v["windows"].as_array().expect("windows").len(), 1);
 
     assert_eq!(frame(&observe(KEYBOARD), 1)["errors"], json!([]), "a clean read says so");
+}
+
+#[test]
+fn a_failed_orientation_read_keeps_the_last_rotation_and_says_why() {
+    // A read that worked is sent as read; one that failed keeps the last known turn (#2824).
+    assert_eq!(kept_rotation(Ok(1), Some(3)), (1, None));
+    assert_eq!(kept_rotation(Ok(5), None), (1, None), "quarter turns wrap");
+    assert_eq!(kept_rotation(Err("no service".into()), Some(3)), (3, Some("no service".into())), "not portrait");
+    assert_eq!(kept_rotation(Err("no service".into()), None), (0, Some("no service".into())), "portrait before any read");
+
+    let v = observe_frame(&observe(KEYBOARD), IPHONE_17, &Read { rotation: 1, rotation_error: Some("no service"), ..read(1) });
+    assert_eq!(v["displays"][0]["rotation"], 1);
+    assert_eq!((v["displays"][0]["width"].clone(), v["displays"][0]["height"].clone()), (json!(2622), json!(1206)));
+    assert_eq!(v["errors"], json!([{"pid": null, "app": null, "error": "the interface orientation couldn't be read: no service"}]));
+    let typed = ObserveFrame::from_value(&v).expect("typed");
+    assert_eq!((typed.errors[0].pid, typed.errors[0].app.as_deref()), (None, None));
+    Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
+
+    // After the process errors, which keep their place.
+    let both = observe_frame(&with_failed_app(), IPHONE_17, &Read { rotation_error: Some("no service"), ..read(1) });
+    let pids: Vec<Value> = both["errors"].as_array().expect("errors").iter().map(|e| e["pid"].clone()).collect();
+    assert_eq!(pids, [json!(7), json!(9), Value::Null]);
 }
 
 #[test]

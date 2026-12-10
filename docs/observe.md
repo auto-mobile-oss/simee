@@ -212,7 +212,7 @@ Every observe frame is one envelope:
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
 | `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
-| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
+| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
@@ -247,6 +247,8 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   sideways (an iPhone 17 is 1206x2622 turned 0 or 2 and 2622x1206 turned 1 or 3). An app's window
   bounds are already in that turned space; SpringBoard's root windows keep their portrait-sized
   frames (see the gaps).
+  Where the device can't be opened for that read, the frame keeps the last `rotation` read (0
+  before any) and says why in `errors` (`pid` and `app` null), rather than turning to portrait.
 
 ## Windows
 

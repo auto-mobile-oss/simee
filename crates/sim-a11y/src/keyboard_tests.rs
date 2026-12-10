@@ -14,7 +14,15 @@ const IPHONE_17: Screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 }
 
 fn ios_frame(capture: &str) -> Value {
     let Reply::Observation(o) = parse(capture.as_bytes(), IPHONE_17).expect("parses") else { panic!("not an observation") };
-    let read = Read { device: "UDID-1", epoch: "00000000000000aa", seq: 1, captured_ns: 1, device_uptime_ms: 1, rotation: 0 };
+    let read = Read {
+        device: "UDID-1",
+        epoch: "00000000000000aa",
+        seq: 1,
+        captured_ns: 1,
+        device_uptime_ms: 1,
+        rotation: 0,
+        rotation_error: None,
+    };
     observe_frame(&o, IPHONE_17, &read)
 }
 
