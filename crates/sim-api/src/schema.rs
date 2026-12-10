@@ -192,6 +192,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
+        "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
+        "mask" if method == "screenshot_compare" => Objects,
+        "mask_nodes" if method == "screenshot_compare" => Strings,
+        "system_masks" | "keep_text" => Bool,
+        "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
+        "gap" if method == "screenshot_compare" => Int,
+        "metric" if method == "screenshot_compare" => Str,
         // touch_latency (#2521): how many inputs to time.
         "samples" if method == "touch_latency" => Int,
         "bytes" if method == "record_ring" => Int,
@@ -999,6 +1007,8 @@ mod tests {
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
+            (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
+            (_, "screen_compare") => text(crate::compare::screen_options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),

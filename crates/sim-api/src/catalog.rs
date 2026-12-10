@@ -191,6 +191,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         }
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
+        // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
+        "screenshot_compare" | "screen_compare" => Read,
         // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
         // it writes secrets too (`call_effect`).
         "network_har" => Danger,
@@ -563,7 +565,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
         | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop" | "profile_vm"
-        | "hit_test" | "foreground" | "highlight" => Observe,
+        | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" => Observe,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
         | "repair_input" => Input,
