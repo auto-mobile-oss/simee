@@ -818,6 +818,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
          uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
     ),
+    (
+        "add_files",
+        "{added: [{path: string, format: string, mime: string, name: string, device_path: string, uri: string|null, \
+         scan?: string|null, indexed?: boolean, listed?: boolean}], location: string, directory: string, commands?: [string], \
+         note: string}",
+    ),
     ("increase_contrast", "null"),
     (
         "accessibility",

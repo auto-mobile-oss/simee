@@ -209,6 +209,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("containers", Platform::Ios, Support::All, Support::All),
     ("certs", Platform::Ios, Support::All, Support::All),
     ("cert_remove", Platform::Ios, Support::All, Support::All),
+    // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
+    // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
+    // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
+    // into the local File Provider's storage; simctl has no command for the Files app, so stock
+    // is missing.
+    ("add_files", Platform::Android, Support::Since(30), Support::All),
+    ("add_files", Platform::Ios, Support::All, Support::Missing),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -307,6 +314,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "app_links" => &["commands"],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],
+        // What each path ran, and the media store's row ids (each run adds new rows).
+        "add_files" => &["commands", "scan", "uri", "name", "device_path"],
         // The `ime` command lines, or the input_method shell commands the agent ran.
         "ime" => &["commands"],
         // iOS's stock tools have no source for the interface orientation or the App Switcher.
@@ -380,7 +389,8 @@ mod tests {
                         include_str!("android_haptics.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
-                        include_str!("android_logs.rs")
+                        include_str!("android_logs.rs"),
+                        include_str!("add_files.rs")
                     )
                 }
             };

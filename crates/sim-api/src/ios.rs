@@ -5848,6 +5848,22 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
+        // Documents into the Files app's "On My iPhone" (#3047): a copy into the local File
+        // Provider's storage; simctl has no command for the Files app, so there is no stock path.
+        "add_files" => crate::backend::run(
+            "add_files",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| crate::add_files::ios(std::path::Path::new(&d.data_path()), p)),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("simctl has no command for the Files app: no stock add_files".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> {
+                    Err("simctl has no command for the Files app: no stock add_files".into())
+                },
+            ),
+        ),
         "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
         // The display accommodations by one set of names on both platforms (#674).
         "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),

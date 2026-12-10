@@ -75,6 +75,7 @@ pub mod diff;
 pub mod display_profile;
 pub mod dns;
 pub mod doctor;
+pub mod documents;
 pub mod dropbox;
 pub mod dtuhidd;
 pub mod duo;
