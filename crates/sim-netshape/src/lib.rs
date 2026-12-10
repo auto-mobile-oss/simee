@@ -363,6 +363,12 @@ pub fn objc_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<P
     build(sdk, name, "", source, &flags)
 }
 
+/// Builds (or reuses) another of simee's in-device C programs for `sdk`'s simulator, cached
+/// beside the shaper (once per `source`), and returns its path. `flags` are clang's.
+pub fn c_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
+    build(sdk, name, "", source, flags)
+}
+
 /// Builds (or reuses) a C library another part of simee inserts into a device's processes, for
 /// `sdk`'s simulator, cached beside the shaper (once per `source`), and returns its path. `flags`
 /// are clang's: frameworks and linker options.

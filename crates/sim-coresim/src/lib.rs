@@ -20,6 +20,7 @@ mod error;
 mod hid;
 mod hinge;
 pub mod host;
+pub mod launchctl;
 pub mod nstat;
 mod pair;
 pub mod procs;
@@ -37,6 +38,7 @@ pub use display::{Display, FrameWatch, ScreenWatch, Surface};
 pub use error::{Error, Result};
 pub use hid::{Hid, Refusal, track_sends, wait_sent};
 pub use hinge::{HingeRelay, RELAY_ENTITLEMENTS, RELAY_SOURCE};
+pub use launchctl::{LAUNCHCTL_SOURCE, LaunchctlHelper};
 pub use service::{
     Appearance, BootOptions, CONNECT_WITHIN, Context, Device, ExecOutput, Running, SendDevice, StateWatch, StatusBar, connect_within,
     developer_dir,

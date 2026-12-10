@@ -8,4 +8,5 @@ the service boundary: `Context` (service + device set), `Device` (lifecycle, app
 - `axwatch.rs` (the iOS watch loop, #2119: the helper's trigger stream and simee's pokes in, `sim_core::a11y::watch`'s debounce, settle and read, a `Change` with its causes out)
 - `carplay.rs` (attaching the CarPlay display)
 - `dtuhid.rs` (the `dtuhidd` input transport, #2741: an XPC connection from the host to the device's `dtuhidd` digitizer service that answered a barrier; `Hid` sends touches, keys and buttons through it while the device's input switch is set; messages are `sim_core::dtuhidd`'s)
+- `launchctl.rs` (the in-device `launchctl` helper's transport, #2740: runs `native/launchctl.c`, which makes launchd's routine calls for the environment, the job list and the system domain's jobs in well under a millisecond, over its stdin and stdout; the framing is `sim_core::launchctl_helper`'s, and a broken helper is killed)
 - `nstat.rs` (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs` holds the Objective-C runtime helpers.
