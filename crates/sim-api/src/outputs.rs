@@ -523,7 +523,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "wait_idle",
-        r#"{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string,
+        r#"{waited_ms: number, frames: number, first_frame_ms?: number|null, width?: number, height?: number, png?: string, path?: string,
             backend_used?: "native"|"stock", fallback_reason?: string, bundle_id?: string}"#,
     ),
     (

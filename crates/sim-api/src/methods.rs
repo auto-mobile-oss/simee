@@ -795,15 +795,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), set?; \
-         Android: bundle_id?, backend?(auto|native|stock)",
+        "device, quiet_ms?(300), timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
+         set?; Android: bundle_id?, backend?(auto|native|stock)",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
          iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
          app's own frames rendered (`dumpsys gfxinfo`, one adb shell a read, every 50 ms) for bundle_id or the app in front, \
-         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Returns waited_ms and \
-         frames (changes seen), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
+         so another process's animation (the launcher's, System UI's) isn't seen; auto prefers native. Within 500 ms of an \
+         input simee sent the device (tap, swipe, scroll, key, button, type, ...), it also waits for a change after it, the \
+         input's first frame, at most until 500 ms after the input, so the old screen isn't answered as still; after_input=false \
+         skips that. Returns waited_ms and frames (changes seen), first_frame_ms after an input (ms from it to its first \
+         frame; null when none came), on Android backend_used, fallback_reason after a fallback and bundle_id on the stock path, and \
          with screenshot the still screen as screenshot returns it (path, else base64 in `png`)",
     ),
     (

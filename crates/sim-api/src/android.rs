@@ -970,7 +970,10 @@ fn input_stock(run: &InputRun) -> Result<Value, String> {
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;
-    dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))
+    let r = dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))?;
+    // A `wait_idle` soon after an input waits for its first frame (#2738).
+    crate::idle::note_call(udid, method);
+    Ok(r)
 }
 
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
@@ -1536,7 +1539,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
                 ),
             )?;
-            let mut result = crate::idle::android_wait(picked, stamp, p)?;
+            let mut result = crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?;
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
             // result's is the wait's).
             if with_shot && let Value::Object(mut shot) = dispatch(s, "screenshot", p, udid)? {
