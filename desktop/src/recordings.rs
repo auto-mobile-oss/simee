@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use sim_recording::recording::listing::{self, ExportFormat, Row};
 
 use crate::debug::{DebugAction, icon_button};
+use crate::device_menu::row_menu::{self, Item, Open};
 use crate::sidebar::{PaneId, header};
 use crate::tools::{Does, Tool};
 use crate::{Action, State, icons};
@@ -148,6 +149,8 @@ pub struct Model {
     pub rename: TextEdit,
     /// The search box.
     pub query: TextEdit,
+    /// The row menu (#2021), opened on a recording: its id.
+    pub menu: Option<Open<String>>,
     /// The recording whose export or attach form is open.
     pub form: Option<(String, Form)>,
     /// The attach form's path and kind.
@@ -179,7 +182,24 @@ impl Model {
         if self.form.as_ref().is_some_and(|(id, _)| !self.rows.iter().any(|r| &r.id == id)) {
             self.form = None;
         }
+        if self.menu.as_ref().is_some_and(|m| !self.rows.iter().any(|r| r.id == m.target)) {
+            self.menu = None;
+        }
         self.find_export_path();
+    }
+
+    /// Opens the row menu on recording `id`, under its row.
+    pub fn open_menu(&mut self, id: &str) {
+        let Some(r) = self.row(id) else { return };
+        self.menu = Some(Open { target: id.to_owned(), anchor: format!("recording-{id}"), items: menu_items(r) });
+    }
+
+    /// Opens the export form under `id` unless it is open there already (the menu's Export is not
+    /// the button's toggle).
+    fn show_export(&mut self, id: &str) {
+        if !matches!(self.form, Some((ref f, Form::Export { .. })) if f == id) {
+            self.toggle_export(id);
+        }
     }
 
     /// Looks up the open export form's file again: the name it shows is the one an export writes.
@@ -302,6 +322,7 @@ impl Model {
             self.form = None;
         }
         if let Op::Delete(id) = op {
+            self.menu = None;
             self.rows.retain(|r| &r.id != id);
             if self.selected.as_ref() == Some(id) {
                 self.selected = None;
@@ -392,6 +413,43 @@ pub fn ask_delete(s: &mut State, id: &str) {
     crate::palette::confirm(s, &t);
 }
 
+// ----- the row menu ----------------------------------------------------------------------------
+
+/// What a recording's menu offers: Rename, Export and Delete say why not for a take still being
+/// written (it has no finished file to rename the video of, write out or remove).
+fn menu_items(r: &Row) -> Vec<Item> {
+    let live = r.is_live().then(|| format!("{} is still being recorded: stop it first", r.title()));
+    let export = ExportFormat::ALL.into_iter().all(|f| !f.offered_for(r)).then(|| format!("{} can't be exported yet", r.title()));
+    vec![
+        Item::new("open", "Open", 'o', &icons::PLAY),
+        Item::new("rename", "Rename", 'r', &icons::PEN),
+        Item::new("export", "Export…", 'e', &icons::EXPORT).unless(export),
+        Item::new("delete", "Delete…", 'd', &icons::TRASH).destructive().unless(live),
+    ]
+}
+
+fn close_menu(s: &mut State) {
+    s.debug.recordings.menu = None;
+}
+
+/// Does what item `id` says to the recording the menu is on, and closes the menu. Open and Rename
+/// do what the row's buttons do; Export opens its form (the export runs from Export there); Delete
+/// asks first.
+fn pick(s: &mut State, id: &'static str, _: &mut Tx) {
+    let Some(menu) = s.debug.recordings.menu.take() else { return };
+    if menu.pickable(id).is_none() {
+        return;
+    }
+    let rec = menu.target;
+    match id {
+        "open" => open(s, &rec),
+        "rename" => s.debug.recordings.begin_rename(&rec),
+        "export" => s.debug.recordings.show_export(&rec),
+        "delete" => ask_delete(s, &rec),
+        _ => {}
+    }
+}
+
 // ----- view ------------------------------------------------------------------------------------
 
 fn note(key: &str, line: String, t: Theme) -> El {
@@ -436,7 +494,7 @@ fn row_el(r: &Row, place: (usize, usize), now_ms: u64, m: &Model, dark: bool, t:
                 s.debug.recordings.cancel_rename()
             }));
     } else {
-        let pressed = id.clone();
+        let (pressed, menu_id) = (id.clone(), id.clone());
         head = head
             .child(
                 row()
@@ -445,6 +503,8 @@ fn row_el(r: &Row, place: (usize, usize), now_ms: u64, m: &Model, dark: bool, t:
                     .label(r.title().to_owned())
                     .position_in_set(place.0, place.1)
                     .checked(selected)
+                    .focusable(true)
+                    .on_secondary_press(move |s: &mut State, _, _: &mut Tx| s.debug.recordings.open_menu(&menu_id))
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(6.0)
@@ -489,11 +549,12 @@ fn row_el(r: &Row, place: (usize, usize), now_ms: u64, m: &Model, dark: bool, t:
         c = c.child(text(w.clone()).key(key(&format!("warning-{i}"))).font(type_::LABEL).color(tok::accent(1, dark)).wrap());
     }
     let (open_id, keep_id, rename_id, delete_id) = (id.clone(), id.clone(), id.clone(), id.clone());
-    let (export_id, attach_id, drop_id) = (id.clone(), id.clone(), id);
+    let (export_id, attach_id, menu_id, drop_id) = (id.clone(), id.clone(), id.clone(), id);
     let form = m.form.as_ref().filter(|(f, _)| *f == r.id).map(|(_, f)| form_el(r, *f, m, t));
     let on = r.keep;
     let delete = icon_button(key("delete"), &icons::TRASH, "Delete…", false, t, move |s: &mut State| ask_delete(s, &delete_id));
     let mut c = c
+        .on_secondary_press(move |s: &mut State, _, _: &mut Tx| s.debug.recordings.open_menu(&menu_id))
         .on_drop_files(move |s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
             if let Some(f) = files.first() {
                 s.debug.recordings.toggle_attach(&drop_id, Some(f.to_string_lossy().into_owned()));
@@ -667,7 +728,17 @@ pub fn body(s: &State, t: Theme) -> El {
     for (i, r) in shown.into_iter().enumerate() {
         c = c.child(row_el(r, (i + 1, of), m.now_ms, m, s.dark, t));
     }
-    c
+    c.children(m.menu.as_ref().map(|menu| {
+        row_menu::card_for::<State>(
+            "recordings-row-menu",
+            "Actions for this recording".into(),
+            &menu.anchor,
+            &menu.items,
+            t,
+            pick,
+            close_menu,
+        )
+    }))
 }
 
 // ----- scenes ----------------------------------------------------------------------------------
@@ -738,6 +809,17 @@ pub fn rename_scene(s: &mut State) {
     s.debug.recordings.begin_rename("20261201-110000");
 }
 
+/// `recordings-row-menu` (#2021): a recording's menu, right-clicked.
+pub fn row_menu_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Recordings, false, true);
+    s.debug.recordings.open_menu("20261201-110000");
+}
+
+/// `windows-recordings-row-menu`: the same under the Windows look and frame.
+pub fn windows_row_menu_scene(s: &mut State) {
+    crate::host_look::as_windows(s, row_menu_scene);
+}
+
 /// The Recordings pane's headless scenes (#1065).
 pub static SCENES: &[crate::Scene] = &[
     ("pane-recordings-empty", empty_scene),
@@ -745,6 +827,8 @@ pub static SCENES: &[crate::Scene] = &[
     ("recordings-delete", delete_scene),
     ("recordings-export", export_scene),
     ("recordings-rename", rename_scene),
+    ("recordings-row-menu", row_menu_scene),
+    ("windows-recordings-row-menu", windows_row_menu_scene),
 ];
 
 #[cfg(test)]
@@ -1351,5 +1435,155 @@ mod tests {
         assert_eq!(suffixed("/a.b/x.har", 2), "/a.b/x-2.har");
         assert_eq!(suffixed("/a.b/x", 3), "/a.b/x-3");
         assert_eq!(suffixed("x.webm", 9), "x-9.webm");
+    }
+
+    // ----- the row menu (#2021) -----------------------------------------------------------------
+
+    use crate::registry::testing as t;
+
+    const MENU: &str = "recordings-row-menu";
+    const ID: &str = "20261201-110000";
+
+    fn menu_target(rt: &rune::Runtime<State>) -> Option<String> {
+        rt.state.debug.recordings.menu.as_ref().map(|m| m.target.clone())
+    }
+
+    #[test]
+    fn a_right_click_opens_the_recordings_menu() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        assert!(info(&rt, MENU).is_none());
+        t::right_click(&mut rt, &format!("recording-{ID}-title"));
+        assert_eq!(menu_target(&rt).as_deref(), Some(ID));
+        for item in ["open", "rename", "export", "delete"] {
+            assert!(info(&rt, &format!("{MENU}-{item}")).is_some(), "{item}");
+        }
+    }
+
+    /// Shift+F10 and the Menu key open the focused row's menu, as a right click does.
+    #[test]
+    fn shift_f10_and_the_menu_key_open_a_focused_rows_menu() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "recording-20261201-100000-title");
+        assert_eq!(menu_target(&rt), None, "a plain press opens nothing");
+        t::chord(&mut rt, rune::Key::Function(10), true, false);
+        assert_eq!(menu_target(&rt).as_deref(), Some("20261201-100000"), "Shift+F10");
+        t::key(&mut rt, rune::Key::Escape);
+        assert_eq!(menu_target(&rt), None, "Escape closes it");
+        press(&mut rt, "recording-20261201-100000-title");
+        t::key(&mut rt, rune::Key::ContextMenu);
+        assert_eq!(menu_target(&rt).as_deref(), Some("20261201-100000"), "the Menu key");
+    }
+
+    #[test]
+    fn open_selects_and_emits_the_open_action() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        t::right_click(&mut rt, "recording-20261201-100000-title");
+        press(&mut rt, &format!("{MENU}-open"));
+        assert_eq!(rt.state.actions, [Action::OpenRecording("20261201-100000".into())]);
+        assert_eq!(menu_target(&rt), None, "a pick closes the menu");
+    }
+
+    /// Rename turns the row's name into its field; Return sends the trimmed name through the API.
+    #[test]
+    fn rename_edits_in_place_and_reaches_the_api() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rt = live(fixture());
+        rt.update(|s, _| {
+            s.debug.perform("A", DebugAction::Showing(Some(PaneId::Recordings)));
+            pump(s);
+        });
+        settle(&mut rt);
+        t::right_click(&mut rt, "recording-20261128-090000-title");
+        t::typed(&mut rt, "r");
+        assert_eq!(rt.state.debug.recordings.editing.as_deref(), Some("20261128-090000"));
+        assert!(info(&rt, "recording-rename").is_some(), "the field is in the row");
+        rt.state.debug.recordings.rename = TextEdit::new("  bug 1234 ");
+        press(&mut rt, "recording-rename-save");
+        let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("{:?}", rt.state.actions) };
+        let op = op.clone();
+        CALLS.lock().expect("calls").clear();
+        rt.state.debug.perform("A", DebugAction::Recordings(op));
+        pump(&mut rt.state);
+        let calls = CALLS.lock().expect("calls").clone();
+        assert_eq!(calls[0], ("recording".to_owned(), json!({"id": "20261128-090000", "label": "bug 1234"})));
+    }
+
+    /// Export opens the export form under the row (and not twice: a second Export keeps it open);
+    /// its Export button writes through the API, redacted.
+    #[test]
+    fn export_opens_the_form_and_reaches_the_api() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rt = live(fixture());
+        rt.update(|s, _| {
+            s.debug.perform("A", DebugAction::Showing(Some(PaneId::Recordings)));
+            pump(s);
+        });
+        settle(&mut rt);
+        t::right_click(&mut rt, &format!("recording-{ID}-title"));
+        press(&mut rt, &format!("{MENU}-export"));
+        assert!(rt.state.debug.recordings.form.as_ref().is_some_and(|(id, f)| id == ID && matches!(f, Form::Export { .. })));
+        t::right_click(&mut rt, &format!("recording-{ID}-title"));
+        press(&mut rt, &format!("{MENU}-export"));
+        assert!(rt.state.debug.recordings.form.is_some(), "the menu opens the form, it doesn't toggle it");
+        press(&mut rt, "recording-export-run");
+        let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("{:?}", rt.state.actions) };
+        let op = op.clone();
+        CALLS.lock().expect("calls").clear();
+        rt.state.debug.perform("A", DebugAction::Recordings(op));
+        pump(&mut rt.state);
+        let calls = CALLS.lock().expect("calls").clone();
+        assert_eq!(calls[0].0, "recording_export");
+        assert_eq!(calls[0].1["id"], ID);
+        assert!(calls[0].1.get("reveal").is_none(), "no secrets unless asked");
+    }
+
+    /// Delete asks first, in the host's button order; only a Yes reaches the API, and it names no device.
+    #[test]
+    fn delete_asks_first_and_only_a_yes_reaches_the_api() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rt = live(fixture());
+        rt.update(|s, _| {
+            s.debug.perform("A", DebugAction::Showing(Some(PaneId::Recordings)));
+            pump(s);
+        });
+        settle(&mut rt);
+        t::right_click(&mut rt, "recording-20261130-230000-title");
+        press(&mut rt, &format!("{MENU}-delete"));
+        assert!(rt.state.palette.pending.is_some(), "asked");
+        assert!(rt.state.actions.is_empty(), "nothing sent yet");
+        assert_eq!(rt.state.debug.recordings.rows.len(), 6);
+        press(&mut rt, "tool-confirm-cancel");
+        assert!(rt.state.actions.is_empty(), "Cancel sends nothing");
+        t::right_click(&mut rt, "recording-20261130-230000-title");
+        press(&mut rt, &format!("{MENU}-delete"));
+        press(&mut rt, "tool-confirm-yes");
+        let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("{:?}", rt.state.actions) };
+        assert_eq!(*op, Op::Delete("20261130-230000".into()));
+        let op = op.clone();
+        CALLS.lock().expect("calls").clear();
+        rt.state.debug.perform("A", DebugAction::Recordings(op));
+        pump(&mut rt.state);
+        let calls = CALLS.lock().expect("calls").clone();
+        assert_eq!(calls[0], ("recording_delete".to_owned(), json!({"id": "20261130-230000"})));
+    }
+
+    /// A take still being written can be opened and renamed, but not exported or deleted, and the
+    /// menu says why; a press on a dimmed item does nothing.
+    #[test]
+    fn a_running_recording_cannot_be_exported_or_deleted() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        t::right_click(&mut rt, "recording-20261201-120000-title");
+        let items = rt.state.debug.recordings.menu.as_ref().expect("open").items.clone();
+        let why = |id: &str| items.iter().find(|i| i.id == id).and_then(|i| i.why.clone());
+        assert_eq!((why("open"), why("rename")), (None, None));
+        assert!(why("delete").is_some_and(|w| w.contains("still being recorded")), "{:?}", why("delete"));
+        assert!(why("export").is_some_and(|w| w.contains("can't be exported")), "{:?}", why("export"));
+        press(&mut rt, &format!("{MENU}-delete"));
+        assert!(rt.state.palette.pending.is_none(), "dimmed: nothing asked");
+        assert!(crate::device_menu::row_menu::letters_distinct(&items));
     }
 }

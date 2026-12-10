@@ -196,6 +196,38 @@ fn install_stock_check(d: &sim_android::Device, android: &Android) -> Result<sim
     Ok(adb)
 }
 
+/// `install`'s two paths through `backend::run`.
+fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, android: &Android) -> Result<Value, String> {
+    crate::backend::run(
+        "install",
+        sim_core::platform::Platform::Android,
+        p,
+        plan,
+        |_| None,
+        (
+            |plan: &mut InstallPlan| install_native_check(plan, d, android),
+            |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
+                match &plan.existing {
+                    Some(package) => adb.install_existing_native(package, plan.options.user.as_deref()),
+                    None => adb.install_native(&plan.files, &plan.options),
+                }
+                .map(|()| plan.answer())
+            },
+        ),
+        (
+            |_: &mut InstallPlan| install_stock_check(d, android),
+            |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
+                match &plan.existing {
+                    Some(package) => adb.install_existing_stock(package, plan.options.user.as_deref()),
+                    None if plan.bundle() => adb.install(&plan.files[0]),
+                    None => adb.install_stock(&plan.files, &plan.options),
+                }
+                .map(|()| plan.answer())
+            },
+        ),
+    )
+}
+
 /// The app methods, over adb: the parameters are read before anything runs, so a missing one is
 /// reported whether or not the device is up. Results are iOS's: nothing for `uninstall`,
 /// `terminate` and `open_url` (`install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
@@ -203,34 +235,21 @@ fn install_stock_check(d: &sim_android::Device, android: &Android) -> Result<sim
 fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "install" => crate::backend::run(
-            "install",
-            sim_core::platform::Platform::Android,
-            p,
-            &mut InstallPlan::read(p)?,
-            |_| None,
-            (
-                |plan: &mut InstallPlan| install_native_check(plan, d, android),
-                |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
-                    match &plan.existing {
-                        Some(package) => adb.install_existing_native(package, plan.options.user.as_deref()),
-                        None => adb.install_native(&plan.files, &plan.options),
-                    }
-                    .map(|()| plan.answer())
-                },
-            ),
-            (
-                |_: &mut InstallPlan| install_stock_check(d, android),
-                |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
-                    match &plan.existing {
-                        Some(package) => adb.install_existing_stock(package, plan.options.user.as_deref()),
-                        None if plan.bundle() => adb.install(&plan.files[0]),
-                        None => adb.install_stock(&plan.files, &plan.options),
-                    }
-                    .map(|()| plan.answer())
-                },
-            ),
-        ),
+        "install" => {
+            let mut plan = InstallPlan::read(p)?;
+            // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
+            let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.is_some(), plan.options.user.is_some())?;
+            if let Some(c) = check.as_mut()
+                && let Some(skipped) = c.skip(&d.adb(android)?, &d.info.udid)?
+            {
+                return Ok(skipped);
+            }
+            let answer = install_with(p, &mut plan, d, android)?;
+            match check {
+                Some(c) => c.after(&d.adb(android)?, &d.info.udid, answer),
+                None => Ok(answer),
+            }
+        }
         "uninstall" => {
             let package = need_str(p, "bundle_id")?;
             null(d.adb(android)?.uninstall(package))
@@ -2753,6 +2772,70 @@ mod tests {
             assert!(e.contains(why), "{p}: {e}");
         }
         assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn install_if_changed_skips_the_build_simee_installed_until_it_or_the_device_changes() {
+        crate::isolate_for_tests();
+        let (mut s, root, adb, _emulator) = session("install-if-changed");
+        let tools = root.join("sdk/platform-tools");
+        let dumpsys_for = |when: &str, user0: bool| {
+            std::fs::write(
+                tools.join("dumpsys.package"),
+                format!(
+                    "Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1\n    lastUpdateTime=2026-12-10 {when}\n    User 0: ceDataInode=7 installed={user0} hidden=false\n"
+                ),
+            )
+            .expect("dumpsys")
+        };
+        let dumpsys = |when: &str| dumpsys_for(when, true);
+        dumpsys("10:00:00");
+        let apk = root.join("app.apk");
+        std::fs::write(&apk, crate::install_check::test_apk("com.example.app", b"one")).expect("apk");
+        let installs = || adb.calls().iter().filter(|c| c.starts_with("install ")).count();
+        let p = json!({"path": apk, "if_changed": true, "backend": "stock"});
+
+        let out = run(&mut s, "install", p.clone()).expect("first");
+        assert_eq!((out["skipped"].as_bool(), out["bundle_id"].as_str()), (Some(false), Some("com.example.app")), "{out}");
+        assert!(out["reason"].as_str().is_some_and(|r| r.contains("no record")), "{out}");
+        assert_eq!(installs(), 1);
+        let out = run(&mut s, "install", p.clone()).expect("second");
+        assert_eq!(out["skipped"], true, "{out}");
+        assert_eq!(installs(), 1, "the identical build isn't copied again");
+
+        // `pm uninstall --user 0` keeps the package's section (installed=false): not a skip.
+        dumpsys_for("10:00:00", false);
+        let out = run(&mut s, "install", p.clone()).expect("uninstalled for user 0");
+        assert!(out["reason"].as_str().is_some_and(|r| r.contains("isn't installed")), "{out}");
+        assert_eq!(installs(), 2);
+        dumpsys("10:00:00");
+        // `user` with `if_changed` is refused before anything reaches the device.
+        let e = run(&mut s, "install", json!({"path": apk, "if_changed": true, "user": "10", "backend": "stock"})).expect_err("user");
+        assert!(e.contains("`user`"), "{e}");
+        assert_eq!(installs(), 2);
+
+        // An install from outside simee moves lastUpdateTime: the record no longer vouches.
+        dumpsys("11:00:00");
+        assert_eq!(run(&mut s, "install", p.clone()).expect("reinstalled")["skipped"], false);
+        assert_eq!(installs(), 3);
+        // A rebuild with the same package and version is installed.
+        std::fs::write(&apk, crate::install_check::test_apk("com.example.app", b"two")).expect("rebuilt");
+        let out = run(&mut s, "install", p.clone()).expect("rebuilt");
+        assert!(out["reason"].as_str().is_some_and(|r| r.contains("differs")), "{out}");
+        assert_eq!(installs(), 4);
+
+        // reset_data clears the app's data on a skip too.
+        let out = run(&mut s, "install", json!({"path": apk, "if_changed": true, "reset_data": true, "backend": "stock"})).expect("reset");
+        assert_eq!((out["skipped"].as_bool(), out["reset_data"].as_bool()), (Some(true), Some(true)), "{out}");
+        assert_eq!(installs(), 4);
+        assert!(adb.calls().iter().any(|c| c == "shell pm clear --user 0 com.example.app"), "{:?}", adb.calls());
+
+        // Without the options the answer is the install's own.
+        assert_eq!(
+            run(&mut s, "install", json!({"path": apk, "backend": "stock"})).expect("plain"),
+            json!({"installed": [apk], "backend_used": "stock"})
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

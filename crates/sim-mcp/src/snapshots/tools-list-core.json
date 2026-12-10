@@ -1213,7 +1213,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build ({skipped: true, reason}); reset_data: clear the app's data too. Acts on the device. Can take a while: a tasks-capable client gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1239,6 +1239,9 @@
           "grant_all": {
             "type": "boolean"
           },
+          "if_changed": {
+            "type": "boolean"
+          },
           "path": {
             "description": "give one of `path`, `existing`",
             "type": "string"
@@ -1255,6 +1258,9 @@
               "android"
             ],
             "type": "string"
+          },
+          "reset_data": {
+            "type": "boolean"
           },
           "set": {
             "type": "string"

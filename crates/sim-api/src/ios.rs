@@ -1832,6 +1832,25 @@ pub(crate) fn interface_orientation(device: &Device) -> Orientation {
     interface
 }
 
+/// An iPhone Duo's inner screen while it is the one in use (only it lit, [`duo::active`]), for
+/// `observe` (#2998): its panel as stored, its pixels per point (the device type's main screen,
+/// the helper's, is the outer one) and the turn that shows it upright ([`upright_turn`], the one
+/// its screenshot takes). `None` on any other device, folded, or where a screen can't be read.
+/// Reads both screens' framebuffers (a sparse sample each), so only a Duo pays for it.
+pub(crate) fn inner_panel(device: &Device) -> Option<sim_a11y::ios_ax::Panel> {
+    if !duo::folds(&device.info().device_type_id) {
+        return None;
+    }
+    let (main, inner) = device.builtin_displays().ok()?;
+    let inner = inner?;
+    if duo::active(main.lit(), inner.lit()) != duo::Screen::Inner {
+        return None;
+    }
+    let raw = inner.size().ok()?;
+    let turn = u8::try_from(upright_turn(device, &inner, raw).quarters()).ok()?;
+    Some(sim_a11y::ios_ax::Panel { raw, scale: inner.scale()?, turn })
+}
+
 /// `foreground`'s native path (#2447): SpringBoard's lock and blanking states and the interface
 /// orientation through CoreSimulator, then the apps on screen through observe's helper. A read
 /// that fails nulls its own fields; the call fails only when neither the lock state nor the apps
@@ -5600,7 +5619,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
                 }
             }
-            ok(s.device(p)?.install(need_str(p, "path")?))
+            let path = need_str(p, "path")?;
+            let d = s.device(p)?;
+            // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
+            let Some(mut check) = crate::install_check::Ios::read(p, Path::new(path))? else { return ok(d.install(path)) };
+            let data = d.data_path();
+            let terminate = |id: &str| {
+                // Not running is nothing to stop.
+                let _ = d.terminate(id);
+            };
+            if let Some(skipped) = check.skip(Path::new(&data), terminate)? {
+                return Ok(skipped);
+            }
+            d.install(path).map_err(err)?;
+            check.after(Path::new(&data), terminate)
         }
         "uninstall" => ok(s.device(p)?.uninstall(need_str(p, "bundle_id")?)),
         "launch" => {

@@ -31,7 +31,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, \
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
-         (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` (bluetoothd, WirelessRadioManagerd, mds/mdworker), \
+         (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
          and a known one holds the verdict as `host_daemon:<name>` (Linux; `hogs_unavailable` says why not on macOS yet)",
     ),
     (
@@ -1079,8 +1079,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
-        "device, path | existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits)",
+        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build \
+         ({skipped: true, reason}); reset_data: clear the app's data too",
     ),
     ("uninstall", "device, bundle_id; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (

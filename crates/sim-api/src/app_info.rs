@@ -60,7 +60,7 @@ fn plist_json(v: &Plist) -> Value {
 
 /// An `Info.plist`, binary or XML, as JSON.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn info_plist(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn info_plist(bytes: &[u8]) -> Result<Value, String> {
     if crate::prefs::plist::is_binary(bytes) {
         return crate::prefs::plist::decode(bytes).map(|p| plist_json(&p));
     }
@@ -82,7 +82,7 @@ const MAX_EXECUTABLE: u64 = 512 << 20;
 /// `app`. `None` for a name with a separator or `..`, anything but a regular file directly in the
 /// bundle (a link, a FIFO or device), or one over [`MAX_EXECUTABLE`]; the read is capped too.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_executable(app: &Path, name: &str) -> Option<Vec<u8>> {
     use std::io::Read as _;
     if name.is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") {
         return None;

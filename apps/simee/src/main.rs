@@ -859,7 +859,16 @@ enum Cmd {
         backend: Option<String>,
     },
     /// Install an .app bundle.
-    Install { device: String, path: String },
+    Install {
+        device: String,
+        path: String,
+        /// Skip the copy when the device already has the identical build; prints the result as JSON.
+        #[arg(long)]
+        if_changed: bool,
+        /// Clear the app's data after the install or skip (Android: `pm clear`); prints the result as JSON.
+        #[arg(long)]
+        reset_data: bool,
+    },
     /// Uninstall an app.
     Uninstall { device: String, bundle_id: String },
     /// Launch an app; prints its pid.
@@ -3057,7 +3066,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
-        Cmd::Install { device, path } => drop(call("install", json!({"device": device, "path": absolute(&path)}))?),
+        Cmd::Install { device, path, if_changed: false, reset_data: false } => {
+            drop(call("install", json!({"device": device, "path": absolute(&path)}))?)
+        }
+        Cmd::Install { device, path, if_changed, reset_data } => {
+            let p = json!({"device": device, "path": absolute(&path), "if_changed": if_changed, "reset_data": reset_data});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
+        }
         Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground } => {
             let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
