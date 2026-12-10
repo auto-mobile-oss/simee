@@ -14,7 +14,7 @@
 #    while another remains) and tries again; apt resumes its partial files. An attempt that fails
 #    on its own (a stale index naming versions the mirror dropped) runs `apt-get update` first.
 #    An attempt that can't even locate the package, where the update then fetched nothing from the
-#    Ubuntu archive, finds the runner without a working Ubuntu source (#3041): the update and a
+#    Ubuntu archive, finds the runner without a working Ubuntu source (#3040): the update and a
 #    retry on the same list can't help, so it adds the archive for the release's codename
 #    (`main universe`, its `-updates` and `-security`) and updates again.
 # 3. The install itself runs with `--no-download`, so it never waits on a mirror.
