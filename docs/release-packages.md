@@ -273,6 +273,5 @@ Publishing a release by hand: render the files, check them with `winget validate
 --enable LocalManifestFiles`), then open a pull request adding the folder to
 `microsoft/winget-pkgs`. The first version goes through winget's manual review; later ones are
 usually merged by its bots once validation passes. release.yml doesn't run the script yet:
-rendering the files from the release's `.sha256` and opening the winget-pkgs pull request is a
-follow-up. CI doesn't run the script's test yet either (`scripts/check.sh` and
-`cargo xtask check` do).
+rendering the files from the release's `.sha256` and opening the winget-pkgs pull request is
+#2995, as is CI running the script's test (`scripts/check.sh` and `cargo xtask check` do).
