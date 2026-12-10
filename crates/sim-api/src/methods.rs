@@ -190,13 +190,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "reclaim",
-        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), trim?, dry_run?(true), plan_token?, confirm?",
+        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), trim?, dedupe?, dry_run?(true), plan_token?, confirm?",
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
          or golden whose image or runtime is known to be gone; unknown is never orphaned; and a CoreSimulator temp or log directory whose UDID is in no device set, with no `launchd_sim` running for it and a newest file older than a day, removed directly after the same checks again, action `remove_leftover`), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
-         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. `trim: true` (#2751) trims instead of deleting, and alone selects every shut-down iOS simulator: each keeps its apps and data and loses only what comes back by itself, its unified log store (`var/db/diagnostics`) and `Library/Caches`, and on a device whose simee launchd ledger has the `slim` profile applied also its rendered wallpapers (`PRBPosterExtensionDataStore`, which slim's PosterBoard doesn't render again); UAF model assets are left (they download again even on slim). Each selected device carries `trim` (`profile`, `bytes`, `pieces`), `reclaimable_bytes` counts what the trims free, a device with nothing to trim is kept, the pieces are in the `plan_token`, and the run checks again that the device is shut down (its `device.plist` and no `launchd_sim`), action `trim`, status `trimmed`. Running it \
+         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. `trim: true` (#2751) trims instead of deleting, and alone selects every shut-down iOS simulator: each keeps its apps and data and loses only what comes back by itself, its unified log store (`var/db/diagnostics`) and `Library/Caches`, and on a device whose simee launchd ledger has the `slim` profile applied also its rendered wallpapers (`PRBPosterExtensionDataStore`, which slim's PosterBoard doesn't render again); UAF model assets are left (they download again even on slim). Each selected device carries `trim` (`profile`, `bytes`, `pieces`), `reclaimable_bytes` counts what the trims free, a device with nothing to trim is kept, the pieces are in the `plan_token`, and the run checks again that the device is shut down (its `device.plist` and no `launchd_sim`), action `trim`, status `trimmed`. `dedupe: true` (#2750) shares instead of deleting, and alone selects every shut-down iOS simulator too: files of 64 KiB or more under a device's `data` that are byte-identical to another selected device's of the same runtime (matched by content, not path) are replaced by APFS clones of one copy, keeping each replaced file's owner, mode, access and modification times; hard links, SQLite databases and journals, symlinks (never followed) and files whose extended attributes or flags differ are left alone. Each selected device carries `dedupe` (`runtime`, `files`, `bytes`, `source_of`), `reclaimable_bytes` counts the replaced files' bytes (an upper bound: copies already sharing blocks free nothing, `dedupe_note`), a device with no identical file is kept, every replacement is in the `plan_token`, and the run checks again that the device and its sources are shut down, compares each pair byte for byte right before cloning, swaps the clone in and reads it back, action `dedupe`, status `deduped`, or `stopped` (with the bytes already replaced and why) when the device or a source starts booting partway, the `device.plist` being read before every file; a dead run's temporary files that hold the bytes of the file beside them are removed, by a dry run too (`temps_removed`), and any other is kept and named (`temps_kept`); an original whose swap back failed is kept as `.<name>.simee-dedupe-original-<pid>-<n>` and the device's `reason` names it; not with `trim`. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
          plan's `plan_token` (a selection that changed since runs nothing: `status: replanned`). Devices go through `delete`, \
          stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \
@@ -307,23 +307,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; \
-         Android: audio?(false), camera_back?, camera_front?",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras. companions: \
-         linked too, phone first. admission refuse fails unless admitted; wait waits",
+         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon gives free memory \
+         back, balloon_mib MiB held once settled. companions: linked too, phone first. admission refuse fails unless admitted; wait waits",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
-         park_spare?, set?; Android: first_port?(5554)",
+         park_spare?, set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
          none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
-         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). \
+         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
@@ -331,7 +331,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "park",
-        "device, force?(false); iOS: set?",
+        "device, force?(false); iOS: set?; Android: balloon_mib?",
         "Park a booted, settled spare. iOS: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none \
          is new, recorded by pid and start time in simee's state, so it costs the host about no CPU (no memory: macOS compresses \
          stopped processes only under memory pressure). Refused for a device that \
@@ -341,7 +341,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns \
          stopped, procs, passes, gone and stop_ms. Android (simee's emu, Hypervisor.framework): freezes the guest's clock \
          (console `clock freeze`; settled means `settle` within 30 s), recorded in simee's state; info and thumbnail answer \
-         parked, anything else unparks first, and adb's shell hangs while parked. Returns frozen and stop_ms",
+         parked, anything else unparks first, and adb's shell hangs while parked. Returns frozen and stop_ms; balloon_mib inflates \
+         first, unpark lets it go",
     ),
     (
         "unpark",
@@ -973,20 +974,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "a11y_tree",
-        "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?",
-        "The screen's accessibility tree, read from the host with no agent in the device or the app (#671): each element has id (its path, `0.2.1`), \
+        "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
+        "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
          role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), \
          label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, \
          heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order \
          where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is \
          trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has \
-         no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app through the host's accessibility translator (about 3 s the first \
-         time in a process, about 10 ms after) and needs the simulator service; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
+         no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under \
+         one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
+         backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
          running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
     (
         "a11y_element",
-        "device, x, y, display?(main), app?; iOS: set?",
+        "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
          element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",

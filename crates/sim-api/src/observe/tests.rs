@@ -934,3 +934,65 @@ fn an_action_read_before_a_close_is_never_sent_again() {
     assert!(reader_error(e).starts_with("ambiguous: the action may or may not have run"));
     assert_eq!(acts.load(Ordering::SeqCst), 1);
 }
+
+/// An observe frame of one window holding `nodes` nodes under its root.
+fn big_frame(nodes: usize) -> Value {
+    let kids: Vec<Value> = (0..nodes)
+        .map(|i| {
+            json!({"key": format!("k{i}"), "id": format!("0.{i}"), "role": "button", "label": format!("Item {i}"), "value": null,
+                   "bounds": {"x": 0, "y": i, "width": 100, "height": 20}, "enabled": true, "actions": ["press"], "order": i,
+                   "native": {"class": "UIButton", "pid": 123}, "children": []})
+        })
+        .collect();
+    let mut f = frame(1, "big");
+    f["windows"][0]["root"] = json!({"key": "root", "id": "0", "role": "group", "children": kids});
+    f
+}
+
+/// A diff of a window with a few node updates, as a watch gives it.
+fn busy_diff(seq: u64) -> Value {
+    let ops: Vec<Value> = (0..20)
+        .map(|i| json!({"op": "update", "key": format!("k{i}"), "node": {"label": format!("Item {i} at {seq}"), "child_keys": []}}))
+        .collect();
+    json!({"wire": 1, "frame": "diff", "epoch": "e1", "seq": seq, "base_seq": seq - 1,
+           "windows": {"added": [], "removed": [], "changed": [{"id": 1, "hash": "h", "ops": ops}]}})
+}
+
+#[test]
+fn a_kept_diffs_size_is_its_json_length() {
+    for d in [diff(2), busy_diff(3), json!({"é": ["a\"b", null, 1.5, {"x": -0.0}]})] {
+        assert_eq!(json_len(&d), serde_json::to_vec(&d).expect("bytes").len(), "{d}");
+    }
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let d = busy_diff(2);
+    feed.state().push(d.clone(), Frame::new(&frame(2, "n")).expect("frame"));
+    assert_eq!(feed.state().bytes, serde_json::to_vec(&d).expect("bytes").len());
+    feed.end(None);
+}
+
+/// `cargo test -p simee-api --release --lib -- --ignored --nocapture feed_push_poll_bench`
+#[test]
+#[ignore = "a benchmark"]
+fn feed_push_poll_bench() {
+    let mut fake = Fake::default();
+    let held = Frame::new(&big_frame(1500)).expect("frame");
+    let diffs: Vec<Value> = (2..202).map(busy_diff).collect();
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), usize::MAX, FEED_IDLE).expect("feed");
+        let cursor = feed.poll(None, Duration::ZERO)["cursor"].as_str().expect("cursor").to_owned();
+        let at = Instant::now();
+        for d in &diffs {
+            // What the feed's thread does for each change: copy the stream's frame, then push.
+            let copy = held.clone();
+            feed.state().push(d.clone(), copy);
+        }
+        let got = feed.poll(Some(&cursor), Duration::ZERO);
+        times.push(at.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(got["frames"].as_array().map(Vec::len), Some(200));
+        feed.end(None);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("FeedState::push x200 + poll, 1500-node frame: median of 200 runs {:.3} ms", times[100]);
+}
