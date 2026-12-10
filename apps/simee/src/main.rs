@@ -624,7 +624,7 @@ enum Cmd {
         /// Pixels to scroll right (negative: left).
         #[arg(long)]
         dx: Option<f64>,
-        /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use).
+        /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
     },

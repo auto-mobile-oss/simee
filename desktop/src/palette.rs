@@ -558,7 +558,7 @@ pub fn light_scene(s: &mut State) {
 /// `palette-android`: the Android phone's, with a tool pinned and nothing typed: the pinned tool,
 /// the panes, the sections.
 pub fn android_scene(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     s.prefs.current.tool_layout.toggle_favorite("screenshot");
     opened(s, "");
 }
@@ -634,7 +634,7 @@ mod tests {
     /// And on Android, by the method's name.
     #[test]
     fn it_finds_and_runs_an_android_tool() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         open_with(&mut rt);
         typed(&mut rt, "screens");
         assert_eq!(first(&rt), "palette-tool:screenshot");
@@ -655,7 +655,7 @@ mod tests {
     /// Both platforms list every pane, the palette's own kind of row, and the same kinds of rows.
     #[test]
     fn it_lists_the_panes_sections_and_devices_on_both_platforms() {
-        for scene in [crate::demo as fn(&mut State), crate::android_scene] {
+        for scene in [crate::demo as fn(&mut State), crate::bodies::android_scene] {
             let mut rt = window(scene);
             open_with(&mut rt);
             for pane in PaneId::ALL {
@@ -694,7 +694,7 @@ mod tests {
             candidates(s).into_iter().find(|i| i.key == format!("palette-pane:{}", pane.id())).expect("the pane's row").detail
         };
         let mut android = crate::init();
-        crate::android_scene(&mut android);
+        crate::bodies::android_scene(&mut android);
         assert_eq!(detail(&android, PaneId::Preferences), registry::about(PaneId::Preferences), "Android's prefs are live (#180)");
         assert!(detail(&android, PaneId::Memory).contains("(#415)"));
         assert_eq!(detail(&android, PaneId::Database), registry::about(PaneId::Database), "the db methods exist (#1852)");
@@ -753,7 +753,7 @@ mod tests {
     /// A section far down the pane is scrolled into view when the palette shows it.
     #[test]
     fn a_section_far_down_is_scrolled_to() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         let far = info(&rt, "tools-header-car").map(|h| h.rect[1]);
         assert!(far.is_none_or(|y| y > 870.0), "below the fold at first: {far:?}");
         open_with(&mut rt);
@@ -779,7 +779,7 @@ mod tests {
     /// ⌥Return pins and unpins without leaving; pins list first.
     #[test]
     fn alt_return_pins_and_pinned_tools_come_first() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         open_with(&mut rt);
         typed(&mut rt, "shake");
         chord(&mut rt, Key::Enter, false, true);
@@ -795,7 +795,7 @@ mod tests {
 
     /// The Pixel on an API 34 image: muting needs API 35, so its tool is dimmed.
     fn android_34_scene(s: &mut State) {
-        crate::android_scene(s);
+        crate::bodies::android_scene(s);
         let old = crate::android_info("pixel_9", FormFactor::Phone, "android-34;google_apis", DeviceState::Booted);
         if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "pixel_9") {
             *d = old;
@@ -866,7 +866,7 @@ mod tests {
         press(&mut rt, "tool-confirm-cancel");
         assert!(rt.state.actions.is_empty());
         // Android's destructive methods say how to reach them and run nothing.
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         rt.poll = None;
         press(&mut rt, "tool-erase");
         assert!(rt.state.actions.is_empty() && rt.state.palette.pending.is_none(), "a chip that only says how: nothing to confirm");
@@ -876,7 +876,7 @@ mod tests {
     /// palette: no "can't be undone" sheet, the pane at once.
     #[test]
     fn a_tool_that_selects_a_pane_asks_nothing() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(crate::bodies::android_scene);
         rt.poll = None;
         for (chip, pane) in [("tool-kill", PaneId::Processes), ("tool-rm", PaneId::Storage), ("tool-clear_container", PaneId::Storage)] {
             press(&mut rt, chip);

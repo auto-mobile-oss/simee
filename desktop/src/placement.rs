@@ -232,7 +232,12 @@ mod tests {
     /// so a watch or a TV gets neither a Tooling tab nor a Camera tab back, in any layout.
     #[test]
     fn a_watch_or_tv_offers_neither_pages_nor_its_missing_panes() {
-        for scene in [crate::apple_watch_scene as fn(&mut State), crate::watch_scene, crate::apple_tv_scene, crate::tv_scene] {
+        for scene in [
+            crate::bodies::apple_watch_scene as fn(&mut State),
+            crate::bodies::watch_scene,
+            crate::bodies::apple_tv_scene,
+            crate::bodies::tv_scene,
+        ] {
             let mut s = crate::init();
             scene(&mut s);
             for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
@@ -250,7 +255,7 @@ mod tests {
     #[test]
     fn a_pane_the_device_lacks_opens_no_page() {
         let mut s = crate::init();
-        crate::apple_watch_scene(&mut s);
+        crate::bodies::apple_watch_scene(&mut s);
         s.layouts.page = None;
         crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
         assert_eq!(s.layouts.page, None, "no Camera page");

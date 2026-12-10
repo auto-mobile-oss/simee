@@ -606,7 +606,7 @@ pub fn poll(s: &mut State) -> bool {
 /// transport, the cursor at the crash, a range around it selected and the pointer on the crash.
 pub fn scene(s: &mut State) {
     use sim_recording::playback::{FrameIndex, FrameRef, Loc};
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     let (duration, data) = fixture();
     let (w, h) = s.offline_size;
     let frames = (0..duration / 100_000_000)

@@ -13,7 +13,16 @@ use super::camera::{Camera, Turn};
 
 /// The view's camera as a pose.
 pub fn pose_of(c: Camera) -> CameraPose {
-    CameraPose { yaw: c.yaw.to_degrees(), pitch: c.pitch.to_degrees(), zoom: c.zoom, pan: c.pan, one_to_one: c.one_to_one }
+    CameraPose {
+        yaw: c.yaw.to_degrees(),
+        pitch: c.pitch.to_degrees(),
+        zoom: c.zoom,
+        pan: c.pan,
+        one_to_one: c.one_to_one,
+        lens_mm: c.lens_mm,
+        focus: c.focus,
+        f_number: (c.aperture > 0.0).then(|| 1.0 / c.aperture),
+    }
 }
 
 /// Where the view is going, as the scene would say it for `device`'s turn.

@@ -67,6 +67,26 @@ pub fn ios_slop(screen_scale: Option<f64>, main_scale: f64) -> f64 {
     screen_scale.filter(|s| usable(*s)).or_else(|| usable(main_scale).then_some(main_scale)).map_or(0.0, |s| IOS_TOUCH_SLOP_PT * s)
 }
 
+/// [`ios_slop`] for the CarPlay screen: it is [`crate::carplay::SCALE`] pixels per point whatever
+/// the phone's scale is (#2293).
+pub fn carplay_slop() -> f64 {
+    ios_slop(Some(crate::carplay::SCALE), 0.0)
+}
+
+/// A scroll on the CarPlay screen, `car` pixels across (the car display's own size, not the
+/// phone's): the [`plan`] made in the car screen's pixels, played with [`carplay_slop`] (its 2x,
+/// whatever the phone's scale is), each point mapped into the unit square the CarPlay HID service
+/// takes ([`Size::normalize`], as `tap` and `swipe` map theirs). Answers the strokes planned and
+/// the samples to play (#2293).
+pub fn carplay(car: Size, at: Point, dx: f64, dy: f64) -> Result<(usize, Vec<Sample>), String> {
+    let strokes = plan(car, at, dx, dy)?;
+    let mut played = samples(&strokes, carplay_slop());
+    for s in &mut played {
+        s.point = car.normalize(s.point);
+    }
+    Ok((strokes.len(), played))
+}
+
 /// Android's touch slop, in dp: `ViewConfiguration`'s `config_viewConfigurationTouchSlop`.
 pub const ANDROID_TOUCH_SLOP_DP: f64 = 8.0;
 
@@ -649,6 +669,64 @@ mod tests {
         // Neither says: no slop.
         assert_eq!(ios_slop(None, 0.0), 0.0);
         assert_eq!(ios_slop(Some(0.0), f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn the_carplay_slop_is_the_car_screens_not_the_phones() {
+        // CarPlay is 2x whatever the phone is: 24 px, never the phone's 3x 36.
+        assert_eq!(carplay_slop(), 24.0);
+        assert_eq!(carplay_slop(), ios_slop(Some(crate::carplay::SCALE), 3.0));
+        assert_ne!(carplay_slop(), ios_slop(None, 3.0));
+    }
+
+    /// The samples' points in the car screen's pixels again, from the unit square.
+    fn in_car_pixels(car: Size, samples: &[Sample]) -> Vec<Point> {
+        samples.iter().map(|s| Point::new(s.point.x * car.width, s.point.y * car.height)).collect()
+    }
+
+    #[test]
+    fn a_carplay_scroll_is_planned_and_led_in_the_car_screens_pixels() {
+        // iOS 27's 720x480 car screen at 2x, under a 3x phone (#2293).
+        let car = Size::new(720.0, 480.0);
+        let (strokes, played) = carplay(car, Point::new(360.0, 240.0), 0.0, 100.0).expect("plan");
+        assert_eq!(strokes, 1);
+        // The HID service takes the unit square: every point is inside it.
+        assert!(played.iter().all(|s| (0.0..=1.0).contains(&s.point.x) && (0.0..=1.0).contains(&s.point.y)));
+        let points = in_car_pixels(car, &played);
+        // Down at the asked pixel, the first move 24 px (12 pt at 2x) up, never the phone's 36.
+        assert_eq!((played[0].phase, points[0]), (Phase::Down, Point::new(360.0, 240.0)));
+        assert!((points[1].y - (240.0 - 24.0)).abs() < 1e-9, "{:?}", points[1]);
+        // Lifted 100 px past the lead: the content moves the asked 100 px (50 pt).
+        let up = played.iter().rposition(|s| s.phase == Phase::Up).expect("lift");
+        assert!((points[up].y - (240.0 - 24.0 - 100.0)).abs() < 1e-9, "{:?}", points[up]);
+        assert!(points.iter().all(|p| (p.x - 360.0).abs() < 1e-9), "a vertical scroll keeps x");
+        // The same samples [`samples`] makes on the car screen's plan with its slop.
+        let plain = samples(&plan(car, Point::new(360.0, 240.0), 0.0, 100.0).expect("plan"), carplay_slop());
+        assert_eq!(
+            played.iter().map(|s| (s.phase, s.delay)).collect::<Vec<_>>(),
+            plain.iter().map(|s| (s.phase, s.delay)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_carplay_scroll_maps_each_runtimes_car_screen() {
+        // iOS 26's 800x480: the middle pixel is the middle of the unit square on both.
+        for car in [Size::new(800.0, 480.0), Size::new(720.0, 480.0)] {
+            let at = Point::new(car.width / 2.0, car.height / 2.0);
+            let (_, played) = carplay(car, at, 60.0, 0.0).expect("plan");
+            assert_eq!(played[0].point, Point::new(0.5, 0.5), "{car:?}");
+            // dx > 0 scrolls right, so the finger runs left by the lead and the 60 px.
+            let last = played.last().expect("lift").point;
+            assert!((last.x * car.width - (at.x - 24.0 - 60.0)).abs() < 1e-9, "{car:?}: {last:?}");
+        }
+    }
+
+    #[test]
+    fn a_carplay_scroll_refuses_a_pixel_off_the_car_screen() {
+        // On the phone's screen, but past the 720x480 car screen.
+        let e = carplay(Size::new(720.0, 480.0), Point::new(750.0, 100.0), 0.0, 50.0).expect_err("off the car screen");
+        assert!(e.contains("off the 720x480 screen"), "{e}");
+        assert_eq!(carplay(Size::new(720.0, 480.0), Point::new(10.0, 10.0), 0.0, 0.0), Ok((0, Vec::new())));
     }
 
     #[test]

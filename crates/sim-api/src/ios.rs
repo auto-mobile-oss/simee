@@ -3332,13 +3332,18 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
 /// or where the pointer service can't scroll, as planned touch drags on the screen in use
 /// ([`sim_core::scroll`]): the plan needs that screen's size (upright, or the panel's with
 /// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
-/// scrolls nothing (iOS 26.5 and 27.2), so it always drags.
+/// scrolls nothing (iOS 26.5 and 27.2), so it always drags. `display: carplay` drags on the car
+/// screen in its own pixels ([`sim_core::scroll::carplay`], #2293).
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
-    if which == duo::Display::CarPlay {
-        return Err("`scroll` is for the device's own screen, not CarPlay's".into());
-    }
     let (at, dx, dy) = scroll_params(p)?;
+    if which == duo::Display::CarPlay {
+        // Planned and led in the car screen's own pixels and scale (2x, under a 3x phone), then
+        // touched through its HID service as `play_on` does (#2293).
+        let (strokes, samples) = sim_core::scroll::carplay(input.carplay_screen(udid)?, at, dx, dy)?;
+        input.run_on(udid, None, panel, |hid, _| paced(&samples, |s| hid.carplay_touch(s.point, s.phase).map_err(err)))?;
+        return Ok(json!({"strokes": strokes, "via": "drag"}));
+    }
     if which == duo::Display::Active
         && !panel
         && let Some(answer) = wheel_on(input, udid, at, dx, dy)?
@@ -6467,6 +6472,53 @@ mod tests {
         for (method, seen, _) in opened_by_every_method(&every_param(Some("")), Some(ENV)) {
             assert!(seen.iter().all(Option::is_none), "`{method}` connected on {seen:?}, not the default set");
         }
+    }
+
+    /// The mutating and read iOS methods `backend::DECLARED` lists, driven through the dispatcher on a
+    /// fake service (no device, no host service): each reaches its iOS handler, which opens the device
+    /// set the call named, and a refusal comes back as that method's error, not another path's. A
+    /// `backend` the method can't take is refused before the service is opened.
+    #[test]
+    fn declared_ios_methods_dispatch_to_their_handlers_on_a_fake_service() {
+        const UDID: &str = "409409A0-0000-4000-8000-000000000409";
+        // Absolute and already resolved: the call names a set by its real path (`/tmp` is `/private/tmp`).
+        const SET: &str = "/private/tmp/simee-2544-set";
+        let dispatch = |method: &str, extra: Value| {
+            let (open, seen) = fake_service();
+            let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
+            let mut p = json!({"set": SET, "device": UDID, "bundle_id": "com.example.app", "platform": "ios"});
+            p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            let result = crate::methods::call(&mut s, method, &p);
+            let seen = seen.lock().expect("seen").clone();
+            (result, seen)
+        };
+        let ios: Vec<&str> = crate::backend::DECLARED
+            .iter()
+            .filter(|(m, platform, _, _)| *platform == sim_core::platform::Platform::Ios && crate::backend::mutating(m))
+            .map(|(m, ..)| *m)
+            .collect();
+        for method in ["wake_and_unlock", "foreground", "app_info"] {
+            assert!(ios.contains(&method) || !crate::backend::mutating(method), "{method} is declared on iOS");
+            let (result, seen) = dispatch(method, json!({}));
+            let err = result.expect_err(method);
+            assert!(!seen.is_empty() && seen.iter().all(|s| s.as_deref() == Some(SET)), "{method} opened {seen:?}, not the set asked for");
+            assert!(err.contains("the fake simulator service refuses"), "{method}: {err}");
+        }
+        // Native only: a `stock` request is refused by the plan, naming the method and platform, and nothing connects.
+        let (result, seen) = dispatch("wake_and_unlock", json!({"backend": "stock"}));
+        let err = result.expect_err("no stock path");
+        assert!(err.contains("wake_and_unlock on ios"), "{err}");
+        assert!(seen.is_empty(), "opened {seen:?}");
+        // A value that isn't a backend is refused before any handler runs.
+        for method in ["wake_and_unlock", "foreground", "app_info"] {
+            let (result, seen) = dispatch(method, json!({"backend": "adb"}));
+            assert!(result.expect_err(method).contains("auto|native|stock"), "{method}");
+            assert!(seen.is_empty(), "{method} opened {seen:?}");
+        }
+        // Stock reads a device through the same service: its refusal is the stock path's error.
+        let (result, seen) = dispatch("foreground", json!({"backend": "stock"}));
+        assert!(result.is_err());
+        assert!(seen.iter().all(|s| s.as_deref() == Some(SET)), "{seen:?}");
     }
 
     /// A set the call can't use (a relative path) fails the methods that connect, with the reason,

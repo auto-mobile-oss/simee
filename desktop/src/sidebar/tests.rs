@@ -376,7 +376,7 @@ fn a_narrow_sidebar_overflows_into_a_menu() {
 /// first columns (Time to Path); the table scrolls sideways when narrower.
 #[test]
 fn the_sidebar_width_defaults_wide_enough_and_is_saved() {
-    let rt = runtime(crate::network_scene, (1340.0, 870.0));
+    let rt = runtime(crate::requests::network_scene, (1340.0, 870.0));
     let host = info(&rt, "pane-host").expect("the sidebar").rect;
     assert_eq!(host[2], crate::panes::INSPECTOR_DEFAULT);
     const { assert!(crate::panes::INSPECTOR_DEFAULT - 2.0 * PAD >= 92.0 + 76.0 + 62.0 + 160.0, "Time, Method, Status and Host fit") };
@@ -392,7 +392,7 @@ fn the_sidebar_width_defaults_wide_enough_and_is_saved() {
 /// (`Debug::due` is `None`) and no wake is asked for.
 #[test]
 fn polling_stops_when_the_pane_is_not_on_screen() {
-    let mut rt = runtime(crate::network_scene, (1340.0, 870.0));
+    let mut rt = runtime(crate::requests::network_scene, (1340.0, 870.0));
     assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
     press(&mut rt, "sidebar-tab-tools");
     assert_eq!(rt.state.debug.pane, Some(PaneId::Tools));
@@ -416,7 +416,7 @@ fn polling_stops_when_the_pane_is_not_on_screen() {
 /// again, the pane loads afresh.
 #[test]
 fn a_hidden_window_releases_its_pane() {
-    let mut rt = runtime(crate::network_scene, (1340.0, 870.0));
+    let mut rt = runtime(crate::requests::network_scene, (1340.0, 870.0));
     assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
     rt.update(|s, _| s.visible = false);
     settle(&mut rt);

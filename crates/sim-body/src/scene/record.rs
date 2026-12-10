@@ -257,6 +257,20 @@ mod tests {
     }
 
     #[test]
+    fn a_take_pulls_focus_over_its_step_while_the_camera_holds_still() {
+        use crate::scene::Focus;
+        let mut t = track();
+        t.apply(&Edit { f_number: Some(1.4), lens_mm: Some(100.0), duration_ms: Some(0), ..Edit::default() }, 0.0).expect("open");
+        t.apply(&Edit { focus: Some(Focus::at_mm(2000.0)), duration_ms: Some(1000), ease: Some(Ease::Linear), ..Edit::default() }, 1.0)
+            .expect("pull");
+        let (start, end) = (t.pose(1.0).camera, t.pose(2.0).camera);
+        assert_eq!((start.focus, end.focus), (Focus::SCREEN, Focus::at_mm(2000.0)));
+        assert_eq!(t.pose(1.5).camera.focus, Focus::lerp(Focus::SCREEN, Focus::at_mm(2000.0), 0.5));
+        assert_eq!(Camera { focus: end.focus, ..start }, end, "only the focus moves");
+        assert!((start.aperture - 1.0 / 1.4).abs() < 1e-6 && start.lens_mm == 100.0);
+    }
+
+    #[test]
     fn steer_and_a_track_move_overlapping_steps_the_same() {
         // The window's rule (`steer` on its own motions) and a take's `Track` give the same values.
         let steps = [

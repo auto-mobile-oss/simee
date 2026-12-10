@@ -938,7 +938,8 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 /// A pane's saved pose as a camera at rest (`scene::View`).
 pub fn view_of(p: Pose) -> crate::scene::View {
     let mut v = crate::scene::View::default();
-    let camera = crate::scene::Camera { yaw: p.yaw, pitch: p.pitch, zoom: p.zoom, pan: p.pan, one_to_one: p.one_to_one };
+    let camera =
+        crate::scene::Camera { yaw: p.yaw, pitch: p.pitch, zoom: p.zoom, pan: p.pan, one_to_one: p.one_to_one, ..Default::default() };
     v.camera = crate::scene::Motion::still(camera);
     v.flip = crate::scene::Motion::still(p.flip);
     v.spin = crate::scene::Motion::still(p.spin);

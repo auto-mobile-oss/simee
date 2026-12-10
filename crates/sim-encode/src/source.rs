@@ -19,7 +19,7 @@ use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat};
 use sim_coresim::{Display, FrameWatch};
 
 use crate::android_frames::{FrameReader, HeldSurface};
-use crate::seed_watch::{Gone, Probe, SeedWatcher};
+use crate::seed_watch::{Gone, Probe, SeedWatcher, no_callback};
 use crate::stream::Source;
 use crate::{Error, Result};
 
@@ -100,11 +100,16 @@ impl IosSource {
     pub fn new(display: Display) -> Result<IosSource> {
         let signal = Arc::new(Signal::default());
         let s = signal.clone();
-        let watch = match display.watch_frames(move || s.post(Instant::now())) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                eprintln!("simee: no frame callback ({e}); following the surface seed");
-                None
+        let watch = if no_callback() {
+            eprintln!("simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed");
+            None
+        } else {
+            match display.watch_frames(move || s.post(Instant::now())) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    eprintln!("simee: no frame callback ({e}); following the surface seed");
+                    None
+                }
             }
         };
         let seen_surface = display.surface().is_some();

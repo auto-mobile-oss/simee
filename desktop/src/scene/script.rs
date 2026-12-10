@@ -235,6 +235,11 @@ fn edit_of(p: &Value) -> Edit {
         pan_x: num("pan_x"),
         pan_y: num("pan_y"),
         one_to_one: num("one_to_one"),
+        lens_mm: num("lens_mm"),
+        focus: sim_body::scene::parse_focus(p.get("focus").and_then(Value::as_str), p.get("focus_mm").and_then(Value::as_f64))
+            .ok()
+            .flatten(),
+        f_number: num("f_number"),
         device: p.get("device").and_then(Value::as_str).map(str::to_owned),
         flip: p.get("flip").and_then(Value::as_bool),
         spin: p.get("spin").and_then(Value::as_i64),
@@ -513,7 +518,7 @@ mod tests {
     fn a_bad_script_says_what_is_wrong() {
         assert!(load("[").expect_err("not JSON").contains("not JSON"));
         assert!(load(r#"{"steps": [{"view": "top"}]}"#).expect_err("view").contains("unknown view"));
-        assert!(load(r#"{"steps": [{"lens_mm": 50}]}"#).expect_err("field").contains("lens_mm"));
+        assert!(load(r#"{"steps": [{"mark": "a"}]}"#).expect_err("field").contains("mark"));
         let plan = prepare(&script(r#"[{"flip": true, "duration_ms": 1500}, {"wait_ms": 500}]"#), Some("dev")).expect("plans");
         assert_eq!(plan.total_ms, 2000);
     }

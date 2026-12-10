@@ -1282,7 +1282,7 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
 /// so the toolbar has the device's buttons, pop out, the 3D toggle, face on and flip. At the
 /// minimum window width (`--size 1000x560`) the ones that don't fit are in the overflow menu.
 pub fn crowded_toolbar_scene(s: &mut State) {
-    crate::android_scene(s);
+    crate::bodies::android_scene(s);
     s.scene.view3d.supported = true;
     s.scene.view3d.on = true;
 }
@@ -1784,7 +1784,7 @@ mod tests {
     /// pressed while it's on, with "3D view (⌘3)" as its tooltip.
     #[test]
     fn the_3d_button_toggles_the_view_like_cmd_3() {
-        let mut rt = runtime(crate::android_scene, (1340.0, 870.0));
+        let mut rt = runtime(crate::bodies::android_scene, (1340.0, 870.0));
         rt.update(|s, _| s.scene.view3d.supported = true);
         settle(&mut rt);
         let b = info(&rt, "view3d-button").expect("the 3D toggle");
@@ -1810,10 +1810,10 @@ mod tests {
     fn the_3d_stage_lays_out_the_screen_the_compositor_draws_over() {
         let scenes = [
             ("demo", crate::demo as fn(&mut State)),
-            ("android", crate::android_scene),
-            ("tablet", crate::tablet_scene),
-            ("foldable", crate::foldable_scene),
-            ("turned", crate::turned_scene),
+            ("android", crate::bodies::android_scene),
+            ("tablet", crate::bodies::tablet_scene),
+            ("foldable", crate::bodies::foldable_scene),
+            ("turned", crate::bodies::turned_scene),
         ];
         for (name, scene) in scenes {
             for size in [(1240.0, 870.0), (2000.0, 760.0), (1000.0, 560.0)] {
@@ -1848,7 +1848,7 @@ mod tests {
     /// shape, and no other device gets a frame.
     #[test]
     fn a_head_unit_screen_is_framed_in_the_same_even_bezel_as_3d() {
-        for scene in [crate::auto_scene as fn(&mut State), crate::carplay_scene] {
+        for scene in [crate::bodies::auto_scene as fn(&mut State), crate::bodies::carplay_scene] {
             let rt = runtime(scene, (1240.0, 870.0));
             let (frame, _) = rt.presented("device-frame").expect("the head unit's frame");
             let (screen, _) = rt.presented("device-screen").expect("the screen");
@@ -1859,7 +1859,7 @@ mod tests {
             let [bx, by] = body.head_unit_bezel().expect("a head unit");
             assert!((left / screen[2] - bx).abs() < 0.003 && (top / screen[3] - by).abs() < 0.003, "{left} {top} of {screen:?}");
         }
-        let phone = runtime(crate::android_scene, (1240.0, 870.0));
+        let phone = runtime(crate::bodies::android_scene, (1240.0, 870.0));
         assert!(phone.presented("device-frame").is_none(), "a phone has no frame");
     }
 
@@ -1929,7 +1929,7 @@ mod tests {
         press(&mut rt, "view3d-button");
         assert!(rt.state.actions.is_empty() && !rt.state.scene.view3d.on, "a press does nothing");
         // No compositor (live Rust editing): the same, with that reason.
-        let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
+        let mut rt = runtime(crate::bodies::android_scene, (1240.0, 870.0));
         rt.update(|s, _| s.scene.view3d.supported = false);
         settle(&mut rt);
         assert_eq!(info(&rt, "view3d-button").and_then(|e| e.help).as_deref(), Some(crate::scene::UNAVAILABLE));
@@ -1940,7 +1940,7 @@ mod tests {
     /// can't use is dimmed with the reason; the log's last lines stay under them.
     #[test]
     fn the_android_panel_lists_the_devices_tools() {
-        let mut rt = runtime(crate::android_scene, (1240.0, 870.0));
+        let mut rt = runtime(crate::bodies::android_scene, (1240.0, 870.0));
         let ctx = crate::registry::Context::of_state(&rt.state).expect("the Pixel");
         let sections =
             crate::registry::Registry::standard().layout(&ctx, &crate::registry::Prefs::default(), crate::sidebar::PaneId::Tools);

@@ -349,16 +349,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "scene_get",
         "",
         "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
-         `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), \
-         `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
+         `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1, \
+         `lens_mm`, `focus` (`screen`, `device` or a distance in mm) and `f_number`, null for a pinhole), `devices` (each device turned or with a hinge set: `flip`, `spin` in quarter turns clockwise, `hinge` in degrees), `duration_ms` (how \
          long the last change should take, null for the view's own), `ease` (how it eases, null for the view's own) and `views` (the names `scene_set` takes)",
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, studio?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, lens_mm?, focus?(screen|device), focus_mm?, f_number?, studio?, device?, flip?, spin?, hinge?, duration_ms?, ease?(linear|in_out_cubic|out_cubic|in_cubic), reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
          zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
-         `one_to_one` override it. `studio` (#2157) is `{key?, fill?, rim?, key_yaw?, key_pitch?}`: the studio light that lights the body, each light's strength as a multiplier (0 to 4, 1 as it always was) and the key turned (±180°) and tilted (±60°) from where it sits; it eases with the change and `reset` returns it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
+         `one_to_one` override it. The camera's lens (#2156; a view keeps it): `lens_mm` the focal length (full-frame equivalent, 10 to 400; \
+         about 56.5, a 24° field of view, by default: a longer lens frames from farther away, so changing it face on is a dolly zoom), \
+         `focus` where it focuses (`screen`, the live screen's plane, the default, or `device`, the body's center) or `focus_mm` a distance \
+         from the eye, and `f_number` how wide it opens (1 to 64; 0, the default, is a pinhole with everything sharp). Each eases with \
+         the change, so a `focus` change over a duration is a focus pull. `scene_render` and `scene_record` draw an open lens's depth of \
+         field (16 draws across its pupil, averaged); `scene_locate` and the picker use the pupil's center, the same projection. `studio` (#2157) is `{key?, fill?, rim?, key_yaw?, key_pitch?}`: the studio light that lights the body, each light's strength as a multiplier (0 to 4, 1 as it always was) and the key turned (±180°) and tilted (±60°) from where it sits; it eases with the change and `reset` returns it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
          the device `device` names (resolved like any method's, and it must exist). `hinge` (degrees, within the device's \
          body's range; a foldable only) draws its hinge at that angle and folds the device there with `fold`, as the window's \
          hinge drag does: the answer carries `fold`'s, or `fold_error` when it didn't fold (a device that isn't running), and \
@@ -373,8 +378,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device?, devices?, dry_run?, stop?, status?",
         "A scripted run of the 3D scene (#254): a timeline of `scene_set` changes, each with a start and a duration, so a device rotates, \
          flips, folds to hinge angles and flips while it folds, the way a product demo does. `script` is `{name?, device?, steps: [...]}` \
-         (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `flip`, `spin`, \
-         `hinge`, `studio` and `reset`, plus `environment` (the `environment` method's parameters) and `finish` (a `device_finish` finish, or its parameters), called for the step's device when the step starts (a headless `--scene-script` and `scene_record` refuse them), `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
+         (or just the steps): a step takes `scene_set`'s `view`, `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y`, `one_to_one`, `lens_mm`, `focus`, \
+         `focus_mm`, `f_number`, `flip`, `spin`, `hinge`, `studio` and `reset` (a `focus` or `focus_mm` step is a focus pull over its duration), plus `environment` (the `environment` method's parameters) and `finish` (a `device_finish` finish, or its parameters), called for the step's device when the step starts (a headless `--scene-script` and `scene_record` refuse them), `duration_ms` (default 1000, at most 10000), `ease` (as `scene_set`'s), `at_ms` (when it starts; else when the step before ends), \
          `with_previous` (starts with the step before: a flip while folding), `wait_ms` (a pause) and `device`. `demo` plays a built-in one: \
          `phone_tour`, `foldable_tour` (closed, tabletop, flat and back, flipping mid-fold), `dual_screen` (through the tent and all the \
          way back) or `row` (each of `devices` in turn). A `hinge` step folds the guest as `scene_set` does and the screen reflows; camera, \
@@ -961,10 +966,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scroll",
-        "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
          with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
-         screen scrolls as a trackpad does instead, with the pointer moved to (x, y). Answers {strokes, via} (via: drag or wheel)",
+         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
     ),
     (
         "pinch",
@@ -4898,6 +4903,16 @@ pub(crate) mod tests {
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn scroll_takes_the_carplay_display() {
+        // The owner's 2026-12-09 decision on #2293: `scroll` drags on the car screen too.
+        let scroll = crate::schema::input_schema("scroll").expect("scroll");
+        assert_eq!(scroll["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay"]));
+        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == "scroll")).cloned().expect("scroll");
+        assert!(help.to_string().contains("display carplay (iOS) drags on the car screen in its pixels"), "{help}");
     }
 
     #[test]

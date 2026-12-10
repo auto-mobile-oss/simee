@@ -38,7 +38,7 @@ pub(super) fn highway(hours: f32, weather: Weather) -> Settings {
 pub(super) const DRIVE_AT: f32 = 5.6;
 
 fn drive_scene(s: &mut State, settings: Settings) {
-    crate::carplay_scene(s);
+    crate::bodies::carplay_scene(s);
     s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
     s.scene.view3d.view = super::super::View::new(super::super::Preset::Front);
     pin_drive(s, &settings);

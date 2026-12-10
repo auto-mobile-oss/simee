@@ -58,6 +58,9 @@ impl Lerp for Camera {
             zoom: mix(a.zoom, b.zoom, t),
             pan: [mix(a.pan[0], b.pan[0], t), mix(a.pan[1], b.pan[1], t)],
             one_to_one: mix(a.one_to_one, b.one_to_one, t),
+            lens_mm: mix(a.lens_mm, b.lens_mm, t),
+            focus: super::camera::Focus::lerp(a.focus, b.focus, t),
+            aperture: mix(a.aperture, b.aperture, t),
         }
     }
 
