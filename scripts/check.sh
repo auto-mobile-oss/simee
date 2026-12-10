@@ -204,6 +204,12 @@ step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --qu
 step "macOS test list" python3 scripts/ci-scope.py check
 # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
 step "crate maps" python3 scripts/check-map.py
+# `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
+# feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
+# when the speech code or the manifests changed.
+if [[ $mode != quick ]] && touches '^crates/sim-api/(src/transcribe|Cargo\.toml)|^crates/sim-core/src/(whisper|wav|resample)\.rs|^Cargo\.(toml|lock)$'; then
+  step "clippy (transcribe)" cargo clippy -p simee-api --features transcribe --all-targets --quiet -- -D warnings
+fi
 if [[ $mode != quick ]]; then
   case "$(uname -s)" in
     Linux) others=(aarch64-apple-darwin x86_64-apple-darwin) ;;

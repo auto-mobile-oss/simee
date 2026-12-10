@@ -211,12 +211,23 @@ pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
 
+/// Whether the change can break the `transcribe` feature's build (scripts/check.sh's same pattern).
+fn touches_transcribe(changed: &[String]) -> bool {
+    changed.iter().any(|f| {
+        f.starts_with("crates/sim-api/src/transcribe")
+            || f == "crates/sim-api/Cargo.toml"
+            || ["whisper", "wav", "resample"].iter().any(|m| *f == format!("crates/sim-core/src/{m}.rs"))
+            || f == "Cargo.toml"
+            || f == "Cargo.lock"
+    })
+}
+
 fn touches_desktop(changed: &[String]) -> bool {
     changed.iter().any(|f| f.starts_with("desktop/"))
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 32] = [
+pub const SHARED_LABELS: [&str; 33] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -245,6 +256,7 @@ pub const SHARED_LABELS: [&str; 32] = [
     "rustdoc",
     "macOS test list",
     "crate maps",
+    "clippy (transcribe)",
     "tests",
     "desktop clippy",
     "desktop rustdoc",
@@ -375,6 +387,16 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("crate maps", "python3", &["scripts/check-map.py"]));
     } else {
         steps.push(skip("crate maps", "python3 not installed"));
+    }
+    // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
+    // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
+    // when the speech code or the manifests changed.
+    if mode == Mode::All || (mode == Mode::Changed && touches_transcribe(changed)) {
+        steps.push(step(
+            "clippy (transcribe)",
+            "cargo",
+            &["clippy", "-p", "simee-api", "--features", "transcribe", "--all-targets", "--quiet", "--", "-D", "warnings"],
+        ));
     }
     if mode != Mode::Quick {
         // The other platform's code, type-checked from here when its std is installed.
@@ -1008,6 +1030,20 @@ mod tests {
         }
         let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
         assert!(!labels(&docs).contains(&"desktop lockfile"), "a docs-only change builds nothing");
+    }
+
+    #[test]
+    fn the_transcribe_clippy_runs_with_all_or_when_the_speech_code_changed() {
+        let has = |mode, changed: &[&str]| labels(&plan(mode, &linux(), &all_tools(), &files(changed))).contains(&"clippy (transcribe)");
+        assert!(has(Mode::All, &["README.md"]));
+        assert!(has(Mode::Changed, &["crates/sim-api/src/transcribe/whisper_engine.rs"]));
+        assert!(has(Mode::Changed, &["crates/sim-core/src/whisper.rs"]));
+        assert!(has(Mode::Changed, &["Cargo.lock"]));
+        assert!(!has(Mode::Changed, &["crates/sim-api/src/lib.rs"]));
+        assert!(!has(Mode::Quick, &["crates/sim-api/src/transcribe.rs"]));
+        let steps = plan(Mode::All, &linux(), &all_tools(), &[]);
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy (transcribe)"
+            && s.args.windows(2).any(|w| w == ["--features", "transcribe"]))));
     }
 
     #[test]

@@ -2301,7 +2301,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "audio_transcribe",
         "path(.wav), language?, model?",
         "Speech in a WAV file as text, offline (#2952): needs no device, so it takes a capture from audio_capture_stop {path} on \
-         either platform or any WAV on the host (16- or 32-bit PCM or float, any rate and channels, at most 600 s). The audio is \
+         either platform or any WAV on the host, as an absolute path to a regular file (16- or 32-bit PCM or float, any rate and channels, at most 600 s). The audio is \
          averaged to mono and brought to 16 kHz, then transcribed by Whisper on candle (CPU); the model's files are fetched on \
          first use, checked against pinned SHA-256s and cached under simee's state directory. model: tiny.en (the default, English \
          only); language: an ISO 639-1 code (`en`), checked against the model. Returns text, segments \

@@ -90,6 +90,55 @@ fn bad_input_is_refused_before_the_engine_runs() {
 }
 
 #[test]
+fn a_relative_path_is_refused() {
+    let mut fake = Fake::default();
+    let e = run(&mut fake, tiny(), &json!({"path": "speech.wav"})).expect_err("relative");
+    assert!(e.contains("speech.wav: give an absolute path"), "{e}");
+    assert!(fake.got.is_empty());
+}
+
+#[test]
+fn a_directory_is_refused() {
+    let dir = sim_core::scratch::Scratch::new("transcribe-dir");
+    let mut fake = Fake::default();
+    let e = run(&mut fake, tiny(), &json!({"path": dir.display().to_string()})).expect_err("directory");
+    assert!(e.contains("not a regular file"), "{e}");
+    assert!(fake.got.is_empty());
+}
+
+/// `/dev/zero` passes any size check and never ends; a FIFO would block the open waiting for a writer.
+#[cfg(unix)]
+#[test]
+fn a_device_or_fifo_is_refused_without_reading_it() {
+    let mut fake = Fake::default();
+    let e = run(&mut fake, tiny(), &json!({"path": "/dev/zero"})).expect_err("device");
+    assert!(e.contains("/dev/zero: not a regular file"), "{e}");
+    let dir = sim_core::scratch::Scratch::new("transcribe-fifo");
+    let fifo = dir.join("speech.wav");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+    let e = run(&mut fake, tiny(), &json!({"path": fifo.display().to_string()})).expect_err("fifo");
+    assert!(e.contains("not a regular file"), "{e}");
+    assert!(fake.got.is_empty());
+}
+
+#[test]
+fn a_file_over_the_byte_cap_is_refused_before_it_is_read() {
+    let dir = sim_core::scratch::Scratch::new("transcribe-big");
+    let path = dir.join("big.wav");
+    // Sparse: set_len past the cap writes nothing.
+    std::fs::File::create(&path).and_then(|f| f.set_len(MAX_BYTES + 1)).expect("sparse file");
+    let mut fake = Fake::default();
+    let e = run(&mut fake, tiny(), &json!({"path": path.display().to_string()})).expect_err("too big");
+    assert!(e.contains(&format!("{} bytes is more than audio_transcribe reads", MAX_BYTES + 1)), "{e}");
+    // A small cap: one byte past it is refused, exactly at it is read whole.
+    std::fs::write(&path, [0u8; 11]).expect("write");
+    let e = read_capped(&path.display().to_string(), 10).expect_err("past the cap");
+    assert!(e.contains("11 bytes is more than audio_transcribe reads (10)"), "{e}");
+    assert_eq!(read_capped(&path.display().to_string(), 11).expect("at the cap").len(), 11);
+    assert!(fake.got.is_empty());
+}
+
+#[test]
 fn audio_longer_than_the_cap_is_refused() {
     let dir = sim_core::scratch::Scratch::new("transcribe-long");
     let path = dir.join("long.wav");
