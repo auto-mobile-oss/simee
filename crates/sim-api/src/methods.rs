@@ -3038,6 +3038,68 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
     serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({}))?).map_err(|e| e.to_string())
 }
 
+/// `help`'s answer: one entry per method. The table, the platforms and the declared backends are
+/// all static, so it is built once and each call clones it (a call used to rebuild it: ~25 KB of
+/// `json!` maps).
+fn help_table() -> &'static Value {
+    static TABLE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        METHODS
+            .iter()
+            .map(|(m, params, doc)| {
+                let platforms: Vec<&str> = platforms(m).iter().map(|p| p.as_str()).collect();
+                let mut entry = json!({"method": m, "params": params, "doc": doc, "platforms": platforms});
+                // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
+                if let Some(backends) = crate::backend::help(m) {
+                    entry["backends"] = backends;
+                }
+                entry
+            })
+            .collect()
+    })
+}
+
+/// The serialized `result` of a call that always answers the same bytes: `help` and `form_factors`
+/// with no parameters (a static table, no device, no session state). The socket server writes
+/// these straight into the response line, skipping the clone of a 25 KB `Value` and its
+/// serialization; they are the bytes `call`'s result serializes to (a test holds the two equal).
+pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
+    static HELP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static FORM_FACTORS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    if !(p.is_null() || p.as_object().is_some_and(|o| o.is_empty())) {
+        return None;
+    }
+    let bytes = |cell: &'static std::sync::OnceLock<Vec<u8>>, value: &dyn Fn() -> Value| {
+        cell.get_or_init(|| serde_json::to_vec(&value()).unwrap_or_default()).as_slice()
+    };
+    match method {
+        "help" => Some(bytes(&HELP, &|| help_table().clone())),
+        "form_factors" => Some(bytes(&FORM_FACTORS, &|| Value::Array(form_factor_rows().iter().map(|(_, _, row)| row.clone()).collect()))),
+        _ => None,
+    }
+}
+
+/// `form_factors`' rows for every (form factor, platform), built once; a call filters and clones.
+fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
+    static ROWS: std::sync::OnceLock<Vec<(FormFactor, Platform, Value)>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        matrix()
+            .into_iter()
+            .map(|(f, pl, kind)| {
+                let row = match kind {
+                    Ok(k) => {
+                        let inputs: Vec<Value> = k.inputs().iter().map(|i| json!({"input": i, "label": i.label(pl)})).collect();
+                        json!({"form_factor": f, "platform": pl, "supported": true, "sub_platform": k.sub_platform, "label": k.label(),
+                            "inputs": inputs, "profile": k.profile()})
+                    }
+                    Err(e) => json!({"form_factor": f, "platform": pl, "supported": false, "reason": e.reason}),
+                };
+                (f, pl, row)
+            })
+            .collect()
+    })
+}
+
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297).
@@ -4502,18 +4564,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             Ok(out)
         }
-        "help" => Ok(METHODS
-            .iter()
-            .map(|(m, params, doc)| {
-                let platforms: Vec<&str> = platforms(m).iter().map(|p| p.as_str()).collect();
-                let mut entry = json!({"method": m, "params": params, "doc": doc, "platforms": platforms});
-                // Two backends (#2428): each platform's native and stock paths, `missing` where one isn't yet.
-                if let Some(backends) = crate::backend::help(m) {
-                    entry["backends"] = backends;
-                }
-                entry
-            })
-            .collect()),
+        "help" => Ok(help_table().clone()),
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
@@ -4521,17 +4572,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "devices_usage" => crate::usage::devices_usage(s),
         "form_factors" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
-            Ok(matrix()
-                .into_iter()
+            Ok(form_factor_rows()
+                .iter()
                 .filter(|(f, pl, _)| platform.is_none_or(|x| x == *pl) && form_factor.is_none_or(|x| x == *f))
-                .map(|(f, pl, kind)| match kind {
-                    Ok(k) => {
-                        let inputs: Vec<Value> = k.inputs().iter().map(|i| json!({"input": i, "label": i.label(pl)})).collect();
-                        json!({"form_factor": f, "platform": pl, "supported": true, "sub_platform": k.sub_platform, "label": k.label(),
-                            "inputs": inputs, "profile": k.profile()})
-                    }
-                    Err(e) => json!({"form_factor": f, "platform": pl, "supported": false, "reason": e.reason}),
-                })
+                .map(|(_, _, row)| row.clone())
                 .collect())
         }
         "devices" => {
@@ -4951,6 +4995,31 @@ pub(crate) mod tests {
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn help_and_form_factors_repeat_byte_for_byte_and_filter() {
+        // `help` and `form_factors` are built once and cloned: a second call is the same bytes, and
+        // the filters still pick rows out of the shared table.
+        let mut s = Session::default();
+        let first = call(&mut s, "help", &Value::Null).expect("help");
+        assert_eq!(first, call(&mut s, "help", &json!({})).expect("help"));
+        assert_eq!(first.as_array().map(Vec::len), Some(METHODS.len()));
+        assert!(first.as_array().is_some_and(|a| a.iter().zip(METHODS).all(|(e, (m, _, _))| e["method"] == *m)));
+        let all = call(&mut s, "form_factors", &Value::Null).expect("all");
+        let ios = call(&mut s, "form_factors", &json!({"platform": "ios"})).expect("ios");
+        let rows = |v: &Value| v.as_array().map(Vec::len).unwrap_or(0);
+        assert!(rows(&ios) > 0 && rows(&ios) < rows(&all));
+        assert!(ios.as_array().is_some_and(|a| a.iter().all(|r| r["platform"] == "ios")));
+        assert_eq!(all, call(&mut s, "form_factors", &Value::Null).expect("again"));
+        // The canned bytes are what the slow path serializes to.
+        for (method, result) in [("help", &first), ("form_factors", &all)] {
+            let canned = canned_result(method, &Value::Null).expect("canned");
+            assert_eq!(canned, serde_json::to_vec(result).expect("serialize").as_slice(), "{method}");
+            assert_eq!(canned_result(method, &json!({})), Some(canned));
+            assert_eq!(canned_result(method, &json!({"platform": "ios"})), None);
+        }
+        assert_eq!(canned_result("identity", &Value::Null), None);
     }
 
     #[test]
