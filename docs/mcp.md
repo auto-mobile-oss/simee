@@ -861,6 +861,8 @@ these tools (generated from `LONG_RUNNING` in `crates/sim-mcp/src/tools.rs`; `ca
 - `fault`
 - `audio_transcribe`
 - `foreground`
+- `a11y_tree`
+- `a11y_element`
 - `wake_and_unlock`
 - `biometric`
 - `keyboard`

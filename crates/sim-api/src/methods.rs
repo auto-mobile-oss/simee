@@ -974,7 +974,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
-        "The screen's accessibility tree, read from the host with no agent in the device or the app (#671): each element has id (its path, `0.2.1`), \
+        "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
          role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), \
          label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, \
          heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order \

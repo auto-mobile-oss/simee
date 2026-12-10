@@ -286,7 +286,7 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
 /// listed them) as its children, then SpringBoard's alerts over it, last because they are on top.
 /// SpringBoard in front brings the windows it hosts (the home screen's widgets). The application
 /// node carries `native.bundle_id` and `native.pid`; each window's root its `native.window_kind`
-/// (and `window_class`). Empty layout views and windows are dropped ([`drop_empty`]). The tree is numbered
+/// (and `window_class`). Empty layout views and windows are dropped (`drop_empty`). The tree is numbered
 /// as one ([`crate::a11y::finish`]), in the helper's order. An error says why there is no tree: nothing on screen, or the front app's read failed.
 pub fn ios_front_tree(o: &Observation, screen: Bounds) -> Result<A11yNode, String> {
     let (bundle, pid) = ios_front(o).ok_or("nothing is on screen: the helper read no windows")?;

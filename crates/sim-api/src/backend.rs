@@ -162,7 +162,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // helper (the device's kept one, or one started for the call), the front app's windows and
     // SpringBoard's alerts over it (`sim_core::foreground::ios_front_tree`). Stock: the host's
     // accessibility translator (AccessibilityPlatformTranslation, what idb reads; about 1 to 3 s
-    // the first time in a process). Measured side by side in `docs/ios-versions.md`. Android has
+    // the first time in a process). Measured side by side in `docs/research/a11y-tree.md`. Android has
     // one path (`uiautomator dump`) and refuses `backend`.
     ("a11y_tree", Platform::Ios, Support::All, Support::All),
     ("a11y_element", Platform::Ios, Support::All, Support::All),
