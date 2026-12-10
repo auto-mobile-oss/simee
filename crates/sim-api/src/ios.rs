@@ -2199,14 +2199,67 @@ pub(crate) fn startup_options(p: &Value) -> Result<(Duration, Duration), String>
     Ok((settle, timeout))
 }
 
-/// `startup_time` (#166) on iOS: the time from the `launch` call to the app's first content, read
-/// off the main screen ([`sim_core::startup::FirstContent`]: the content hash is read when the
-/// surface's seed changes, the system's launch animation is reported apart as `os_transition_median_ms`).
-/// Cold terminates the app and lets the screen settle first; warm and hot (iOS has one
-/// backgrounded state) start the app, press Home, and front it again with `launch`'s `restart:
-/// false`; a start that never changed the screen is an error, not a zero.
+/// How long `startup_time` waits for its FrontBoard log stream's first line (the banner) before
+/// the first launch, so the first start's lines aren't missed.
+const READY_LOG_START: Duration = Duration::from_secs(3);
+
+/// FrontBoard's content-state lines for one app ([`sim_core::startup::ready_args`]), streamed by an
+/// in-device `log stream` and read on a thread.
+struct ReadyLog {
+    pid: i32,
+    lines: Vec<String>,
+    incoming: std::sync::mpsc::Receiver<String>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl ReadyLog {
+    fn start(device: &Device, bundle: &str) -> Result<Self, String> {
+        use std::io::BufRead as _;
+        let args = sim_core::startup::ready_args(bundle).ok_or_else(|| format!("`{bundle}` isn't a bundle id"))?;
+        let (pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+        let (send, incoming) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(reader).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut log = Self { pid, lines: Vec::new(), incoming, reader };
+        log.lines.extend(log.incoming.recv_timeout(READY_LOG_START).ok());
+        Ok(log)
+    }
+
+    /// Seconds from a launch at `launched_s` (host continuous clock) to the app's scene becoming
+    /// content ready, once FrontBoard has said so.
+    fn ready_after(&mut self, bundle: &str, launched_s: f64, timebase: sim_core::signpost::Timebase) -> Option<f64> {
+        self.lines.extend(self.incoming.try_iter());
+        sim_core::startup::content_ready(self.lines.iter().map(String::as_str), bundle, launched_s, |t| timebase.seconds(t))
+    }
+
+    /// Stops the stream: a signal only while its reader runs (a stream that exited may have had
+    /// its pid reused).
+    fn stop(self) {
+        if !self.reader.is_finished() {
+            let _ = sim_coresim::procs::terminate(self.pid);
+        }
+        drop(self.incoming);
+        let _ = self.reader.join();
+    }
+}
+
+/// `startup_time` (#166) on iOS: the time from the `launch` call to the app's scene becoming
+/// content ready, FrontBoard's mark that the app committed its first frame
+/// ([`sim_core::startup::content_ready`]), on the host's continuous clock (what `log` stamps
+/// with). The screen is watched too ([`sim_core::startup::FirstContent`]): its first change is the
+/// system's launch animation (`os_transition_median_ms`), and its last change before it held
+/// still is `screen_settled_median_ms`, the answer on a runtime that logs no content state.
+/// Cold reboots the device before each start (waiting for it to boot and its CPU to settle), which
+/// drops every cache inside the simulator: the app's process, the daemons it warmed, SpringBoard's
+/// state; the host's file cache, which a simulator shares, stays warm. Warm starts the app once
+/// untimed, then terminates it before each start. Hot starts it once, then presses Home before each
+/// start and fronts it with `launch`'s `restart: false`, refusing a start that found a new process.
 fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
-    use sim_core::startup::{FirstContent, Kind};
     let (bundle, kind, runs) = crate::startup::options(p)?;
     let (settle, timeout) = startup_options(p)?;
     let which = display(p)?;
@@ -2214,6 +2267,50 @@ fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
     if device.state() != DeviceState::Booted {
         return Err(format!("{} isn't booted", device.info().name));
     }
+    let mut log = None;
+    let timed = startup_runs(s, p, &device, &mut log, (bundle, kind, runs), (which, settle, timeout));
+    if let Some(log) = log {
+        log.stop();
+    }
+    let runs = timed?;
+    let ready: Option<Vec<f64>> = runs.iter().map(|r| r.ready_ms).collect();
+    let screen: Vec<f64> = runs.iter().filter_map(|r| r.settled_ms).collect();
+    let transitions: Vec<f64> = runs.iter().filter_map(|r| r.transition_ms).collect();
+    let mut answer = match ready {
+        Some(ready) => crate::startup::report(
+            kind,
+            "content ready: the launch call to FrontBoard's `scene content state changed: ready` for the app's scene (its first frame committed)",
+            &ready,
+        )?,
+        None => crate::startup::report(
+            kind,
+            "screen settled (the runtime logged no scene content state): the launch call to the last change of the screen before it held still (settle_ms)",
+            &screen,
+        )?,
+    };
+    answer["os_transition_median_ms"] = json!(sim_core::startup::summarize(&transitions).map(|t| t.median_ms));
+    answer["screen_settled_median_ms"] = json!(sim_core::startup::summarize(&screen).map(|t| t.median_ms));
+    Ok(answer)
+}
+
+/// One timed start: the content-ready mark, and the screen's first change and settle.
+struct TimedStart {
+    ready_ms: Option<f64>,
+    transition_ms: Option<f64>,
+    settled_ms: Option<f64>,
+}
+
+/// The device's runs of `startup_time`: each prepared as its kind asks ([`sim_core::startup::Kind`]),
+/// from a screen at rest.
+fn startup_runs(
+    s: &mut Session,
+    p: &Value,
+    device: &Device,
+    log: &mut Option<ReadyLog>,
+    (bundle, kind, runs): (&str, sim_core::startup::Kind, usize),
+    (which, settle, timeout): (duo::Display, Duration, Duration),
+) -> Result<Vec<TimedStart>, String> {
+    use sim_core::startup::FirstContent;
     let with = |s: &mut Session, method: &str, extra: Value| -> Result<Value, String> {
         let mut sub = p.clone();
         for (k, v) in extra.as_object().into_iter().flatten() {
@@ -2221,61 +2318,99 @@ fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
         call(s, method, &sub)
     };
+    let launch = |s: &mut Session, restart: bool| with(s, "launch", json!({"restart": restart})).map(|r| r["pid"].as_i64());
     // The screen at rest: the app's own pixels have stopped changing, so the next change is the launch's.
     let rest = |s: &mut Session| with(s, "wait_idle", json!({"quiet_ms": 500, "timeout_ms": 15_000})).map(|_| ());
-    let (mut content, mut transitions) = (Vec::new(), Vec::new());
+    let (numer, denom) = sim_hostclock::mach_timebase();
+    let timebase = sim_core::signpost::Timebase { numer, denom };
+    // Hot: the process the first, untimed start left running, which every timed start must find.
+    let mut running = None;
+    let mut timed = Vec::with_capacity(runs);
     for run in 0..runs {
-        if kind == Kind::Cold {
-            // An app that isn't running is already stopped: the cold start is the same.
+        if run == 0 && !kind.drops_caches() {
+            // Warm and hot time a process (or a start) the system has seen just before.
+            running = launch(s, true)?;
+            rest(s)?;
+        }
+        if kind.drops_caches() {
+            // The simulator's caches go only with its processes: a reboot, then a quiet device.
+            with(s, "shutdown", json!({}))?;
+            with(s, "boot", json!({"settle": true}))?;
+            // The stream ended with the device's processes.
+            if let Some(log) = log.take() {
+                log.stop();
+            }
+        } else if kind.stops_process() {
+            // An app that isn't running is already stopped: the start is the same.
             match with(s, "terminate", json!({})) {
                 Err(e) if terminate_found_nothing(&e) => {}
                 other => other.map(|_| ())?,
             }
-        } else if run == 0 {
-            with(s, "launch", json!({"restart": true}))?;
-            rest(s)?;
-        }
-        if kind != Kind::Cold {
+        } else {
             with(s, "button", json!({"button": "home"}))?;
         }
         rest(s)?;
+        let log = match log {
+            Some(log) => log,
+            None => log.insert(ReadyLog::start(device, bundle)?),
+        };
         let found = sim_coresim::autoreleasepool(|| -> Result<_, String> {
-            let screens = Screens::open(&device)?;
+            let screens = Screens::open(device)?;
             let display = screens.pick(which)?.0;
             let hash = || display.content_hash().map_err(err);
             let (mut stamp, mut hash_now) = (display.stamp().map_err(err)?, hash()?.1);
             let mut tracker = FirstContent::new(hash_now, settle);
+            let (mut screen, mut ready) = (None, None);
             let start = Instant::now();
-            with(s, "launch", json!({"restart": kind == Kind::Cold}))?;
+            let launched_s = sim_hostclock::mach_continuous_ns() as f64 / 1e9;
+            let pid = launch(s, !kind.keeps_process())?;
+            if kind.keeps_process() && pid != running {
+                return Err(format!(
+                    "the hot start of {bundle} found a new process ({} after {}): the system ended the backgrounded app",
+                    pid.map_or("none".into(), |p| p.to_string()),
+                    running.map_or("none".into(), |p| p.to_string()),
+                ));
+            }
             loop {
                 let at = start.elapsed();
                 let now = display.stamp().map_err(err)?;
                 if now.seed != stamp.seed {
                     (stamp, hash_now) = (now, hash()?.1);
                 }
-                if let Some(found) = tracker.sample(at, hash_now) {
-                    return Ok(found);
+                if screen.is_none() {
+                    screen = tracker.sample(at, hash_now);
+                }
+                if ready.is_none() {
+                    ready = log.ready_after(bundle, launched_s, timebase);
+                }
+                if screen.is_some() && ready.is_some() {
+                    break;
                 }
                 if at >= timeout {
-                    let seen = if tracker.changed() { "never held still" } else { "never changed" };
-                    return Err(format!("the screen {seen} within timeout_ms ({}) after launching {bundle}", timeout.as_millis()));
+                    if screen.is_none() && ready.is_none() {
+                        let seen = if tracker.changed() { "never held still" } else { "never changed" };
+                        return Err(format!(
+                            "the screen {seen} and the app's scene never became ready within timeout_ms ({}) after launching {bundle}",
+                            timeout.as_millis()
+                        ));
+                    }
+                    break;
                 }
                 if crate::call_canceled() {
                     return Err("canceled: startup_time was canceled".to_owned());
                 }
                 sleep(STARTUP_POLL);
             }
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            Ok(TimedStart {
+                ready_ms: ready.map(|r| r * 1000.0),
+                transition_ms: screen.map(|c| ms(c.os_transition)),
+                settled_ms: screen.map(|c| ms(c.first_content)),
+            })
         })?;
-        content.push(found.first_content.as_secs_f64() * 1000.0);
-        transitions.push(found.os_transition.as_secs_f64() * 1000.0);
+        timed.push(found);
     }
-    let mut answer = crate::startup::report(
-        kind,
-        "first content: the launch call to the last change of the screen before it held still (settle_ms)",
-        &content,
-    )?;
-    answer["os_transition_median_ms"] = json!(sim_core::startup::summarize(&transitions).map(|t| t.median_ms));
-    Ok(answer)
+    Ok(timed)
 }
 
 /// A display `wait_idle` watches: its frame callback wakes the wait, and a display without one is

@@ -1562,18 +1562,24 @@ launch time:
   gone and the process lives. Hot is Home, then a start. Each key gets 0.7 s to settle before the
   timed start. `LaunchState` (`COLD`, `WARM`, `HOT`) is checked against the kind asked for, and a
   start that was another kind is dropped, not averaged in.
-- **iOS: the app's first content, not the first frame.** The first frame the screen presents after
-  a launch is the system's launch animation, about 150 ms in whatever the app does (an app doing
-  nothing and one busy for 1.5 s both show it), so timing it measures the OS. The launch time is
-  the app's first content: from the `launch` call to the last change of the main screen's content
-  hash before it held still for `settle_ms` (default 500 ms), polled every 4 ms and hashed when the
-  framebuffer's seed changes. The first change is reported apart as `os_transition_median_ms`. A
-  launch screen the app holds longer than `settle_ms` reads as its content: raise `settle_ms` for
-  an app that works that long. Cold terminates first. iOS has one backgrounded state, so warm and
-  hot are the same measurement: the app is started, Home is pressed, and `launch` with `restart:
-  false` fronts it. The number is not comparable with Android's `TotalTime`: it includes the
-  `launch` call's own ~50 ms and the time to a drawn frame of the app's content, where Android's
-  stops at the first frame of the activity.
+- **iOS: content ready, not the screen.** The time from the `launch` call to FrontBoard's
+  `scene content state changed: ready` for the app's scene, which SpringBoard logs once the app
+  has committed its first frame to it. An in-device `log stream` (ndjson) carries the line; its
+  `machTimestamp` and the launch's moment are both read on the host's continuous clock. The screen
+  can't tell the app's frame apart: on iOS 27.2 the system's launch animation changes it about
+  every 33 ms from about 85 ms to about 580 ms on every kind of start, and SpringBoard shows the
+  app's saved snapshot while it runs, so a screen-based time was about 590 ms for cold, warm and hot
+  alike for Settings (issue #2968) while its first Core Animation commit came 2.5 s in. The screen is still
+  read: its first change is `os_transition_median_ms` and its last change before it held still for
+  `settle_ms` is `screen_settled_median_ms`, which becomes the answer (the `method` says so) on a
+  runtime that logs no content state. Cold reboots the device before each start (`shutdown`, then
+  `boot {settle: true}`): only that drops what the simulator keeps for an app (the daemons it
+  warmed, SpringBoard's and RunningBoard's state); the host's file cache, which every simulator
+  shares, stays warm and can't be dropped without root. Warm starts the app once untimed, then
+  terminates it before each start: no process, everything else warm. Hot starts it once, then
+  presses Home before each start and fronts it with `launch {restart: false}`; a start that finds a
+  new process (the system ended the backgrounded app) fails rather than being counted as hot. The
+  number is not comparable with Android's `TotalTime`: it includes the `launch` call's own time.
 
 The measured rows are under "Not yet measured".
 
