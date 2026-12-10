@@ -62,9 +62,9 @@ for both is to match the stock tools exactly and then exceed them.
 - The MCP server (`crates/sim-mcp`) is another thin front over the method table: a new API method
   is a tool with no code in `sim-mcp`. Give a new parameter name its type in `sim-api`'s
   `schema.rs` (a test names the ones missing), put a method that can run for many seconds in
-  `tools::LONG_RUNNING` so it becomes a task, and run `cargo xtask docs` (it regenerates docs/api.md's method table and
-  docs/mcp.md's toolsets and tasks; a test fails when they're stale) and keep `docs/mcp.md`'s tool
-  table in step (a test fails otherwise). Stdout is the protocol in `simee mcp`: print nothing to it.
+  `tools::LONG_RUNNING` so it becomes a task, and run `cargo xtask docs` (it regenerates
+  docs/api.md's method table and docs/mcp.md's toolsets and tasks; a test fails when they're
+  stale). Stdout is the protocol in `simee mcp`: print nothing to it.
 - Every device, API method and UI element says which platform it belongs to: devices carry
   `platform`, `form_factor` and `sub_platform`; `help` lists each method's platforms. Validate a
   (platform, form factor) pair with `Kind::new`, which explains unsupported combinations.
