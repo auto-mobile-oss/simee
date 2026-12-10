@@ -266,7 +266,17 @@ winget extracts the whole zip into its package folder and links the two aliases 
 `Links` folder on the `PATH`. `simee ui` resolves the `simee` link and finds `simee-desktop.exe`
 beside the real `simee.exe`; a boot finds `emu` through its alias. winget's portable packages
 make no Start menu shortcut: the desktop opens with `simee ui` (Scoop's bucket adds the shortcut).
-`winget uninstall AutoMobileOSS.simee` removes the folder and the links.
+`winget uninstall AutoMobileOSS.simee` removes the package folder and the links, but likely not
+the emulator copy a boot leaves. Before starting `emu`, simee copies it to `emulator\emu.exe`
+beside the `simee` it was started as (`stage_emulator_copy` in `crates/sim-android/src/lib.rs`,
+so the stock emulator's gRPC run can't remove its advertisement). Started through winget's link,
+that is `%LOCALAPPDATA%\Microsoft\WinGet\Links\emulator\emu.exe` (`%ProgramFiles%\WinGet\Links`
+for a machine-scope install), a folder winget didn't create and doesn't remove. This is
+unconfirmed until checked on a Windows host. After uninstalling, with no emulator running:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Microsoft\WinGet\Links\emulator"
+```
 
 Publishing a release by hand: render the files, check them with `winget validate --manifest
 <dir>` on Windows, try them with `winget install --manifest <dir>` (after `winget settings

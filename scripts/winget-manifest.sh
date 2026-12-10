@@ -130,13 +130,13 @@ PackageName: simee
 PackageUrl: $repo
 License: Apache-2.0
 LicenseUrl: $repo/blob/main/LICENSE
-ShortDescription: iOS simulator and Android emulator devices from one command-line tool, with its own Android emulator.
+ShortDescription: Android emulator devices on Windows from one command-line tool, with its own Android emulator, a JSON API and an MCP server.
 Moniker: simee
 Tags:
   - android
   - android-emulator
   - emulator
-  - ios-simulator
+  - mcp
   - mobile-testing
 ReleaseNotesUrl: $repo/releases/tag/v$version
 EOF

@@ -63,7 +63,9 @@ check "locale: en-US" "$(is has "$l" 'PackageLocale: en-US')"
 check "locale: license" "$(is has "$l" 'License: Apache-2.0')"
 check "locale: name" "$(is has "$l" 'PackageName: simee')"
 check "locale: moniker" "$(is has "$l" 'Moniker: simee')"
-check "locale: a short description" "$(is grep -q '^ShortDescription: .\+' "$l")"
+check "locale: the short description" "$(is has "$l" 'ShortDescription: Android emulator devices on Windows from one command-line tool, with its own Android emulator, a JSON API and an MCP server.')"
+check "locale: no iOS claim (the Windows build runs Android devices only)" "$(is test "$(grep -ci 'ios' "$l")" -eq 0)"
+check "locale: the mcp tag" "$(is has "$l" '  - mcp')"
 check "locale: release notes of this version" "$(is has "$l" 'ReleaseNotesUrl: https://github.com/auto-mobile-oss/simee/releases/tag/v0.4.0')"
 
 # A v prefix, a .sha256 file in shasum's format, an explicit URL and no release date.
