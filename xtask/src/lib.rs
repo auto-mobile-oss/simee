@@ -528,7 +528,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     // Where bash runs, the tests go through `scripts/check-tmp-leaks.sh` as in check.sh: a test
     // that leaves a directory in $TMPDIR fails the step (#2754, #3087).
-    let cargo_tests: Vec<&str> = if have.nextest {
+    // On Windows the workspace run leaves xtask out: `cargo xtask` is running `target\debug\xtask.exe`,
+    // and a workspace build unifies features differently from `-p xtask` (sim-winpipe's `testing`,
+    // from sim-api's tests), so it would relink the running exe and fail with "Access is denied".
+    // xtask's own tests run as the step after (`-p xtask` builds the features `cargo xtask` did).
+    let mut cargo_tests: Vec<&str> = if have.nextest {
         vec![
             "cargo",
             "nextest",
@@ -544,6 +548,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     } else {
         vec!["cargo", "test", "--workspace", "--no-fail-fast", "--quiet"]
     };
+    if host.os == "windows" {
+        let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
+        cargo_tests.splice(at..at, ["--exclude", "xtask"]);
+    }
     let mut tests = if have.bash && host.os != "windows" {
         let mut args = vec!["scripts/check-tmp-leaks.sh", "--"];
         args.extend(&cargo_tests);
@@ -555,6 +563,9 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         s.stream = host.os == "windows" && !have.nextest;
     }
     steps.push(tests);
+    if host.os == "windows" {
+        steps.push(step("xtask tests", "cargo", &["test", "--package", "xtask", "--quiet"]));
+    }
     if host.os == "macos" {
         steps.push(step(
             "release imports",
@@ -1090,18 +1101,47 @@ mod tests {
     }
 
     #[test]
+    fn windows_tests_leave_the_running_xtask_out_and_test_it_on_its_own() {
+        for nextest in [false, true] {
+            let have = Tools { nextest, ..all_tools() };
+            let steps = plan(Mode::Quick, &windows(), &have, &[]);
+            let run = |label: &str| {
+                steps.iter().find_map(|s| match s {
+                    Planned::Run(s) if s.label == label => Some(s.args.join(" ")),
+                    _ => None,
+                })
+            };
+            let tests = run("tests").expect("tests");
+            assert!(tests.contains("--workspace --exclude xtask"), "{tests}");
+            assert_eq!(run("xtask tests").as_deref(), Some("test --package xtask --quiet"));
+            let linux = plan(Mode::Quick, &linux(), &have, &[]);
+            assert!(!labels(&linux).contains(&"xtask tests"), "only Windows has the extra step");
+        }
+    }
+
+    #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(
             run,
-            ["fmt", "fmt (desktop)", "desktop lockfile", "website lockfile", "clippy", "macOS test list", "crate maps", "tests"]
+            [
+                "fmt",
+                "fmt (desktop)",
+                "desktop lockfile",
+                "website lockfile",
+                "clippy",
+                "macOS test list",
+                "crate maps",
+                "tests",
+                "xtask tests"
+            ]
         );
         assert!(matches!(&steps[0], Planned::Skip { why, .. } if why == "bash and shellcheck not both installed"));
         assert!(
             steps.iter().any(
-                |s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args == ["test", "--workspace", "--no-fail-fast", "--quiet"])
+                |s| matches!(s, Planned::Run(s) if s.label == "tests" && s.args == ["test", "--workspace", "--exclude", "xtask", "--no-fail-fast", "--quiet"])
             )
         );
         assert!(!labels(&steps).iter().any(|l| l.starts_with("clippy (")), "no other platform to check from Windows");

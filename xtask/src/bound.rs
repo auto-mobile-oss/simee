@@ -350,4 +350,44 @@ mod tests {
         let error = run_bounded(&mut Command::new("simee-xtask-no-such-program"), Duration::from_secs(1), false).expect_err("no program");
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
+
+    /// The child half of the SIGINT test: when the parent half re-runs this test binary with a pid
+    /// file named, it runs [`probe`] and never returns (the signal handler exits it). In an
+    /// ordinary run it does nothing. (An integration test on the `xtask` binary would make cargo
+    /// relink `xtask.exe` while the Windows job's own `cargo xtask check` has it open.)
+    #[cfg(unix)]
+    #[test]
+    fn sigint_probe_child() {
+        if let Ok(pid_file) = std::env::var("XTASK_PROBE_PID_FILE") {
+            probe(&pid_file).expect("probe");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigint_stops_the_process_and_the_running_steps_with_130() {
+        let dir = std::env::temp_dir().join(format!("xtask-sigint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pid_file = dir.join("grandchild.pid");
+        let mut child = Command::new(std::env::current_exe().expect("exe"))
+            .args(["--exact", "bound::tests::sigint_probe_child", "--nocapture"])
+            .env("XTASK_PROBE_PID_FILE", &pid_file)
+            .spawn()
+            .expect("spawn the probe");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let grandchild: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the step never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!gone(grandchild), "the grandchild should be running");
+        let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("pid")).expect("pid");
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("SIGINT");
+        assert_eq!(child.wait().expect("exits").code(), Some(130));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(gone(grandchild), "the step's grandchild {grandchild} outlived its parent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
