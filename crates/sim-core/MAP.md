@@ -63,6 +63,7 @@
 - gesture planning
 - `getprop.rs` (`getprop`, #2474: the bare `getprop` listing as a map, multi-line values kept, and the caller's keys picked from it with the missing ones named)
 - `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks)
+- `haptics.rs` (`haptics`, #2954: the vibrations an Android device's vibrator service kept, read from `dumpsys vibrator_manager` (API 34 and 36 line formats) and `dumpsys vibrator` (API 30) into events with a kind, steps, effect, status, usage and caller; a recording's mark from the guest's `date` and each event's `at_ms` after it)
 - `highlight.rs` (`highlight`'s shapes drawn over a device's frames on the host, #2525: rect, circle, AutoMobile's hand-drawn circle and label in a box, scaled from a source image's size, checked with the bad shape named; the rasterizer: anti-aliased round-capped strokes and 8x8-font labels blended into RGBA or BGRA; golden images in `testdata/highlight/`, tests in `highlight/tests.rs`)
 - `highlight_store.rs` (where a device's highlight shapes are kept, #2525: `Store` (`<state dir>/highlight/<device>.json`, private files, atomic writes) and `Watcher`, the per-frame reader: one `stat` at most every 50 ms, a parse only when the file changed, the ttl honored; tests in `highlight_store/tests.rs`)
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)

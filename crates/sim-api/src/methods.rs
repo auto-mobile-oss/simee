@@ -1516,6 +1516,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend: stock is `locksettings` over `adb shell`; native isn't built, so auto runs stock. Not on iOS",
     ),
     (
+        "haptics",
+        "device, action(start|read|stop), bundle_id?, backend?(auto|native|stock)",
+        "Android's vibrations (#2954): record the haptic and vibration events apps ask for and read them back. start marks the \
+         guest's clock; read answers every vibration since the mark, oldest first; stop answers them too and ends the recording. \
+         bundle_id keeps one app's. Each event: {at_ms (after the mark), time (as the guest printed it), kind \
+         (oneshot|waveform|predefined|composed|other), source: vibrator_service, duration_ms (the effect's steps summed, once \
+         through), amplitude (0-1, null for the default), effect? (click, tick...; primitives joined by commas), pattern? (a \
+         waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
+         usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
+         `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
+         since?, count?, events, source, limits, backend_used}. backend: native is simee's own adb client, stock the `adb` \
+         binary. Not on iOS yet (#2948's in-process shim)",
+    ),
+    (
         "clipboard_get",
         "device; iOS: set?",
         "The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's \
@@ -3068,6 +3082,8 @@ const ANDROID_ONLY: &[&str] = &[
     "connectivity",
     "display_profile",
     "screen_lock",
+    // The vibrations apps ask for (#2954); iOS comes with the in-process shim (#2948).
+    "haptics",
     "push_file",
     "pull_file",
     // Do not disturb, animation scales, brightness, screen timeout and the guest clock (#2446).
@@ -8049,6 +8065,10 @@ pub(crate) mod tests {
              android_wake_unlock.rs runs it on a fake guest",
         ),
         ("pull_file", "copies over adb sync, which the shared fake adb lacks: android_transfer.rs runs it on a fake guest"),
+        (
+            "haptics",
+            "runs the guest's `date` and `dumpsys vibrator_manager`, which the shared fake adb's host sh lacks: android_haptics.rs runs it on a fake guest",
+        ),
         (
             "screen_lock",
             "runs `locksettings` in the guest, which the shared fake adb's host sh lacks: android_screen_lock.rs runs it on a fake guest",
