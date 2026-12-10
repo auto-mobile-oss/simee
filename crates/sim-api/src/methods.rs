@@ -190,13 +190,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "reclaim",
-        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), dry_run?(true), plan_token?, confirm?",
+        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), trim?, dry_run?(true), plan_token?, confirm?",
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
          or golden whose image or runtime is known to be gone; unknown is never orphaned; and a CoreSimulator temp or log directory whose UDID is in no device set, with no `launchd_sim` running for it and a newest file older than a day, removed directly after the same checks again, action `remove_leftover`), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
-         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
+         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. `trim: true` (#2751) trims instead of deleting, and alone selects every shut-down iOS simulator: each keeps its apps and data and loses only what comes back by itself, its unified log store (`var/db/diagnostics`) and `Library/Caches`, and on a device whose simee launchd ledger has the `slim` profile applied also its rendered wallpapers (`PRBPosterExtensionDataStore`, which slim's PosterBoard doesn't render again); UAF model assets are left (they download again even on slim). Each selected device carries `trim` (`profile`, `bytes`, `pieces`), `reclaimable_bytes` counts what the trims free, a device with nothing to trim is kept, the pieces are in the `plan_token`, and the run checks again that the device is shut down (its `device.plist` and no `launchd_sim`), action `trim`, status `trimmed`. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
          plan's `plan_token` (a selection that changed since runs nothing: `status: replanned`). Devices go through `delete`, \
          stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \

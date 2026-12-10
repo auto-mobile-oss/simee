@@ -317,15 +317,19 @@ pub struct Rule {
     pub kinds: Vec<Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
+    /// Trim instead of delete (#2751): the shut-down iOS simulators selected lose their
+    /// regenerable data ([`crate::device_trim`]) and stay. Alone, it selects every one of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trim: bool,
 }
 
 impl Rule {
     /// The rule's keys, as its JSON names them: the only rule parameters `reclaim` takes.
-    pub const KEYS: [&'static str; 7] = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"];
+    pub const KEYS: [&'static str; 8] = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim"];
 
     /// Whether it selects anything at all: named items or one rule.
     pub fn names_something(&self) -> bool {
-        !self.items.is_empty() || self.unused_days.is_some() || self.orphaned || self.broken || self.created_by.is_some()
+        !self.items.is_empty() || self.unused_days.is_some() || self.orphaned || self.broken || self.created_by.is_some() || self.trim
     }
 
     /// A canonical line naming the rule, for the plan token.
@@ -333,8 +337,9 @@ impl Rule {
         let mut items = self.items.clone();
         items.sort();
         let kinds: Vec<&str> = self.kinds.iter().map(|k| k.name()).collect();
+        let trim = if self.trim { ";trim" } else { "" };
         format!(
-            "items={};unused_days={:?};orphaned={};broken={};created_by={:?};kinds={};platform={:?}",
+            "items={};unused_days={:?};orphaned={};broken={};created_by={:?};kinds={};platform={:?}{trim}",
             items.join(","),
             self.unused_days,
             self.orphaned,
@@ -349,6 +354,10 @@ impl Rule {
 /// Whether `item` meets `rule` (protection aside).
 pub fn matches(item: &Item, rule: &Rule, now_unix: u64) -> bool {
     if rule.platform.is_some_and(|p| item.platform != Some(p)) {
+        return false;
+    }
+    // A trim takes data off a simulator and keeps it: nothing else is trimmed (#2751).
+    if rule.trim && !is_trimmable(item) {
         return false;
     }
     if !rule.kinds.is_empty() && !item.kind.is_some_and(|k| rule.kinds.contains(&k)) {
@@ -434,6 +443,19 @@ pub enum Action {
     /// `tooling_cleanup`'s plan, limited to this item (images, runtimes, goldens, caches): its own
     /// checks (pins, the lock file, Xcode's pairings) still apply.
     ToolingCleanup,
+    /// Removing a shut-down simulator's regenerable data and keeping the device, after checking
+    /// again that it is shut down (#2751, [`crate::device_trim`]).
+    Trim,
+}
+
+/// Whether a trim may select `item`: an iOS simulator (not a golden, not a stub).
+pub fn is_trimmable(item: &Item) -> bool {
+    item.source == "sim_device" && item.platform == Some(Platform::Ios) && item.broken.is_none()
+}
+
+/// How `rule` removes a selected `item`: [`Action::Trim`] for a trim, else [`action`].
+pub fn action_for(item: &Item, rule: &Rule) -> Action {
+    if rule.trim && is_trimmable(item) { Action::Trim } else { action(item) }
 }
 
 pub fn action(item: &Item) -> Action {
@@ -450,8 +472,15 @@ pub fn action(item: &Item) -> Action {
 /// item is and where it is (not its size or last use, which drift). A run with a token that a fresh
 /// selection doesn't hash to deletes nothing.
 pub fn token(rule: &Rule, selected: &[&Item]) -> String {
+    token_with(rule, selected, &[])
+}
+
+/// [`token`], also over `extra` lines: what a trim plan removes from each device (#2751), so a run
+/// whose device would lose other pieces than the plan showed deletes nothing.
+pub fn token_with(rule: &Rule, selected: &[&Item], extra: &[String]) -> String {
     let mut lines: Vec<String> =
         selected.iter().map(|i| format!("{}\t{}\t{}", i.source, i.id, i.path.as_deref().unwrap_or_default())).collect();
+    lines.extend(extra.iter().cloned());
     lines.sort();
     let mut h = Sha256::new();
     h.update(rule.canonical().as_bytes());
@@ -999,6 +1028,7 @@ mod tests {
             created_by: Some("lane".into()),
             kinds: vec![Kind::Device, Kind::Image],
             platform: Some(Platform::Android),
+            trim: true,
         };
         let v = serde_json::to_value(&full).expect("json");
         let keys: Vec<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
@@ -1059,6 +1089,34 @@ mod tests {
             assert!(s.kept.len() == 1 && s.kept[0].1.starts_with("kept"), "{s:?}");
         }
         assert_eq!(items[0].created_by.as_deref(), Some("lane"));
+    }
+
+    /// A trim (#2751) selects only iOS simulators, every one alone and narrowed by the other keys;
+    /// a booted, linked or kept one is kept, as for a delete. Its action is a trim, never a delete.
+    #[test]
+    fn a_trim_selects_shut_down_simulators_and_keeps_them() {
+        let trim = Rule { trim: true, ..Rule::default() };
+        assert!(trim.names_something(), "alone, it selects every simulator");
+        let (selected, kept) = picked(trim.clone());
+        assert_eq!(selected, vec!["UDID-1"], "no AVD, image, runtime, golden or stub");
+        assert_eq!(kept, vec!["UDID-W"], "in a link");
+        let (selected, _) = picked(Rule { unused_days: Some(30), ..trim.clone() });
+        assert!(selected.is_empty(), "UDID-1 was used 15 days ago");
+        let (selected, _) = picked(Rule { items: vec!["UDID-1".into(), "pixel".into()], ..trim.clone() });
+        assert_eq!(selected, vec!["UDID-1"], "a named AVD isn't trimmed");
+        let items = items();
+        let by = |id: &str| items.iter().find(|i| i.id == id).expect(id);
+        assert_eq!(action_for(by("UDID-1"), &trim), Action::Trim);
+        assert_eq!(action_for(by("UDID-1"), &Rule::default()), Action::Delete);
+        let booted = Item { in_use: Some(true), in_use_by: vec!["booted".into()], ..by("UDID-1").clone() };
+        assert!(select(std::slice::from_ref(&booted), &trim, NOW).selected.is_empty(), "never a booted device");
+        // The pieces are in the token: a run that would remove others than the plan showed doesn't.
+        let a = by("UDID-1");
+        assert_ne!(token(&trim, &[a]), token(&Rule::default(), &[a]));
+        assert_ne!(token_with(&trim, &[a], &["UDID-1\tdiagnostics".into()]), token_with(&trim, &[a], &["UDID-1\tposter_store".into()]));
+        assert_eq!(token_with(&trim, &[a], &[]), token(&trim, &[a]));
+        // A rule without `trim` hashes as before, so plan tokens from before #2751 still match.
+        assert!(!Rule::default().canonical().contains("trim"));
     }
 
     #[test]

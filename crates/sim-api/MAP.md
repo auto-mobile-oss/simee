@@ -58,6 +58,7 @@ the JSON-lines unix socket API:
 - `scene_record/` (`scene_record`, #2155: a scene timeline rendered to an MP4 and/or PNG sequence in software on the take's own clock, `scene_record/tests.rs`; `scene_record.rs` is the method)
 - `storage_leftovers.rs` (`storage`'s CoreSimulator per-device temp and log directories of devices that are gone, #2748: the macOS reads behind `sim_core::coresim_leftovers`, and their removal by `reclaim`; fake roots and sets in `storage_leftovers_tests.rs`)
 - `storage_runtimes.rs` (`storage`'s `runtime_advice`, #2752: the macOS reads behind `sim_core::runtime_advice`; read-only)
+- `storage_trim.rs` (`reclaim {trim}`, #2751: a shut-down simulator's regenerable pieces found under its `data` directory, measured for the plan and removed after checking its `device.plist` and `launchd_sim` again; fake device trees in `storage_trim_tests.rs`)
 - `tooling_install` (`tooling/install.rs`: the first install of a system image, platform-tools or the renderer through the download policy and the space check, with fake lookups in `install_tests.rs`)
 - `tooling_apply` and `tooling_rollback` (`tooling/change.rs`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`)
 - `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`)

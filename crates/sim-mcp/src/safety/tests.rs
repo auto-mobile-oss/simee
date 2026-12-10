@@ -502,6 +502,19 @@ fn a_reclaim_confirmation_names_what_goes() {
     assert!(reclaim_what(&run, Some(Err("no inventory".into()))).contains("couldn't be read now: no inventory"));
 }
 
+/// A trim's confirmation (#2751) says the devices stay, and sizes each by what the trim frees.
+#[test]
+fn a_trim_confirmation_says_the_devices_stay() {
+    let run = json!({"trim": true, "dry_run": false, "plan_token": "0123456789abcdef"});
+    let plan = json!({"plan_token": "0123456789abcdef", "reclaimable_bytes": 2_000_000_000u64, "selected": [
+        {"id": "UDID-1", "name": "lane-1", "kind": "device", "bytes": 3_000_000_000u64, "trim": {"bytes": 2_000_000_000u64}}]});
+    let m = reclaim_what(&run, Some(Ok(plan)));
+    for part in ["trim 1 item (2.0 GB)", "`lane-1` (UDID-1) (device, 2.0 GB)", "trim: true", "Trimmed devices stay"] {
+        assert!(m.contains(part), "{part}: {m}");
+    }
+    assert!(!m.contains("Devices go with everything") && !m.contains("3.0 GB"), "{m}");
+}
+
 /// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
 /// client is told what goes (runtimes and caches), not the SDK's text.
 #[test]

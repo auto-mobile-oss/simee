@@ -226,6 +226,7 @@ simee app-import <device> app.tar [--root]     # into a device of the same platf
 simee storage [--platform ios] [--kind device]  # disk used by devices, images, runtimes, goldens, recordings
 simee reclaim --unused 14d [--kind device]   # a plan: what it would delete and free; deletes nothing
 simee reclaim --broken --run                 # plan, ask once, delete (docs/storage.md)
+simee reclaim --trim [--run]                 # shut-down simulators lose logs and caches and stay
 simee storage-mark <id> --keep               # never reclaimed
 simee create|clone|import ... --created-by lane  # tagged for reclaim --created-by (or SIMEE_CREATED_BY)
 ```

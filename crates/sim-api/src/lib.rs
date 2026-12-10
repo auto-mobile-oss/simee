@@ -138,6 +138,7 @@ mod startup;
 mod storage;
 mod storage_leftovers;
 mod storage_runtimes;
+mod storage_trim;
 mod stream;
 mod tasks;
 mod thumbnail;

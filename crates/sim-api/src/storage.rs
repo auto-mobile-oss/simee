@@ -9,6 +9,9 @@
 //! - a recording through `recording_delete`;
 //! - a CoreSimulator per-device temp or log directory of a device that is gone directly, after
 //!   checking again that it is one (`storage_leftovers`, #2748);
+//! - with `trim`, a shut-down simulator's regenerable data (logs, caches and, on a slim device,
+//!   rendered wallpapers), the device kept, after checking again that it is shut down
+//!   (`storage_trim`, #2751);
 //! - an image, runtime, golden or cache through `tooling_cleanup`'s plan limited to it, so pins,
 //!   the lock file, Xcode's runtime pairings and the tooling policy still hold.
 //!
@@ -131,9 +134,10 @@ pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
         created_by,
         kinds: kinds(p)?,
         platform: opt_platform(p)?,
+        trim: opt_bool(p, "trim")?.unwrap_or(false),
     };
     if !rule.names_something() {
-        return Err("nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken` or `created_by`)".into());
+        return Err("nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken`, `created_by` or `trim`)".into());
     }
     Ok(Options {
         rule,
@@ -519,6 +523,10 @@ pub(crate) trait Host {
     /// Removes a CoreSimulator per-device temp or log directory, after checking its device again.
     fn remove_leftover(&mut self, item: &Item) -> Result<u64, String>;
     fn delete_recording(&mut self, item: &Item) -> Result<(), String>;
+    /// What a trim of the simulator `item` removes (#2751), measured.
+    fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String>;
+    /// Removes from the simulator `item` the pieces `planned` names, after checking it again.
+    fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String>;
     /// Runs `tooling_cleanup` for `platform` limited to `ids`: one result per id, `{id, status, reason?, freed_bytes?}`.
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String>;
 }
@@ -559,6 +567,14 @@ impl Host for Live<'_> {
 
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
         crate::methods::call(self.s, "recording_delete", &json!({"id": item.id})).map(|_| ())
+    }
+
+    fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String> {
+        crate::storage_trim::plan(item, &crate::storage_trim::LiveFacts, true)
+    }
+
+    fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String> {
+        crate::storage_trim::run(item, planned, &crate::storage_trim::LiveFacts)
     }
 
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
@@ -608,17 +624,40 @@ impl Host for Live<'_> {
 
 /// A reclaim over `items`: the plan, or with `dry_run: false`, `confirm` and the plan's token its run.
 pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u64, host: &mut dyn Host) -> Value {
-    let Selection { selected, kept } = model::select(items, &o.rule, now_unix);
-    let chosen: Vec<&Item> = selected.iter().map(|&i| &items[i]).collect();
-    let token = model::token(&o.rule, &chosen);
-    let reclaimable: u64 = chosen.iter().map(|i| i.bytes.unwrap_or(0)).sum();
+    let Selection { selected, mut kept } = model::select(items, &o.rule, now_unix);
+    // A trim (#2751) plans each device's pieces now; one with nothing to remove, or whose pieces
+    // can't be read, is kept and says why.
+    let mut trims: BTreeMap<usize, crate::storage_trim::Plan> = BTreeMap::new();
+    let mut chosen_idx: Vec<usize> = Vec::new();
+    for i in selected {
+        if model::action_for(&items[i], &o.rule) != Action::Trim {
+            chosen_idx.push(i);
+            continue;
+        }
+        match host.trim_plan(&items[i]) {
+            Ok(p) if p.found.is_empty() => kept.push((i, "nothing regenerable on it to trim".into())),
+            Ok(p) => {
+                trims.insert(i, p);
+                chosen_idx.push(i);
+            }
+            Err(e) => kept.push((i, format!("its data couldn't be read for a trim: {e}"))),
+        }
+    }
+    let chosen: Vec<&Item> = chosen_idx.iter().map(|&i| &items[i]).collect();
+    let trim_lines: Vec<String> = trims.iter().flat_map(|(&i, p)| p.token_lines(&items[i].id)).collect();
+    let token = model::token_with(&o.rule, &chosen, &trim_lines);
+    let reclaimable: u64 = chosen_idx.iter().map(|i| trims.get(i).map_or(items[*i].bytes.unwrap_or(0), |p| p.bytes())).sum();
     let mut plan = json!({
         "dry_run": o.dry_run,
         "rule": o.rule,
         "plan_token": token,
-        "selected": chosen.iter().map(|i| {
-            let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
-            v["action"] = json!(model::action(i));
+        "selected": chosen_idx.iter().map(|i| {
+            let item = &items[*i];
+            let mut v = serde_json::to_value(item).unwrap_or(Value::Null);
+            v["action"] = json!(model::action_for(item, &o.rule));
+            if let Some(p) = trims.get(i) {
+                v["trim"] = p.to_json();
+            }
             v
         }).collect::<Vec<_>>(),
         "kept": kept.iter().map(|(i, why)| {
@@ -634,7 +673,7 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
     if !unknown.is_empty() {
         plan["unknown"] = json!(unknown);
     }
-    let named_only = o.rule.unused_days.is_none() && !o.rule.orphaned && !o.rule.broken && o.rule.created_by.is_none();
+    let named_only = o.rule.unused_days.is_none() && !o.rule.orphaned && !o.rule.broken && o.rule.created_by.is_none() && !o.rule.trim;
     if o.dry_run {
         if !chosen.is_empty() {
             plan["next"] = json!(format!("reclaim with the same rule, dry_run: false and plan_token: {token}"));
@@ -669,14 +708,17 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
         ));
         return plan;
     }
-    run(&chosen, host, plan)
+    let planned: BTreeMap<&str, Vec<String>> = trims.iter().map(|(&i, p)| (items[i].id.as_str(), p.names())).collect();
+    run(&chosen, &o.rule, &planned, host, plan)
 }
 
-fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
+/// Carries out a plan: `planned` is what each trimmed device's plan removes.
+fn run(chosen: &[&Item], rule: &Rule, planned: &BTreeMap<&str, Vec<String>>, host: &mut dyn Host, mut plan: Value) -> Value {
     let mut results: Vec<Value> = Vec::new();
     let mut freed = 0u64;
     let mut record = |item: &Item, status: &str, reason: Option<String>, bytes: Option<u64>, results: &mut Vec<Value>| {
-        let mut r = json!({"id": item.id, "kind": item.kind, "platform": item.platform, "action": model::action(item), "status": status});
+        let mut r =
+            json!({"id": item.id, "kind": item.kind, "platform": item.platform, "action": model::action_for(item, rule), "status": status});
         if let Some(w) = reason {
             r["reason"] = json!(w);
         }
@@ -688,7 +730,14 @@ fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
     };
     // Stubs and recordings first, then devices, then what the tooling cleanup removes: an image
     // the last of its devices used is offered once those devices are gone.
-    let by = |a: Action| chosen.iter().copied().filter(move |i| model::action(i) == a);
+    let by = |a: Action| chosen.iter().copied().filter(move |i| model::action_for(i, rule) == a);
+    for item in by(Action::Trim) {
+        let names = planned.get(item.id.as_str()).map(Vec::as_slice).unwrap_or_default();
+        match host.trim(item, names) {
+            Ok(b) => record(item, "trimmed", None, Some(b), &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
     for item in by(Action::RemoveStub) {
         match host.remove_stub(item) {
             Ok(b) => record(item, "deleted", None, Some(b), &mut results),
@@ -732,7 +781,7 @@ fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
         }
     }
     plan["executed"] = json!(true);
-    plan["done"] = json!(results.iter().filter(|r| r["status"] == "deleted").count());
+    plan["done"] = json!(results.iter().filter(|r| r["status"] == "deleted" || r["status"] == "trimmed").count());
     plan["freed_bytes"] = json!(freed);
     plan["results"] = json!(results);
     plan
