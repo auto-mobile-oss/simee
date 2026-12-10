@@ -384,7 +384,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "device_lease",
         "{device: string, action: string, held: boolean, holder?: {owner: string, expires_in_s: number, persist: boolean}|null,
-            previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean}",
+            previous?: {owner: string, expires_in_s: number, persist: boolean}|null, released?: boolean, observers?: number, observing?: boolean,
+            restored?: [{device: string, restored: [string], unfollowed: boolean, error?: string}]}",
     ),
     ("scene_get", "@scene"),
     ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
@@ -684,7 +685,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             signing: {scheme?: string|null, certificates?: [{sha256: string}], kind?: "adhoc"|"certificate"|"unsigned",
             identifier?: string|null, team_id?: string|null, cdhash?: string|null}}"#,
     ),
-    ("appearance", "null"),
+    ("appearance", "null | {mode: string, following: boolean}"),
+    (
+        "screen_awake",
+        "{on: boolean, stay_on_while_plugged_in?: number, screen_timeout_ms?: number|null, commands?: [string], \
+         prior?: object|null, restored?: [string], changed?: boolean, note?: string, backend_used?: \"native\"|\"stock\", \
+         fallback_reason?: string}",
+    ),
     ("location", "null"),
     (
         "location_route",

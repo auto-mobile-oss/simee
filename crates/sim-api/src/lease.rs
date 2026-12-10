@@ -100,8 +100,28 @@ fn simulators(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, Stri
     Ok(SIMULATORS.with(|s| s.borrow().clone()))
 }
 
-/// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`.
+/// The key a lease on the device `p` names has (#2463: what `awake` records priors under).
+pub(crate) fn device_key(s: &mut Session, p: &Value) -> Result<String, String> {
+    key_of(s, p)
+}
+
+/// The owner holding the lease on `device` (a key from [`device_key`]) now.
+pub(crate) fn holder(device: &str) -> Option<String> {
+    leases().status(device, now_ms()).holder.map(|h| h.owner)
+}
+
+/// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
+/// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
+/// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it.
 pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let mut out = call_table(s, p)?;
+    if matches!(str_param(p, "action"), Some("release" | "force")) {
+        out["restored"] = Value::Array(crate::awake::settle(s));
+    }
+    Ok(out)
+}
+
+fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     let action = str_param(p, "action").unwrap_or("status");
     let owner = str_param(p, "owner").filter(|o| !o.is_empty());
     let need_owner = || owner.ok_or_else(|| format!("device_lease {action} needs `owner`: the name that holds the lease"));
