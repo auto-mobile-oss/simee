@@ -98,6 +98,8 @@ mod ios_hang;
 #[cfg(test)]
 mod ios_service;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod launchctl_helper;
 mod launchd_env;
 mod links;
 mod mem_artifacts;
@@ -145,6 +147,7 @@ mod tasks;
 mod thumbnail;
 mod tooling;
 mod transcode;
+mod transcribe;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;

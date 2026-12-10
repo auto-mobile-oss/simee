@@ -410,7 +410,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "scene_record",
         "script?|demo?(phone_tour|foldable_tour|dual_screen|row), device, devices?, output, source?, dry_run?, stop?, status?",
         "Renders a scene timeline to a video in software, with no window and no GPU (docs/research/3d-capture.md, gap 4): `scene_play`'s \
-         `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run. Each step \
+         `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
          frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|software)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
@@ -2304,6 +2304,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          mutes the guest's media stream: `cmd audio adj-mute` on API 35 and later; earlier images set its volume to 0 and the \
          unmute restores the volume it had",
     ),
+    (
+        "audio_transcribe",
+        "path(.wav), language?, model?",
+        "Speech in a WAV file as text, offline (#2952): needs no device, so it takes a capture from audio_capture_stop {path} on \
+         either platform or any WAV on the host, as an absolute path to a regular file (16- or 32-bit PCM or float, any rate and channels, at most 600 s). The audio is \
+         averaged to mono and brought to 16 kHz, then transcribed by Whisper on candle (CPU); the model's files are fetched on \
+         first use, checked against pinned SHA-256s and cached under simee's state directory. model: tiny.en (the default, English \
+         only); language: an ISO 639-1 code (`en`), checked against the model. Returns text, segments \
+         [{start_ms, end_ms, text}], model, language, path, duration_ms, sample_rate and elapsed_ms. Needs a simee built with \
+         `--features transcribe`: without it the call says so",
+    ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
         "camera_sources",
@@ -2859,6 +2870,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_mute",
     "audio_capture_start",
     "audio_capture_stop",
+    // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
+    "audio_transcribe",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -4566,6 +4579,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // Needs no device: reads a WAV file on the host.
+        m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
         // The device's own id keys its saved finish: resolved there.
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.

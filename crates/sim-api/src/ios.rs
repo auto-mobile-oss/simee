@@ -918,9 +918,8 @@ const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: 
 /// inserted library (the camera's and CarPlay's shims), under the device's
 /// [`crate::launchd_env::hold`].
 fn device_inject(device: &Device, on: bool) -> Result<(), String> {
-    let mut launchctl = |args: &[String], env: &[(String, String)]| {
-        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
-    };
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     let udid = device.info().udid;
     let data = device.data_path();
     let data_dir = Path::new(&data);
@@ -1620,9 +1619,8 @@ fn icon_drags(device: &Device, on: bool) -> Result<(), String> {
     } else {
         None
     };
-    let mut launchctl = |args: &[String], env: &[(String, String)]| {
-        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
-    };
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     let changed = crate::launchd_env::locked(&device.info().udid, data, || shim::set(&mut launchctl, data, staged.as_deref()))?;
     if !changed {
         return Ok(());
@@ -2655,8 +2653,7 @@ pub(crate) fn camera_devices(s: &mut Session) -> Result<Vec<crate::camera::IosTa
 
 /// Runs the device's own `launchctl` (the runtime's, see AGENTS.md): its stdout and stderr.
 pub(crate) fn camera_launchctl(s: &mut Session, udid: &str, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
-    let out = s.ctx()?.device(udid).map_err(err)?.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map_err(err)?;
-    Ok((out.stdout, out.stderr))
+    crate::launchctl_helper::run(&s.ctx()?.device(udid).map_err(err)?, args, env, crate::launchd_env::TIMEOUT)
 }
 
 /// The simulator `query` names, as a link sees it; `None` when there is none in the call's set.
@@ -3049,6 +3046,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
         if program == "defaults" {
             return run_defaults(set, d, args, Some(Duration::from_secs(10)));
         }
+        if program == "launchctl" {
+            return crate::launchctl_helper::run(d, args, &[], Duration::from_secs(10));
+        }
         d.exec_within(program, args, &[], Duration::from_secs(10)).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
     // Held across the read, the device's defaults and the write, so a concurrent call can't drop
@@ -3248,9 +3248,8 @@ fn carplay_needs_shim(device: &sim_core::device::DeviceInfo, on: bool) -> Result
 /// the device's launchd environment lock ([`crate::launchd_env::hold`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
-    let mut launchctl = |args: &[String], env: &[(String, String)]| {
-        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
-    };
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     let staged = if on {
         let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
         Some(shim::stage(Path::new(&device.data_path()), &built)?)
@@ -3286,9 +3285,8 @@ pub(crate) fn carplay_before_shutdown(device: &Device) {
     if !carplay_needs_shim(&info, false).unwrap_or(false) || sim_core::carplay::device_plan(&info).is_err() {
         return;
     }
-    let mut launchctl = |args: &[String], env: &[(String, String)]| {
-        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
-    };
+    let mut launchctl =
+        |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     if crate::carplay_shim::app_running(&mut launchctl).unwrap_or(false) {
         let _ = carplay_off(device, true);
     }
@@ -3448,9 +3446,8 @@ fn reached_shutdown(device: &Device, within: Duration) -> bool {
 /// relies on isn't left to launchd's keep-alive alone (#1180).
 fn carplay_app_ready(device: &Device) -> Result<(), String> {
     let (udid, data) = (device.info().udid, device.data_path());
-    let launchctl = |args: &[String], env: &[(String, String)]| {
-        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
-    };
+    let launchctl =
+        |args: &[String], env: &[(String, String)]| crate::launchctl_helper::run(device, args, env, crate::launchd_env::TIMEOUT);
     // The device's launchd environment lock is held for each launchctl call, not across the waits
     // (up to 12 s, a kickstart, 12 s more): `network_shape`'s inject, `carplay off` and the
     // shutdown hook take it too.
@@ -4466,10 +4463,10 @@ fn running_labels(text: &str) -> std::collections::HashSet<&str> {
 /// the first profile, by simee's record of what each profile changed
 /// ([`sim_core::launchd::Ledger`], beside the overrides file).
 fn apply_profile(device: &Device, profile: &Profile, undo: bool) -> Result<Applied, String> {
-    // The runtime's launchctl (a bare `launchctl` would be the host's, see AGENTS.md). The runtime
-    // has no shell, so each call is its own spawn (~0.1-0.4 s), and `exec` reports no exit
-    // status: a failed call is one that printed an error, and the effect is read back from
-    // launchd's own lists.
+    // The device's kept launchctl helper (#2740, well under a millisecond a call), else the
+    // runtime's launchctl (a bare `launchctl` would be the host's, see AGENTS.md), each call its
+    // own spawn (~0.2 s). Neither reports an exit status: a failed call is one that printed an
+    // error, and the effect is read back from launchd's own lists.
     apply_recorded(&sim_core::launchd::ledger_path(&device.info().udid), profile, undo, &mut DeviceLaunchctl(device))
 }
 
@@ -4501,20 +4498,45 @@ struct DeviceLaunchctl<'a>(&'a Device);
 
 impl DeviceLaunchctl<'_> {
     fn start(&self, args: &[&str]) -> Result<sim_coresim::Running, String> {
-        self.0.exec_start("launchctl", &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &[]).map_err(err)
+        self.0.exec_start("launchctl", &owned(args), &[]).map_err(err)
     }
+
+    /// `args` answered by the device's kept launchctl helper (#2740), well under a millisecond;
+    /// `None` when the call is a spawned `launchctl`'s.
+    fn helped(&self, args: &[&str]) -> Option<sim_coresim::ExecOutput> {
+        let (stdout, stderr) = crate::launchctl_helper::helped(self.0, &owned(args), crate::launchd_env::TIMEOUT)?;
+        Some(sim_coresim::ExecOutput { pid: 0, stdout, stderr })
+    }
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
 }
 
 impl Launchctl for DeviceLaunchctl<'_> {
     fn run(&mut self, args: &[&str]) -> Result<sim_coresim::ExecOutput, String> {
-        self.start(args)?.wait(None).map_err(err)
+        match self.helped(args) {
+            Some(out) => Ok(out),
+            None => self.start(args)?.wait(None).map_err(err),
+        }
     }
 
     fn run_all(&mut self, calls: &[Vec<&str>]) -> Vec<Result<sim_coresim::ExecOutput, String>> {
-        // Every spawn first (each returns once the program has started), then each read to EOF in
-        // turn: a launchctl change prints a line at most, so none blocks on a full pipe meanwhile.
-        let started: Vec<_> = calls.iter().map(|args| self.start(args)).collect();
-        started.into_iter().map(|r| r.and_then(|r| r.wait(None).map_err(err))).collect()
+        // The helper answers in turn; what it leaves is spawned: every spawn first (each returns
+        // once the program has started), then each read to EOF in turn: a launchctl change prints
+        // a line at most, so none blocks on a full pipe meanwhile.
+        let helped: Vec<Option<sim_coresim::ExecOutput>> = calls.iter().map(|args| self.helped(args)).collect();
+        let started: Vec<Option<Result<sim_coresim::Running, String>>> =
+            calls.iter().zip(&helped).map(|(args, h)| h.is_none().then(|| self.start(args))).collect();
+        helped
+            .into_iter()
+            .zip(started)
+            .map(|(h, s)| match (h, s) {
+                (Some(out), _) => Ok(out),
+                (None, Some(r)) => r.and_then(|r| r.wait(None).map_err(err)),
+                (None, None) => Err("launchctl wasn't started".into()),
+            })
+            .collect()
     }
 }
 
@@ -5852,9 +5874,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let inject = sim_core::device_getenv::injected(
                 || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
                 || {
-                    device
-                        .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
-                        .map(|o| sim_core::device_getenv::shaper_inserted(&o.stdout))
+                    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+                    crate::launchctl_helper::run(&device, &args, &[], crate::launchd_env::TIMEOUT)
+                        .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
                         .unwrap_or(false)
                 },
             );

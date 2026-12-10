@@ -26,6 +26,7 @@ the JSON-lines unix socket API:
 - `idle.rs` (`wait_idle`'s options for both platforms, and Android's two paths, #2448: emu's frame count over its console or the app's `dumpsys gfxinfo` count, polled through `sim_core::idle::Counted`; the pick runs through `backend::run`, the wait after it)
 - `keyboard.rs` (`keyboard` and `ime_action` on both platforms, #2436: native reads the observe frame through the UI reader, hides with its global Back (Android) or F13 (iOS) and acts with `act ime_enter` or a tap on iOS's return key; stock is Android's `dumpsys input_method` and `input keyevent`; each path looks and refuses before it sends)
 - `keyboard_tests.rs` (`keyboard.rs`' tests: both paths on a fake reader, fake iOS keys and a fake guest, and their parity on one screen)
+- `launchctl_helper.rs` (the device's `launchctl` through simee's in-device helper, #2740: one kept helper per device, built on first use, restarted when it died, and a spawned `launchctl` exactly as before on any failure, for unserved calls, and for calls that pass variables (a library's load check))
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
 - `METHODS` table and dispatcher (`methods.rs`)
@@ -67,6 +68,7 @@ the JSON-lines unix socket API:
 - `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834)
 - `tooling_policy` and `tooling_pin` (`tooling/policy.rs`: `<state dir>/tooling.json`, the lock file)
 - `tooling_stage`
+- `transcribe.rs` (`audio_transcribe`, #2952: a WAV file on the host to 16 kHz mono, then a `Transcriber`; the path, language and model are checked before an engine loads; `transcribe/whisper_engine.rs` is Whisper on candle behind the `transcribe` feature, off by default; `transcribe/tests.rs` drives it with a fake engine)
 - `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport").
   The CLI, the socket and the desktop panel all go through it; add a capability here once and every surface gets it.
 - `ui_symbols.rs` (`ui_updates` on iOS, #734: each view's body file and line from the build's dSYM, found by parameter, beside the bundle or by Spotlight; `nm`, `swift-demangle` and `atos` with a timeout, cached by UUID)

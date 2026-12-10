@@ -1073,6 +1073,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("audio_mute", "{muted: boolean}"),
     (
+        "audio_transcribe",
+        "{text: string, segments: [{start_ms: number, end_ms: number, text: string}], model: string, language: string|null, path: string,
+            duration_ms: number, sample_rate: number, elapsed_ms: number}",
+    ),
+    (
         "camera_sources",
         r#"{permission: {status: string, fix: string|null, action: "none"|"ask"|"open-settings"|"reset-and-ask",
             responsible: {name: string, bundle_id: string|null, path: string, is_self: boolean}|null}, sources: [{source: string, name: string, kind: string, virtual: boolean,
