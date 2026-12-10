@@ -234,6 +234,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{available: boolean, reason?: string, samples: number, window_s: @rate, devices: [@usage], simee: @usage, host: object}",
     ),
     (
+        "memory_sample",
+        "{available: boolean, reason?: string, devices: [{udid: string, footprint_bytes: number, processes: number}], host_bytes: number}",
+    ),
+    (
         "form_factors",
         "[{form_factor: string, platform: string, supported: boolean, sub_platform?: string|null, label?: string,
             inputs?: [{input: string, label: string}], profile?: @profile, reason?: string}]",

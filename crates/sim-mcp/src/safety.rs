@@ -1547,6 +1547,11 @@ impl Backend for Guard {
                         rows.retain(|r| self.visible(r, "id"));
                     }
                 }
+                "memory_sample" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "udid"));
+                    }
+                }
                 "recordings" => {
                     if let Some(rows) = result.get_mut("recordings").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "device"));

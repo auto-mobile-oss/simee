@@ -12,6 +12,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    // The host's process table (#3085).
+    "memory_sample",
     "form_factors",
     // The host's tools (#865): files and simctl in subprocesses, never the service.
     "tooling_inventory",

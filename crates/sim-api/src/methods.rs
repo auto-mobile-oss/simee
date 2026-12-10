@@ -57,6 +57,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          costliest first, each with its device's link ids; simee's own processes; and host totals (busy CPU, the devices' and simee's share of it)",
     ),
     (
+        "memory_sample",
+        "devices?",
+        "iOS simulators' memory now (#3085): one pass over the host's process table, without forking, and each process's \
+         phys_footprint in the launchd_sim tree of each simulator `devices` names (UDIDs; left out, every running one). Returns \
+         available (false off macOS, with reason), devices [{udid, footprint_bytes, processes}] (a named device that isn't running is \
+         left out) and host_bytes, their sum. Cheap enough to call every second: `simee memory-watch` does, keeping each device's peak",
+    ),
+    (
         "form_factors",
         "platform?, form_factor?",
         "Every form factor on every platform: sub-platform, inputs and reference profile, or why it's unsupported",
@@ -4793,6 +4801,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         "doctor" => crate::doctor::call(s, p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
+        m if crate::ios_memory::is_method(m) => crate::ios_memory::call(m, p),
         "form_factors" => {
             let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
             Ok(form_factor_rows()
@@ -7537,6 +7546,7 @@ pub(crate) mod tests {
             ("identity", json!({})),
             ("host", json!({})),
             ("devices_usage", json!({})),
+            ("memory_sample", json!({})),
             ("form_factors", json!({})),
             ("devices", json!({})),
             ("runtimes", json!({"platform": "android"})),
@@ -7577,6 +7587,7 @@ pub(crate) mod tests {
             "identity",
             "host",
             "devices_usage",
+            "memory_sample",
             "form_factors",
             "devices",
             "create",
