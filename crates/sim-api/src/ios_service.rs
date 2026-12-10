@@ -11,6 +11,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "doctor",
     "form_factors",
     // The host's tools (#865): files and simctl in subprocesses, never the service.
     "tooling_inventory",

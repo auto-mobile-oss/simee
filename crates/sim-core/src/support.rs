@@ -71,6 +71,44 @@ impl Serialize for Version {
     }
 }
 
+/// The operating system a host runs: the support matrix's floors differ by it (a Mac's chip and
+/// macOS release, Linux's KVM, Windows' Hypervisor Platform).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOs {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+impl HostOs {
+    /// The OS this build runs on.
+    pub const HOST: HostOs = if cfg!(target_os = "macos") {
+        HostOs::MacOs
+    } else if cfg!(windows) {
+        HostOs::Windows
+    } else {
+        HostOs::Linux
+    };
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostOs::MacOs => "macOS",
+            HostOs::Linux => "Linux",
+            HostOs::Windows => "Windows",
+        }
+    }
+}
+
+/// `/dev/kvm` on a Linux host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Kvm {
+    /// The device node exists: the kernel has KVM and the CPU's virtualization is on.
+    pub present: bool,
+    /// This user can open it for reading and writing.
+    pub accessible: bool,
+}
+
 /// The Mac's CPU family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -194,6 +232,12 @@ pub fn check(id: &str, have: Option<Version>) -> Result<(), String> {
 /// What a host offers, as `simee doctor` reads it. `None` is "couldn't tell".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Host {
+    /// The OS; `None` reads as a Mac, as before the matrix knew other hosts.
+    pub os: Option<HostOs>,
+    /// Linux: `/dev/kvm`; `None` when not asked (or not Linux).
+    pub kvm: Option<Kvm>,
+    /// Windows: the Windows Hypervisor Platform is enabled; `None` when it couldn't be told.
+    pub whpx: Option<bool>,
     pub chip: Option<Chip>,
     pub macos: Option<Version>,
     /// The selected Xcode's version; `None` with no Xcode (or only the Command Line Tools).
@@ -235,7 +279,44 @@ pub fn evaluate(host: &Host) -> Vec<Status> {
     out
 }
 
+/// Why a feature is off on a Linux or Windows host, `None` when it is on there. Only Android
+/// runs there: it needs the OS's hypervisor (KVM, WHPX); the Mac-only features say so.
+fn off_reason_elsewhere(f: &Floor, os: HostOs, host: &Host) -> Option<String> {
+    if f.id != "android" {
+        return Some(format!("needs a Mac: {}", f.needs));
+    }
+    match os {
+        HostOs::Linux => match host.kvm {
+            Some(Kvm { present: false, .. }) => Some(
+                "/dev/kvm is missing: turn on virtualization (VT-x or AMD-V, or an arm64 host's EL2) in the firmware, load the module (`sudo modprobe kvm_intel` or `kvm_amd`), and in a VM enable nested virtualization"
+                    .to_owned(),
+            ),
+            Some(Kvm { accessible: false, .. }) => Some(
+                "this user can't open /dev/kvm: `sudo usermod -aG kvm $USER`, then log out and in again (or `sudo setfacl -m u:$USER:rw /dev/kvm` until then)"
+                    .to_owned(),
+            ),
+            _ => None,
+        },
+        HostOs::Windows => match host.whpx {
+            Some(false) => Some(
+                "the Windows Hypervisor Platform is off: as an administrator run `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform`, then restart"
+                    .to_owned(),
+            ),
+            _ => None,
+        },
+        HostOs::MacOs => None,
+    }
+}
+
 fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
+    if let Some(os @ (HostOs::Linux | HostOs::Windows)) = host.os {
+        if let Some(dep) = f.requires
+            && let Some(d) = so_far.iter().find(|s| s.id == dep && !s.on)
+        {
+            return Some(format!("needs {}, which is off", d.name));
+        }
+        return off_reason_elsewhere(f, os, host);
+    }
     if let Some(dep) = f.requires
         && let Some(d) = so_far.iter().find(|s| s.id == dep && !s.on)
     {
@@ -279,6 +360,22 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
 }
 
 fn on_reason(f: &Floor, host: &Host) -> String {
+    match (host.os, f.id) {
+        (Some(HostOs::Linux), "android") => {
+            return match host.kvm {
+                Some(_) => "KVM: /dev/kvm is present and this user can open it".to_owned(),
+                None => "KVM (not checked)".to_owned(),
+            };
+        }
+        (Some(HostOs::Windows), "android") => {
+            return if host.whpx == Some(true) {
+                "the Windows Hypervisor Platform is on".to_owned()
+            } else {
+                "WHPX (not checked)".to_owned()
+            };
+        }
+        _ => {}
+    }
     let os = |need: Version| host.macos.map_or_else(|| format!("macOS {need}+"), |have| format!("macOS {have} >= {need}"));
     match (f.id, f.macos) {
         ("ios", _) => match host.xcode {
@@ -416,7 +513,29 @@ mod tests {
             developer_dir_env: false,
             hv_support: Some(true),
             emu_entitled: Some(true),
+            ..Host::default()
         }
+    }
+
+    /// A Linux or Windows host: Android needs the OS's hypervisor, and the Mac-only features say so.
+    #[test]
+    fn linux_and_windows_hosts_are_judged_by_their_hypervisor_not_a_macs_chip() {
+        let linux = |kvm| Host { os: Some(HostOs::Linux), kvm, ..Host::default() };
+        let all = evaluate(&linux(Some(Kvm { present: true, accessible: true })));
+        assert_eq!(on(&all), ["android"], "{all:?}");
+        assert!(all[2].reason.contains("KVM"), "{all:?}");
+        assert!(all[0].reason.starts_with("needs a Mac"), "{all:?}");
+        assert!(all[1].reason.contains("which is off"), "audio capture builds on iOS: {all:?}");
+        let missing = evaluate(&linux(Some(Kvm { present: false, accessible: false })));
+        assert!(!missing[2].on && missing[2].reason.contains("/dev/kvm is missing") && missing[2].reason.contains("modprobe"));
+        let denied = evaluate(&linux(Some(Kvm { present: true, accessible: false })));
+        assert!(denied[2].reason.contains("usermod -aG kvm"), "{denied:?}");
+        assert!(evaluate(&linux(None))[2].on, "not asked is not off");
+        let win = |whpx| Host { os: Some(HostOs::Windows), whpx, ..Host::default() };
+        assert!(evaluate(&win(Some(true)))[2].on);
+        let off = evaluate(&win(Some(false)));
+        assert!(!off[2].on && off[2].reason.contains("HypervisorPlatform"), "{off:?}");
+        assert!(!off[3].on, "{off:?}");
     }
 
     fn on(statuses: &[Status]) -> Vec<&'static str> {

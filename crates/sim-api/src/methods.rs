@@ -33,6 +33,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason",
     ),
     (
+        "doctor",
+        "",
+        "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
+         the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+         {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, features (each of the matrix's rows, on or \
+         off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
+         (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
+         home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
+         named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license and first launch, free \
+         disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
+         person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
+         counts the findings by status. `simee doctor` renders it",
+    ),
+    (
         "devices_usage",
         "iOS: set?",
         "Which running devices load the host, sampled without forking: per device (iOS simulator: its launchd_sim tree; Android: \
@@ -2611,6 +2625,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "help",
     "identity",
     "host",
+    "doctor",
     "devices_usage",
     "form_factors",
     "devices",
@@ -4488,6 +4503,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             .collect()),
         "identity" => Ok(crate::identity().clone()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
+        "doctor" => crate::doctor::call(s, p),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
         "form_factors" => {

@@ -1,0 +1,325 @@
+//! `doctor` (#2382): this host against the support matrix and the setup both platforms need, as
+//! one API method so the CLI, MCP and the desktop show the same thing. The facts are read here
+//! (sysctls, version files, `/dev/kvm`, the SDK's folders, `adb version`, two `xcodebuild`
+//! checks on a Mac, free space, two local ports); nothing touches the network, and nothing is
+//! changed. What they mean is `sim_core::doctor` (pure, tested on fake hosts); each finding
+//! carries a fix: a command, an API method with its parameters, or a doc.
+
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sim_core::doctor::{self as core, Facts};
+use sim_core::support::{self, Host, HostOs, Kvm, Version};
+
+/// The developer directory and who chose it (`sim_apple_tooling::xcode_host`: `DEVELOPER_DIR`, the selection
+/// link, `xcode-select -p`, else the newest installed Xcode with SimulatorKit), with the reason and
+/// what was tried.
+fn developer_dir() -> (Option<(String, &'static str)>, Option<String>, Vec<Value>) {
+    if !cfg!(target_os = "macos") && std::env::var_os("DEVELOPER_DIR").is_none() {
+        return (None, None, Vec::new());
+    }
+    let r = sim_apple_tooling::xcode_host::resolve();
+    let tried = r
+        .tried
+        .iter()
+        .map(|c| json!({"developer_dir": c.dir, "source": c.source.label(), "exists": c.exists, "simulator_kit": c.simulator_kit, "version": c.version}))
+        .collect();
+    match r.chosen {
+        Ok(c) => (Some((c.dir, c.source.label())), Some(c.reason), tried),
+        // Never an explicit DEVELOPER_DIR (that is always accepted): the message says what was tried.
+        Err(e) => (None, Some(e).filter(|e| !e.is_empty()), tried),
+    }
+}
+
+/// The newest installed Xcode app with SimulatorKit (`/Applications/Xcode-27.2.0.app`).
+fn installed_xcode() -> Option<String> {
+    let installed = sim_apple_tooling::xcode_host::installed();
+    let best = sim_apple_tooling::xcode::newest_installed(&installed, true)?;
+    support::xcode_app(&best.dir).map(str::to_owned)
+}
+
+/// The selected Xcode: its version and build, read from `Contents/version.plist`.
+fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
+    let app = support::xcode_app(dir)?;
+    support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
+}
+
+/// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
+/// codesign can't tell (not macOS, not signed at all reads as `false`).
+fn entitled(emu: &Path) -> Option<bool> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = Command::new("/usr/bin/codesign").args(["-d", "--entitlements", "-", "--xml"]).arg(emu).output().ok()?;
+    Some(has_hypervisor_entitlement(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Whether an entitlements plist (as `codesign -d --entitlements - --xml` prints it) grants
+/// `com.apple.security.hypervisor`.
+pub(crate) fn has_hypervisor_entitlement(xml: &str) -> bool {
+    xml.split_once("<key>com.apple.security.hypervisor</key>").is_some_and(|(_, rest)| rest.trim_start().starts_with("<true/>"))
+}
+
+/// `/dev/kvm` on Linux: whether it is there and this user can open it.
+fn kvm() -> Option<Kvm> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let node = Path::new("/dev/kvm");
+    let accessible = std::fs::OpenOptions::new().read(true).write(true).open(node).is_ok();
+    Some(Kvm { present: node.exists(), accessible })
+}
+
+/// Windows: the Hypervisor Platform's library is installed with the optional feature.
+fn whpx() -> Option<bool> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    Some(root.join("System32").join("WinHvPlatform.dll").is_file())
+}
+
+/// The first line `adb version` prints, as its version (`1.0.41`).
+fn adb_tool(path: &Path) -> core::Tool {
+    let out = Command::new(path).arg("version").output().ok().filter(|o| o.status.success());
+    let version = out.and_then(|o| {
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        let line = text.lines().find(|l| l.contains("version"))?;
+        Some(line.rsplit(' ').next().unwrap_or(line).trim().to_owned())
+    });
+    core::Tool { path: path.display().to_string(), version }
+}
+
+/// Installed system images: `<sdk>/system-images/<api>/<tag>/<abi>/` holding a `system.img` or
+/// a `source.properties`.
+fn images(sdk: &Path) -> Vec<core::Image> {
+    let dirs = |p: &Path| -> Vec<(String, PathBuf)> {
+        let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| Some((e.file_name().to_str()?.to_owned(), e.path())))
+            .collect();
+        v.sort();
+        v
+    };
+    let mut out = Vec::new();
+    for (api, a) in dirs(&sdk.join("system-images")) {
+        for (tag, t) in dirs(&a) {
+            for (abi, dir) in dirs(&t) {
+                if dir.join("system.img").is_file() || dir.join("source.properties").is_file() {
+                    out.push(core::Image { id: format!("system-images;{api};{tag};{abi}"), abi });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The renderer an emulator would use for `sdk`, and an SDK `lib64` it passes over.
+fn renderer(sdk: &Path) -> core::Renderer {
+    use emu_sdk::renderer::{self, Source};
+    let over = std::env::var_os(renderer::OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let sdk_lib64 = sdk.join("emulator").join("lib64");
+    match renderer::choose(sdk, over.as_deref()) {
+        Ok(Some(c)) => core::Renderer {
+            source: Some(format!("{} ({})", c.lib64.display(), c.reason)),
+            problem: None,
+            shadowed_by: (c.source != Source::SdkPackage && sdk_lib64.is_dir()).then(|| format!("the SDK's {}", sdk_lib64.display())),
+        },
+        Ok(None) => core::Renderer {
+            problem: Some("the SDK has no emulator/lib64 and simee's renderer isn't installed".to_owned()),
+            ..core::Renderer::default()
+        },
+        Err(e) => core::Renderer { problem: Some(e), ..core::Renderer::default() },
+    }
+}
+
+fn busy(port: u16) -> bool {
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).is_err()
+}
+
+/// Whether `xcodebuild` (of the Xcode at `dir`) passes `args`; `None` when it can't be run.
+fn xcodebuild_passes(dir: &str, args: &[&str]) -> Option<bool> {
+    let tool = Path::new(dir).join("usr/bin/xcodebuild");
+    Some(Command::new(tool).env("DEVELOPER_DIR", dir).args(args).output().ok()?.status.success())
+}
+
+fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>) {
+    let choice = emu_avd::SdkChoice::from_env();
+    let env = emu_avd::Env::from_env();
+    let root = choice.root.clone();
+    let adb = sim_android::Android::from_env().adb();
+    let launches = sim_android::emu_launch_preview();
+    let chosen = sim_android::emu_binary();
+    let sign_hint = launches
+        .as_deref()
+        .filter(|_| emu_entitled == Some(false))
+        .map(|p| sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), p));
+    let facts = core::Android {
+        sdk_root: root.as_ref().map(|p| p.display().to_string()),
+        sdk_source: match choice.source {
+            emu_avd::SdkSource::AndroidHome => "ANDROID_HOME",
+            emu_avd::SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
+            emu_avd::SdkSource::Given => "an explicit root",
+            emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "the standard location",
+        }
+        .to_owned(),
+        sdk_warnings: choice.warnings,
+        avd_home: env.avd_home.display().to_string(),
+        avd_home_exists: env.avd_home.is_dir(),
+        adb: adb.as_deref().map(adb_tool),
+        adb_server: Some(TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], 5037)), Duration::from_millis(250)).is_ok()),
+        renderer: root.as_deref().map(renderer).unwrap_or_default(),
+        images: root.as_deref().map(images).unwrap_or_default(),
+        emu: launches.as_ref().map(|l| core::Emu { chosen: chosen.display().to_string(), launches: l.display().to_string() }),
+        sign_hint,
+    };
+    (facts, launches)
+}
+
+/// Everything `doctor` returns.
+pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+    let m = sim_host::machine();
+    let (dev, reason, tried) = developer_dir();
+    let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
+    let os = HostOs::HOST;
+    let emu_probe = sim_android::emu_launch_preview();
+    let emu_entitled = emu_probe.as_deref().and_then(entitled);
+    let (android, emu) = android_facts(emu_entitled);
+    let host = Host {
+        os: Some(os),
+        kvm: kvm(),
+        whpx: whpx(),
+        chip: m.chip,
+        macos: m.macos,
+        xcode: xc.as_ref().map(|x| x.0),
+        // Looked for only when no Xcode is in use (the fix names it).
+        installed_xcode: if xc.is_none() && os == HostOs::MacOs { installed_xcode() } else { None },
+        developer_dir_env: std::env::var_os("DEVELOPER_DIR").is_some_and(|v| !v.is_empty()),
+        hv_support: m.hv_support,
+        // An emu codesign couldn't read counts as unsigned: it can't be shown to be entitled.
+        emu_entitled: emu.as_ref().map(|_| emu_entitled.unwrap_or(false)),
+    };
+    let apple = match (&dev, os) {
+        (Some((dir, _)), HostOs::MacOs) if xc.is_some() => Some(core::Apple {
+            license_accepted: xcodebuild_passes(dir, &["-license", "check"]),
+            first_launch_done: xcodebuild_passes(dir, &["-checkFirstLaunchStatus"]),
+        }),
+        _ => None,
+    };
+    let state = sim_core::state_dir::state_dir();
+    let avd_home = emu_avd::Env::from_env().avd_home;
+    let disk = [("AVDs and their disks", Some(avd_home)), ("simee's state", state)]
+        .into_iter()
+        .filter_map(|(what, p)| {
+            let p = p?;
+            Some(core::Disk { what, free_bytes: crate::tooling::change::free_bytes(&p), path: p.display().to_string() })
+        })
+        .collect();
+    let facts = Facts {
+        host: host.clone(),
+        arch: std::env::consts::ARCH.to_owned(),
+        android,
+        apple,
+        disk,
+        ports: [5554, 5555].into_iter().map(|port| core::Port { port, busy: busy(port) }).collect(),
+    };
+    let findings = core::findings(&facts);
+    let health = sim_host::global().report(sim_host::Thresholds::default());
+    let health = serde_json::to_value(health).ok();
+    Ok(json!({
+        "os": os,
+        "arch": facts.arch,
+        "chip": {"family": m.chip, "cpu": m.cpu, "model": m.model, "translated": m.translated},
+        "macos": {"version": m.macos, "build": m.macos_build},
+        "xcode": {
+            "version": xc.as_ref().map(|x| x.0),
+            "build": xc.as_ref().and_then(|x| x.1.clone()),
+            "developer_dir": dev.as_ref().map(|d| &d.0),
+            "selected_by": dev.as_ref().map(|d| d.1),
+            "reason": reason,
+            "tried": tried,
+        },
+        "hypervisor": {
+            "hv_support": m.hv_support,
+            "kvm": host.kvm.map(|k| json!({"present": k.present, "accessible": k.accessible})),
+            "whpx": host.whpx,
+            "emu": emu.as_ref().map(|p| p.display().to_string()),
+            "emu_entitled": emu_entitled,
+        },
+        "health": health.as_ref().map(|h| json!({
+            "thermal_state": h["thermal_state"],
+            "power": h["snapshot"]["power"]["summary"],
+            "verdict": h["verdict"]["verdict"],
+            "reason": h["verdict"]["reason"],
+        })),
+        "features": support::evaluate(&host),
+        "floors": support::FLOORS,
+        "findings": findings,
+        "summary": core::counts(&findings),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entitlement_must_be_true() {
+        let yes = "<plist><dict><key>com.apple.security.hypervisor</key>\n\t<true/></dict></plist>";
+        assert!(has_hypervisor_entitlement(yes));
+        assert!(!has_hypervisor_entitlement(&yes.replace("<true/>", "<false/>")));
+        assert!(!has_hypervisor_entitlement("<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>"));
+        assert!(!has_hypervisor_entitlement(""));
+    }
+
+    #[test]
+    fn images_are_found_by_their_folders_and_adb_by_its_version_line() {
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-images");
+        let abi = dir.join("system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&abi).expect("mkdir");
+        std::fs::write(abi.join("system.img"), b"s").expect("img");
+        std::fs::create_dir_all(dir.join("system-images/android-35/google_apis/x86_64")).expect("empty");
+        let found = images(&dir);
+        assert_eq!(found, [core::Image { id: "system-images;android-36;google_apis;arm64-v8a".into(), abi: "arm64-v8a".into() }]);
+        assert!(images(&dir.join("none")).is_empty());
+    }
+
+    /// The method on this host: the report holds every part, and each warning or failure a fix.
+    #[test]
+    fn the_report_on_this_host() {
+        let mut s = crate::methods::Session::default();
+        let r = call(&mut s, &json!({})).expect("doctor");
+        let os = r["os"].as_str().expect("os");
+        assert_eq!(
+            os,
+            if cfg!(target_os = "macos") {
+                "mac_os"
+            } else if cfg!(windows) {
+                "windows"
+            } else {
+                "linux"
+            }
+        );
+        assert!(r["features"].as_array().is_some_and(|f| f.len() == support::FLOORS.len()), "{r:#}");
+        let findings = r["findings"].as_array().expect("findings");
+        assert!(findings.iter().any(|f| f["area"] == "host" && f["id"] == "android"), "{r:#}");
+        assert!(findings.iter().all(|f| matches!(f["status"].as_str(), Some("ok" | "info")) || f["fix"].is_object()), "{r:#}");
+        assert_eq!(
+            r["summary"]["ok"].as_u64().unwrap_or(0)
+                + r["summary"]["info"].as_u64().unwrap_or(0)
+                + r["summary"]["warn"].as_u64().unwrap_or(0)
+                + r["summary"]["fail"].as_u64().unwrap_or(0),
+            findings.len() as u64
+        );
+        if cfg!(target_os = "linux") {
+            assert!(r["hypervisor"]["kvm"].is_object(), "{r:#}");
+            assert!(findings.iter().all(|f| !f["finding"].as_str().unwrap_or("").contains("needs macOS") || f["id"] != "android"), "{r:#}");
+        }
+    }
+}

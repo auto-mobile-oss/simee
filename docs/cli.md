@@ -11,11 +11,19 @@ simee list                                   # every device, grouped by runtime,
 simee list --platform android --form-factor watch
 simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
-simee doctor                                 # chip, macOS, Xcode, hypervisor; each feature on or off and why (--json)
+simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
 ```
 
-`doctor` isn't an API method: it reads this host itself (and the `host`
-method for thermal and power) against the [support matrix](development.md#support-matrix).
+`doctor` is the API method of the same name (so MCP and the desktop run it too); the CLI renders
+it. It reads this host, nothing else, and changes nothing. On a Mac it checks the chip, macOS, Xcode
+(and its license and first launch) and Hypervisor.framework; on Linux, `/dev/kvm` (present, and this
+user can open it); on Windows, the Windows Hypervisor Platform. On every host it checks Android's
+SDK root (and which variable chose it), the AVD home, adb (path, version, whether its server
+answers), the renderer and its source, installed images against the host's ABI, the one `emu` a
+launch runs, free disk and ports 5554 and 5555. Each feature is judged against the
+[support matrix](development.md#support-matrix) for this host's OS, and each `warn` or `fail`
+finding names a fix: a command, an API method with its parameters, or a doc. `--json` prints the
+report: `findings` is `[{area, id, status, finding, fix}]`.
 
 ## iOS
 

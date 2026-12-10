@@ -180,7 +180,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
         "tooling_xcode" => Set,
         "perf_baseline" => Destroy,
-        "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
+        "help" | "identity" | "host" | "doctor" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs"
         | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du"
         | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle"
@@ -528,10 +528,11 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
-        | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory" | "tooling_check"
-        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_rollback"
-        | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim" | "storage_mark" => Host,
+        "help" | "identity" | "host" | "doctor" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
+        | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record" | "tooling_inventory"
+        | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install" | "tooling_apply"
+        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode" | "storage" | "reclaim"
+        | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark"
         | "device_lease" => Lifecycle,

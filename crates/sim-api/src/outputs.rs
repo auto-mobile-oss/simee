@@ -215,6 +215,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("help", "[{method: string, params: string, doc: string, platforms: [string]}]"),
     ("identity", "{build: string, exe: string|null, env: string}"),
     (
+        "doctor",
+        r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: object, macos: object, xcode: object, hypervisor: object, health: object|null,
+            features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
+            findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
+                fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null}],
+            summary: {ok: number, info: number, warn: number, fail: number}}"#,
+    ),
+    (
         "host",
         r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
             verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string], history_note?: string}"#,

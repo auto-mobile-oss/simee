@@ -66,6 +66,7 @@ pub mod catalog;
 mod certs;
 mod contrast;
 mod db;
+mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
