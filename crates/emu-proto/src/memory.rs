@@ -455,9 +455,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-order-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let fake = dir.join("getconf");
-        let body = format!("#!/bin/sh\n[ \"$1\" = PAGESIZE ] || exit 1\necho {page_size}\n");
-        std::fs::write(&fake, body).expect("getconf");
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        crate::script::write_script(&fake, &format!("[ \"$1\" = PAGESIZE ] || exit 1\necho {page_size}\n"));
         std::fs::write(dir.join("order"), "10\n").expect("knob");
         dir
     }
@@ -517,8 +515,7 @@ mod tests {
         let knob = dir.join("order");
         // A `su` that runs its command, first on PATH, so the host's own is never asked.
         let su = dir.join("su");
-        std::fs::write(&su, "#!/bin/sh\nshift\nexec \"$@\"\n").expect("su");
-        std::fs::set_permissions(&su, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        crate::script::write_script(&su, "shift\nexec \"$@\"\n");
         let script = LOAD_DRIVER
             .replace("/sys/bus/virtio/drivers/virtio_balloon", &dir.display().to_string())
             .replace(REPORTING_ORDER_KNOB, &knob.display().to_string());

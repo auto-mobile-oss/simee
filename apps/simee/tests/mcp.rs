@@ -441,10 +441,8 @@ struct HeldEmu {
 
 impl HeldEmu {
     fn install(e: &mut Env) -> HeldEmu {
-        use std::os::unix::fs::PermissionsExt as _;
         let (script, pid_file) = (e.root.join("held-emu.sh"), e.root.join("held-emu.pid"));
-        std::fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 600\n", pid_file.display())).expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_core::script::write_script(&script, &format!("echo $$ > {}\nexec sleep 600\n", pid_file.display()));
         e.emu = Some(script);
         HeldEmu { pid_file }
     }

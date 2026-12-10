@@ -276,8 +276,7 @@ mod tests {
         /// A fake probe child: a shell script running `body`.
         fn probe(&self, name: &str, body: &str) -> PathBuf {
             let p = self.0.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("script");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            sim_core::script::write_script(&p, &format!("{body}\n"));
             p
         }
     }

@@ -33,6 +33,8 @@ rustix.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+# `script::write_script`: the fake `curl`s.
+sim-core = { workspace = true, features = ["testing"] }
 
 [features]
 # `testing::stored_zip`, for other crates' tests.

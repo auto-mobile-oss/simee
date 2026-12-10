@@ -5904,12 +5904,9 @@ pub(crate) mod tests {
 
     /// An `adb` in the session's SDK that says every device has booted (no real adb runs).
     fn fake_adb(root: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
-        let adb = dir.join("adb");
-        std::fs::write(&adb, "#!/bin/sh\necho 1\n").expect("adb");
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_android::testing::write_script(&dir.join("adb"), "echo 1\n");
     }
 
     #[test]

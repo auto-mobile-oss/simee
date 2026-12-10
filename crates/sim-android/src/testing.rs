@@ -702,30 +702,8 @@ impl Drop for AdbRig {
     }
 }
 
-/// Writes `body` as an executable `/bin/sh` script at `path`, ready to run: written under a
-/// temporary name and renamed into place, then run once (a probe the script answers by exiting)
-/// until Linux stops refusing it as busy. Another test thread's fork while the file was open for
-/// writing holds it open in that child until the child's exec, and an exec of the script in that
-/// window fails with ETXTBSY ("Text file busy"); once one exec succeeds, no process can still
-/// hold it open for writing.
-pub fn write_script(path: &std::path::Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().expect("script name").to_string_lossy();
-    let temp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&temp, format!("#!/bin/sh\n[ -n \"$SIMEE_FAKE_PROBE\" ] && exit 0\n{body}")).expect("script");
-    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    std::fs::rename(&temp, path).expect("rename script");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match std::process::Command::new(path).env("SIMEE_FAKE_PROBE", "1").status() {
-            Ok(_) => return,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => sleep(Duration::from_millis(5)),
-            Err(e) => panic!("couldn't run {}: {e}", path.display()),
-        }
-    }
-}
+/// The shared test-script writer (`emu_proto::script`), under the name this module's callers know.
+pub use emu_proto::script::write_script;
 
 /// What a [`fake_adb`] was asked.
 pub struct FakeAdb {
