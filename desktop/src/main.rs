@@ -328,8 +328,6 @@ pub struct State {
     pub player: player::Player,
     /// The Share control's streams ([`share`], #266).
     pub share: share::Share,
-    /// The Logs and Network searches while a recording plays ([`events`], #1056).
-    pub recorded_finds: events::Finds,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -903,7 +901,6 @@ fn init() -> State {
         record: record::Main::default(),
         player: player::Player::default(),
         share: share::Share::default(),
-        recorded_finds: events::Finds::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scan: scan::Main::default(),
@@ -1141,7 +1138,7 @@ fn demo(s: &mut State) {
         data_bytes: 3 << 20,
         bundle_bytes: 0,
     }];
-    s.debug.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
+    s.debug.log_view.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
 }
 
 /// The demo data with one device selected and running.
@@ -1153,7 +1150,7 @@ fn select_running(s: &mut State, udid: &str, (w, h): (u32, u32), shape: Shape) {
     s.selected = Some(udid.into());
     s.shape = shape;
     // An Android device's guest log, not the iPhone's.
-    s.debug.logs = vec![
+    s.debug.log_view.logs = vec![
         "[    0.000000] Booting Linux on physical CPU 0x0000000000".into(),
         "[    0.871529] init: init first stage started!".into(),
         "[    8.431130] init: Encryption policy of /data/incremental set".into(),
@@ -1624,7 +1621,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Select(udid) => {
                 if s.selected.as_ref() != Some(&udid) {
                     // The log of the device switched away from, until the next read brings this one's.
-                    s.debug.logs.clear();
+                    s.debug.log_view.logs.clear();
                     stylus_off(s);
                 }
                 // The focused pane shows it; the device it showed keeps its connection when
@@ -5962,10 +5959,10 @@ mod tests {
             let shown = rt.state.screen.as_ref().map(|sc| sc.pixels.signature()).expect("a screen");
             // Away to a device that isn't running, and back.
             for udid in ["pixel_fold", "pixel_9"] {
-                rt.state.debug.logs = vec![format!("{udid}'s predecessor's log")];
+                rt.state.debug.log_view.logs = vec![format!("{udid}'s predecessor's log")];
                 rt.update(|s, _| s.actions.push(Action::Select(udid.into())));
                 rt.frame(1.0 / 60.0);
-                assert!(rt.state.debug.logs.is_empty(), "{udid}: {:?}", rt.state.debug.logs);
+                assert!(rt.state.debug.log_view.logs.is_empty(), "{udid}: {:?}", rt.state.debug.log_view.logs);
                 if udid == "pixel_fold" {
                     assert!(rt.find("placeholder").is_some() && rt.state.screen.is_none(), "the fold isn't running");
                 }

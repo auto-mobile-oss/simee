@@ -308,7 +308,7 @@ pub fn focus_now(s: &mut State, id: PaneId) -> bool {
         focus_moved(s, Some(old));
     }
     if s.selected.as_ref() != Some(&dev) {
-        s.debug.logs.clear();
+        s.debug.log_view.logs.clear();
         before_select(s, &dev);
         s.selected = Some(dev.clone());
         s.actions.push(Action::Select(dev));

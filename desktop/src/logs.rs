@@ -54,6 +54,13 @@ pub struct LogPrefs {
 /// What a window's Logs pane holds: its prefs, the find box and what is worked out from them.
 #[derive(Default)]
 pub struct LogView {
+    /// The lines the pane shows: the unified log's last read, or an Android guest's stream.
+    pub logs: Vec<String>,
+    /// Android `logs` reads submitted and not yet back: no more are asked for meanwhile.
+    pub(crate) tail_pending: usize,
+    /// Whether the guest log was being read at the last [`crate::debug::Debug`] due check: it
+    /// reads at once when a pane showing it comes up, not at the next interval.
+    pub(crate) log_on: bool,
     pub find: TextEdit,
     pub prefs: LogPrefs,
     /// The window's settings were read into `prefs` ([`sync_main`]).
@@ -289,8 +296,8 @@ fn log_row(line: &str, info: &Line, key: String, look: &Look) -> El {
 /// that follows the newest line and, with wrap off, scrolls sideways too.
 fn rows<S: LogHost>(d: &Debug, prefix: &str, t: Theme) -> El {
     let v = &d.log_view;
-    let (log_key, index) = v.index(&d.logs);
-    let (marks_key, marks) = v.marks(&d.logs, log_key);
+    let (log_key, index) = v.index(&d.log_view.logs);
+    let (marks_key, marks) = v.marks(&d.log_view.logs, log_key);
     let wrap = v.prefs.wrap;
     let gutter_w = if index.max_gutter_cols > 0 { index.max_gutter_cols as f32 * ADVANCE } else { 0.0 };
     // The widest line's body, the gutter before it and the padding either side.
@@ -308,14 +315,14 @@ fn rows<S: LogHost>(d: &Debug, prefix: &str, t: Theme) -> El {
         .key(if wrap { format!("{prefix}-wrapped") } else { prefix.to_owned() })
         .growth(GrowthSpec::default())
         .virtual_rows(
-            d.logs.len(),
+            d.log_view.logs.len(),
             ROW_H,
             {
                 let p = key_prefix.clone();
                 move |_: &S, i| std::borrow::Cow::Owned(format!("{p}-{i}"))
             },
             move |s: &S, i| {
-                let lines = &s.log_data().logs;
+                let lines = &s.log_data().log_view.logs;
                 let line = lines.get(i).map_or("", String::as_str);
                 let info = index.lines.get(i).cloned().unwrap_or_else(|| sim_core::logview::parse(line));
                 let look = Look { marks: &marks, rules: &rules, wrap, gutter_w, row_w, t };
@@ -449,7 +456,7 @@ fn open_on(v: &mut LogView, line: String, anchor: &str) {
 
 /// Opens the menu on line `i` of the log.
 fn open_menu<S: LogHost>(s: &mut S, i: usize, anchor: &str) {
-    let Some(line) = s.log_data().logs.get(i).cloned() else { return };
+    let Some(line) = s.log_data().log_view.logs.get(i).cloned() else { return };
     open_on(s.log_edit(), line, anchor);
 }
 
@@ -487,8 +494,8 @@ fn pick<S: LogHost>(s: &mut S, id: &'static str, tx: &mut Tx) {
 /// buttons); `none` is what an empty log says. Rows are keyed `prefix-<line>`.
 pub fn pane<S: LogHost>(d: &Debug, prefix: &str, lead: Option<El>, none: &str, t: Theme) -> El {
     let v = &d.log_view;
-    let (log_key, _) = v.index(&d.logs);
-    let (_, marks) = v.marks(&d.logs, log_key);
+    let (log_key, _) = v.index(&d.log_view.logs);
+    let (_, marks) = v.marks(&d.log_view.logs, log_key);
     let mut c = col().key(format!("{prefix}-pane")).w_full().h_full().gap(6.0);
     if let Some(lead) = lead {
         c = c.child(lead);
@@ -497,10 +504,10 @@ pub fn pane<S: LogHost>(d: &Debug, prefix: &str, lead: Option<El>, none: &str, t
     if let Some(r) = rule_chips::<S>(&v.prefs.rules, prefix, t) {
         c = c.child(r);
     }
-    if let Some(s) = status(&marks, &v.find.text, d.logs.len(), prefix, t) {
+    if let Some(s) = status(&marks, &v.find.text, d.log_view.logs.len(), prefix, t) {
         c = c.child(s);
     }
-    if d.logs.is_empty() {
+    if d.log_view.logs.is_empty() {
         return c.child(empty(none, prefix, t));
     }
     c = c.children(v.menu.as_ref().map(|m| {
@@ -586,7 +593,7 @@ pub fn demo_unified(n: usize) -> Vec<String> {
 /// The sidebar's Logs pane on the demo Pixel with `lines`, wrapped or not and with `find`.
 fn scene_with(s: &mut crate::State, android: bool, dark: bool, wrap: bool, find: &str, rules: bool) {
     crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, android, dark);
-    s.debug.logs = if android { demo_logcat(40) } else { demo_unified(40) };
+    s.debug.log_view.logs = if android { demo_logcat(40) } else { demo_unified(40) };
     s.debug.log_view.prefs.wrap = wrap;
     s.debug.log_view.find = TextEdit::new(find);
     if rules {
@@ -602,7 +609,7 @@ fn scene_with(s: &mut crate::State, android: bool, dark: bool, wrap: bool, find:
 /// `logs-row-menu`: a line's menu, opened on a logcat line in the pane.
 fn row_menu_scene(s: &mut crate::State, dark: bool) {
     scene_with(s, true, dark, false, "", true);
-    let line = s.debug.logs[37].clone();
+    let line = s.debug.log_view.logs[37].clone();
     open_on(&mut s.debug.log_view, line, "pane-log-37");
 }
 
@@ -666,7 +673,7 @@ mod tests {
     fn a_long_log_builds_only_the_rows_in_view() {
         let rt = window(|s| {
             crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, true, true);
-            s.debug.logs = demo_logcat(5000);
+            s.debug.log_view.logs = demo_logcat(5000);
         });
         let built = rows_built(&rt);
         assert!(!built.is_empty() && built.len() < 200, "built {} of 5000 rows", built.len());
@@ -850,7 +857,7 @@ mod tests {
         for key in ["logs-30s", "pane-log-find", "pane-log-wrap", "pane-log-0"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
-        rt.update(|s, _| s.debug.logs.clear());
+        rt.update(|s, _| s.debug.log_view.logs.clear());
         rt.frame(1.0 / 60.0);
         assert!(rt.find("pane-log-empty").is_some());
     }
@@ -896,7 +903,7 @@ mod tests {
         let mut rt = logs_window();
         assert!(rt.find(MENU).is_none());
         right_click_row(&mut rt, "pane-log-39");
-        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[39].as_str()));
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.log_view.logs[39].as_str()));
         assert!(rt.find(MENU).is_some(), "the card is drawn");
         for id in ["copy-line", "copy-message", "filter", "highlight"] {
             assert!(rt.find(&format!("{MENU}-{id}")).is_some(), "{id}");
@@ -910,12 +917,12 @@ mod tests {
         click_row(&mut rt, "pane-log-38");
         assert!(rt.state.debug.log_view.menu.is_none(), "a plain press opens nothing");
         t::chord(&mut rt, rune::Key::Function(10), true, false);
-        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[38].as_str()), "Shift+F10");
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.log_view.logs[38].as_str()), "Shift+F10");
         t::key(&mut rt, rune::Key::Escape);
         assert!(rt.state.debug.log_view.menu.is_none(), "Escape closes it");
         click_row(&mut rt, "pane-log-38");
         t::key(&mut rt, rune::Key::ContextMenu);
-        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.logs[38].as_str()), "the Menu key");
+        assert_eq!(menu_line(&rt).as_deref(), Some(rt.state.debug.log_view.logs[38].as_str()), "the Menu key");
     }
 
     #[test]
@@ -934,7 +941,7 @@ mod tests {
         let mut rt = logs_window();
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        let line = rt.state.debug.logs[39].clone();
+        let line = rt.state.debug.log_view.logs[39].clone();
         right_click_row(&mut rt, "pane-log-39");
         t::press(&mut rt, &format!("{MENU}-copy-line"));
         assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some(line.as_str()));

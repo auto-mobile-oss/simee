@@ -425,7 +425,7 @@ pub fn step(s: &mut State, which: Which, dir: Dir) -> bool {
 /// ↑ and ↓ after a press on a row step that list's rows, while its pane shows and no text field
 /// has the keys; before the device list's own arrows.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(which) = s.recorded_finds.active else { return false };
+    let Some(which) = s.debug.recordings.finds.active else { return false };
     let pane = match which {
         Which::Events => crate::sidebar::PaneId::Events,
         Which::Logs => crate::sidebar::PaneId::Logs,
@@ -449,7 +449,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
 /// One window poll: the playing session's finished reads and changed searches, and each
 /// following list's highlighted row kept in view. Whether anything changed.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let finds = std::mem::take(&mut s.recorded_finds);
+    let finds = std::mem::take(&mut s.debug.recordings.finds);
     let changed = match at(s) {
         Some((r, cursor)) => {
             let mut changed = r.poll(&finds);
@@ -472,7 +472,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         None => false,
     };
-    s.recorded_finds = finds;
+    s.debug.recordings.finds = finds;
     changed
 }
 
@@ -503,21 +503,23 @@ fn list_el(s: &State, which: Which, t: Theme) -> El {
     };
     let list = r.list(which);
     if which.searches() {
-        let field =
-            rune::text_input(if which == Which::Logs { &s.recorded_finds.logs } else { &s.recorded_finds.network }, type_::MONO_CAPTION)
-                .key(format!("{}-search", which.prefix()))
-                .label(format!("Search the recorded {}s", which.noun()))
-                .placeholder(if which == Which::Logs { "Search tag and message" } else { "Search method and URL" }, t.text_secondary)
-                .single_line()
-                .color(t.text)
-                .w_full()
-                .h(24.0)
-                .px(4.0)
-                .radius(radius::SM)
-                .fill(t.control_off);
+        let field = rune::text_input(
+            if which == Which::Logs { &s.debug.recordings.finds.logs } else { &s.debug.recordings.finds.network },
+            type_::MONO_CAPTION,
+        )
+        .key(format!("{}-search", which.prefix()))
+        .label(format!("Search the recorded {}s", which.noun()))
+        .placeholder(if which == Which::Logs { "Search tag and message" } else { "Search method and URL" }, t.text_secondary)
+        .single_line()
+        .color(t.text)
+        .w_full()
+        .h(24.0)
+        .px(4.0)
+        .radius(radius::SM)
+        .fill(t.control_off);
         let field = match which {
-            Which::Logs => field.on_edit(|s: &mut State| &mut s.recorded_finds.logs),
-            _ => field.on_edit(|s: &mut State| &mut s.recorded_finds.network),
+            Which::Logs => field.on_edit(|s: &mut State| &mut s.debug.recordings.finds.logs),
+            _ => field.on_edit(|s: &mut State| &mut s.debug.recordings.finds.network),
         };
         c = c.child(field);
     }
@@ -582,7 +584,7 @@ fn list_el(s: &State, which: Which, t: Theme) -> El {
                 row_el(row, row_key(which, i), lit == Some(i), t).on_press(move |s: &mut State| {
                     seek(s, which, i);
                     // ↑ and ↓ step the list from here.
-                    s.recorded_finds.active = Some(which);
+                    s.debug.recordings.finds.active = Some(which);
                 })
             },
         )
