@@ -366,6 +366,88 @@ fn a_faint_tint_is_noise_and_text_is_content_on_surfaces_of_every_color() {
     }
 }
 
+/// A tint of `step` levels on `channel` of a black block of a black surface (dark mode).
+fn black_tint(step: u8, channel: usize) -> (Frame, Frame) {
+    let a = solid(40, 40, BLACK);
+    let mut b = a.clone();
+    let mut c = BLACK;
+    c[channel] = step;
+    fill(&mut b, 10, 10, 20, 20, c);
+    (a, b)
+}
+
+/// Light text-like stripes of `level` gray on black: structure, so content.
+fn text_on_black(level: u8) -> (Frame, Frame) {
+    let a = solid(40, 40, BLACK);
+    let mut b = a.clone();
+    for y in (10..30).step_by(4) {
+        fill(&mut b, 10, y, 20, 2, [level, level, level, 255]);
+    }
+    (a, b)
+}
+
+/// Black has a mean of 0, where SSIM's luminance term is C1 / (mean^2 + C1): a tint of a few levels
+/// must not read as structure. Sweeps each channel's steps up to two just-noticeable differences
+/// (CIEDE2000), at a threshold low enough that the tint is a differing pixel.
+#[test]
+fn a_faint_tint_on_black_is_noise() {
+    for channel in 0..3 {
+        for step in 1..=11u8 {
+            let (a, b) = black_tint(step, channel);
+            let d = diff(&a, &b, &Options { threshold: 0.0, ..Options::default() }).unwrap();
+            assert_eq!(d.regions.len(), 1, "channel {channel} step {step}");
+            let r = &d.regions[0];
+            let mut rgb = [0.0; 3];
+            rgb[channel] = f64::from(step);
+            if delta_e::between([0.0; 3], rgb) <= 2.0 * DEFAULT_DELTA_E {
+                assert_eq!(r.class, Class::Noise, "channel {channel} step {step}: ssim {} shift {}", r.ssim, r.shift);
+            }
+        }
+    }
+}
+
+/// The same sweep under CIEDE2000: a tint of up to two just-noticeable differences on black is noise.
+#[test]
+fn a_just_noticeable_tint_on_black_is_noise_by_delta_e() {
+    let opts = Options { metric: Metric::DeltaE, ..Options::default() };
+    let mut seen = 0;
+    for step in 1..=12u8 {
+        let (a, b) = black_tint(step, 1);
+        let d = diff(&a, &b, &opts).unwrap();
+        if d.regions.is_empty() {
+            continue;
+        }
+        seen += 1;
+        let de = delta_e::between([0.0; 3], [0.0, f64::from(step), 0.0]);
+        if de < DEFAULT_DELTA_E * DELTA_E_CONTENT_FACTOR {
+            assert_eq!(d.content().count(), 0, "step {step} (delta E {de}) {d:?}");
+        }
+    }
+    assert!(seen > 0);
+}
+
+/// Neighboring behavior: real content on black (text of any visible gray, a colored icon) is content.
+#[test]
+fn real_content_on_black_is_content() {
+    for level in [40u8, 64, 96, 128, 192, 255] {
+        let (a, b) = text_on_black(level);
+        for opts in [
+            Options::default(),
+            Options { metric: Metric::Ssim, ..Options::default() },
+            Options { metric: Metric::DeltaE, ..Options::default() },
+        ] {
+            let d = diff(&a, &b, &opts).unwrap();
+            assert_eq!(d.content().count(), 1, "level {level} {:?}", opts.metric);
+        }
+    }
+    for color in [[200, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 255]] {
+        let a = solid(40, 40, BLACK);
+        let mut b = a.clone();
+        fill(&mut b, 10, 10, 12, 12, color);
+        assert_eq!(diff(&a, &b, &Options::default()).unwrap().content().count(), 1, "{color:?}");
+    }
+}
+
 #[test]
 fn mismatch_is_the_share_of_compared_pixels_that_differ() {
     let a = solid(10, 10, WHITE);

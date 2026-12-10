@@ -44,13 +44,15 @@ const MAX_DELTA: f64 = 35215.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
-    /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift.
+    /// The YIQ distance against [`Options::threshold`]; a region is content by SSIM or mean shift,
+    /// unless its mean CIEDE2000 difference is under two just-noticeable steps.
     #[default]
     Pixel,
     /// The same pixels, but a region is content by SSIM alone: a flat tint is not structure.
     Ssim,
     /// The CIEDE2000 difference against [`Options::delta_e`], which weighs hue and chroma as an eye
-    /// does: a hue change at the same brightness is caught.
+    /// does: a hue change at the same brightness is caught. A region is content when its mean
+    /// difference is over two steps, whatever its structure or YIQ shift.
     DeltaE,
 }
 
@@ -166,8 +168,6 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
     let max_delta = MAX_DELTA * opts.threshold * opts.threshold;
 
     let mut hit = vec![false; w * h];
-    // The CIEDE2000 difference of each hit pixel, kept only when that metric runs.
-    let mut de = if opts.metric == Metric::DeltaE { vec![0f32; w * h] } else { Vec::new() };
     let (mut compared, mut differing, mut antialiased) = (0u64, 0u64, 0u64);
     for y in 0..h {
         for x in 0..w {
@@ -180,9 +180,7 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
                 continue;
             }
             let over = if opts.metric == Metric::DeltaE {
-                let d = delta_e::between(blended(&a.rgba, i), blended(&b.rgba, i));
-                de[i] = d as f32;
-                d > opts.delta_e
+                delta_e::between(blended(&a.rgba, i), blended(&b.rgba, i)) > opts.delta_e
             } else {
                 delta(&a.rgba, &b.rgba, i, i, false).abs() > max_delta
             };
@@ -202,15 +200,17 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
         .into_iter()
         .map(|g| {
             let (ssim, shift) = region_score(&a.rgba, &b.rgba, &masked, w, h, &g);
-            let content = match opts.metric {
+            let limit = opts.delta_e * DELTA_E_CONTENT_FACTOR;
+            let structural = match opts.metric {
                 Metric::Pixel => ssim < opts.content_ssim || shift > NOISE_SHIFT,
                 Metric::Ssim => ssim < opts.content_ssim,
-                Metric::DeltaE => {
-                    ssim < opts.content_ssim
-                        || shift > NOISE_SHIFT
-                        || mean_delta_e(&de, &hit, w, &g) > opts.delta_e * DELTA_E_CONTENT_FACTOR
-                }
+                Metric::DeltaE => true,
             };
+            // The mean CIEDE2000 difference of the region's pixels weighs a color change as an eye
+            // does, in every metric: a region under two just-noticeable differences is noise whatever
+            // its structure (a faint tint on black has little contrast in YIQ units, and its edge
+            // would score as structure), and under `DeltaE` a region over that is content.
+            let content = structural && mean_delta_e(&a.rgba, &b.rgba, &hit, w, &g) > limit;
             let class = if content { Class::Content } else { Class::Noise };
             Region {
                 x: g.x0 as u32,
@@ -229,12 +229,13 @@ pub fn diff(a: &Frame, b: &Frame, opts: &Options) -> Result<PixelDiff, String> {
 }
 
 /// The mean CIEDE2000 difference of the group's hit pixels.
-fn mean_delta_e(de: &[f32], hit: &[bool], w: usize, g: &Group) -> f64 {
+fn mean_delta_e(a: &[u8], b: &[u8], hit: &[bool], w: usize, g: &Group) -> f64 {
     let mut sum = 0.0;
     for y in g.y0..=g.y1 {
         for x in g.x0..=g.x1 {
-            if hit[y * w + x] {
-                sum += f64::from(de[y * w + x]);
+            let i = y * w + x;
+            if hit[i] {
+                sum += delta_e::between(blended(a, i), blended(b, i));
             }
         }
     }
@@ -420,14 +421,17 @@ fn group(hit: &[bool], w: usize, h: usize, gap: usize) -> Vec<Group> {
     out
 }
 
-/// Chroma (I, Q) is centered on 0 and Y runs 0-255, but SSIM's constants assume a positive 0-255
-/// channel: a surface whose chroma is near 0 would score a tiny tint as structure. I spans about
-/// +-152 and Q about +-133, so an offset of 255 keeps every color's plane value well clear of 0
-/// (saturated cyans, whose I is near -152, included) and the constants keep their scale. A shift
-/// is unaffected.
-const CHROMA_OFFSET: f64 = 255.0;
+/// SSIM's constants assume a positive channel far from 0: its luminance term is
+/// `2*ma*mb + C1` over `ma^2 + mb^2 + C1`, which swings from 1 to under 0.5 when one mean is 0 and
+/// the other 3. Chroma (I, Q) is centered on 0, and Y is 0 on black (dark mode's surface), so a
+/// tiny tint on either would score as structure. I spans about +-152 and Q about +-133, so an
+/// offset of 255 keeps every plane value well clear of 0 (saturated cyans, whose I is near -152,
+/// included) and the constants keep their scale. The offset hides only a flat change of a few
+/// levels, which SSIM should forgive: a bigger one is caught by [`NOISE_SHIFT`] and the contrast
+/// and structure terms (text on black) don't depend on it. A shift is unaffected.
+const PLANE_OFFSET: f64 = 255.0;
 
-/// The Y, I (offset) and Q (offset) planes of the box, row-major with the box's width. Only the
+/// The Y, I and Q planes, each offset by [`PLANE_OFFSET`], of the box, row-major with the box's width. Only the
 /// box and its context are held (`f32`, a region at a time), not the whole frame. A masked pixel
 /// takes `a`'s value on both sides, so it adds no difference.
 fn box_planes(rgba: &[u8], other: &[u8], masked: &[bool], w: usize, bx: &Rect) -> [Vec<f32>; 3] {
@@ -438,9 +442,9 @@ fn box_planes(rgba: &[u8], other: &[u8], masked: &[bool], w: usize, bx: &Rect) -
             let i = y * w + x;
             let src = if masked[i] { other } else { rgba };
             let (py, pi, pq) = yiq(blended(src, i));
-            out[0].push(py as f32);
-            out[1].push((pi + CHROMA_OFFSET) as f32);
-            out[2].push((pq + CHROMA_OFFSET) as f32);
+            out[0].push((py + PLANE_OFFSET) as f32);
+            out[1].push((pi + PLANE_OFFSET) as f32);
+            out[2].push((pq + PLANE_OFFSET) as f32);
         }
     }
     out
