@@ -1426,7 +1426,7 @@ mod tests {
             assert_eq!(o.upright([w as u32, h as u32]), [sw, sh], "{turn:?}: the upright size");
             for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
                 let (sx, sy) = turn.panel_to_screen((x as u32, y as u32), (w as u32, h as u32));
-                // Centred, doubled to stay whole: Rune's matrix takes upright to buffer.
+                // Centered, doubled to stay whole: Rune's matrix takes upright to buffer.
                 let (ux, uy) = (2 * sx as i32 - (sw as i32 - 1), 2 * sy as i32 - (sh as i32 - 1));
                 let [m0, m1, m2, m3] = o.0.map(i32::from);
                 assert_eq!((m0 * ux + m1 * uy, m2 * ux + m3 * uy), (2 * x - (w - 1), 2 * y - (h - 1)), "{turn:?} at ({x}, {y})");
