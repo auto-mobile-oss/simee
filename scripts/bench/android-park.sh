@@ -132,9 +132,13 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   still=$(python3 -I -c 'import json, sys
 print(next((1 if d.get("parked") else 0 for d in json.load(open(sys.argv[1])) if d.get("udid") == sys.argv[2]), 0))' "$BENCH_WORK/devices.json" "$avd")
   bench_sample emu "still parked at the end of the window (1 yes, 0 no)" "$still"
-  [ "$still" = 1 ] || bench_log "round $BENCH_ROUND: $avd was unparked during the window; its parked CPU is a running device's"
-  bench_sample emu "parked: host CPU over $window s, % of a core" "$pct"
-  bench_sample emu "parked: host CPU over $window s, CPU-s" "$cs"
+  # Only a round that stayed parked and was unparked by the lease enters the parked and lease figures.
+  if [ "$still" = 1 ]; then
+    bench_sample emu "parked: host CPU over $window s, % of a core" "$pct"
+    bench_sample emu "parked: host CPU over $window s, CPU-s" "$cs"
+  else
+    bench_log "round $BENCH_ROUND: $avd was unparked during the window; its parked CPU and lease figures are left out"
+  fi
   t0=$(now)
   call device_lease "{$dev,\"action\":\"acquire\",\"owner\":\"$owner\",\"ttl_s\":120}" >"$BENCH_WORK/lease.json" ||
     bench_die "device_lease $avd failed: $(cat "$BENCH_WORK/lease.json")"
@@ -148,9 +152,14 @@ print(next((1 if d.get("parked") else 0 for d in json.load(open(sys.argv[1])) if
     fi
     sleep 0.05
   done
-  bench_sample emu "the lease unparked it (1 yes, 0 no)" "$(grep -c '"unparked": true' "$BENCH_WORK/lease.json")"
-  bench_sample emu "lease of the parked device (unparks it), ms" "$(awk -v s="$lease_s" 'BEGIN { printf "%.0f", 1000 * s }')"
-  bench_sample emu "lease call until adb shell echo ok answers, ms" "$answered"
+  unparked=$(grep -c '"unparked": true' "$BENCH_WORK/lease.json")
+  bench_sample emu "the lease unparked it (1 yes, 0 no)" "$unparked"
+  if [ "$still" = 1 ] && [ "$unparked" = 1 ]; then
+    bench_sample emu "lease of the parked device (unparks it), ms" "$(awk -v s="$lease_s" 'BEGIN { printf "%.0f", 1000 * s }')"
+    bench_sample emu "lease call until adb shell echo ok answers, ms" "$answered"
+  else
+    bench_log "round $BENCH_ROUND: the lease didn't unpark $avd; its lease figures are left out"
+  fi
   call device_lease "{$dev,\"action\":\"release\",\"owner\":\"$owner\"}" >/dev/null || bench_log "releasing the lease failed"
   cp "$BENCH_WORK/park.json" "$BENCH_OUT/android-park-$$-$BENCH_ROUND-park.json"
   cp "$BENCH_WORK/lease.json" "$BENCH_OUT/android-park-$$-$BENCH_ROUND-lease.json"

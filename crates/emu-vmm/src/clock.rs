@@ -573,7 +573,9 @@ impl GuestClock {
 
     /// Sets the frozen flag from the model and the gate: frozen time with the vCPUs held.
     fn sync_frozen(&self) {
-        let frozen = matches!(locked(&self.model).mode(), guest_time::Mode::Frozen(_)) && locked(&self.held_at).is_some();
+        // The model's guard drops before `held_at` is locked (`try_release` takes `held_at` first).
+        let frozen_time = matches!(locked(&self.model).mode(), guest_time::Mode::Frozen(_));
+        let frozen = frozen_time && locked(&self.held_at).is_some();
         self.set_frozen(frozen);
     }
 
