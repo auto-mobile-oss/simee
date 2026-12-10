@@ -2,37 +2,19 @@
 //! linked motion, `shimmer`, attention loops, keyframe triggers, charts and tooltip anchors,
 //! ported from AutoMobile's `prototypeBarScroll.ts`, `prototypeLazyList.ts`,
 //! `prototypeScrollMotion.ts`, `prototypeLoadingStates.ts`, `prototypeLoops.ts`,
-//! `prototypeKeyframes.ts`, `prototypeChart.ts` and `prototypeTooltip.ts`. `errors` runs them
-//! with the strings and links checks in AutoMobile's relative order.
+//! `prototypeKeyframes.ts`, `prototypeChart.ts` and `prototypeTooltip.ts`. Each runs where
+//! AutoMobile runs it: `validate.rs` and `semantic.rs` place the calls.
 //!
 //! Ancestors are found by looking up each path prefix rather than scanning every node, so a wide
 //! tree costs its node count times its depth, never its node count squared.
 
 use crate::json::stringify;
 use crate::pointer::resolve_pointer;
-use crate::validate::{Ctx, Failure, Located, fail};
+use crate::validate::{Failure, Located, fail};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 type Raw = Map<String, Value>;
-
-/// The group's checks in AutoMobile's order: inbound links (after the walk), bar scroll and lazy
-/// lists (layout), scroll motion, then strings, shimmer, loops, keyframes, charts, linkify and
-/// tooltips (behavior).
-pub(crate) fn errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
-    let nodes = &ctx.nodes;
-    crate::links::inbound_links_error(spec, ctx)
-        .or_else(|| bar_scroll_error(nodes))
-        .or_else(|| lazy_list_error(nodes))
-        .or_else(|| scroll_motion_error(spec, nodes, ctx.limits.count("MAX_PROTOTYPE_SCROLL_BINDINGS")))
-        .or_else(|| crate::strings::strings_error(spec, nodes))
-        .or_else(|| shimmer_error(nodes))
-        .or_else(|| loops_error(nodes))
-        .or_else(|| keyframes_error(spec, nodes))
-        .or_else(|| chart_error(nodes, spec.get("data")))
-        .or_else(|| crate::links::linkify_error(spec))
-        .or_else(|| tooltip_error(nodes, spec.get("data")))
-}
 
 fn type_of(node: &Raw) -> Option<&str> {
     node.get("type").and_then(Value::as_str)

@@ -779,18 +779,25 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits) 
         return Err(error);
     }
     exclude_accessory_references(&mut ctx);
-    // The route and shared element checks run first, then the layout checks. The platform checks
-    // run after the layout checks and before the node references: the root
-    // blocks (secure storage among them), then each platform use (handlers, calls, reads and
-    // `{event}` bindings), then per action the reserved emit names and the secure storage rules.
+    // AutoMobile's order: inbound links (the end of its walk), routes and shared elements, the
+    // layout checks, scroll linked motion, then the host vocabulary: string tables (where its
+    // generated value, data action and request checks would precede them) and the platform checks
+    // (the root blocks, secure storage among them, then each platform use: handlers, calls, reads
+    // and `{event}` bindings, then per action the reserved emit names and the secure storage
+    // rules). The behavior checks (shimmer, loops, keyframes, charts, linkify) and the node
+    // references (tooltips, pagers, stacks) follow, then the state types.
     let repeats = crate::repeat::RepeatData::new(spec, limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
-    let semantic = crate::routes::routes_error(spec, &ctx)
+    let semantic = crate::links::inbound_links_error(spec, &ctx)
+        .or_else(|| crate::routes::routes_error(spec, &ctx))
         .or_else(|| crate::shared_element::shared_element_error(spec, &ctx))
         .or_else(|| crate::semantic::layout_errors(spec, &ctx, &repeats))
+        .or_else(|| crate::widgets::scroll_motion_error(spec, &ctx.nodes, ctx.limits.count("MAX_PROTOTYPE_SCROLL_BINDINGS")))
+        .or_else(|| crate::strings::strings_error(spec, &ctx.nodes))
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::platform_errors(spec))
         .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx, crate::platform::emit_name_error))
-        .or_else(|| crate::semantic::reference_errors(&ctx))
+        .or_else(|| crate::semantic::behavior_errors(spec, &ctx))
+        .or_else(|| crate::semantic::reference_errors(spec, &ctx))
         .or_else(|| crate::state_types::state_type_errors(spec, &ctx, &repeats));
     if let Some(error) = semantic {
         return Err(error);

@@ -310,3 +310,108 @@ fn hostile_inputs_are_bounded() {
     let stray = json!({"type": "button", "label": "Go", "onTap": [{"type": "emit", "name": "x", "context": {"a": deep}}]});
     assert!(validate_value(&spec(stray), &ValidationOptions::default()).is_err());
 }
+
+// Each check runs where AutoMobile runs it, so a spec with two errors reports AutoMobile's first.
+
+/// A root block error (location without its platform module): the start of the platform checks.
+fn with_root_block_error(mut spec: Value) -> Value {
+    spec["requires"] = json!({"platform": ["battery"], "permissions": [{"name": "location", "purpose": "Show rides near you"}]});
+    spec["location"] = json!({"accuracy": "approximate", "minIntervalMs": 5000, "minDistanceM": 25});
+    spec
+}
+
+const ROOT_BLOCK: &str = "location";
+
+#[test]
+fn inbound_links_report_before_routes() {
+    let mut spec = links(json!([{"type": "setState", "key": "ref", "value": "x"}]), "/post/{postId}");
+    spec["root"]["screens"]["post"] = text("Post {route.other}");
+    assert_eq!(refused(&spec), pair("links[0]", "Unused capture: postId"));
+    spec["links"][0]["actions"] = open_post("postId");
+    assert_eq!(refused(&spec).1, "Undeclared route param \"other\"");
+}
+
+#[test]
+fn bar_scroll_reports_before_grid_spans() {
+    let spec = spec(json!({"type": "column", "children": [
+        {"type": "text", "text": "x", "span": 1},
+        {"type": "topAppBar", "title": "Feed", "onScroll": "exitUntilCollapsed"},
+        {"type": "scroll", "id": "feed", "child": text("Feed")}]}));
+    assert_eq!(refused(&spec), pair("root.children[1].scroll", "Expected one scroll id in the same screen"));
+    let mut scrolled = spec.clone();
+    scrolled["root"]["children"][1]["scroll"] = json!("feed");
+    assert_eq!(refused(&scrolled), pair("root.children[0].span", "span requires a direct grid parent"));
+}
+
+#[test]
+fn lazy_lists_report_after_swipe_actions_and_before_pager_keys() {
+    let pager = |id: &str| json!({"type": "pager", "id": id, "stateKey": "page", "children": [text("First"), text("Second")]});
+    let root = json!({"type": "column", "children": [pager("deck"), pager("other"), list(json!({"endThreshold": 2}))]});
+    let spec = with(listed(root), "state", json!({"page": 0}));
+    assert_eq!(refused(&spec), pair("root.children[2].endThreshold", "endThreshold needs onEndReached"));
+    let mut swiped = spec.clone();
+    swiped["root"]["children"][0]["children"][0] = json!({"type": "listItem", "headline": "Order", "swipeActions": {"end": [{"label": "Delete", "onTap": [{"type": "emit", "name": "delete"}]}]}});
+    assert_eq!(
+        refused(&swiped),
+        pair("root.children[0].children[0].swipeActions", "swipeActions cannot appear inside a horizontal pager or carousel")
+    );
+}
+
+#[test]
+fn scroll_motion_reports_after_layout_and_before_strings() {
+    let mut spec = linked(json!({"source": "other", "range": [0, 160], "alpha": [1, 0]}));
+    spec["root"]["child"]["children"].as_array_mut().expect("children").push(text("{t:missing}"));
+    let spec = with(spec, "strings", json!({"default": {"title": "Cart"}}));
+    assert_eq!(refused(&spec), pair("root.child.children[0].scrollLinked.source", "Expected a scroll id in the same screen"));
+    let mut spanned = spec.clone();
+    spanned["root"]["child"]["children"][1]["span"] = json!(1);
+    assert_eq!(refused(&spanned), pair("root.child.children[1].span", "span requires a direct grid parent"));
+}
+
+#[test]
+fn strings_report_before_the_platform_checks() {
+    let spec = with_root_block_error(strings(text("{t:missing}")));
+    assert_eq!(refused(&spec), pair("root.text", "Unknown string key \"missing\""));
+    assert_eq!(refused(&with_root_block_error(strings(text("{t:title}")))).0, ROOT_BLOCK);
+}
+
+#[test]
+fn shimmer_reports_after_the_platform_checks() {
+    let spec = with_root_block_error(spec(json!({"type": "text", "text": "x", "style": {"shimmer": true}})));
+    assert_eq!(refused(&spec).0, ROOT_BLOCK);
+}
+
+#[test]
+fn loops_report_after_the_platform_checks() {
+    let pulse = json!({"type": "text", "text": "x", "attentionLoop": {"effect": "pulse", "periodMs": 800}, "style": {"scale": 1.1}});
+    assert_eq!(refused(&with_root_block_error(spec(pulse))).0, ROOT_BLOCK);
+}
+
+#[test]
+fn keyframes_report_after_the_platform_checks() {
+    assert_eq!(refused(&with_root_block_error(keyframed(json!({"key": "other"})))).0, ROOT_BLOCK);
+}
+
+#[test]
+fn charts_report_after_the_platform_checks() {
+    assert_eq!(refused(&with_root_block_error(chart(json!({"variant": "ring"}), json!([{"v": 1}])))).0, ROOT_BLOCK);
+}
+
+#[test]
+fn linkify_reports_after_the_platform_checks() {
+    let stray = json!({"type": "button", "label": "Go", "onTap": [{"type": "setState", "key": "handle", "value": {"match": "text"}}]});
+    assert_eq!(refused(&with_root_block_error(with(spec(stray), "state", json!({"handle": ""})))).0, ROOT_BLOCK);
+}
+
+#[test]
+fn tooltips_report_after_the_behavior_checks_and_before_pagers() {
+    let shimmer = json!({"type": "text", "text": "x", "style": {"shimmer": true}});
+    let spec = tooltip(
+        json!([shimmer, {"type": "pager", "id": "deck", "children": [text("A")]}, {"type": "pager", "id": "deck", "children": [text("B")]}]),
+        json!([]),
+    );
+    assert_eq!(refused(&spec), pair("root.children[0].style.shimmer", "shimmer applies only to box, row, column and card"));
+    let mut anchored = spec.clone();
+    anchored["root"]["children"][0]["style"] = json!({});
+    assert_eq!(refused(&anchored), pair("root.children[3].anchorTo", "Unknown anchorTo id \"target\""));
+}

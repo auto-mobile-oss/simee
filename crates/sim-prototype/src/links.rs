@@ -4,7 +4,8 @@
 //! nodes and `{match}` bindings outside `linkify.onTap`. Ported from AutoMobile's
 //! `prototypeInboundLinks.ts`, `prototypeLinkMatcher.ts` and `prototypeLinkify.ts`.
 
-use crate::json::{cmp_utf16, js_stringify, stringify};
+use crate::json::{cmp_utf16, stringify};
+use crate::routes::{js_string, sorted_keys, strict_eq, type_of};
 use crate::validate::{Ctx, Failure, Located, fail};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -15,20 +16,6 @@ type Raw = Map<String, Value>;
 const MAX_LINK_ENTRIES: usize = 32;
 const BINDING_MAPS: [&str; 6] = ["params", "context", "args", "headers", "query", "form"];
 
-/// `String(value)` for the scalars a spec carries (`undefined` for a missing member).
-fn js_string(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".into(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) => "null".into(),
-        Some(Value::Object(_)) => "[object Object]".into(),
-        Some(Value::Array(items)) => {
-            items.iter().map(|item| if item.is_null() { String::new() } else { js_string(Some(item)) }).collect::<Vec<_>>().join(",")
-        }
-        Some(other) => js_stringify(other),
-    }
-}
-
 /// JavaScript truthiness.
 fn truthy(value: Option<&Value>) -> bool {
     match value {
@@ -37,18 +24,6 @@ fn truthy(value: Option<&Value>) -> bool {
         Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(_) => true,
-    }
-}
-
-/// `===` between two members, where a missing member is `undefined`.
-fn strict_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(Value::Null), Some(Value::Null)) => true,
-        (Some(Value::String(x)), Some(Value::String(y))) => x == y,
-        (Some(Value::Bool(x)), Some(Value::Bool(y))) => x == y,
-        (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
-        _ => false,
     }
 }
 
@@ -189,15 +164,6 @@ fn route_type_error(target: &Raw, stack: Option<&Raw>, types: &BTreeMap<String, 
     None
 }
 
-fn type_of(value: &Value) -> &'static str {
-    match value {
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-        Value::Bool(_) => "boolean",
-        _ => "object",
-    }
-}
-
 fn action_error(action: &Raw, types: &BTreeMap<String, String>, spec: &Value, ctx: &Ctx<'_>) -> Option<String> {
     if form_bindings(action, &mut |name| !types.contains_key(name)) {
         return Some("Unknown link binding".into());
@@ -215,7 +181,7 @@ fn action_error(action: &Raw, types: &BTreeMap<String, String>, spec: &Value, ct
     let stack = ctx
         .nodes
         .iter()
-        .find(|n| n.value.get("type").and_then(Value::as_str) == Some("stack") && strict_equal(n.value.get("id"), action.get("stack")))
+        .find(|n| n.value.get("type").and_then(Value::as_str) == Some("stack") && strict_eq(n.value.get("id"), action.get("stack")))
         .map(|n| n.value);
     let empty = Map::new();
     match action.get("path") {
@@ -265,7 +231,7 @@ pub(crate) fn inbound_links_error(spec: &Value, ctx: &Ctx<'_>) -> Failure {
     if let Some((index, message)) = link_table_error(&entries) {
         return Some(fail(format!("links[{index}]"), message));
     }
-    if links.is_some() && !declared_capabilities(spec.get("requires")).contains(&"prototype_links_v1") {
+    if links.is_some() && !crate::capability::declared_capabilities(spec).iter().any(|c| c == "prototype_links_v1") {
         return Some(fail("requires", "links requires prototype_links_v1"));
     }
     for Located { value, path } in &ctx.actions {
@@ -275,16 +241,6 @@ pub(crate) fn inbound_links_error(spec: &Value, ctx: &Ctx<'_>) -> Failure {
         }
     }
     None
-}
-
-/// `prototypeDeclaredCapabilities`: the explicit capabilities of either root `requires` form.
-pub(crate) fn declared_capabilities(requires: Option<&Value>) -> Vec<&str> {
-    let values = match requires {
-        Some(Value::Array(items)) => Some(items),
-        Some(Value::Object(r)) => r.get("capabilities").and_then(Value::as_array),
-        _ => None,
-    };
-    values.map(|v| v.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
 fn is_literal(object: &Raw) -> bool {
@@ -319,12 +275,6 @@ fn stray_match(value: &Value, path: &str) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn sorted_keys(object: &Raw) -> Vec<&String> {
-    let mut keys: Vec<&String> = object.keys().collect();
-    keys.sort_by(|a, b| cmp_utf16(a, b));
-    keys
 }
 
 /// `prototypeLinkifyError`: `linkify` with `spans`, then a stray `{match}` anywhere in the tree.

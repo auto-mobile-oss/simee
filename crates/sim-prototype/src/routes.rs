@@ -41,13 +41,13 @@ pub(crate) fn js_string(value: Option<&Value>) -> String {
     value.map_or_else(|| "undefined".to_owned(), render_scalar)
 }
 
-fn sorted_keys(map: &Raw) -> Vec<&String> {
+pub(crate) fn sorted_keys(map: &Raw) -> Vec<&String> {
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort_by(|a, b| cmp_utf16(a, b));
     keys
 }
 
-fn type_of(value: &Value) -> &'static str {
+pub(crate) fn type_of(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",

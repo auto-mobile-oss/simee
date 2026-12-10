@@ -11,21 +11,33 @@ use crate::validate::{Ctx, Failure, Located, fail};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// The layout checks over the whole tree (grid spans, swipe actions, derived values, pager keys,
-/// repeats).
+/// The layout checks over the whole tree in AutoMobile's `layoutErrors` order (bar scroll
+/// targets, grid spans, swipe actions, lazy lists, derived values, pager keys, repeats).
 pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>, repeats: &RepeatData<'_>) -> Failure {
-    grid_span_errors(ctx)
+    crate::widgets::bar_scroll_error(&ctx.nodes)
+        .or_else(|| grid_span_errors(ctx))
         .or_else(|| swipe_actions_errors(ctx))
+        .or_else(|| crate::widgets::lazy_list_error(&ctx.nodes))
         .or_else(|| crate::derive::derived_errors(spec, ctx, &repeats.derived))
         .or_else(|| pager_state_key_errors(ctx))
         .or_else(|| crate::repeat::repeat_errors(spec, repeats))
-        .or_else(|| crate::widgets::errors(spec, ctx))
 }
 
-/// The node reference checks (pagers, stacks): AutoMobile runs these after its platform checks
-/// and before the state type checks (`state_types.rs`).
-pub(crate) fn reference_errors(ctx: &Ctx<'_>) -> Failure {
-    pager_errors(ctx).or_else(|| stack_errors(ctx))
+/// The behavior checks AutoMobile runs after its host vocabulary (platform) checks and before the
+/// node references: `shimmer`, attention loops, keyframe triggers, charts, then `linkify`.
+pub(crate) fn behavior_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+    let nodes = &ctx.nodes;
+    crate::widgets::shimmer_error(nodes)
+        .or_else(|| crate::widgets::loops_error(nodes))
+        .or_else(|| crate::widgets::keyframes_error(spec, nodes))
+        .or_else(|| crate::widgets::chart_error(nodes, spec.get("data")))
+        .or_else(|| crate::links::linkify_error(spec))
+}
+
+/// The node reference checks (tooltip anchors, pagers, stacks): AutoMobile runs these after its
+/// behavior checks and before the state type checks (`state_types.rs`).
+pub(crate) fn reference_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
+    crate::widgets::tooltip_error(&ctx.nodes, spec.get("data")).or_else(|| pager_errors(ctx)).or_else(|| stack_errors(ctx))
 }
 
 fn is_type(node: &Map<String, Value>, name: &str) -> bool {
