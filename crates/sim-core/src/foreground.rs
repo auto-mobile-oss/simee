@@ -16,8 +16,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::a11y::ios_ax::{Observation, WindowKind};
-use crate::a11y::{A11yNode, Bounds};
+use crate::a11y::ios_ax::{Observation, Window, WindowKind};
+use crate::a11y::{A11yNode, Bounds, Role};
 
 /// What is in front of a device. `None` is "this platform doesn't say" or "the read didn't say".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -278,6 +278,63 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
     let front = app.or_else(|| o.windows.iter().find(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)))?;
     let bundle = front.bundle_id.clone().or_else(|| app.is_none().then(|| SPRINGBOARD.to_owned()))?;
     Some((bundle, front.pid))
+}
+
+/// `a11y_tree`'s iOS tree from observe's helper (#2746), shaped as the host's accessibility
+/// translator reads the frontmost app: one application node the size of `screen` (pixels), with
+/// the front app's windows ([`ios_front`]: its own, its keyboard and its alerts, as the helper
+/// listed them) as its children, then SpringBoard's alerts over it, last because they are on top.
+/// SpringBoard in front brings the windows it hosts (the home screen's widgets). The application
+/// node carries `native.bundle_id` and `native.pid`; each window's root its `native.window_kind`
+/// (and `window_class`). Empty layout views and windows are dropped (`drop_empty`). The tree is numbered
+/// as one ([`crate::a11y::finish`]), in the helper's order. An error says why there is no tree: nothing on screen, or the front app's read failed.
+pub fn ios_front_tree(o: &Observation, screen: Bounds) -> Result<A11yNode, String> {
+    let (bundle, pid) = ios_front(o).ok_or("nothing is on screen: the helper read no windows")?;
+    let springboard = bundle == SPRINGBOARD;
+    let own = |w: &&Window| {
+        if springboard { w.bundle_id.as_deref().is_some_and(|b| b == SPRINGBOARD || springboard_hosted(b)) } else { w.pid == pid }
+    };
+    let mut windows: Vec<&Window> = o.windows.iter().filter(own).collect();
+    if windows.is_empty() {
+        let why = o.errors.iter().find(|e| e.pid == pid).map_or("no windows", |e| e.error.as_str());
+        return Err(format!("{bundle} (pid {pid}) is in front but its accessibility tree couldn't be read: {why}"));
+    }
+    windows.extend(o.windows.iter().filter(|w| w.kind == WindowKind::Alert && !own(w)));
+    let mut root = A11yNode::new(Role::Application);
+    root.bounds = Some(screen);
+    root.native.insert("bundle_id".into(), Value::from(bundle));
+    root.native.insert("pid".into(), Value::from(pid));
+    root.children = windows
+        .into_iter()
+        .map(|w| {
+            let mut n = w.root.clone();
+            n.native.insert("window_kind".into(), Value::from(w.kind.as_str()));
+            if let Some(class) = &w.class {
+                n.native.insert("window_class".into(), Value::from(class.as_str()));
+            }
+            n
+        })
+        .collect();
+    drop_empty(&mut root);
+    crate::a11y::finish(&mut root, false);
+    Ok(root)
+}
+
+/// Drops `node`'s descendants that are empty layout views: a group (or a view of no known kind)
+/// left with no children that has no label, value, hint, identifier or action. The helper lists
+/// them (UIKit's containers, some the size of the screen over the content); the translator leaves
+/// them out, and one drawn last would otherwise take every hit-test under it.
+fn drop_empty(node: &mut A11yNode) {
+    for child in &mut node.children {
+        drop_empty(child);
+    }
+    node.children.retain(|c| {
+        let empty = matches!(c.role, Role::Group | Role::Other)
+            && c.children.is_empty()
+            && c.actions.is_empty()
+            && [&c.label, &c.value, &c.hint, &c.identifier].iter().all(|f| f.is_none());
+        !empty
+    });
 }
 
 /// Whether SpringBoard shows the App Switcher: its `AppSwitcherContentView` holds a scaled-down
@@ -788,5 +845,82 @@ mod tests {
         assert_eq!(ios_focal(&apps, &[(812, 4), (900, 97)]), None);
         let f = ios_stock(None, Some(&apps), Some(&[(812, 47), (900, 47)]));
         assert_eq!((f.bundle_id, f.pid), (None, None));
+    }
+
+    /// `a11y_tree`'s iOS tree from the helper (#2746): the front app's windows under one
+    /// application node the size of the screen, numbered as one tree, with SpringBoard's alerts
+    /// over it last (on top); SpringBoard in front brings the windows it hosts, and nothing else.
+    #[test]
+    fn ios_front_tree_is_the_front_apps_windows_under_one_application() {
+        let screen = Bounds { x: 0, y: 0, width: 1206, height: 2622 };
+        let labeled = |label: &str| {
+            let mut n = node(None, (100, 100), vec![]);
+            n.label = Some(label.into());
+            n
+        };
+        let springboard = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![labeled("Dock")]));
+        let widgets = window(41, "com.apple.chrono.WidgetRenderer-Default", WindowKind::System, labeled("Calendar"));
+        let app = window(812, "com.apple.Preferences", WindowKind::Application, node(None, (1206, 2622), vec![labeled("General")]));
+        let keyboard = window(812, "com.apple.Preferences", WindowKind::Keyboard, labeled("space"));
+        let alert = window(40, SPRINGBOARD, WindowKind::Alert, labeled("Allow Once"));
+
+        let o = observation(vec![springboard.clone(), widgets.clone(), alert.clone(), app.clone(), keyboard.clone()]);
+        let tree = ios_front_tree(&o, screen).expect("a tree");
+        assert_eq!((tree.role, tree.bounds, tree.id.as_str()), (Role::Application, Some(screen), "0"));
+        assert_eq!(tree.native.get("bundle_id"), Some(&serde_json::json!("com.apple.Preferences")));
+        assert_eq!(tree.native.get("pid"), Some(&serde_json::json!(812)));
+        let labels: Vec<Option<&str>> = tree.children.iter().map(|w| w.label.as_deref()).collect();
+        assert_eq!(labels, [None, Some("space"), Some("Allow Once")], "the app's windows in order, then SpringBoard's alert");
+        assert_eq!(tree.children[0].children[0].label.as_deref(), Some("General"));
+        assert_eq!(tree.children[0].children[0].id, "0.0.0", "renumbered as one tree");
+        assert_eq!(tree.children[2].order, 4, "reading order over the whole tree");
+        assert_eq!(tree.children[1].native.get("window_kind"), Some(&serde_json::json!("keyboard")));
+
+        // SpringBoard in front: its windows and the widgets it hosts.
+        let home = observation(vec![springboard.clone(), widgets]);
+        let tree = ios_front_tree(&home, screen).expect("SpringBoard's tree");
+        assert_eq!(tree.native.get("bundle_id"), Some(&serde_json::json!(SPRINGBOARD)));
+        assert_eq!(tree.children.len(), 2);
+        assert_eq!(tree.children[1].label.as_deref(), Some("Calendar"));
+
+        // The front app's read failed: say so rather than answer with SpringBoard's tree.
+        let mut failed = observation(vec![springboard]);
+        failed.errors.push(ProcessError { pid: 812, bundle_id: Some("com.apple.Preferences".into()), error: "timed out".into() });
+        let e = ios_front_tree(&failed, screen).expect_err("the front app wasn't read");
+        assert!(e.contains("com.apple.Preferences") && e.contains("timed out"), "{e}");
+        assert!(ios_front_tree(&observation(vec![]), screen).is_err(), "nothing on screen");
+    }
+
+    /// The helper lists UIKit's empty layout views (a full-screen group with nothing in it, over
+    /// Settings' list on iOS 26.5 and 27.2), which the translator leaves out: they are dropped, so
+    /// `a11y_element` at a row finds the row, not the empty view drawn over it (#2746).
+    #[test]
+    fn ios_front_tree_drops_empty_layout_views() {
+        let screen = Bounds { x: 0, y: 0, width: 1206, height: 2622 };
+        let mut general = A11yNode::new(Role::Button);
+        general.label = Some("General".into());
+        general.bounds = Some(Bounds { x: 48, y: 1141, width: 1110, height: 156 });
+        let mut traits_only = A11yNode::new(Role::Image);
+        traits_only.bounds = Some(Bounds { x: 0, y: 0, width: 10, height: 10 });
+        let content = node(None, (1206, 2622), vec![general, traits_only]);
+        let overlay = node(None, (1206, 2622), vec![node(None, (1206, 2622), vec![])]);
+        let root = node(None, (1206, 2622), vec![content, overlay]);
+        let o = observation(vec![window(812, "com.apple.Preferences", WindowKind::Application, root)]);
+        let tree = ios_front_tree(&o, screen).expect("a tree");
+        let path = crate::a11y::hit(&tree, 600, 1220).expect("a hit");
+        assert_eq!(path.last().and_then(|n| n.label.as_deref()), Some("General"), "the row, not the empty view over it");
+        assert_eq!(tree.count(), 5, "application, window, content, the row and the image: a non-group leaf stays");
+
+        // SpringBoard in front, with an empty full-screen window over the home screen (its
+        // recording indicator's): the icon under it is the hit.
+        let mut icon = A11yNode::new(Role::Button);
+        icon.label = Some("Safari".into());
+        icon.bounds = Some(Bounds { x: 369, y: 2314, width: 204, height: 204 });
+        let home = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![icon]));
+        let indicator = window(40, SPRINGBOARD, WindowKind::System, node(None, (1206, 2622), vec![]));
+        let tree = ios_front_tree(&observation(vec![home, indicator]), screen).expect("SpringBoard's tree");
+        assert_eq!(tree.children.len(), 1, "the empty window is dropped");
+        let path = crate::a11y::hit(&tree, 400, 2400).expect("a hit");
+        assert_eq!(path.last().and_then(|n| n.label.as_deref()), Some("Safari"));
     }
 }

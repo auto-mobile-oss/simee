@@ -132,7 +132,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "reclaim" => {
-            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them; the default plan only reads)"
+            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them, or with `dedupe: true` replaces their files identical to another's with clones and keeps them; the default plan only reads)"
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
@@ -741,7 +741,7 @@ fn reclaim_preview(backend: &dyn Backend, args: &Value) -> Result<Value, String>
 /// the first few by name.
 fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-    let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim"]
+    let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim", "dedupe"]
         .into_iter()
         .filter_map(|k| args.get(k).filter(|v| !v.is_null()).map(|v| format!("{k}: {}", text(v))))
         .collect();
@@ -749,7 +749,15 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
     let token = args.get("plan_token").and_then(Value::as_str).filter(|t| !t.is_empty());
     // A trim (#2751) keeps its devices: it removes their regenerable data.
     let trims = args.get("trim") == Some(&Value::Bool(true));
-    let verb = if trims { "trim" } else { "delete" };
+    // So does a dedupe (#2750): it replaces their identical files with clones.
+    let dedupes = args.get("dedupe") == Some(&Value::Bool(true));
+    let verb = if trims {
+        "trim"
+    } else if dedupes {
+        "dedupe"
+    } else {
+        "delete"
+    };
     let run = match token {
         Some(t) => format!("run the reclaim plan with token `{t}`{rule}"),
         None => format!("run a reclaim of the named items{rule} with no reviewed plan token"),
@@ -766,7 +774,13 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
                 .map(|i| {
                     let (name, id) = (text(&i["name"]), text(&i["id"]));
                     let label = if name.is_empty() || name == id { format!("`{id}`") } else { format!("`{name}` ({id})") };
-                    let bytes = if trims { &i["trim"]["bytes"] } else { &i["bytes"] };
+                    let bytes = if trims {
+                        &i["trim"]["bytes"]
+                    } else if dedupes {
+                        &i["dedupe"]["bytes"]
+                    } else {
+                        &i["bytes"]
+                    };
                     let size = bytes.as_u64().map_or(String::new(), |b| format!(", {}", sim_core::storage::human_bytes(b)));
                     format!("{label} ({}{size})", text(&i["kind"]))
                 })
@@ -795,6 +809,8 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
     };
     let gone = if trims {
         "Trimmed devices stay with their apps and data; only their logs, caches and, on slim devices, rendered wallpapers go"
+    } else if dedupes {
+        "Deduped devices stay with their apps and data; files identical to another device's become clones of one copy, each checked byte for byte first"
     } else {
         "Devices go with everything on them"
     };
