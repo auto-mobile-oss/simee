@@ -1369,10 +1369,14 @@ impl Input {
         self.via_dtuhidd = decision == Decision::Dtuhidd;
         match decision {
             Decision::Send => Ok(()),
-            Decision::Dtuhidd => match self.dtuhidd_down.cached(now) {
-                Some(why) => Err(dtuhidd::blocked(udid, &dtuhidd::outage_reason(why))),
-                None => Ok(()),
-            },
+            Decision::Dtuhidd => {
+                let Self { set, open, ctx, device, changes, watch, dtuhidd_down, .. } = self;
+                let (_, boot) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+                match dtuhidd_down.cached(now, boot) {
+                    Some(why) => Err(dtuhidd::blocked(udid, &dtuhidd::outage_reason(why))),
+                    None => Ok(()),
+                }
+            }
             // Repaired, but switched again at once (Device Hub may re-post it): send through
             // dtuhidd rather than into the path that drops input.
             Decision::Repair => {
@@ -1525,7 +1529,7 @@ impl Input {
                 let result = send(hid, at);
                 match (&result, hid.take_refusal()) {
                     (Err(_), Some(sim_coresim::Refusal::Unreachable(why))) => {
-                        dtuhidd_down.record(Instant::now(), why.clone());
+                        dtuhidd_down.record(Instant::now(), key, why.clone());
                         Err(sim_core::dtuhidd::blocked(udid, &why))
                     }
                     (Err(_), Some(sim_coresim::Refusal::NotCarried(why))) => Err(sim_core::dtuhidd::blocked(udid, &why)),

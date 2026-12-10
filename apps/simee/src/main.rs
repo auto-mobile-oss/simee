@@ -3320,9 +3320,6 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let path = |v: &Value| v["path"].as_str().unwrap_or("unknown").to_owned();
             let ms = r["elapsed_ms"].as_u64().unwrap_or(0);
             writeln!(out, "input path: {} before, {} after ({ms} ms)", path(&r["before"]), path(&r["after"]))?;
-            if let Some(note) = r["after"]["note"].as_str() {
-                writeln!(out, "{note}")?;
-            }
         }
         Cmd::Rotate { device, orientation, lock, user_rotation } => {
             let r = call("rotate", rotate_params(&device, orientation.as_deref(), lock, user_rotation))?;

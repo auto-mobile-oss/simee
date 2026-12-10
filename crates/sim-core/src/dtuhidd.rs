@@ -29,6 +29,7 @@ use serde::Serialize;
 use crate::form_factor::FormFactor;
 use crate::gesture::Phase;
 use crate::hid::{Button, Direction};
+use crate::reuse::BootKey;
 
 /// The Darwin notification whose state says the device's input goes through `dtuhidd`.
 pub const ACTIVE: &str = "com.apple.coredevice.dtuhidd.active";
@@ -210,24 +211,28 @@ pub fn route(active: bool, form_factor: Option<FormFactor>, input: Input) -> Rou
 
 /// How long a `dtuhidd` that couldn't be reached is remembered: reaching it takes about 20 s
 /// ([`LIVENESS_ATTEMPTS`] tries of [`LIVENESS_TIMEOUT`] with [`LIVENESS_BACKOFF`] between), too
-/// long to repeat on every input call. A repair forgets it.
+/// long to repeat on every input call. A repair, or the device booting again, forgets it.
 pub const OUTAGE_RETRY: Duration = Duration::from_secs(60);
 
 /// One device's last failure to reach `dtuhidd`, reused for [`OUTAGE_RETRY`].
 #[derive(Clone, Debug, Default)]
 pub struct Outage {
-    last: Option<(Instant, String)>,
+    last: Option<(Instant, Option<BootKey>, String)>,
 }
 
 impl Outage {
-    /// Why `dtuhidd` couldn't be reached, while that failure is still fresh at `now`.
-    pub fn cached(&self, now: Instant) -> Option<&str> {
-        self.last.as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < OUTAGE_RETRY).map(|(_, why)| why.as_str())
+    /// Why `dtuhidd` couldn't be reached, while that failure is still fresh at `now` and was
+    /// recorded in the boot `boot` names (a reboot gets a new `dtuhidd`, so the failure is stale).
+    pub fn cached(&self, now: Instant, boot: Option<BootKey>) -> Option<&str> {
+        self.last
+            .as_ref()
+            .filter(|(at, was, _)| now.saturating_duration_since(*at) < OUTAGE_RETRY && *was == boot)
+            .map(|(_, _, why)| why.as_str())
     }
 
-    /// Remembers a failure at `now`.
-    pub fn record(&mut self, now: Instant, why: String) {
-        self.last = Some((now, why));
+    /// Remembers a failure at `now`, in the boot `boot` names.
+    pub fn record(&mut self, now: Instant, boot: Option<BootKey>, why: String) {
+        self.last = Some((now, boot, why));
     }
 
     /// Forgets the failure (after a repair, or when the device changes).
@@ -238,7 +243,7 @@ impl Outage {
 
 /// The reason [`blocked`] gives for a failure [`Outage::cached`] still holds.
 pub fn outage_reason(why: &str) -> String {
-    format!("{why}; not tried again for up to {} s or until a repair", OUTAGE_RETRY.as_secs())
+    format!("{why}; not tried again for up to {} s, or until a repair or a reboot", OUTAGE_RETRY.as_secs())
 }
 
 /// The device's input path, as `info` and `repair_input` report it.
@@ -249,17 +254,14 @@ pub struct InputStatus {
     /// `legacy` (simee's touches and keys go through the legacy HID services), `dtuhidd` (they go
     /// through `dtuhidd`'s digitizer service, #2741) or `unknown`.
     pub path: &'static str,
-    /// What to do, when something needs doing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
 }
 
 /// The status for a flag read as `active`.
 pub fn status(active: Option<bool>) -> InputStatus {
     match active {
-        Some(true) => InputStatus { dtuhidd_active: Some(true), path: "dtuhidd", note: None },
-        Some(false) => InputStatus { dtuhidd_active: Some(false), path: "legacy", note: None },
-        None => InputStatus { dtuhidd_active: None, path: "unknown", note: None },
+        Some(true) => InputStatus { dtuhidd_active: Some(true), path: "dtuhidd" },
+        Some(false) => InputStatus { dtuhidd_active: Some(false), path: "legacy" },
+        None => InputStatus { dtuhidd_active: None, path: "unknown" },
     }
 }
 
@@ -570,14 +572,26 @@ mod tests {
     fn an_unreachable_daemon_is_remembered_until_the_retry_or_a_repair() {
         let t0 = Instant::now();
         let mut outage = Outage::default();
-        assert_eq!(outage.cached(t0), None);
-        outage.record(t0, "no reply within 4s".into());
-        assert_eq!(outage.cached(t0 + OUTAGE_RETRY - Duration::from_millis(1)), Some("no reply within 4s"));
-        assert_eq!(outage.cached(t0 + OUTAGE_RETRY), None);
+        assert_eq!(outage.cached(t0, None), None);
+        outage.record(t0, None, "no reply within 4s".into());
+        assert_eq!(outage.cached(t0 + OUTAGE_RETRY - Duration::from_millis(1), None), Some("no reply within 4s"));
+        assert_eq!(outage.cached(t0 + OUTAGE_RETRY, None), None);
         outage.forget();
-        assert_eq!(outage.cached(t0), None);
+        assert_eq!(outage.cached(t0, None), None);
         let reason = outage_reason("no reply within 4s");
         assert!(reason.starts_with("no reply within 4s") && reason.contains("60 s"), "{reason}");
+    }
+
+    #[test]
+    fn an_unreachable_daemon_is_forgotten_when_the_device_boots_again() {
+        let t0 = Instant::now();
+        let first = BootKey::of(true, Some(1), Some(10.0));
+        let second = BootKey::of(true, Some(3), Some(20.0));
+        assert_ne!(first, second);
+        let mut outage = Outage::default();
+        outage.record(t0, first, "no reply within 4s".into());
+        assert_eq!(outage.cached(t0, first), Some("no reply within 4s"));
+        assert_eq!(outage.cached(t0 + Duration::from_secs(1), second), None, "a reboot within the retry window");
     }
 
     #[test]
@@ -596,9 +610,9 @@ mod tests {
 
     #[test]
     fn status_names_the_path() {
-        assert_eq!(status(Some(true)), InputStatus { dtuhidd_active: Some(true), path: "dtuhidd", note: None });
-        assert_eq!(status(Some(false)), InputStatus { dtuhidd_active: Some(false), path: "legacy", note: None });
-        assert_eq!(status(None), InputStatus { dtuhidd_active: None, path: "unknown", note: None });
+        assert_eq!(status(Some(true)), InputStatus { dtuhidd_active: Some(true), path: "dtuhidd" });
+        assert_eq!(status(Some(false)), InputStatus { dtuhidd_active: Some(false), path: "legacy" });
+        assert_eq!(status(None), InputStatus { dtuhidd_active: None, path: "unknown" });
         let json = serde_json::to_value(status(Some(false))).expect("json");
         assert_eq!(json, serde_json::json!({"dtuhidd_active": false, "path": "legacy"}));
         let json = serde_json::to_value(status(Some(true))).expect("json");
