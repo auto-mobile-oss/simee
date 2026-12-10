@@ -405,7 +405,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `key` | Android, iOS | device, usage \| android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto\|native\|stock); iOS: set?, repair? | Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input` |
 | `repair_input` | iOS | device, set? | Bring back the legacy HID path after the device switched its input to dtuhidd (Xcode 27: Device Hub sets com.apple.coredevice.dtuhidd.active). You rarely need it: while the flag is set, touches, keys and buttons go through dtuhidd itself, and only input it can't carry (3+ fingers, the pencil, pointer, Apple Pay, Action; watch, TV, CarPlay and Vision touches and keys) is refused with an error naming dtuhidd. repair?: true on an input call repairs first and sends the legacy way. Clears and posts the flag, restarts backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about 10 s. Returns before and after ({dtuhidd_active, path: legacy\|dtuhidd\|unknown}) and elapsed_ms |
 | `open_url` | Android, iOS | device, url; iOS: set? | Open a URL (Android: `am start -a VIEW`) |
-| `install` | Android, iOS | device, path \| existing; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto\|native\|stock); iOS: set? | Install an .app (Android: .apk or .aab; `paths` adds splits) |
+| `install` | Android, iOS | device, path \| existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto\|native\|stock); iOS: set? | Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed: skip an identical build ({skipped: true, reason}); reset_data: clear the app's data too |
 | `uninstall` | Android, iOS | device, bundle_id; iOS: set? | Uninstall an app (Android: the package name; `pm uninstall`) |
 | `launch` | Android, iOS | device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, wait_foreground? | Launch an app; returns pid (Android: and activity). restart (default true) terminates first, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity starts that one; wait_foreground: 30 s at most |
 | `terminate` | Android, iOS | device, bundle_id; iOS: set? | Terminate an app (Android: `am force-stop`) |
@@ -794,6 +794,21 @@ returns `{locked, user_rotation}` as read back. Only the stock path exists (#242
 the same over the guest channel, is missing, so `auto` runs stock. `simee display-profile <device>
 [--cutout ..] [--nav-mode ..] [--oem ..] [--force-dark true|false] [--backend ..]` and `simee rotate
 <device> [--lock true|false] [--user-rotation 0-3]` call them.
+
+## Installing only a changed build (`install {if_changed, reset_data}`)
+
+`if_changed: true` answers `{skipped: true, reason}` when the device already has the identical
+build (#3051). On iOS the installed bundle is compared with the one given: a signed bundle by its
+`Info.plist`, executable and `_CodeSignature/CodeResources` (the seal hashes every other file), an
+unsigned bundle by every file it holds. On Android the host keeps a record of what simee installed
+on each device, trusted only while `dumpsys package` still shows user 0 with the app installed and
+the same `codePath` and `lastUpdateTime`. Android refuses `user` with either option: both act on
+user 0. A skip changes nothing on the device, so `grant_all`, `downgrade` and `test` don't apply
+to it. `reset_data: true` clears the app's data too, on a skip or after the install: `pm clear`
+on Android; on iOS the app is terminated and its data container emptied (its directories and
+metadata kept). The iOS reset leaves App Group containers and the keychain alone, and `cfprefsd`
+may still hold the app's preferences in memory, so `UserDefaults` written before the reset can
+survive it until `cfprefsd` drops its cache.
 
 ## App bundles (`app_export`, `app_import`)
 

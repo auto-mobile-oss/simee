@@ -5591,7 +5591,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
                 }
             }
-            ok(s.device(p)?.install(need_str(p, "path")?))
+            let path = need_str(p, "path")?;
+            let d = s.device(p)?;
+            // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
+            let Some(mut check) = crate::install_check::Ios::read(p, Path::new(path))? else { return ok(d.install(path)) };
+            let data = d.data_path();
+            let terminate = |id: &str| {
+                // Not running is nothing to stop.
+                let _ = d.terminate(id);
+            };
+            if let Some(skipped) = check.skip(Path::new(&data), terminate)? {
+                return Ok(skipped);
+            }
+            d.install(path).map_err(err)?;
+            check.after(Path::new(&data), terminate)
         }
         "uninstall" => ok(s.device(p)?.uninstall(need_str(p, "bundle_id")?)),
         "launch" => {
