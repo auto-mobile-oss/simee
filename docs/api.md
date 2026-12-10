@@ -1627,8 +1627,14 @@ core over 120 s, and `adb shell echo ok` answered 29-62 ms after the resume. It 
   `device` but `adb shell` hangs: anything outside simee that polls a parked device must skip it.
 - **`devices`** gives a booted AVD `parked` and `parked_since` from its record when any record
   exists. There is no sweeper: a frozen guest starts nothing.
+- **The balloon.** `park {balloon_mib}` on a device booted with `balloon` inflates it to that
+  target before the freeze (waiting up to 30 s for the guest to fill it), records the target it
+  had, and `unpark` sets that target again, so the guest gets the memory back to work in (#2719).
+  A device booted without the balloon is refused. The guest fills the balloon while it still
+  runs, so a large target evicts cached apps then, as a large `boot` target does
+  (docs/farm-android.md).
 - **Not yet.** `boot_many {park_spare}` is iOS only (an Android boot doesn't settle; `park` each
-  spare after `settle`), and a park doesn't shrink the balloon first (#2719).
+  spare after `settle`).
 
 ## Device leases and ordering (`device_lease`)
 
