@@ -455,7 +455,7 @@ fn line(l: &Line, lit: bool, cues: bool, dark: bool, t: Theme) -> El {
         return row;
     }
     let action = e.action;
-    let row = row.focusable(true).hover(t.hover).fill(if lit { t.hover } else { Color::TRANSPARENT }).on_press_tx(
+    let row = row.focusable(true).hover(t.hover).fill(if lit { t.hover } else { Color::TRANSPARENT }).on_press(
         move |s: &mut State, tx: &mut Tx| {
             leave(s);
             action(s, tx);

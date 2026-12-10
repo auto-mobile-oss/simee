@@ -17,7 +17,8 @@
 //! On macOS an emulator that renders into IOSurfaces (`emu -gpu metal`) hands each full-size frame
 //! over as its surface instead (`surfaces <name>`, `sim_encode::SurfaceLink`): the frame thread
 //! wraps it and presents it into [`Screen::native`] zero-copy, holds it until a newer frame
-//! replaces it, then releases it to the emulator; a frame that comes as pixels (a downscaled
+//! replaces it and Rune has let go of it (drawn, its GPU reads done: `PixelBuffer::on_release`),
+//! then releases it to the emulator; a frame that comes as pixels (a downscaled
 //! stream) clears the surface and shows in `pixels` again. The view draws the surface over the
 //! pixels ([`crate::view::android_screen`]): the pixels' source is what wakes the window showing
 //! the screen, wherever it moved. What needs pixels (the color picker's snapshot) takes a one-shot
@@ -66,9 +67,10 @@ pub struct Screen {
     pub native: rune::NativeSurface,
     /// Whether the newest frame is the surface in `native` (else it is in `pixels`).
     on_surface: Arc<AtomicBool>,
-    /// The surface `native` shows, the emulator's until it drops (`release <seq>`).
+    /// The surface `native` shows, the emulator's until this and Rune's hold on it both drop
+    /// (`release <seq>`).
     #[cfg(target_os = "macos")]
-    held: Arc<Mutex<Option<sim_encode::HeldSurface>>>,
+    held: Arc<Mutex<Option<Arc<sim_encode::HeldSurface>>>>,
     link: Arc<Mutex<sim_android::display::Display>>,
     device: Arc<(AtomicU32, AtomicU32)>,
     /// Quarter turns clockwise that show the latest frame upright.
@@ -98,6 +100,19 @@ pub struct Screen {
     /// The display socket's input version the emulator advertises
     /// ([`sim_core::stream::ADVERTISED_INPUT_KEY`]); 1, the oldest, until the window reads it.
     input_version: AtomicU32,
+}
+
+/// How Rune turns a surface frame upright while sampling it: `turn` quarter turns clockwise,
+/// as [`Screen::rotation`] says the panel lies (Rune's `El::rotate` turns clockwise too).
+#[cfg(target_os = "macos")]
+pub fn orient(turn: Rotation) -> rune::native_surface::Orient {
+    use rune::native_surface::Orient;
+    match turn {
+        Rotation::Deg0 => Orient::UP,
+        Rotation::Deg90 => Orient::ROTATE_90_CW,
+        Rotation::Deg180 => Orient::ROTATE_180,
+        Rotation::Deg270 => Orient::ROTATE_270_CW,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -174,7 +189,7 @@ impl Screen {
         let on_surface = Arc::new(AtomicBool::new(false));
         let (n, os) = (native.clone(), on_surface.clone());
         #[cfg(target_os = "macos")]
-        let held: Arc<Mutex<Option<sim_encode::HeldSurface>>> = Arc::default();
+        let held: Arc<Mutex<Option<Arc<sim_encode::HeldSurface>>>> = Arc::default();
         #[cfg(target_os = "macos")]
         let hs = held.clone();
         std::thread::Builder::new()
@@ -225,11 +240,20 @@ impl Screen {
                         #[cfg(target_os = "macos")]
                         Next::Surface { header, seq } => {
                             let Some(surface) = link.as_mut().and_then(|l| l.take(&header, seq)) else { continue };
+                            let surface = Arc::new(surface);
                             let shown = crate::surface::wrap(&surface.surface).and_then(|buffer| {
                                 publish(&header, &frames);
                                 let was = os.swap(true, Ordering::Relaxed);
+                                // Rune's hold: it lets go once the frame is replaced or cleared and
+                                // every GPU read of it is done (#2756), not merely when a newer
+                                // frame arrives, so the emulator never writes a surface mid-draw.
+                                let rune_hold = surface.clone();
+                                let buffer = buffer.on_release(move || drop(rune_hold));
                                 // Not shown: the surface that was showing (if one was) still is.
-                                n.push(buffer, header.frame).inspect_err(|_| os.store(was, Ordering::Relaxed))
+                                // Turned as the panel lies while Rune samples it (#2758), with
+                                // the frame's own rotation, so a frame and its turn never part.
+                                n.push_oriented(buffer, header.frame, orient(frames.rotation))
+                                    .inspect_err(|_| os.store(was, Ordering::Relaxed))
                             });
                             if let Err(e) = shown {
                                 eprintln!("simee: an emulator surface can't be shown ({e}); taking frames as pixels");
@@ -239,7 +263,7 @@ impl Screen {
                                 }
                                 continue;
                             }
-                            // The one it replaced goes back to the emulator.
+                            // The one it replaced goes back to the emulator once Rune let go of it.
                             drop(lock(&hs).replace(surface));
                             header
                         }
@@ -1367,6 +1391,47 @@ mod tests {
         assert_eq!(screen.capture().expect("pixels").rgba, [7; 32]);
         drop(screen);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2756: a replaced surface goes back to the emulator only once Rune let go of it too. A
+    /// frame Rune is still drawing (here, a reference to it held as a draw would) keeps its
+    /// surface from the emulator after a newer frame replaced it; it goes back when the draw ends.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_replaced_surface_goes_back_only_after_rune_let_go_of_it() {
+        let (dir, send, lines) = fake_metal_emu("surface-release");
+        let screen = Screen::open("pixel", dir.clone(), 1080, console(Outbox::default()), true).expect("connect");
+        send.send(Send::Surface([10, 20, 30, 255])).expect("frame 1");
+        wait_until("the first surface", || screen.on_surface());
+        let drawing = screen.native.latest().expect("presented");
+        send.send(Send::Surface([1, 2, 3, 255])).expect("frame 2");
+        wait_until("the second surface", || screen.frames_read() == 2);
+        assert!(lines.recv_timeout(Duration::from_millis(200)).is_err(), "still drawn: held from the emulator");
+        drop(drawing);
+        assert_eq!(lines.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("release 1"), "drawn: back to the emulator");
+        drop(screen);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2758: a surface frame's orient turns each panel pixel to where the screen shows it
+    /// (`Rotation::panel_to_screen`, checked against the stock emulator), corners included, so
+    /// Rune draws the surface upright exactly as the turned pixels under it are drawn.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_surface_frame_turns_as_its_panel_lies() {
+        let (w, h) = (4_i32, 2_i32);
+        for turn in Rotation::ALL {
+            let o = orient(turn);
+            let (sw, sh) = turn.turned((w as u32, h as u32));
+            assert_eq!(o.upright([w as u32, h as u32]), [sw, sh], "{turn:?}: the upright size");
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                let (sx, sy) = turn.panel_to_screen((x as u32, y as u32), (w as u32, h as u32));
+                // Centered, doubled to stay whole: Rune's matrix takes upright to buffer.
+                let (ux, uy) = (2 * sx as i32 - (sw as i32 - 1), 2 * sy as i32 - (sh as i32 - 1));
+                let [m0, m1, m2, m3] = o.0.map(i32::from);
+                assert_eq!((m0 * ux + m1 * uy, m2 * ux + m3 * uy), (2 * x - (w - 1), 2 * y - (h - 1)), "{turn:?} at ({x}, {y})");
+            }
+        }
     }
 
     /// A surface frame wakes whichever window draws the screen: the native surface's waker

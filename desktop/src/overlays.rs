@@ -703,7 +703,7 @@ pub fn readout(s: &State) -> Option<El> {
                 .center_y()
                 .child(swatch)
                 .child(line(&format!("overlay-pick-{i}-text"), format!("{hex}  {}  {}", geo::rgb_label(c), geo::hsl_label(c))))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.copy(copied.clone());
                     s.status = Some(format!("Copied {copied}"));
                 }),
