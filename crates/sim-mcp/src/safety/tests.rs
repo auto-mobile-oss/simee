@@ -1024,3 +1024,18 @@ fn a_missing_device_is_not_confirmed() {
         assert!(matches!(safety.check(&Nothing, "agent", tool, &json!({"device": "ghost"})), Verdict::Go(_)), "{tool}");
     }
 }
+
+/// `create {boot: true}` (#2374) started the device it made: a later `shutdown` of it by the same
+/// client doesn't ask, as after a `boot`; a create that didn't boot leaves that question in place.
+#[test]
+fn a_device_a_create_booted_is_one_the_client_booted() {
+    let safety = Safety::default();
+    let shutdown = json!({"device": "phone"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "shutdown", &shutdown), Verdict::Confirm(..)), "not booted by this client");
+    let args = json!({"name": "phone", "platform": "android", "system_image": "36"});
+    safety.done("agent", "create", &Prepared::default(), &args, &json!({"udid": "U-A-PHONE"}));
+    assert!(matches!(safety.check(&TwoSets, "agent", "shutdown", &shutdown), Verdict::Confirm(..)), "created, never booted");
+    safety.done("agent", "create", &Prepared::default(), &args, &json!({"udid": "U-A-PHONE", "boot": {"state": "Booted"}}));
+    assert!(matches!(safety.check(&TwoSets, "agent", "shutdown", &shutdown), Verdict::Go(..)), "booted by this client");
+    assert!(matches!(safety.check(&TwoSets, "other", "shutdown", &shutdown), Verdict::Confirm(..)), "another client's device");
+}

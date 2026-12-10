@@ -294,7 +294,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it is missing, as `tooling_install` does (its download policy, free-space check and progress): the image needs a person's \
          yes, so without `confirm: true` nothing is installed or created and the reply is `{needs_confirmation: true, install}` \
          with what would be fetched; repeat the call with `confirm: true` after asking. `boot: true` boots the device once it is \
-         created and returns the boot's result as `boot`; a boot that fails leaves the device and says so",
+         created, the way `boot` does (admission with the call's `admission` and `admission_timeout_s`, the boot recorded for `storage`, progress and cancel), and returns the boot's result as `boot`; a boot that fails leaves the device and says so",
     ),
     (
         "delete",
@@ -4691,7 +4691,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if let Some(set) = p.get("set") {
                 boot["set"] = set.clone();
             }
-            match dispatch(s, "boot", &boot) {
+            // The path `boot` takes: admission, the boot recorded for storage and reclaim, progress and cancel.
+            for key in ["admission", "admission_timeout_s", "timeout_s"] {
+                if let Some(v) = p.get(key) {
+                    boot[key] = v.clone();
+                }
+            }
+            match admitted(s, "boot", &boot) {
                 Ok(r) => made["boot"] = r,
                 Err(e) => return Err(format!("created {udid}, but booting it failed: {e}")),
             }
@@ -5203,6 +5209,28 @@ pub(crate) mod tests {
         }
         let err = call(&mut s, "create", &json!({"name": "junk", "system_image": "a b"})).expect_err("junk");
         assert!(err.contains("neither an API level"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2374: `create {boot: true}` boots through the path `boot` takes (admission, progress, the
+    /// recorded boot), not a bare dispatch: a watched call hears the boot's steps, and a boot that
+    /// can't start leaves the device and says so.
+    #[test]
+    fn create_with_boot_reports_the_boots_steps_and_keeps_the_device_when_it_fails() {
+        let (mut s, root) = android_session("create-boot");
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = steps.clone();
+        let hooks = CallHooks {
+            canceled: Box::new(|| false),
+            progress: Box::new(move |p| seen.borrow_mut().push(format!("{}: {}", p.phase, p.message))),
+        };
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        let params = json!({"platform": "android", "name": "pixel", "system_image": mobile, "boot": true});
+        let err = with_call_hooks(hooks, || call(&mut s, "create", &params)).expect_err("no emulator to boot it");
+        assert!(err.starts_with("created pixel, but booting it failed"), "{err}");
+        let steps = steps.borrow();
+        assert!(steps.iter().any(|m| m.starts_with("booting: ") && m.contains("pixel")), "the boot's own step: {steps:?}");
+        assert!(s.android.backend().device("pixel").is_ok(), "the device stays");
         std::fs::remove_dir_all(root).ok();
     }
 

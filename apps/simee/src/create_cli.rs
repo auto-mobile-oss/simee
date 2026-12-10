@@ -75,10 +75,17 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
             let os = os_to_download(params["runtime"].as_str(), params["device_type"].as_str());
             writeln!(err, "no {os} runtime to create on: running `tooling setup --runtime {os}`")?;
             let args = SetupArgs { xcode: None, runtimes: vec![os.to_owned()], select: false, plan: false, plan_token: None, json: false };
-            let mut yes_ask = |_: &str| Ok(Some(true));
-            let ask: Ask = if yes { &mut yes_ask } else { ask };
+            // Never answered for the user, `--yes` or not: setup can install Homebrew and Xcode and
+            // accept Apple's license, so a person sees its plan and says yes (`tooling setup` has no --yes).
+            let mut person = |q: &str| match ask(q)? {
+                None => anyhow::bail!(
+                    "installing an iOS runtime needs a person's yes to the setup plan above, and there is no terminal to ask on: run \
+                     `simee tooling setup --runtime {os}` in one (`--yes` covers Android's system image only), then create again"
+                ),
+                answer => Ok(answer),
+            };
             // The setup prints its plan to stderr: `create`'s stdout is the UDID alone.
-            tooling_cli::run(ToolingCmd::Setup(args), call, err, ask)?;
+            tooling_cli::run(ToolingCmd::Setup(args), call, err, &mut person)?;
             call("create", params)
         }
         other => other,
@@ -167,19 +174,33 @@ mod tests {
         assert!(r.expect_err("no tty").to_string().contains("--yes"));
     }
 
-    #[test]
-    fn ios_runs_setup_for_the_os_then_creates_again() {
+    fn ios_missing() -> (Value, Vec<Result<Value, String>>) {
         let ios = json!({"name": "s", "device_type": "Apple TV 4K", "runtime": null, "platform": null, "system_image": null});
         let missing = Err("No tvOS runtimes are installed: `simee tooling setup --runtime tvOS` downloads one".to_owned());
         let plan = Ok(json!({"platform": "ios", "plan_token": "t", "steps": [{"id": "x", "what": "w", "command": "c"}]}));
         let ran = Ok(json!({"results": [{"command": "c", "status": "done"}]}));
-        let (r, calls, asked) =
-            run_create(ios, Extras { install: true, yes: true }, vec![missing, plan, ran, Ok(json!({"udid": "U"}))], None);
+        (ios, vec![missing, plan, ran, Ok(json!({"udid": "U"}))])
+    }
+
+    #[test]
+    fn ios_shows_the_plan_and_asks_a_person_even_with_yes_then_creates_again() {
+        let (ios, replies) = ios_missing();
+        let (r, calls, asked) = run_create(ios, Extras { install: true, yes: true }, replies, Some(true));
         assert_eq!(r.expect("create")["udid"], "U");
-        assert!(asked.is_empty());
+        assert_eq!(asked.len(), 1, "`--yes` doesn't answer setup's question: {asked:?}");
         let names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
         assert_eq!(names, ["create", "tooling_setup_plan", "tooling_setup", "create"]);
         assert_eq!(calls[1].1["runtimes"], json!(["tvOS"]));
+    }
+
+    #[test]
+    fn ios_without_a_terminal_refuses_even_with_yes_and_runs_nothing() {
+        let (ios, replies) = ios_missing();
+        let (r, calls, _) = run_create(ios, Extras { install: true, yes: true }, replies, None);
+        let e = r.expect_err("no person").to_string();
+        assert!(e.contains("simee tooling setup --runtime tvOS"), "{e}");
+        let names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(names, ["create", "tooling_setup_plan"], "setup itself never ran");
     }
 
     #[test]

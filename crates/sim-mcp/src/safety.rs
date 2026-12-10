@@ -427,6 +427,10 @@ impl Safety {
                 let device = if tool == "import" { &result["device"] } else { result };
                 if let Some(udid) = device["udid"].as_str() {
                     state.created.insert(udid.to_owned());
+                    // `create {boot: true}` started it too (it wasn't running: it was just made).
+                    if tool == "create" && result.get("boot").is_some_and(|b| !b.is_null()) {
+                        state.booted.insert(udid.to_owned());
+                    }
                 }
             }
             "audio_capture_start" => {

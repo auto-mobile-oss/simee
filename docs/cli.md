@@ -99,8 +99,8 @@ simee create Wear    --platform android --system-image "system-images;android-34
 simee create TV      --platform android --system-image "system-images;android-34;google-tv;arm64-v8a"
 simee create Car     --platform android --system-image "system-images;android-34-ext9;android-automotive;arm64-v8a"
 simee create XR      --platform android --system-image "system-images;android-34;google-xr;arm64-v8a"
-# `create --install` also fetches a missing iOS runtime (`tooling setup --runtime <OS>`, its plan and one yes) and
-# creates again. `create` says on stderr what it installed or picked; stdout stays the UDID.
+# `create --install` also fetches a missing iOS runtime (`tooling setup --runtime <OS>`: its plan is always shown and a
+# person answers it, `--yes` or not, and with no terminal it refuses and names that command), then creates again. `create` says on stderr what it installed or picked; stdout stays the UDID.
 simee device-types                           # Android's too: phone, tablet, pixel_fold, surface_duo, ...
 simee boot Pixel                             # starts emu; waits for sys.boot_completed
 simee settle Pixel                           # then until the guest's processes are quiet

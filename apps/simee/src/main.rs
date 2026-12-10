@@ -286,7 +286,8 @@ enum Cmd {
         /// iOS runtime (`tooling setup`).
         #[arg(long)]
         install: bool,
-        /// With --install, take the confirmation as given (scripts).
+        /// With --install, take the confirmation of an Android system image as given (scripts). An iOS
+        /// runtime's setup plan is always shown and asked of a person.
         #[arg(long, short = 'y', requires = "install")]
         yes: bool,
         /// Boot the device once it is made and wait for it, as `simee boot` does.
