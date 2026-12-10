@@ -330,6 +330,8 @@ fn flatten<'a>(value: &'a Plist, out: &mut Vec<Flat<'a>>) -> Result<usize, Strin
             let values = entries.iter().map(|(_, v)| flatten(v, out)).collect::<Result<Vec<_>, _>>()?;
             out[at] = Flat::Dict(keys, values);
         }
+        // A keyed archive's reference is written back as read (`swcd`'s database, #3052).
+        Plist::Other { native: "uid", raw } if raw.parse::<u64>().is_ok() => out.push(Flat::Leaf(value)),
         Plist::Other { native, .. } => return Err(format!("a plist `{native}` can't be written")),
         leaf => out.push(Flat::Leaf(leaf)),
     }
@@ -416,7 +418,13 @@ fn leaf(out: &mut Vec<u8>, value: &Plist) {
             out.extend_from_slice(bytes);
         }
         Plist::String(s) => string(out, s),
-        // Containers and `Other` never reach here (`flatten`).
+        Plist::Other { native: "uid", raw } => {
+            let n: u64 = raw.parse().unwrap_or(0);
+            let size = size_for(n);
+            out.push(0x80 | (size as u8 - 1));
+            push_be(out, n, size);
+        }
+        // Containers and any other `Other` never reach here (`flatten`).
         Plist::Array(_) | Plist::Dict(_) | Plist::Other { .. } => {}
     }
 }
@@ -588,8 +596,19 @@ mod tests {
     #[test]
     fn what_has_no_plist_form_is_refused() {
         assert_eq!(from_pref(&PrefValue::StringSet(["a".to_owned()].into())).expect_err("set"), "a `string_set` has no property-list form");
-        let other = Plist::Other { native: "uid", raw: "3".into() };
-        assert_eq!(encode(&Plist::Array(vec![other])).expect_err("uid"), "a plist `uid` can't be written");
+        let other = Plist::Other { native: "set", raw: "2 items".into() };
+        assert_eq!(encode(&Plist::Array(vec![other])).expect_err("set"), "a plist `set` can't be written");
+    }
+
+    /// A keyed archive's references (`swcd`'s database, #3052) are written back as read, in one
+    /// to eight bytes.
+    #[test]
+    fn a_keyed_archives_references_round_trip() {
+        let uid = |n: u64| Plist::Other { native: "uid", raw: n.to_string() };
+        let v = Plist::Dict(vec![("root".into(), uid(1)), ("objects".into(), Plist::Array(vec![uid(0), uid(300), uid(70_000)]))]);
+        assert_eq!(decode(&encode(&v).expect("encoded")).expect("decoded"), v);
+        let bad = Plist::Other { native: "uid", raw: "x".into() };
+        assert!(encode(&bad).is_err(), "a reference that isn't a number");
     }
 
     #[test]

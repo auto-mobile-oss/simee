@@ -126,6 +126,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("ime_action", Platform::Android, Support::Since(30), Support::All),
     ("ime_action", Platform::Ios, Support::All, Support::Missing),
     ("app_links", Platform::Android, Support::Since(31), Support::All),
+    // `app_links` on iOS (#3052). Native: swcd's database (`swc.db`) read and written in process,
+    // swcd stopped around a write. Stock is missing: simctl has no associated-domains command.
+    ("app_links", Platform::Ios, Support::All, Support::Missing),
     // `settle {ready: "ui"}` (#2485): how SpringBoard's screen is waited for on a booted device
     // (the quiet wait has one path). Native: reads through observe's accessibility helper until
     // SpringBoard's tree holds a labeled button. Stock: `simctl bootstatus -b`, then `simctl io
