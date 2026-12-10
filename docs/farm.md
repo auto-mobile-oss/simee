@@ -193,12 +193,17 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 83 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 86 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 ~15 poster extensions it keeps alive (~30-45 MB footprint each), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
-indexers, accessibility asset downloads (with the speech units they start) and Apple Media Services accounts.
+indexers, accessibility asset downloads (with the speech units they start), Apple Media Services accounts,
+Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd) and Biome's
+activity streams (biomed). Those last three were checked by booting, settling, the AutoMobile harness, and
+launching Settings and Maps on iOS 27.2 only; media playback, Now Playing, alarms and timers, and iOS 26.5
+and 18.6 were not exercised with them off. An app under test that needs one of these should boot without
+`slim`.
 The list, each job's rationale and safety note, and what was kept on purpose are a table, `SLIM`
 and `KEPT` in `crates/sim-trace/src/launchd_profiles.rs` ([ios.md](ios.md#launchd-job-profiles)).
 
