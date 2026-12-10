@@ -111,6 +111,44 @@ struct Output {
     png_depth: u32,
 }
 
+/// What macOS, which reports no available figure, has free: its free percent of the total.
+fn free_of(m: &sim_host::Memory) -> Option<u64> {
+    m.free_percent.map(|pct| (m.total_bytes as f64 * pct / 100.0) as u64)
+}
+
+/// How many frames are drawn at once.
+fn render_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from).clamp(1, MAX_THREADS)
+}
+
+/// What the encoder of `codec` holds a pixel at, bytes: its input picture, its YUV copy and its
+/// reference frames. The master codecs take 16-bit pictures, so they hold more.
+fn encoder_pixel_bytes(codec: Codec) -> u64 {
+    match codec {
+        Codec::H264 => 8,
+        Codec::Hevc10 | Codec::ProRes4444 | Codec::ProRes4444Xq => 16,
+    }
+}
+
+/// Whether the take fits in `available` bytes of the host's memory (none if unreadable): refused
+/// before a frame is drawn, with what it needs and what lowers it.
+fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
+    let video = if out.path.is_some() { encoder_pixel_bytes(out.codec) } else { 0 };
+    let peak = record::peak_memory_bytes(out.size, out.supersample, render_threads(), out.png_depth == 16, video);
+    record::fits_in_memory(peak, available).map_err(|most| {
+        format!(
+            "this take needs about {} MB of memory ({}x{}, `output.supersample` {}, {} drawn at once) and this host has {} MB it may use: \
+             lower `output.supersample`, `output.width` and `output.height`, or close what is running",
+            peak >> 20,
+            out.size.0,
+            out.size.1,
+            out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+            render_threads(),
+            most >> 20
+        )
+    })
+}
+
 fn source_of(p: &Value) -> Result<Source, String> {
     match p.get("source") {
         None | Some(Value::Null) => Ok(Source::Synthetic),
@@ -207,6 +245,9 @@ fn output_of(p: &Value) -> Result<Output, String> {
     if rate != Rate::Auto && path.is_none() {
         return Err("`output.bitrate` and `output.crf` set the video's quality: give `output.path` too".into());
     }
+    if named.is_some() && path.is_none() {
+        return Err("`output.codec` is the video's codec: give `output.path` too (a PNG sequence has no codec)".into());
+    }
     if let Some(p) = &path
         && named.is_some()
         && !p.to_ascii_lowercase().ends_with(&format!(".{}", codec.extension()))
@@ -270,6 +311,11 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     if let Some(dir) = &out.frames_dir {
         dir_ready(dir)?;
+    }
+    admit_memory_on(&out, sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m))))?;
+    if out.path.is_some() {
+        // Before the dry run's return: it must refuse what the real encode would.
+        offline::check_rate(out.rate).map_err(|e| format!("`output.crf`: {e}"))?;
     }
     if out.path.is_some() && out.codec != Codec::H264 {
         out.codec
@@ -486,7 +532,7 @@ fn render(
         None => None,
     };
     let mut dropped = 0u64;
-    let threads = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, MAX_THREADS);
+    let threads = render_threads();
     let mut rendered = 0u64;
     for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
         let (first, chunk) = batch;
