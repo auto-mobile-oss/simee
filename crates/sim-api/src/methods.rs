@@ -1117,10 +1117,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with \
          `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` \
          (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content \
-         state) beside it; cold reboots the device before each start and waits for its CPU to settle (every cache inside the \
-         simulator dropped), warm starts the app once and terminates it before each start, hot starts it once and presses Home \
-         before each start (a start that finds a new process fails). Launches, terminates, presses Home and (cold, iOS) reboots \
-         the device; the method is in [benchmarks.md](benchmarks.md#methods-app-start-timing)",
+         state) beside it; cold terminates the app if it runs and waits until its process is gone, so the timed launch starts it \
+         (the device is never rebooted); warm does the same after one untimed launch in the call, so the two differ only in the \
+         first start (cold's is the call's first launch of the app, warm's follows the untimed one with the app's files in the \
+         host's page cache; every later start of either follows the previous start's launch and terminate, and a simulator has no \
+         cache of one app to drop); hot starts it once and presses Home before each start (a start that finds a new process \
+         fails). Launches, terminates and presses Home on the device; the method is in \
+         [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
     ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
     (

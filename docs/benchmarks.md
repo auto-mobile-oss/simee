@@ -1572,11 +1572,14 @@ launch time:
   alike for Settings (issue #2968) while its first Core Animation commit came 2.5 s in. The screen is still
   read: its first change is `os_transition_median_ms` and its last change before it held still for
   `settle_ms` is `screen_settled_median_ms`, which becomes the answer (the `method` says so) on a
-  runtime that logs no content state. Cold reboots the device before each start (`shutdown`, then
-  `boot {settle: true}`): only that drops what the simulator keeps for an app (the daemons it
-  warmed, SpringBoard's and RunningBoard's state); the host's file cache, which every simulator
-  shares, stays warm and can't be dropped without root. Warm starts the app once untimed, then
-  terminates it before each start: no process, everything else warm. Hot starts it once, then
+  runtime that logs no content state. Cold never reboots the device: before each start it
+  terminates the app if it runs and waits until the app's process has left the device, so the timed
+  launch starts it. Warm does the same after one untimed launch in the call, and that is the only
+  difference: cold's first start is the call's first launch of the app, warm's follows the untimed
+  one (the app's files in the host's page cache), and every later start of either kind follows the
+  previous start's launch and terminate. A simulator keeps no cache of one app that can be dropped
+  short of a reboot (the daemons it warmed, SpringBoard's and RunningBoard's state), and the host's
+  file cache, which every simulator shares, can't be dropped without root. Hot starts it once, then
   presses Home before each start and fronts it with `launch {restart: false}`; a start that finds a
   new process (the system ended the backgrounded app) fails rather than being counted as hot. The
   number is not comparable with Android's `TotalTime`: it includes the `launch` call's own time.

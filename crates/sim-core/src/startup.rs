@@ -21,11 +21,14 @@ use std::time::Duration;
 /// Which start is timed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// No process: the app is stopped first (iOS: and its caches the device keeps are dropped,
-    /// [`Kind::drops_caches`]).
+    /// No process: the app is stopped first and the start creates it. iOS: the device is not
+    /// rebooted; the app's process is ended (if it runs) and gone before the start, and nothing of
+    /// the app was launched in this call before the first start ([`Kind::launches_first`]).
     Cold,
-    /// Android: the process lives but its activity is gone (after Back). iOS has no such state: the
-    /// process is stopped but everything it warmed is kept (the app ran just before).
+    /// Android: the process lives but its activity is gone (after Back). iOS has no such state and
+    /// no cache a simulator can drop for one app, so warm is cold after one untimed launch in this
+    /// call (its files in the host's page cache): only the first start differs, as every later
+    /// start of either kind follows the previous start's launch and terminate.
     Warm,
     /// The app is in the background and is brought forward (after Home): no process starts.
     Hot,
@@ -59,9 +62,10 @@ impl Kind {
         self != Kind::Hot
     }
 
-    /// iOS: whether the caches the device keeps for the app are dropped before the timed launch.
-    pub fn drops_caches(self) -> bool {
-        self == Kind::Cold
+    /// iOS: whether the app is launched once, untimed, before the first timed start (warm and
+    /// hot; cold's first start is the first launch of the app in the call).
+    pub fn launches_first(self) -> bool {
+        self != Kind::Cold
     }
 
     /// iOS: whether the timed launch must find the process it left running, as a hot start does:
@@ -387,9 +391,12 @@ mod tests {
 
     #[test]
     fn each_ios_kind_prepares_its_own_start() {
-        assert!(Kind::Cold.stops_process() && Kind::Cold.drops_caches() && !Kind::Cold.keeps_process());
-        assert!(Kind::Warm.stops_process() && !Kind::Warm.drops_caches() && !Kind::Warm.keeps_process());
-        assert!(!Kind::Hot.stops_process() && !Kind::Hot.drops_caches() && Kind::Hot.keeps_process());
+        // Cold: nothing of the app launched in this call before the first timed start, and the
+        // device is never rebooted: the app's process is ended and the start creates it.
+        assert!(Kind::Cold.stops_process() && !Kind::Cold.launches_first() && !Kind::Cold.keeps_process());
+        // Warm: the same start, after one untimed launch in this call.
+        assert!(Kind::Warm.stops_process() && Kind::Warm.launches_first() && !Kind::Warm.keeps_process());
+        assert!(!Kind::Hot.stops_process() && Kind::Hot.launches_first() && Kind::Hot.keeps_process());
     }
 
     #[test]

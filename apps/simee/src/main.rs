@@ -854,7 +854,7 @@ enum Cmd {
     StartupTime {
         device: String,
         bundle_id: String,
-        /// cold (the default; on iOS it reboots the device before each start), warm or hot.
+        /// cold (the default; on iOS the app is terminated, never the device rebooted), warm or hot.
         #[arg(long, default_value = "cold")]
         kind: String,
         #[arg(long, default_value_t = 5)]

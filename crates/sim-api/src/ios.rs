@@ -2185,6 +2185,25 @@ fn terminate_found_nothing(error: &str) -> bool {
     error.contains("found nothing to terminate") || error.contains("no such process")
 }
 
+/// How long `startup_time` waits for a terminated app's process to leave the device's tree.
+const APP_GONE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Waits until `bundle` has no process on `device`, so the next launch starts one.
+fn wait_app_gone(device: &Device, bundle: &str) -> Result<(), String> {
+    let udid = device.udid();
+    let deadline = Instant::now() + APP_GONE_TIMEOUT;
+    loop {
+        let Ok(pid) = app_pid(&device_tree(&udid)?, &json!({"bundle_id": bundle})) else { return Ok(()) };
+        if Instant::now() >= deadline {
+            return Err(format!("{bundle} (pid {pid}) was terminated but still ran {} s later", APP_GONE_TIMEOUT.as_secs()));
+        }
+        if crate::call_canceled() {
+            return Err("canceled: startup_time was canceled".to_owned());
+        }
+        sleep(Duration::from_millis(20));
+    }
+}
+
 /// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
 pub(crate) fn startup_options(p: &Value) -> Result<(Duration, Duration), String> {
     let (settle, timeout) =
@@ -2254,11 +2273,13 @@ impl ReadyLog {
 /// with). The screen is watched too ([`sim_core::startup::FirstContent`]): its first change is the
 /// system's launch animation (`os_transition_median_ms`), and its last change before it held
 /// still is `screen_settled_median_ms`, the answer on a runtime that logs no content state.
-/// Cold reboots the device before each start (waiting for it to boot and its CPU to settle), which
-/// drops every cache inside the simulator: the app's process, the daemons it warmed, SpringBoard's
-/// state; the host's file cache, which a simulator shares, stays warm. Warm starts the app once
-/// untimed, then terminates it before each start. Hot starts it once, then presses Home before each
-/// start and fronts it with `launch`'s `restart: false`, refusing a start that found a new process.
+/// Cold and warm terminate the app before each start and wait until its process is gone, so the
+/// timed launch creates it; the device is never rebooted. Warm first starts the app once untimed,
+/// so the two differ only in the first timed start: cold's is the first launch of the app in the
+/// call, warm's follows that untimed launch (the app's files in the host's page cache); every later
+/// start of either kind follows the previous start's launch and terminate. A simulator has no cache
+/// of one app to drop. Hot starts it once, then presses Home before each start and fronts it with
+/// `launch`'s `restart: false`, refusing a start that found a new process.
 fn startup_time(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (bundle, kind, runs) = crate::startup::options(p)?;
     let (settle, timeout) = startup_options(p)?;
@@ -2327,25 +2348,18 @@ fn startup_runs(
     let mut running = None;
     let mut timed = Vec::with_capacity(runs);
     for run in 0..runs {
-        if run == 0 && !kind.drops_caches() {
+        if run == 0 && kind.launches_first() {
             // Warm and hot time a process (or a start) the system has seen just before.
             running = launch(s, true)?;
             rest(s)?;
         }
-        if kind.drops_caches() {
-            // The simulator's caches go only with its processes: a reboot, then a quiet device.
-            with(s, "shutdown", json!({}))?;
-            with(s, "boot", json!({"settle": true}))?;
-            // The stream ended with the device's processes.
-            if let Some(log) = log.take() {
-                log.stop();
-            }
-        } else if kind.stops_process() {
+        if kind.stops_process() {
             // An app that isn't running is already stopped: the start is the same.
             match with(s, "terminate", json!({})) {
                 Err(e) if terminate_found_nothing(&e) => {}
                 other => other.map(|_| ())?,
             }
+            wait_app_gone(device, bundle)?;
         } else {
             with(s, "button", json!({"button": "home"}))?;
         }
