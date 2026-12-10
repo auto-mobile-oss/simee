@@ -118,6 +118,7 @@ pub mod kernel;
 pub mod keyboard_layout;
 pub mod keys;
 pub mod launch;
+pub mod launchctl_helper;
 pub mod launchd;
 pub use sim_trace::launchd_profiles;
 pub mod link;
