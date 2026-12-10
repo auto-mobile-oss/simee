@@ -200,6 +200,8 @@ const NO_PLATFORM: &str = "server-driven experiments and model downloads; an app
 const FITNESS: &str = "Fitness: activity sharing, awards, Fitness+ (healthd is off already)";
 const LATE12: &str = "with the 11 others added with it: a clone settled in 20.1 s against 33.2 s, 82 against 112 CPU-s to settle \
                       (iOS 27.2, foreground; docs/farm.md)";
+// #2735's smoke run (iOS 27.2, iPhone 17 Pro, loaded host; docs/farm.md): a settled slim clone 747 MB and 92 processes
+// against 666-677 MB and 81-83 with the four below off. Each job's own footprint, with what stopped with it, is its entry's.
 
 /// The `slim` profile: daemons that burn CPU or memory on an idle booted device and that no
 /// AutoMobile tool or simee method needs (measured on iOS 27.2 and 18.6, iPhone 17; docs/farm.md).
@@ -346,6 +348,32 @@ pub const SLIM: &[Job] = &[
         "1.8 CPU-s in a slim clone's first 13 minutes (iOS 27.2, N=1, #199)",
         "the Screen Time settings pane",
     ),
+    measured(
+        "com.apple.searchd",
+        "Spotlight's CoreSpotlight index, which nothing a test drives searches",
+        "10.5 MB; with the four of #2735 off, fileproviderd (6.3) and filecoordinationd (3.7) no longer start either (phys_footprint of a settled slim clone, median of 3 against 3; smoke numbers, iOS 27.2, loaded host, #2735)",
+        "Spotlight search results and apps' CoreSpotlight indexing; the Spotlight pill still opens",
+    ),
+    measured(
+        "com.apple.fileindexerd",
+        "Spotlight's file indexer, beside searchd",
+        "6.3 MB (phys_footprint of a settled slim clone, median of 3 against 3; smoke numbers, iOS 27.2, loaded host, #2735)",
+        "Spotlight search of files",
+    ),
+    measured(
+        "com.apple.accessibility.axassetsd",
+        "accessibility asset downloads, and with it the three speech-synthesis units (MacinTalk, Siri and Maui AUSP) \
+         that start at boot",
+        "10.4 MB, and 22.4 MB for the three speech units (phys_footprint of a settled slim clone, median of 3 against 3; smoke numbers, iOS 27.2, loaded host, #2735)",
+        "VoiceOver and Spoken Content voice downloads and speech; the accessibility tree AutoMobile reads stays \
+         (AccessibilityUIServer is kept)",
+    ),
+    measured(
+        "com.apple.amsaccountsd",
+        "Apple Media Services accounts, with no Apple Account on a test device (amsengagementd is off already)",
+        "9.2 MB, and SetStoreUpdateService (5.2) no longer starts (phys_footprint of a settled slim clone, median of 3 against 3; smoke numbers, iOS 27.2, loaded host, #2735)",
+        NO_ACCOUNT,
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -448,7 +476,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 80);
+        assert_eq!(SLIM.len(), 84);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -468,9 +496,31 @@ mod tests {
             "com.apple.ScreenTimeSettingsAgent",
         ];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[74..], tail);
-        assert!(SLIM[74..].iter().all(|j| !j.saves.is_empty()));
+        assert_eq!(labels[74..80], tail);
+        assert!(SLIM[74..80].iter().all(|j| !j.saves.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
+    }
+
+    #[test]
+    fn the_four_jobs_ranked_by_footprint_are_the_tables_tail() {
+        // #2735: a settled slim clone's remaining daemons ranked by phys_footprint (iOS 27.2); these
+        // four booted, settled and kept the accessibility tree and taps working without them. The
+        // other five tried with them (rapportd, familycircled, syncdefaultsd, clipserviced,
+        // nanoregistryd) left CoreSimulator's boot status unfinished, so they stay on.
+        let tail = ["com.apple.searchd", "com.apple.fileindexerd", "com.apple.accessibility.axassetsd", "com.apple.amsaccountsd"];
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[80..], tail);
+        assert!(SLIM[80..].iter().all(|j| !j.saves.is_empty()));
+        assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
+        for kept in [
+            "com.apple.rapportd",
+            "com.apple.familycircled",
+            "com.apple.syncdefaultsd",
+            "com.apple.ClipServices.clipserviced",
+            "com.apple.nanoregistryd",
+        ] {
+            assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
+        }
     }
 
     #[test]
