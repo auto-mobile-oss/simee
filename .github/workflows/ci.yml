@@ -126,6 +126,7 @@ jobs:
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
       - run: python3 scripts/check-map.py
+      - run: python3 scripts/check-porting-map.py
       # The sim-core module coupling scan (#2634), on a fixture tree.
       - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
