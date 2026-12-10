@@ -4,14 +4,13 @@
 use std::process::{Command, Output};
 
 fn emu(args: &[&str]) -> Output {
-    let home = std::env::temp_dir().join(format!("emu-renderer-override-{}", std::process::id()));
-    std::fs::create_dir_all(&home).expect("home");
+    let home = sim_core::scratch::Scratch::new("emu-renderer-override");
     Command::new(env!("CARGO_BIN_EXE_emu"))
         .args(args)
         .env("SIMEE_RENDERER", home.join("nowhere"))
         .env("ANDROID_HOME", home.join("sdk"))
         .env("ANDROID_AVD_HOME", home.join("avd"))
-        .env("HOME", &home)
+        .env("HOME", home.path())
         .env_remove("ANDROID_SDK_ROOT")
         .output()
         .expect("emu runs")

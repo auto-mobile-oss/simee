@@ -275,9 +275,9 @@ fn hashes_match_debugfs() {
         eprintln!("SKIP: e2fsprogs not found");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("emu-ext4-hash-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let img = dir.join("img");
+    let dir = HashDir(std::env::temp_dir().join(format!("emu-ext4-hash-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).expect("dir");
+    let img = dir.0.join("img");
     let (ok, out) = run(Command::new(&t.mke2fs).args(["-q", "-F", "-t", "ext4"]).arg(&img).arg("8M"));
     assert!(ok, "{out}");
     let seed = "5e8f1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -297,5 +297,13 @@ fn hashes_match_debugfs() {
             assert_eq!(dx_hash(word.as_bytes(), v, words).expect("hash"), theirs & !1, "{name} {word}: {out}");
         }
     }
-    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Removes the directory of `hashes_match_debugfs` on every path: a skip or a failed assertion too (#2754).
+struct HashDir(std::path::PathBuf);
+
+impl Drop for HashDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
