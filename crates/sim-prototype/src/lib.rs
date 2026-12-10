@@ -14,6 +14,7 @@ pub mod events;
 mod fields;
 mod gates;
 pub mod json;
+mod links;
 mod object_rules;
 pub mod patch;
 mod platform;
@@ -30,5 +31,6 @@ mod state_types;
 mod strings;
 mod template;
 pub mod validate;
+mod widgets;
 
 pub use validate::{ValidationError, ValidationOptions, validate_spec, validate_spec_bytes, validate_value};
