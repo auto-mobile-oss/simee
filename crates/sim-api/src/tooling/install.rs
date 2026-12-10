@@ -148,6 +148,28 @@ pub struct InstallView<'a> {
     pub env_accepts: bool,
 }
 
+/// The license gate of a download (#3029), shared by `tooling_install` and `tooling_stage`: how it
+/// was accepted, or the `needs_license` result naming the license and the next action. A person is
+/// never asked here (an API call has no terminal): the CLI asks and repeats the call.
+pub(super) fn license_check(
+    root: &Path,
+    t: &Terms,
+    accept: bool,
+    env: bool,
+    id: &str,
+    package: &str,
+    rev: &str,
+) -> Result<license::Via, Value> {
+    let mut consent = Consent { flag: accept, env, how: "`accept_android_sdk_license: true`", ask: None };
+    license::require(root, t, &mut consent).map_err(|e| {
+        result(
+            id,
+            "needs_license",
+            json!({"reason": e.to_string(), "package": package, "revision": rev, "license": {"id": t.id, "name": t.name, "url": t.url}}),
+        )
+    })
+}
+
 /// The result of an item the SDK already has.
 fn have(id: &str, what: String) -> Value {
     result(id, "have", json!({"reason": format!("already installed ({what})")}))
@@ -238,13 +260,9 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
     // never asked here (there is no terminal on an API call), the CLI asks and repeats the call.
     let mut via = None;
     if let Some(t) = &terms {
-        let mut consent = Consent { flag: o.accept_license, env: h.env_accepts, how: "`accept_android_sdk_license: true`", ask: None };
-        match license::require(h.sdk.root(), t, &mut consent) {
+        match license_check(h.sdk.root(), t, o.accept_license, h.env_accepts, item, &d.path, &rev) {
             Ok(v) => via = Some(v),
-            Err(e) => {
-                let fields = json!({"reason": e.to_string(), "package": d.path, "revision": rev, "license": {"id": t.id, "name": t.name, "url": t.url}});
-                return result(item, "needs_license", fields);
-            }
+            Err(refused) => return refused,
         }
     }
     // The SDK root is made on the first write, not for a dry run or a refusal.

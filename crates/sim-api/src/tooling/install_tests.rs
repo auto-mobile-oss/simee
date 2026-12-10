@@ -191,6 +191,7 @@ fn a_package_under_another_license_names_that_license() {
         id: "android-sdk-preview-license".into(),
         name: "Preview License Agreement".into(),
         url: "https://example.com/sys-img.xml".into(),
+        digest: None,
     };
     v.terms = &preview;
     let accepted_the_sdk_one = {

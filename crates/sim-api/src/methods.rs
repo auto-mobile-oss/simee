@@ -115,14 +115,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
          (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person \
          says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks \
-         room (the archive, its unpacked copy and a margin). A complete stage is reused and a partial download resumes. Per item \
-         `status`: `staged`, `needs_confirmation`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
+         room (the archive, its unpacked copy and a margin). Android downloads also need the package's license accepted, as \
+         `tooling_install` says (#3029): without `accept_android_sdk_license: true`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` or an \
+         acceptance remembered for the SDK root an item is `needs_license`, naming the license and its URL, and nothing is \
+         downloaded. A complete stage is reused and a partial download resumes. Per item \
+         `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
          each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \

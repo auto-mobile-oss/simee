@@ -231,6 +231,8 @@ impl Changing {
             sdk,
             avd_home: &self.env.avd_home,
             state: &self.state,
+            terms: |sdk, d| sdk.terms_of(d),
+            env_accepts: emu_sdk::license::env_accepts(),
             // Fresh each time: the processes are listed again, so a device that started or stopped
             // since the last look is seen.
             inventory: Box::new(|| inventory(&scan_for(&self.env, Sizes::None).0, None).unwrap_or_else(|_| json!({"items": []}))),

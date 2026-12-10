@@ -74,9 +74,16 @@ fn ask_lines(lines: &[String], yes: bool, ask: Ask) -> Result<bool> {
     }
 }
 
-/// A `tooling_install` reply: its items that wait for a license are asked about once, then
-/// installed with `params` plus the acceptance; what the first call did stays in the result.
-pub fn accept(mut r: Value, params: &mut Value, yes: bool, call: &mut dyn FnMut(&str, Value) -> Result<Value>, ask: Ask) -> Result<Value> {
+/// A `tooling_install` or `tooling_stage` reply: its items that wait for a license are asked about
+/// once, then repeated with `params` plus the acceptance; what the first call did stays in the result.
+pub fn accept(
+    method: &str,
+    mut r: Value,
+    params: &mut Value,
+    yes: bool,
+    call: &mut dyn FnMut(&str, Value) -> Result<Value>,
+    ask: Ask,
+) -> Result<Value> {
     if !ask_for(&r, yes, ask)? {
         return Ok(r);
     }
@@ -84,7 +91,7 @@ pub fn accept(mut r: Value, params: &mut Value, yes: bool, call: &mut dyn FnMut(
     let done: Vec<Value> = r["results"].as_array().into_iter().flatten().filter(|i| i["status"] != "needs_license").cloned().collect();
     params["accept_android_sdk_license"] = json!(true);
     params["items"] = json!(ids);
-    r = call("tooling_install", params.clone())?;
+    r = call(method, params.clone())?;
     if let Some(results) = r["results"].as_array_mut() {
         results.splice(0..0, done);
     }
@@ -117,6 +124,7 @@ mod tests {
         let mut calls = Vec::new();
         let mut params = json!({"api": "36"});
         let out = accept(
+            "tooling_install",
             reply(),
             &mut params,
             false,
@@ -144,28 +152,57 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_repeats_as_a_stage() {
+        let mut calls = Vec::new();
+        let r = json!({"results": [{"id": "platform-tools", "status": "needs_license", "license": {"id": "android-sdk-license",
+            "name": "Android Software Development Kit License Agreement", "url": "https://developer.android.com/studio/terms"}}]});
+        accept(
+            "tooling_stage",
+            r,
+            &mut json!({"confirm": true}),
+            false,
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(json!({"results": []}))
+            },
+            &mut |_| Ok(Some(true)),
+        )
+        .expect("accepted");
+        assert_eq!(calls[0].0, "tooling_stage");
+        assert_eq!(
+            (calls[0].1["accept_android_sdk_license"].clone(), calls[0].1["items"].clone()),
+            (json!(true), json!(["platform-tools"]))
+        );
+    }
+
+    #[test]
     fn no_terminal_refuses_naming_the_flag_and_the_license() {
-        let e = accept(reply(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| Ok(None)).expect_err("refused").to_string();
+        let e = accept("tooling_install", reply(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| Ok(None))
+            .expect_err("refused")
+            .to_string();
         assert!(e.contains("--accept-android-sdk-license") && e.contains("SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1"), "{e}");
         assert!(e.contains("android-sdk-license") && e.contains("https://developer.android.com/studio/terms"), "{e}");
     }
 
     #[test]
     fn yes_is_no_acceptance_and_never_prompts() {
-        let e = accept(reply(), &mut json!({}), true, &mut |_, _| panic!("no call"), &mut |_| panic!("no prompt")).expect_err("refused");
+        let e = accept("tooling_install", reply(), &mut json!({}), true, &mut |_, _| panic!("no call"), &mut |_| panic!("no prompt"))
+            .expect_err("refused");
         assert!(e.to_string().contains("--accept-android-sdk-license"), "{e}");
     }
 
     #[test]
     fn a_no_downloads_nothing() {
-        let e = accept(reply(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| Ok(Some(false))).expect_err("declined");
+        let e = accept("tooling_install", reply(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| Ok(Some(false)))
+            .expect_err("declined");
         assert!(e.to_string().contains("nothing was downloaded"), "{e}");
     }
 
     #[test]
     fn a_reply_without_a_license_wait_passes_through() {
         let r = json!({"results": [{"id": "platform-tools", "status": "installed"}]});
-        let out = accept(r.clone(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| panic!("no prompt")).expect("through");
+        let out = accept("tooling_install", r.clone(), &mut json!({}), false, &mut |_, _| panic!("no call"), &mut |_| panic!("no prompt"))
+            .expect("through");
         assert_eq!(out, r);
     }
 
