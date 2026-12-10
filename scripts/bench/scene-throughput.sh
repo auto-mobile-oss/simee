@@ -75,7 +75,9 @@ rows = [
     ("peak memory, MB", j["peak_rss_mb"]),
 ]
 for metric, value in rows:
-    print(f"{metric}\t{value}")
+    # No peak memory off Linux: leave the row out rather than report 0.
+    if value is not None:
+        print(f"{metric}\t{value}")
 ' "$json" | while IFS=$'\t' read -r metric value; do bench_sample "$arm" "$metric" "$value"; done
   done
 done

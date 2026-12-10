@@ -97,22 +97,22 @@ fn run() -> Result<(), String> {
         let render = started.elapsed().as_secs_f64();
         println!(
             "{{\"width\":{},\"height\":{},\"fps\":{fps},\"seconds\":{seconds},\"frames\":{frames},\"supersample\":{ss},\"depth\":{depth},\
-             \"threads\":{threads},\"render_seconds\":{render:.3},\"render_s_per_output_s\":{:.3},\"frames_per_s\":{:.3},\"peak_rss_mb\":{:.1}}}",
+             \"threads\":{threads},\"render_seconds\":{render:.3},\"render_s_per_output_s\":{:.3},\"frames_per_s\":{:.3},\"peak_rss_mb\":{}}}",
             size.0,
             size.1,
             render / f64::from(seconds),
             f64::from(frames) / render,
-            peak_rss_mb()
+            peak_rss_mb().map_or_else(|| "null".to_owned(), |mb| format!("{mb:.1}"))
         );
     }
     Ok(())
 }
 
-/// The process's peak resident memory, MB (Linux's `VmHWM`; 0 elsewhere).
-fn peak_rss_mb() -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:").map(str::to_owned)))
-        .and_then(|l| l.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()))
-        .map_or(0.0, |kb| kb / 1024.0)
+/// The process's peak resident memory, MB: `getrusage`'s `ru_maxrss` is kilobytes on Linux and
+/// bytes on macOS, which std can't read without `unsafe`, so Linux reads `VmHWM` and elsewhere
+/// there is none (`null`, not 0).
+fn peak_rss_mb() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    Some(line.split_whitespace().next()?.parse::<f64>().ok()? / 1024.0)
 }

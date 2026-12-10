@@ -155,6 +155,8 @@ impl RgbaEncoder {
             keyframe_interval: Duration::from_secs_f64(f64::from(keyframe_every.max(1)) / f64::from(fps.max(1))),
             max_size: None,
             deterministic: true,
+            // A file made frame by frame keeps every frame, whatever the rate: a dropped one is a hole in the take.
+            skip_frames: false,
             ..crate::EncoderConfig::default()
         };
         imp::Inner::new(config).map(RgbaEncoder)
@@ -302,5 +304,75 @@ mod tests {
         assert!(a.1.is_some(), "a keyframe is out");
         assert_eq!(a.1, b.1, "parameter sets");
         assert!(a.0 == b.0, "access units");
+    }
+
+    #[test]
+    fn codecs_parse_by_name_and_the_master_ones_say_what_this_host_lacks() {
+        for c in [Codec::H264, Codec::Hevc10, Codec::ProRes4444, Codec::ProRes4444Xq] {
+            assert_eq!(Codec::parse(c.name()).expect("round trip"), c);
+        }
+        assert_eq!((Codec::H264.extension(), Codec::Hevc10.extension()), ("mp4", "mp4"));
+        assert_eq!((Codec::ProRes4444.extension(), Codec::ProRes4444Xq.extension()), ("mov", "mov"));
+        assert!(matches!(Codec::parse("av1"), Err(Error::InvalidInput(m)) if m.contains("prores_4444_xq")));
+        let hevc = Codec::Hevc10.check().expect_err("no HEVC Main 10 encoder");
+        assert!(matches!(&hevc, Error::Unsupported(m) if m.contains("HEVC Main 10") && m.contains("10-bit")), "{hevc}");
+        for prores in [Codec::ProRes4444, Codec::ProRes4444Xq] {
+            let e = prores.check().expect_err("no ProRes encoder");
+            assert!(matches!(&e, Error::Unsupported(m) if m.contains("ProRes")), "{e}");
+        }
+        assert_eq!(Codec::H264.check().is_ok(), available());
+    }
+
+    #[test]
+    fn a_rate_outside_its_limits_is_refused_before_an_encoder_is_asked() {
+        for bad in [Rate::Bitrate(99_999), Rate::Bitrate(240_000_001), Rate::Crf(52)] {
+            assert!(matches!(RgbaEncoder::with_rate((16, 16), 30, 30, bad), Err(Error::InvalidInput(_))), "{bad:?}");
+        }
+        // Where an encoder is built the rest is up to it; where none is, it says so rather than panicking.
+        let ok = RgbaEncoder::with_rate((16, 16), 30, 30, Rate::Bitrate(100_000));
+        assert_eq!(ok.is_ok(), available());
+        if !available() {
+            assert!(matches!(ok, Err(Error::Unsupported(_))));
+        }
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+    fn frames_at(rate: Rate) -> usize {
+        let size = (320, 240);
+        let mut e = RgbaEncoder::with_rate(size, 30, 30, rate).expect("encoder");
+        (0..30)
+            .map(|n| {
+                let pts = Duration::from_millis(u64::from(n) * 1000 / 30);
+                e.encode(&picture(n, size), size, pts, n == 0).expect("encode").len()
+            })
+            .sum()
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+    #[test]
+    fn a_take_keeps_every_frame_at_any_rate() {
+        // A busy picture at 100 kbit/s, and a crf of 0, are where a rate control skips frames.
+        for rate in [Rate::Crf(0), Rate::Crf(30), Rate::Bitrate(100_000), Rate::Auto] {
+            assert_eq!(frames_at(rate), 30, "{rate:?}");
+        }
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+    fn bytes_at(rate: Rate) -> usize {
+        let size = (320, 240);
+        let mut e = RgbaEncoder::with_rate(size, 30, 30, rate).expect("encoder");
+        (0..12)
+            .map(|n| {
+                let pts = Duration::from_millis(u64::from(n) * 1000 / 30);
+                e.encode(&picture(n, size), size, pts, n == 0).expect("encode").iter().map(|u| u.data.len()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
+    #[test]
+    fn a_lower_crf_and_a_higher_bitrate_both_make_a_larger_file() {
+        assert!(bytes_at(Rate::Crf(10)) > bytes_at(Rate::Crf(40)), "crf 10 keeps more than crf 40");
+        assert!(bytes_at(Rate::Bitrate(20_000_000)) > bytes_at(Rate::Bitrate(200_000)), "20 Mbit/s keeps more than 200 kbit/s");
     }
 }

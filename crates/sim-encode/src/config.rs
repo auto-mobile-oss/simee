@@ -45,6 +45,9 @@ pub struct EncoderConfig {
     /// sets the size, not a budget. OpenH264 holds the quantizer at this value (it has no CRF mode,
     /// which also adapts it to the scene); VideoToolbox has no such mode and refuses it.
     pub crf: Option<u8>,
+    /// Let the rate control drop a frame to stay under the bitrate. A live stream wants it; a file
+    /// made frame by frame (a master) wants every frame, so it turns this off. OpenH264 only.
+    pub skip_frames: bool,
 }
 
 impl Default for EncoderConfig {
@@ -59,6 +62,7 @@ impl Default for EncoderConfig {
             max_size: None,
             deterministic: false,
             crf: None,
+            skip_frames: true,
         }
     }
 }

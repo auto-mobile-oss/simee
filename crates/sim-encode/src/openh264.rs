@@ -140,7 +140,7 @@ impl OpenH264Encoder {
             .qp(self.config.crf.map_or_else(QpRange::default, |q| QpRange::new(q.min(51), q.min(51))))
             .bitrate(BitRate::from_bps(self.bitrate))
             .max_frame_rate(FrameRate::from_hz(self.config.fps as f32))
-            .skip_frames(true)
+            .skip_frames(self.config.skip_frames)
             .profile(match self.config.profile {
                 Profile::ConstrainedBaseline => RawProfile::Baseline,
                 Profile::Main => RawProfile::Main,
