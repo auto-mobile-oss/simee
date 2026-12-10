@@ -6,13 +6,16 @@
 //!
 //! - **windows**: the share of the app windows both frames hold (system bars and the keyboard
 //!   don't count: they come and go on one screen);
-//! - **context**: the activity (Android) or view controller (iOS) of the focused window, else its
-//!   title, when both frames name one;
+//! - **context**: the view controller (iOS) of the focused window, else its title, when both
+//!   frames name one. Android's observe frames carry no activity today, only the window title (the
+//!   activity's label), so two activities that share a title are told apart by their controls
+//!   alone; a node's `activity` native field is read if a reader ever fills it;
 //! - **controls**: the Jaccard overlap of the interactive nodes' identifiers and roles, as sets,
 //!   so a list scrolled past other rows of the same kind still matches. Text is ignored unless
 //!   [`Options::keep_text`] adds each control's and heading's text to its key.
 //!
-//! A different platform, a different focused window (a dialog on top) or a different activity or
+//! A different platform, a different focused window among the app's own (a dialog on top; the
+//! keyboard and system windows taking focus don't count) or a different activity or
 //! view controller is never the same screen.
 //! Pure logic over [`ObserveFrame`]; it needs no device.
 
@@ -82,10 +85,13 @@ pub fn screen(a: &ObserveFrame, b: &ObserveFrame, opts: &Options) -> ScreenDiff 
     for w in &missing {
         reasons.push(format!("window closed: {}", describe(&w.kind, w.app.as_deref(), w.title.as_deref())));
     }
-    if let Some((before, after)) = &diff.focus {
-        let name =
-            |w: &Option<tree::WindowRef>| w.as_ref().map_or("none".to_owned(), |w| describe(&w.kind, w.app.as_deref(), w.title.as_deref()));
-        reasons.push(format!("focused window differs: {} against {}", name(before), name(after)));
+    // Focus is judged among the counted windows only: the keyboard or a system window taking it is
+    // not another screen (`tree`'s own focus compares every window).
+    let top = |f: &ObserveFrame| main_window(f).map(|w| (w.kind.clone(), w.app.clone()));
+    let focus_moved = top(a) != top(b);
+    if focus_moved {
+        let name = |f: &ObserveFrame| main_window(f).map_or("none".to_owned(), |w| describe(&w.kind, w.app.as_deref(), w.title.as_deref()));
+        reasons.push(format!("focused window differs: {} against {}", name(a), name(b)));
     }
 
     if let (Some(x), Some(y)) = (context(a), context(b)) {
@@ -111,7 +117,7 @@ pub fn screen(a: &ObserveFrame, b: &ObserveFrame, opts: &Options) -> ScreenDiff 
     let weight: f64 = parts.iter().map(|p| p.0).sum();
     // Nothing to compare (two empty frames) is the same: there is no evidence of a difference.
     let score = if weight > 0.0 { parts.iter().map(|p| p.0 * p.1).sum::<f64>() / weight } else { 1.0 };
-    let same = score >= opts.threshold && diff.focus.is_none() && !other_screen;
+    let same = score >= opts.threshold && !focus_moved && !other_screen;
     if same {
         reasons.clear();
     } else if reasons.is_empty() {

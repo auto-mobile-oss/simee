@@ -153,12 +153,59 @@ fn an_ios_view_controller_names_the_screen() {
     assert!(!d.same && d.reasons[0].contains("PSListController against PSGeneralController"), "{d:?}");
 }
 
+/// The search frame with the keyboard window holding focus and the app's window not.
+fn keyboard_focused(mut v: Value) -> Value {
+    for w in v["windows"].as_array_mut().unwrap() {
+        w["focused"] = json!(w["kind"] == "keyboard");
+    }
+    v
+}
+
 #[test]
-fn the_keyboard_opening_does_not_change_the_screen() {
-    let d = run(&load(IOS), &load(IOS_SEARCH));
-    // The search frame adds a keyboard window and moves focus to it; the list stays.
-    assert!(d.score > 0.7, "{d:?}");
-    assert!(!d.reasons.iter().any(|r| r.contains("window opened: keyboard")), "{d:?}");
+fn the_keyboard_taking_focus_does_not_change_the_screen() {
+    let search = load(IOS_SEARCH);
+    assert!(search["windows"].as_array().unwrap().iter().any(|w| w["kind"] == "keyboard"));
+    for typing in [search.clone(), keyboard_focused(search.clone())] {
+        let d = run(&load(IOS), &typing);
+        assert!(d.same, "{d:?}");
+        assert!(d.reasons.is_empty(), "{d:?}");
+        assert!(run(&typing, &load(IOS)).same);
+    }
+}
+
+#[test]
+fn a_system_window_taking_focus_does_not_change_the_screen() {
+    let mut v = load(API36);
+    let mut bar = v["windows"][0].clone();
+    bar["kind"] = json!("system");
+    bar["id"] = json!(50);
+    bar["app"] = json!("com.android.systemui");
+    bar["focused"] = json!(true);
+    v["windows"][0]["focused"] = json!(false);
+    v["windows"].as_array_mut().unwrap().push(bar);
+    let d = run(&load(API36), &v);
+    assert!(d.same, "{d:?}");
+}
+
+#[test]
+fn android_activities_that_share_a_title_are_told_apart_by_their_controls_only() {
+    // Observe gives Android no activity, so the title is all the context there is.
+    let a = load(API36);
+    let mut same_controls = a.clone();
+    same_controls["windows"][0]["hash"] = json!("another");
+    assert!(run(&a, &same_controls).same);
+    let mut other = a.clone();
+    nodes_mut(&mut other["windows"][0]["root"], &mut |n| {
+        if n["identifier"] == "com.android.settings:id/search_action_bar" {
+            n["identifier"] = json!("com.android.settings:id/other_bar");
+        }
+        if n["identifier"] == "com.android.settings:id/recycler_view" {
+            n["children"] = json!([]);
+        }
+    });
+    let d = run(&a, &other);
+    assert!(!d.same, "{d:?}");
+    assert!(d.reasons.iter().any(|r| r.contains("interactive elements differ")), "{d:?}");
 }
 
 #[test]
