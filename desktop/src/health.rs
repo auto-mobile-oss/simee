@@ -541,8 +541,11 @@ fn button(key: String, fix: &Fix, t: Theme) -> El {
         .child(text(label).font(type_::LABEL).color(t.text))
 }
 
-fn finding_row(f: &Finding, t: Theme) -> El {
-    let id = format!("{}-{}", f.area, f.id);
+/// `nth` is how many findings of the same area and id came before: the real `doctor` lists one
+/// id twice (a disk row for each volume), and element keys must be unique. The first keeps the
+/// plain key, so a key doesn't move when a second row appears.
+fn finding_row(f: &Finding, nth: usize, t: Theme) -> El {
+    let id = if nth == 0 { format!("{}-{}", f.area, f.id) } else { format!("{}-{}-{}", f.area, f.id, nth + 1) };
     let mark = el()
         .key(format!("health-status-{id}"))
         .size(18.0, 18.0)
@@ -593,8 +596,9 @@ pub fn body(s: &State, t: Theme) -> El {
         let mut g = col().key(format!("health-area-{area}")).w_full().gap(0.0).child(
             text(area_name(area)).key(format!("health-area-title-{area}")).font(type_::SECTION).color(t.text_secondary).padding(2.0),
         );
-        for f in rows {
-            g = g.child(finding_row(f, t));
+        for (i, f) in rows.iter().enumerate() {
+            let nth = rows[..i].iter().filter(|r| r.id == f.id).count();
+            g = g.child(finding_row(f, nth, t));
         }
         c = c.child(g);
     }
@@ -788,6 +792,30 @@ mod tests {
         assert_eq!(doc_url("docs/android.md#quick-start"), format!("{DOCS_BASE}docs/android.md#quick-start"));
         assert_eq!(doc_url("/docs/x.md"), doc_url("docs/x.md"));
         assert_eq!(Fix::Doc("d".into()).label(), "Open guide");
+    }
+
+    /// The real `doctor` reports the disk twice (devices, then downloads), both `free_space`.
+    #[test]
+    fn two_findings_with_one_id_get_distinct_keys() {
+        fn twice(s: &mut State) {
+            crate::sidebar::scene(s, PaneId::Health, false, true);
+            let mut v = fixture_mac();
+            let disk = v["findings"][6].clone();
+            v["findings"].as_array_mut().expect("findings").insert(7, disk);
+            s.health.report = Some(Report::parse(&v));
+        }
+        let mut rt = window(twice);
+        rt.poll = None;
+        let mut all: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("health-")).collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n, "every health key is unique");
+        for key in ["health-row-disk-free_space", "health-row-disk-free_space-2", "health-fix-disk-free_space-2"] {
+            assert!(info(&rt, key).is_some(), "{key}");
+        }
+        press(&mut rt, "health-fix-disk-free_space-2");
+        assert_eq!(rt.state.layouts.page, Some(PaneId::Tooling), "the second row's button works");
     }
 
     #[test]

@@ -283,7 +283,7 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 1. The inspector is for the selected device and nothing else (#1350 filters it by platform and
    form factor).
 2. Platform and host items are pages of the left pane's bottom group. It stays short (Resources,
-   Tooling, API, then Recordings and Camera sources when they become pages); past about five
+   Tooling, API, then Recordings, Camera sources and Health when they become pages); past six
    entries the group folds the pages into a disclosure.
 3. Configuration that is set once goes to a Settings window, not a pane.
 4. The grid (layout b) stays the fleet overview, as decided on #281.
@@ -297,8 +297,8 @@ until the grid's future is settled (#1351).
 Done in #1372: Recordings and a new Camera sources page join Tooling in every layout with a left
 pane. The Camera pane is split: it keeps the device's links and a list to link from, and the host
 camera permission, the catalog's previews and which devices use each source move to the Camera
-sources page. The bottom group is now Resources, Tooling, Recordings, Camera sources and API: five
-entries, so nothing folds yet; a sixth folds the pages under one "Host pages" disclosure
+sources page. The bottom group is now Resources, Tooling, Recordings, Camera sources, Health (#2382) and
+API: six entries (the limit was five until Health), so nothing folds yet; a seventh folds the pages under one "Host pages" disclosure
 (`placement::folds`, `view::entries_for`). A host page loads its data whichever device is
 selected, or with none (`Debug::set_page`). Network and Certificates keep the device's half;
 the host's half (simee's inspection CA and every device given it, with its proxy's port) is the
@@ -327,5 +327,5 @@ sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are da
   simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
 - #1372: split the mixed panes and add host pages (done: Camera sources split from Camera;
   Recordings and Camera sources are pages in every layout with a left pane and load with or
-  without a device; the group folds past five entries; the inspection CA of Network and
+  without a device; the group folds past six entries; the inspection CA of Network and
   Certificates is the Settings window's Network page).
