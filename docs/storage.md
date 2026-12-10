@@ -109,7 +109,7 @@ linked or kept one, or one whose state can't be told.
 
 A device runs `slim` when simee's launchd ledger for it (`simee-profiles` beside its launchd
 overrides) has the profile applied and not undone. Only the entries of each directory go: the
-directory stays, and a symlink is removed as itself, never followed. The plan lists each device's
+directory stays, and a symlink is removed as itself, never followed. A device whose directory, `data` directory or a piece's parent (`Library`, `var/db`) is a symlink is refused with a "symlink" reason. The plan lists each device's
 pieces and what they hold, and the token covers them: a device that would lose other pieces at run
 time (its profile was applied or undone since) runs nothing and shows the new plan.
 
