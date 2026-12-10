@@ -297,6 +297,24 @@ mod tests {
         assert!(s.why.contains("container unavailable: binder: missing"), "{}", s.why);
     }
 
+    /// The probe of a Hive VM on 2026-12-10 (Firecracker guest, Ubuntu 22.04, kernel 6.1.189, no
+    /// `/dev/kvm`, `CONFIG_MODULES` off, no binder, no DMA-BUF heaps): the container is out and
+    /// software mode is chosen. Recorded in docs/android.md.
+    #[test]
+    fn select_on_a_hive_vm_probe_falls_to_tcg_for_want_of_binder() {
+        let mut host = FakeView::container_host()
+            .file("/proc/filesystems", "nodev\tsysfs\nnodev\tproc\nnodev\tcgroup2\nnodev\toverlay\n\text4\n")
+            .file("/proc/sys/kernel/osrelease", "6.1.189\n");
+        host.paths.remove("/dev/dma_heap");
+        host.paths.remove("/dev/dma_heap/system");
+        host.binderfs = None;
+        let s = select_on(&host, None, "x86_64", down("no /dev/kvm"), up()).expect("tcg");
+        assert_eq!(s.backend, Backend::Tcg);
+        assert!(s.why.contains("container unavailable: binder: missing: this kernel has no binder"), "{}", s.why);
+        let forced = select_on(&host, Some(Backend::Container), "x86_64", down("no /dev/kvm"), up()).expect_err("forced");
+        assert!(forced.to_string().contains("binder: missing"), "{forced}");
+    }
+
     #[test]
     fn select_on_an_arm_guest_on_an_x86_host_is_not_a_container() {
         let s = select_on(&FakeView::container_host(), None, "arm64-v8a", down("no /dev/kvm"), down("x86_64 only")).expect_err("none");
