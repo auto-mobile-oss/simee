@@ -214,14 +214,14 @@ fn a_searched_logs_list_reads_again_and_its_rows_still_seek() {
         settle(rt);
     };
     until(&mut rt, "read", &|l| !l.reading && l.rows.len() == 3);
-    rt.state.recorded_finds.logs.text = "boom".into();
+    rt.state.debug.recordings.finds.logs.text = "boom".into();
     until(&mut rt, "searched", &|l| !l.reading && l.applied == "boom");
     let logs = &shown(&rt).recorded.as_ref().unwrap().logs;
     assert_eq!(logs.rows.iter().map(|r| r.t).collect::<Vec<_>>(), [25]);
     press(&mut rt, &row_key(Which::Logs, 0));
     let p = shown(&rt);
     assert_eq!((p.cursor.t_ns, p.cursor.anchor), (25, Some(Anchor { track: Track::Logs, line: 0 })));
-    rt.state.recorded_finds.logs.text = "nothing like it".into();
+    rt.state.debug.recordings.finds.logs.text = "nothing like it".into();
     until(&mut rt, "searched again", &|l| !l.reading && l.applied == "nothing like it");
     assert!(info(&rt, "rec-logs-none").and_then(|e| e.text).is_some_and(|t| t.contains("nothing like it")));
 }

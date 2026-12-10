@@ -561,7 +561,7 @@ pub fn demo(d: &mut Debug, pane: PaneId, android: bool) {
             .unwrap_or_default();
         }
         PaneId::Logs => {
-            d.logs = (0..24)
+            d.log_view.logs = (0..24)
                 .map(|i| {
                     format!(
                         "2026-11-28 10:41:{:02}.{:03} Shop[812:{}] <Notice> request {} finished in {} ms",

@@ -163,6 +163,9 @@ pub struct Model {
     pub export_path: String,
     /// Unix milliseconds at the last listing: "3 min ago" counts from here.
     pub now_ms: u64,
+    /// The Logs and Network searches while a recording plays, and the list last pressed
+    /// ([`crate::events`], #1056).
+    pub finds: crate::events::Finds,
     next_read: Option<f64>,
 }
 

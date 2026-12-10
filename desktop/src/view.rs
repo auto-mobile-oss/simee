@@ -1274,7 +1274,7 @@ pub fn android_tools(s: &State, head: El, t: Theme) -> El {
         .gap(10.0)
         .child(head)
         .child(crate::debug::facts(s, "android", t))
-        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.debug.logs, "log", Some(LOG_TAIL), t)))
+        .child(col().w_full().gap(6.0).child(log_bar).child(android_log(&s.debug.log_view.logs, "log", Some(LOG_TAIL), t)))
         .child(crate::tools::pane(s, t))
 }
 
