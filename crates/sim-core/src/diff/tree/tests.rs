@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const API36: &str = include_str!("../../../../sim-core/testdata/observe/android-settings-api36.json");
-const IOS: &str = include_str!("../../../../sim-core/testdata/observe/ios-settings-26.5.json");
-const IOS_SEARCH: &str = include_str!("../../../../sim-core/testdata/observe/ios-settings-26.5-search.json");
+const API36: &str = include_str!("../../../testdata/observe/android-settings-api36.json");
+const IOS: &str = include_str!("../../../testdata/observe/ios-settings-26.5.json");
+const IOS_SEARCH: &str = include_str!("../../../testdata/observe/ios-settings-26.5-search.json");
 
 fn frame(v: &Value) -> ObserveFrame {
     ObserveFrame::from_value(v).unwrap()

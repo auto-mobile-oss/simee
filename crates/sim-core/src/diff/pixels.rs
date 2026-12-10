@@ -9,9 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::frame::Frame;
 use sim_a11y::Bounds;
 use sim_a11y::wire::{Node, ObserveFrame};
-use sim_core::frame::Frame;
 
 use super::delta_e;
 use super::tree::{NodeRef, ident, node_ref};

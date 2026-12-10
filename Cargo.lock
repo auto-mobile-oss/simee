@@ -3282,7 +3282,6 @@ dependencies = [
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
- "simee-plan",
  "simee-recording",
  "simee-rtc",
  "simee-trace",

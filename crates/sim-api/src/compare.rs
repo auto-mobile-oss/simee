@@ -1,9 +1,9 @@
 //! `screenshot_compare` and `screen_compare` (#3044): two screenshots, or two observed screens,
-//! compared on the host with `sim-plan`'s diff engines. Neither changes a device; a source of
+//! compared on the host with `sim_core::diff`'s engines. Neither changes a device; a source of
 //! `device` is one fresh `screenshot` or `observe`.
 //!
-//! The engines are `sim_plan::diff::pixels` (YIQ or CIEDE2000 per pixel, regions told apart as noise
-//! or content by SSIM) and `sim_plan::diff::screen` (a hierarchy score over `diff::tree`'s match).
+//! The engines are `sim_core::diff::pixels` (YIQ or CIEDE2000 per pixel, regions told apart as noise
+//! or content by SSIM) and `sim_core::diff::screen` (a hierarchy score over `diff::tree`'s match).
 //! This is the method around them: it reads the sources, checks the parameters before any capture,
 //! and shapes the answer. A [`Capture`] gives a device's screen, so a test drives both methods with
 //! a fake one.
@@ -12,9 +12,9 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_a11y::Bounds;
 use sim_a11y::wire::ObserveFrame;
+use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
+use sim_core::diff::screen;
 use sim_core::frame::{Frame, decode_png, png_size};
-use sim_plan::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
-use sim_plan::diff::screen;
 
 use crate::methods::Session;
 use crate::params::{need_str, opt_bool, str_param, strings};
