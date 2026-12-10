@@ -2065,17 +2065,33 @@ fn booted_with_simctl(s: &mut Session, p: &Value) -> Result<Device, String> {
     Ok(d)
 }
 
-/// Whether `xcrun` finds `simctl`, which the stock paths run.
+/// Whether `xcrun` finds `simctl`, which the stock paths run. Resolved once per process (#2742):
+/// the first success is kept (`xcrun --find` costs about 19 ms a call), a failure is retried
+/// since the user may select an Xcode meanwhile. `DEVELOPER_DIR` is honored at first use, as
+/// [`sim_apple_tooling::xcode_host::xcrun`] applies the process's Xcode.
 fn simctl_found() -> Result<(), String> {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if FOUND.get().is_some() {
+        return Ok(());
+    }
     let mut find = sim_apple_tooling::xcode_host::xcrun();
     find.args(["--find", "simctl"]);
     let found = crate::memtools::run_command(find, "xcrun", Duration::from_secs(10))?;
-    if found.code != Some(0) {
+    let path = simctl_resolution(found.code, &found.stdout)?;
+    let _ = FOUND.set(path);
+    Ok(())
+}
+
+/// The pure half of [`simctl_found`]: `xcrun --find simctl`'s exit code and stdout as the simctl
+/// path, or the error naming how to select a full Xcode.
+fn simctl_resolution(code: Option<i32>, stdout: &str) -> Result<String, String> {
+    let path = stdout.trim();
+    if code != Some(0) || path.is_empty() {
         return Err("xcrun has no simctl (the Command Line Tools alone have none): select a full Xcode with \
                     `sudo xcode-select -s /Applications/Xcode.app` or set DEVELOPER_DIR"
             .into());
     }
-    Ok(())
+    Ok(path.to_owned())
 }
 
 /// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
@@ -5968,6 +5984,16 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn simctl_resolution_takes_the_trimmed_path_and_keeps_the_missing_xcode_error() {
+        let ok = super::simctl_resolution(Some(0), "/X.app/Contents/Developer/usr/bin/simctl\n");
+        assert_eq!(ok.as_deref(), Ok("/X.app/Contents/Developer/usr/bin/simctl"));
+        for (code, out) in [(Some(1), ""), (None, "/x/simctl\n"), (Some(0), "  \n")] {
+            let e = super::simctl_resolution(code, out).expect_err("no simctl");
+            assert!(e.contains("xcrun has no simctl") && e.contains("xcode-select -s"), "{e}");
+        }
+    }
+
     #[test]
     fn key_refuses_the_android_only_parameters_on_ios() {
         for name in ["modifiers", "long_press", "hold_ms"] {
