@@ -51,7 +51,7 @@ pub(crate) fn labeled(s: &mut Session, report: &Report) -> Result<Value, String>
 
 /// The running simulators' memory as the host sampler reads it, shared regions counted once.
 pub(crate) fn host_ios_memory(report: &Report) -> Accounting {
-    crate::ios_memory::accounting(report, &crate::ios_memory::HostSampler, std::env::consts::OS)
+    crate::ios_memory::accounting(report, &crate::ios_memory::Unread, std::env::consts::OS)
 }
 
 /// `report` as JSON, each device labeled from `ios` (by UDID) or `android` (by AVD name); a

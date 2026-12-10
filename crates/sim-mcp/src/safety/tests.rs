@@ -230,6 +230,8 @@ impl Backend for TwoSets {
                 Ok(json!({"device": {"udid": udid, "name": q, "state": "Shutdown"}}))
             }
             "links" => Ok(json!([])),
+            "memory_sample" => Ok(json!({"available": true, "host_bytes": 3,
+                "devices": [{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}, {"udid": "U-B-PHONE", "footprint_bytes": 2, "processes": 1}]})),
             "farm_status" => {
                 Ok(json!({"running": 2, "devices": [{"id": "U-A-PHONE", "name": "phone"}, {"id": "U-B-PHONE", "name": "phone"}],
                 "queue": [{"position": 1, "devices": ["U-B-PHONE"]}, {"position": 2, "devices": ["U-A-PHONE"]}]}))
@@ -282,6 +284,16 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert_eq!(st["running"], 2);
     assert!(tools::read_only("farm_status") && !tools::read_only("farm_ceiling"));
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
+}
+
+/// `memory_sample` under a policy (#3085): only the devices a client may touch are listed.
+#[test]
+fn memory_sample_shows_a_restricted_client_only_its_devices() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    let m = guarded.call("memory_sample", &json!({})).expect("sample");
+    assert_eq!(m["devices"], json!([{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}]));
+    assert!(tools::read_only("memory_sample"));
 }
 
 /// `logs` reads, but `stop_stream: true` stops the device's kept stream, so a read-only policy refuses it (#2150).

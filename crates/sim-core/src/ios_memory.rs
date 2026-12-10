@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 /// A shared region a process has resident, named by what the sampler can tell apart (the dyld
 /// shared cache's UUID, a framework's path).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +102,68 @@ pub fn account(samples: &[ProcSample]) -> Accounting {
     Accounting { devices, host_bytes, host_shared_bytes: host_shared }
 }
 
+/// A footprint over a run of samples (#3085): the latest reading and the highest seen, with when.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Reading {
+    /// The latest sample's bytes: 0 once the device is no longer in the samples.
+    pub bytes: u64,
+    /// The highest sample, the first one when two tie.
+    pub peak_bytes: u64,
+    /// When `peak_bytes` was read, milliseconds from the first sample.
+    pub peak_at_ms: u64,
+    /// The samples it was in.
+    pub samples: u64,
+}
+
+/// Peak footprints per device and for the devices together, from samples taken every
+/// `interval_ms` (#3085). A peak is only as fine as the interval: a spike shorter than it can be
+/// missed, so a result says the interval it was sampled at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Peaks {
+    /// The interval the samples were meant to be taken at.
+    pub interval_ms: u64,
+    /// The samples taken.
+    pub samples: u64,
+    /// When the latest sample was taken, milliseconds from the first.
+    pub at_ms: u64,
+    /// The devices' footprints summed per sample.
+    pub host: Reading,
+    /// Each device by UDID, from the first sample it was in.
+    pub devices: BTreeMap<String, Reading>,
+}
+
+impl Peaks {
+    /// No samples yet, to be taken every `interval_ms`.
+    pub fn new(interval_ms: u64) -> Peaks {
+        Peaks { interval_ms, ..Peaks::default() }
+    }
+
+    /// Adds the sample read `at_ms` after the first: each running device's footprint by UDID. A
+    /// device seen before and missing from it has stopped (or not started its tree yet): it reads
+    /// 0 and keeps its peak.
+    pub fn observe(&mut self, at_ms: u64, footprints: &BTreeMap<String, u64>) {
+        self.samples += 1;
+        self.at_ms = at_ms;
+        for d in self.devices.values_mut() {
+            d.bytes = 0;
+        }
+        for (udid, &bytes) in footprints {
+            self.devices.entry(udid.clone()).or_default().read(at_ms, bytes);
+        }
+        self.host.read(at_ms, footprints.values().sum());
+    }
+}
+
+impl Reading {
+    fn read(&mut self, at_ms: u64, bytes: u64) {
+        if self.samples == 0 || bytes > self.peak_bytes {
+            (self.peak_bytes, self.peak_at_ms) = (bytes, at_ms);
+        }
+        self.bytes = bytes;
+        self.samples += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +221,52 @@ mod tests {
     fn only_macos_has_the_simulator() {
         assert!(counts_ios_shared("macos"));
         assert!(!counts_ios_shared("linux"));
+    }
+
+    fn sample(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        pairs.iter().map(|(d, b)| ((*d).to_owned(), *b)).collect()
+    }
+
+    #[test]
+    fn peaks_keep_each_devices_highest_reading_and_when() {
+        let mut p = Peaks::new(1000);
+        p.observe(0, &sample(&[("A", 100)]));
+        p.observe(1000, &sample(&[("A", 500), ("B", 50)]));
+        p.observe(2000, &sample(&[("A", 300), ("B", 400)]));
+        assert_eq!((p.samples, p.at_ms, p.interval_ms), (3, 2000, 1000));
+        assert_eq!(p.devices["A"], Reading { bytes: 300, peak_bytes: 500, peak_at_ms: 1000, samples: 3 });
+        assert_eq!(p.devices["B"], Reading { bytes: 400, peak_bytes: 400, peak_at_ms: 2000, samples: 2 });
+        // The host's peak is the highest sum, not the sum of the devices' peaks (900).
+        assert_eq!(p.host, Reading { bytes: 700, peak_bytes: 700, peak_at_ms: 2000, samples: 3 });
+    }
+
+    #[test]
+    fn a_device_that_stops_reads_zero_and_keeps_its_peak() {
+        let mut p = Peaks::new(1000);
+        p.observe(0, &sample(&[("A", 800), ("B", 100)]));
+        p.observe(1000, &sample(&[("B", 100)]));
+        assert_eq!(p.devices["A"], Reading { bytes: 0, peak_bytes: 800, peak_at_ms: 0, samples: 1 });
+        assert_eq!((p.host.bytes, p.host.peak_bytes), (100, 900));
+    }
+
+    #[test]
+    fn a_tie_keeps_the_first_peak() {
+        let mut p = Peaks::new(500);
+        p.observe(0, &sample(&[("A", 200)]));
+        p.observe(500, &sample(&[("A", 200)]));
+        assert_eq!(p.devices["A"].peak_at_ms, 0);
+    }
+
+    #[test]
+    fn no_samples_is_no_peak() {
+        let p = Peaks::new(1000);
+        assert_eq!((p.samples, p.host.peak_bytes, p.devices.len()), (0, 0, 0));
+        let mut q = Peaks::new(1000);
+        q.observe(0, &BTreeMap::new());
+        assert_eq!(
+            (q.samples, q.host, q.devices.len()),
+            (1, Reading { samples: 1, ..Reading::default() }, 0),
+            "an empty sample still counts"
+        );
     }
 }
