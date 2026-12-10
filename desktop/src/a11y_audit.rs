@@ -310,25 +310,66 @@ fn pop_out(scene: fn(&mut popout::Window)) -> Runtime<popout::Window> {
     rt
 }
 
-/// Every main-window scene and pop-out scene under `host`'s spelling.
-fn walk(host: Host) -> Report {
-    let _host = crate::shortcut_label::as_host(host);
-    let mut report = Report::default();
-    for (_, set) in scene_sets() {
-        for (name, scene) in set {
-            check_scene(name, &main_window(*scene).accessibility_tree(), &mut report);
-        }
+/// One scene of the walk: a main-window scene or a pop-out scene.
+#[derive(Clone, Copy)]
+enum Job {
+    Main(&'static str, fn(&mut State)),
+    Pop(&'static str, fn(&mut popout::Window)),
+}
+
+/// Every main-window scene and every pop-out scene.
+fn jobs() -> Vec<Job> {
+    let mains = scene_sets().into_iter().flat_map(|(_, set)| set.iter().map(|(n, f)| Job::Main(n, *f)));
+    mains.chain(popout::SCENES.iter().map(|(n, f)| Job::Pop(n, *f))).collect()
+}
+
+/// Both hosts' walks. Each scene builds and audits independently and the host is a thread-local
+/// spelling, so the scenes of both hosts are shared out over the machine's cores; the reports
+/// merge in scene order, so findings read as one sequential walk's would.
+fn walk_both() -> (Report, Report) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let jobs = jobs();
+    let hosts = [Host::Macos, Host::Windows];
+    let total = jobs.len() * hosts.len();
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(total);
+    let mut done: Vec<(usize, Report)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= total {
+                            return out;
+                        }
+                        let _host = crate::shortcut_label::as_host(hosts[i / jobs.len()]);
+                        let mut report = Report::default();
+                        match jobs[i % jobs.len()] {
+                            Job::Main(name, scene) => check_scene(name, &main_window(scene).accessibility_tree(), &mut report),
+                            Job::Pop(name, scene) => check_scene(name, &pop_out(scene).accessibility_tree(), &mut report),
+                        }
+                        out.push((i, report));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    let mut reports = (Report::default(), Report::default());
+    for (i, r) in done {
+        let into = if i / jobs.len() == 0 { &mut reports.0 } else { &mut reports.1 };
+        into.found.extend(r.found);
+        into.used.extend(r.used);
     }
-    for (name, scene) in popout::SCENES.iter() {
-        check_scene(name, &pop_out(*scene).accessibility_tree(), &mut report);
-    }
-    report
+    reports
 }
 
 /// Both hosts' walks, run once for the three tests below.
 fn both() -> &'static (Report, Report) {
     static BOTH: std::sync::OnceLock<(Report, Report)> = std::sync::OnceLock::new();
-    BOTH.get_or_init(|| (walk(Host::Macos), walk(Host::Windows)))
+    BOTH.get_or_init(walk_both)
 }
 
 #[test]
