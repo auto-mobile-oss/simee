@@ -278,7 +278,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 35] = [
+pub const SHARED_LABELS: [&str; 36] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -318,7 +318,7 @@ pub const SHARED_LABELS: [&str; 35] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 21;
+const STUB_TESTS: usize = 22;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
