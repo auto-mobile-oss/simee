@@ -1,0 +1,38 @@
+Android Native Heap Dump v1.2
+
+Build fingerprint: 'google/sdk_gphone64_arm64/emu64a:15/AE3A.240806.043/12960925:userdebug/dev-keys'
+
+Total memory: 12523557
+Allocation records: 15
+z 1  sz     4096  num    50  bt 777decc61c 74d9be505c 74d9be5028 74de178f70 74de57e408
+z 1  sz     8192  num    1  bt 777decc61c 74d9be50d0 74d9be509c 74de178f70 74de57e408
+z 1  sz     8192  num    29  bt 777decc61c 74d9be50d0 74d9be509c 74de178f70 74de57e408
+z 0  sz   375080  num    1  bt 777decc61c 77a54e8f04 77a54e9304 77a54e7648 77a54e733c 777c08f2b4 778b6e7884
+z 0  sz   262144  num    1  bt 777decc61c 779c4fcff0 77a8e1e74c 77aae7b5ac 77aae7b354 77aae7b354 77aae7b354 77aaee8ce8 77aaee7788 77aaddf004
+z 0  sz   262144  num    1  bt 777decc61c 779c4fcff0 77a8e1e310 77aae7b5ac 77aae7b354 77aae7b354 77aae7b354 77aaee8ce8 77aaee7788 77aaddf004
+z 0  sz   224312  num    1  bt 777decc61c 779c4fcff0 7782175ec0 7782178900 7782178f90 77821532fc 7782152f94 7782152c38 777e2b86e4
+z 0  sz   113432  num    1  bt 777decc61c 779c4fcff0 7782175ec0 7782178900 7782178f90 77821532fc 7782152f94 7782152c38 777e2b86e4
+z 0  sz    65536  num    1  bt 777decc8ec 77a55c1d34 778f6f7268 778f6f7a18 778f6f4c74 778f6f32c4 778f6f30b8 778f70f27c 74b1fe17d4
+z 0  sz    65536  num    1  bt 777decc394 777e2fd820 777e2fbb44 777e2f8a2c 778216b26c 777e2b83cc
+z 0  sz    42135  num    1  bt 777decc61c 77a54c9990 77a54ca154 77a54eb3bc 77a54eaf28 77a54e868c 77a54e9304 77a54e7648 77a54e733c 777c08f2b4 778b6e7884
+z 0  sz    32768  num    3  bt 777decc61c 77a8716594 77a8716410 74b032bc00
+z 0  sz    32000  num    1  bt 777decc61c 77a95c6360 74de380bdc 74de380aec 74de40995c 74de2f9020 74de450e98 74de450e10 74de450be4 777e30adb4 777e1b9ebc 777e1ba5cc 59dd2e4568 777dedc2cc
+z 0  sz    31400  num    1  bt 777decc61c 77a5580094 77a557de84 77a557da0c 778f6f6d8c 778f6f33d8 778f6f30b8 778f70f27c 74b1fe17d4
+z 0  sz    30960  num    1  bt 777decc61c 77a5580094 77a557de84 77a557da0c 778f6f6d60 778f6f33d8 778f6f30b8 778f70f27c 74b1fe17d4
+MAPS
+7204c000-720e8000 r--p 00000000 fe:00 1319                               /system/framework/arm64/boot.oat
+720e8000-72322000 r-xp 0009c000 fe:00 1319                               /system/framework/arm64/boot.oat
+72344000-72345000 r--p 002d8000 fe:00 1319                               /system/framework/arm64/boot.oat
+72348000-72349000 rw-p 002dc000 fe:00 1319                               /system/framework/arm64/boot.oat
+74d9be1000-74d9be2000 r--p 00000000 00:63 728                            /data/app/~~ZY0WaPrYBKaSFcr1uqp4QQ==/com.rl01.leak-9waCiI8Zujaxcwv8fBLXfw==/lib/arm64/libleak.so
+74d9be5000-74d9be6000 r-xp 00004000 00:63 728                            /data/app/~~ZY0WaPrYBKaSFcr1uqp4QQ==/com.rl01.leak-9waCiI8Zujaxcwv8fBLXfw==/lib/arm64/libleak.so
+74d9be9000-74d9bea000 r--p 00008000 00:63 728                            /data/app/~~ZY0WaPrYBKaSFcr1uqp4QQ==/com.rl01.leak-9waCiI8Zujaxcwv8fBLXfw==/lib/arm64/libleak.so
+74dde00000-74ddf78000 r--p 00000000 fe:0a 53                             /apex/com.android.art/lib64/libart.so
+74de000000-74de7bb000 r-xp 00200000 fe:0a 53                             /apex/com.android.art/lib64/libart.so
+74de800000-74de825000 r--p 00a00000 fe:0a 53                             /apex/com.android.art/lib64/libart.so
+74dea00000-74dea03000 rw-p 00c00000 fe:0a 53                             /apex/com.android.art/lib64/libart.so
+777de87000-777decb000 r--p 00000000 07:58 24                             /apex/com.android.runtime/lib64/bionic/libc.so
+777decb000-777df56000 r-xp 00044000 07:58 24                             /apex/com.android.runtime/lib64/bionic/libc.so
+777df57000-777df5b000 r--p 000d0000 07:58 24                             /apex/com.android.runtime/lib64/bionic/libc.so
+777df5b000-777df5c000 rw-p 000d4000 07:58 24                             /apex/com.android.runtime/lib64/bionic/libc.so
+END

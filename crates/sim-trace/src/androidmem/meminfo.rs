@@ -207,6 +207,39 @@ mod tests {
         assert_eq!(parse(cut).expect("plain").dalvik_details, None);
     }
 
+    const LEAKAPP_API34: &str = include_str!("../../testdata/androidmem/meminfo-d-api34-google-apis-leakapp.txt");
+    const LEAKAPP_API35: &str = include_str!("../../testdata/androidmem/meminfo-d-api35-google-apis-leakapp.txt");
+    const LEAKAPP_API36_PLAY: &str = include_str!("../../testdata/androidmem/meminfo-d-api36-playstore-leakapp.txt");
+
+    #[test]
+    fn the_leak_app_s_meminfo_totals_on_each_image() {
+        // (image, text, pid, [TOTAL pss, private dirty, private clean, swap pss, rss], Native Heap pss, its heap alloc), KiB.
+        let images = [
+            ("API 34 google_apis", LEAKAPP_API34, 5790, [24321, 13796, 3016, 294, 102_872], 5609, 8265),
+            ("API 35 google_apis", LEAKAPP_API35, 4985, [37607, 17200, 3136, 355, 127_480], 6146, 13_912),
+            ("API 36 google_apis_playstore", LEAKAPP_API36_PLAY, 4696, [35956, 16840, 2948, 409, 124_352], 5211, 10_394),
+        ];
+        for (image, text, pid, t, native_pss, native_alloc) in images {
+            let m = parse(text).unwrap_or_else(|e| panic!("{image}: {e}"));
+            assert_eq!((m.pid, m.process.as_deref()), (Some(pid), Some("com.rl01.leak")), "{image}");
+            assert_eq!(m.categories.len(), 15, "{image}");
+            let got = [m.total.pss_bytes, m.total.private_dirty_bytes, m.total.private_clean_bytes];
+            assert_eq!(got, [t[0] * 1024, t[1] * 1024, t[2] * 1024], "{image}");
+            assert_eq!((m.total.swapped_dirty_bytes, m.total.rss_bytes), (Some(t[3] * 1024), Some(t[4] * 1024)), "{image}");
+            let native = m.categories.iter().find(|r| r.name == "Native Heap").expect("Native Heap");
+            assert_eq!((native.pss_bytes, native.heap_alloc_bytes), (native_pss * 1024, Some(native_alloc * 1024)), "{image}");
+            // From API 29 on the TOTAL's PSS counts the swapped PSS too.
+            let pss: u64 = m.categories.iter().map(|r| r.pss_bytes).sum();
+            assert_eq!(pss + m.total.swapped_dirty_bytes.expect("swap"), m.total.pss_bytes, "{image}");
+            let rss: u64 = m.categories.iter().map(|r| r.rss_bytes.expect("rss")).sum();
+            assert_eq!(rss, m.total.rss_bytes.expect("rss"), "{image}");
+            let details = m.dalvik_details.as_ref().expect("-d");
+            assert_eq!(details.last().map(|r| r.name.as_str()), Some(".Boot art"), "{image}");
+            let get = |k: &str| m.objects.iter().find(|(n, _)| n == k).map(|(_, v)| *v);
+            assert_eq!((get("activities"), get("web_views")), (Some(1), Some(0)), "{image}");
+        }
+    }
+
     const SETTINGS_API36: &str = include_str!("../../testdata/androidmem/meminfo-d-api36-settings.txt");
 
     #[test]

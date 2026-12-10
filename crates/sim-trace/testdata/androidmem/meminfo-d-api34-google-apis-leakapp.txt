@@ -1,0 +1,62 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 52693 Realtime: 52693
+
+** MEMINFO in pid 5790 [com.rl01.leak] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap     5609     5580        0       27     6580    15412     8265     2845
+  Dalvik Heap      593      560        0      170     1276     4406     2203     2203
+ Dalvik Other      658      652        4       17      764                           
+        Stack      616      616        0        0      624                           
+       Ashmem       38        0        0        0      336                           
+    Other dev       10        0        4        0      300                           
+     .so mmap     3749      256      344        1    32144                           
+    .jar mmap     3478        0      752        0    33664                           
+    .apk mmap      286        0        0        0     1884                           
+    .ttf mmap       71        0        0        0      380                           
+    .dex mmap        6        0        0        0      728                           
+    .oat mmap       32        0       12        0     1468                           
+    .art mmap     8396     5656     1900       77    21164                           
+   Other mmap       13        8        0        0      716                           
+      Unknown      472      468        0        2      844                           
+        TOTAL    24321    13796     3016      294   102872    19818    10468     5048
+ 
+ Dalvik Details
+        .Heap      388      388        0       68      388                           
+         .LOS       12       12        0       26       20                           
+      .Zygote      173      140        0       76      848                           
+   .NonMoving       20       20        0        0       20                           
+ .LinearAlloc      574      568        4       16      632                           
+          .GC       60       60        0        1      108                           
+      .AppJIT       16       16        0        0       16                           
+ .IndirectRef        8        8        0        0        8                           
+   .Boot vdex        6        0        0        0      728                           
+    .Boot art     8396     5656     1900       77    21164                           
+ 
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:     8116                          22440
+         Native Heap:     5580                           6580
+                Code:     1380                          70284
+               Stack:      616                            624
+            Graphics:        0                              0
+       Private Other:     1120
+              System:     7509
+             Unknown:                                    2944
+ 
+           TOTAL PSS:    24321            TOTAL RSS:   102872       TOTAL SWAP PSS:      294
+ 
+ Objects
+               Views:       13         ViewRootImpl:        1
+         AppContexts:        6           Activities:        1
+              Assets:       19        AssetManagers:        0
+       Local Binders:       13        Proxy Binders:       36
+       Parcel memory:        4         Parcel count:       16
+    Death Recipients:        0             WebViews:        0
+ 
+ SQL
+         MEMORY_USED:        0
+  PAGECACHE_OVERFLOW:        0          MALLOC_SIZE:        0
+ 

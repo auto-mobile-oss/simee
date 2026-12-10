@@ -368,6 +368,80 @@ Rss:                   4 kB
         assert_eq!(total.resident_bytes, rss * 1024);
     }
 
+    const EXCERPT_API34: &str = include_str!("../../testdata/androidmem/smaps-api34-google-apis-excerpt.txt");
+    const EXCERPT_API35: &str = include_str!("../../testdata/androidmem/smaps-api35-google-apis-excerpt.txt");
+    const ROLLUP_API34: &str = include_str!("../../testdata/androidmem/smaps_rollup-api34-google-apis.txt");
+    const ROLLUP_API35: &str = include_str!("../../testdata/androidmem/smaps_rollup-api35-google-apis.txt");
+    const NO_SU_API36_PLAY: &str = include_str!("../../testdata/androidmem/smaps-api36-playstore-no-su.txt");
+
+    #[test]
+    fn the_leak_app_s_smaps_on_api_34_and_35_parse_by_kind() {
+        for (image, text, blocks) in [("API 34", EXCERPT_API34, 60), ("API 35", EXCERPT_API35, 62)] {
+            let m = parse(text).unwrap_or_else(|e| panic!("{image}: {e}"));
+            assert_eq!(m.len(), blocks, "{image}");
+            assert_eq!(m.len(), text.lines().filter(|l| header(l).is_some()).count(), "{image}");
+            let (rows, total) = vmmap(&m);
+            let names: Vec<_> = rows.iter().filter_map(|r| r.region.as_deref()).collect();
+            for kind in ["native heap", "art heap", ".so mmap", "stack"] {
+                assert!(names.contains(&kind), "{image}: {kind} in {names:?}");
+            }
+            // Nothing in the excerpt falls outside a named kind but the guard and its kin.
+            let other = rows.iter().find(|r| r.region.as_deref() == Some("other anonymous"));
+            assert!(other.is_none_or(|r| r.resident_bytes == 0), "{image}: {rows:?}");
+            assert_eq!(total.resident_bytes, m.iter().map(|m| m.rss).sum::<u64>() * 1024, "{image}");
+            assert_eq!(rows.iter().map(|r| r.region_count).sum::<u64>(), total.region_count, "{image}");
+        }
+    }
+
+    #[test]
+    fn the_16_kib_compat_guard_mappings_hold_no_memory() {
+        // API 35 maps a 4 KiB `---p` guard named `[page size compat]` next to an app's libraries
+        // (507 of them in the capture's 3 000 mappings). They are `other`, and every counter is 0.
+        let m = parse(EXCERPT_API35).expect("smaps");
+        let guards: Vec<&Mapping> = m.iter().filter(|m| m.name == "[page size compat]").collect();
+        assert!(!guards.is_empty());
+        for g in guards {
+            assert_eq!((g.size, g.rss, g.pss, g.shared_dirty, g.private_clean, g.private_dirty, g.swap), (4, 0, 0, 0, 0, 0, 0));
+            assert_eq!(kind(&g.name), "other");
+        }
+        // Dropping them changes no total but the mapping count.
+        let (_, with) = vmmap(&m);
+        let kept: Vec<Mapping> = m.iter().filter(|m| m.name != "[page size compat]").cloned().collect();
+        let (_, without) = vmmap(&kept);
+        assert_eq!(
+            (with.resident_bytes, with.pss_bytes, with.dirty_bytes),
+            (without.resident_bytes, without.pss_bytes, without.dirty_bytes)
+        );
+        assert!(with.region_count > without.region_count);
+        // API 34's kernel has none.
+        assert!(parse(EXCERPT_API34).expect("smaps").iter().all(|m| m.name != "[page size compat]"));
+    }
+
+    #[test]
+    fn the_leak_app_s_rollups_read_their_sums() {
+        let r = rollup(ROLLUP_API34);
+        assert_eq!(
+            (r.pss_anon_bytes, r.pss_file_bytes, r.pss_shmem_bytes, r.swap_pss_bytes),
+            (Some(16716 * 1024), Some(7416 * 1024), Some(65 * 1024), Some(361 * 1024))
+        );
+        let r = rollup(ROLLUP_API35);
+        assert_eq!(
+            (r.pss_anon_bytes, r.pss_file_bytes, r.pss_shmem_bytes, r.swap_pss_bytes),
+            (Some(19977 * 1024), Some(12316 * 1024), Some(5157 * 1024), Some(447 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_user_build_with_no_su_has_no_smaps_to_parse() {
+        // What `su 0 cat /proc/<pid>/smaps` printed on an API 36 `google_apis_playstore` image.
+        assert!(parse(NO_SU_API36_PLAY).is_err());
+        assert_eq!(rollup(NO_SU_API36_PLAY), Rollup::default());
+        assert_eq!(
+            super::super::smaps_access::failed(NO_SU_API36_PLAY.lines().next().expect("line")),
+            super::super::smaps_access::Failed::Refused
+        );
+    }
+
     #[test]
     fn an_api36_rollup_reads_its_sums() {
         let r = rollup(ROLLUP_API36);
