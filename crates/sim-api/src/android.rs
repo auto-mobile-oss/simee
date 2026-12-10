@@ -1536,7 +1536,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
                 ),
             )?;
-            let mut result = crate::idle::android_wait(picked, stamp, p)?;
+            let mut result = crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?;
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
             // result's is the wait's).
             if with_shot && let Value::Object(mut shot) = dispatch(s, "screenshot", p, udid)? {

@@ -19,6 +19,11 @@ impl Session {
     pub(crate) fn set(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
+
+    /// No simulator to name here.
+    pub(crate) fn udid(&mut self, _: &Value) -> Result<String, String> {
+        Err(REASON.to_owned())
+    }
 }
 
 /// No simulator here to hand camera surfaces into: a feed's readers get bytes.

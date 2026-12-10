@@ -329,8 +329,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // a11y_tree (#671)
         "flat" | "interactive_only" => Bool,
         "max_nodes" => Int,
-        // wait_idle (#114)
+        // wait_idle (#114); after_input: wait for simee's last input's first frame first (#2738).
         "quiet_ms" | "timeout_ms" => Int,
+        "after_input" => Bool,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.

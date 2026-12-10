@@ -13,11 +13,13 @@
 //! ([`sim_core::idle::StockCount`], #2622).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::idle::{COUNTED, Counted, HostClock, StockCount};
+use sim_core::idle::{COUNTED, Counted, FirstFrame, HostClock, Still, StockCount};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -38,6 +40,46 @@ pub(crate) fn options(p: &Value) -> Result<(Duration, Duration, bool), String> {
         ));
     }
     Ok((Duration::from_millis(quiet_ms), Duration::from_millis(timeout_ms), opt_bool(p, "screenshot")?.unwrap_or(false)))
+}
+
+/// When simee last finished sending input to each device (by UDID or AVD name), from any
+/// connection (#2738): `wait_idle` waits for that input's first frame.
+static LAST_INPUT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// Whether `method` sends input a later `wait_idle` should wait to see drawn: every method in the
+/// catalog's input group (`catalog::Group::Input`), on either platform, except `repair_input`,
+/// which restarts the input service and draws nothing of the caller's.
+pub(crate) fn sends_input(method: &str) -> bool {
+    crate::catalog::group(method) == Some(crate::catalog::Group::Input) && method != "repair_input"
+}
+
+/// Notes that an input method just succeeded on `device` (#2738): `methods` calls it once, for
+/// both platforms, after any method [`sends_input`] names.
+pub(crate) fn note_input(device: &str) {
+    let mut last = LAST_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    last.get_or_insert_with(HashMap::new).insert(device.to_owned(), Instant::now());
+}
+
+/// The input whose first frame `wait_idle` on `device` waits for: the last one simee sent it,
+/// unless the call says `after_input: false`.
+pub(crate) fn input_at(p: &Value, device: &str) -> Result<Option<Instant>, String> {
+    if !opt_bool(p, "after_input")?.unwrap_or(true) {
+        return Ok(None);
+    }
+    let last = LAST_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(last.as_ref().and_then(|m| m.get(device).copied()))
+}
+
+/// `wait_idle`'s answer on both platforms: `waited_ms`, `frames` and, when it waited for an
+/// input's first frame, `first_frame_ms` (from the input; null when none came within the cap).
+pub(crate) fn answer(still: &Still) -> Value {
+    let mut v = json!({"waited_ms": still.waited.as_millis() as u64, "frames": still.frames});
+    match still.first_frame {
+        FirstFrame::NotAwaited => {}
+        FirstFrame::After(d) => v["first_frame_ms"] = json!(d.as_millis() as u64),
+        FirstFrame::Missed => v["first_frame_ms"] = Value::Null,
+    }
+    v
 }
 
 /// Why a wait should end early: the call was canceled.
@@ -119,17 +161,19 @@ pub(crate) fn stock_pick<'a>(
 
 /// Android's `wait_idle` on the path picked: `stamp` is what [`crate::backend::run`] answered
 /// (`backend_used`, `fallback_reason`), carried into the result.
-pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value) -> Result<Value, String> {
+pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value, input: Option<Instant>) -> Result<Value, String> {
     let (quiet, timeout, _) = options(p)?;
     let read = picked.read.ok_or("wait_idle: no path was picked")?;
     let mut probe = Counted::new(read, canceled, HostClock, picked.every);
-    let still = sim_core::idle::wait_idle(&mut probe, quiet, timeout, COUNTED).map_err(|e| match (&picked.bundle_id, &picked.missing) {
-        (Some(package), Some(missing)) if missing.get() && e.contains("kept changing") => {
-            format!("{} has no frame report after {} ms: it isn't running or hasn't drawn yet", package.borrow(), timeout.as_millis())
+    let still = sim_core::idle::wait_idle_after(&mut probe, quiet, timeout, COUNTED, input).map_err(|e| {
+        match (&picked.bundle_id, &picked.missing) {
+            (Some(package), Some(missing)) if missing.get() && e.contains("kept changing") => {
+                format!("{} has no frame report after {} ms: it isn't running or hasn't drawn yet", package.borrow(), timeout.as_millis())
+            }
+            _ => e,
         }
-        _ => e,
     })?;
-    let mut v = json!({"waited_ms": still.waited.as_millis() as u64, "frames": still.frames});
+    let mut v = answer(&still);
     if let Some(b) = picked.bundle_id {
         v["bundle_id"] = json!(*b.borrow());
     }
@@ -150,5 +194,56 @@ mod tests {
         assert!(options(&json!({"quiet_ms": 300, "timeout_ms": 300})).is_ok());
         assert_eq!(options(&json!({})), Ok((Duration::from_millis(300), Duration::from_secs(10), false)));
         assert!(options(&json!({"screenshot": "yes"})).is_err());
+    }
+
+    #[test]
+    fn an_input_is_noted_per_device_and_after_input_false_ignores_it() {
+        let dev = "idle-test-input-noted";
+        assert_eq!(input_at(&json!({}), dev), Ok(None));
+        let before = Instant::now();
+        note_input(dev);
+        let at = input_at(&json!({}), dev).expect("reads").expect("noted");
+        assert!(at >= before);
+        assert_eq!(input_at(&json!({"after_input": false}), dev), Ok(None));
+        assert_eq!(input_at(&json!({}), "idle-test-another-device"), Ok(None));
+        assert!(input_at(&json!({"after_input": "no"}), dev).is_err());
+    }
+
+    #[test]
+    fn the_catalogs_input_group_sends_input_and_reads_do_not() {
+        // The review of #3063: `act`, `global_action`, `rotate` and the rest of the input group
+        // were missed by a hand-kept list.
+        for m in [
+            "tap",
+            "swipe",
+            "key",
+            "type",
+            "act",
+            "global_action",
+            "ime_action",
+            "rotate",
+            "fold",
+            "wake_and_unlock",
+            "touchpad",
+            "xr",
+            "keyboard",
+            "multi_touch",
+        ] {
+            assert!(sends_input(m), "{m}");
+        }
+        for m in ["wait_idle", "screenshot", "launch", "repair_input", "a11y_tree", "help"] {
+            assert!(!sends_input(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn the_answer_names_the_first_frame_only_when_it_was_awaited() {
+        let still = |first_frame| Still { waited: Duration::from_millis(650), frames: 3, hashes: 2, first_frame };
+        assert_eq!(answer(&still(FirstFrame::NotAwaited)), json!({"waited_ms": 650, "frames": 3}));
+        assert_eq!(
+            answer(&still(FirstFrame::After(Duration::from_millis(340)))),
+            json!({"waited_ms": 650, "frames": 3, "first_frame_ms": 340})
+        );
+        assert_eq!(answer(&still(FirstFrame::Missed)), json!({"waited_ms": 650, "frames": 3, "first_frame_ms": null}));
     }
 }
