@@ -5732,8 +5732,10 @@ mod relaunch_tests {
     }
 
     /// Counts how often the host is asked about a process.
+    #[cfg(unix)]
     struct CountingHost(std::sync::atomic::AtomicUsize, i32, &'static str);
 
+    #[cfg(unix)]
     impl listing::Host for CountingHost {
         fn start(&self, _: i32) -> Option<u64> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
