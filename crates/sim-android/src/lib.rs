@@ -720,23 +720,25 @@ impl Android {
     /// launch to booted, or why it didn't. A device that fails doesn't stop the others; the next
     /// one starts as soon as any finishes.
     pub fn boot_many(&self, avds: &[String], concurrency: usize, timeout: Duration, first_port: u16) -> Result<Vec<BootOutcome>, String> {
-        self.boot_many_hooked(avds, concurrency, timeout, first_port, &Unhooked)
+        self.boot_many_hooked(avds, concurrency, timeout, first_port, &[], &Unhooked)
     }
 
-    /// [`Android::boot_many`] with `hook` asked before each AVD starts and told as each finishes
-    /// (see [`BootHook`]); the window, ports and timeouts are the same. An AVD the hook stopped
-    /// is in the result with the hook's reason as its error.
+    /// [`Android::boot_many`] with `flags` added to each emu launch ([`BALLOON_FLAG`]) and `hook`
+    /// asked before each AVD starts and told as each finishes (see [`BootHook`]); the window,
+    /// ports and timeouts are the same. An AVD the hook stopped is in the result with the hook's
+    /// reason as its error.
     pub fn boot_many_hooked(
         &self,
         avds: &[String],
         concurrency: usize,
         timeout: Duration,
         first_port: u16,
+        flags: &[&str],
         hook: &dyn BootHook,
     ) -> Result<Vec<BootOutcome>, String> {
         let locks = emu_avd::port_lock_dir();
         let free = |p: u16| port_usable(locks.as_deref(), p, port_free);
-        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.farm_launch_command(port), hook)
+        self.boot_window(avds, concurrency, timeout, first_port, free, |d, port| d.farm_launch_command(port, flags), hook)
     }
 
     #[cfg(all(test, unix))]
@@ -1329,6 +1331,9 @@ pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
 /// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
 const ROTATE_BEFORE: Duration = Duration::from_secs(1);
+/// emu's flag for a virtio-balloon (#2719): free page reporting from boot, its driver loaded at
+/// first stage from the image's own modules (no root), and `memory` able to inflate it.
+pub const BALLOON_FLAG: &str = "-balloon";
 /// How long `memory` waits for the balloon's driver it just loaded to start the device (the probe
 /// takes milliseconds; the rest covers a loaded host).
 pub const BALLOON_START: Duration = Duration::from_secs(3);
@@ -1634,12 +1639,30 @@ impl Device {
         audio: bool,
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
+        self.boot_asking_with(android, timeout, audio, &[], launching)
+    }
+
+    /// [`boot_asking`](Self::boot_asking) with `flags` added to emu's command line when it
+    /// launches one ([`BALLOON_FLAG`]); an emulator running already keeps the flags it has.
+    pub fn boot_asking_with(
+        &self,
+        android: &Android,
+        timeout: Duration,
+        audio: bool,
+        flags: &[&str],
+        launching: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Option<String>, String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
         // so a range that can't be read is refused here, before it launches anything.
         let launching = || check_emu().and_then(|()| emu_avd::emu_ports().map(|_| ())).and_then(|()| launching());
-        d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
+        let command = || {
+            let mut cmd = d.launch_command(None, audio);
+            cmd.args(flags);
+            cmd
+        };
+        d.boot_launching(android, timeout, command, &launching)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
@@ -1720,9 +1743,10 @@ impl Device {
     /// `set-delay` tick (`-sensors-on-change`, #2722): an idle device's sensor feed then costs no
     /// host wakeups. emu keeps stock's every-tick feed below API 31, whose sensors HAL needs it;
     /// a lone `boot` keeps stock's feed everywhere.
-    fn farm_launch_command(&self, port: u16) -> Command {
+    fn farm_launch_command(&self, port: u16, flags: &[&str]) -> Command {
         let mut cmd = self.launch_command(Some(port), false);
         cmd.arg("-sensors-on-change");
+        cmd.args(flags);
         cmd
     }
 
@@ -4688,8 +4712,11 @@ esac
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let d = f.android.device("phone").expect("device");
         let args = |c: Command| -> Vec<String> { c.get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
-        let farm = args(d.farm_launch_command(5600));
+        let farm = args(d.farm_launch_command(5600, &[]));
         assert!(farm.iter().any(|a| a == "-sensors-on-change"), "{farm:?}");
+        assert!(!farm.iter().any(|a| a == BALLOON_FLAG), "the balloon is a farm's choice: {farm:?}");
+        let ballooned = args(d.farm_launch_command(5600, &[BALLOON_FLAG]));
+        assert_eq!(ballooned.last().map(String::as_str), Some(BALLOON_FLAG), "{ballooned:?}");
         assert!(farm.iter().any(|a| a == "-no-audio"), "a farm stays silent: {farm:?}");
         assert_eq!(farm[farm.iter().position(|a| a == "-port").expect("-port") + 1], "5600");
         for audio in [false, true] {

@@ -63,6 +63,7 @@
 - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows)
 - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap)
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)
+- `initramfs.rs` (the `newc` cpio archives emu appends to an image's ramdisk, written and read back, and first-stage init's module lists (`modules.load`, `modules.dep`) with a module and its dependencies added; a module's `vermagic` and the free page reporting order for its kernel's page size; #424, #2719)
 - `input.rs` (the stock path of `tap`, `swipe` and `button`, #2452: `adb shell input touchscreen tap|swipe` and `keyevent` commands built from whole pixels and a closed keycode table, and `input`'s failures read from its output, since it exits 0)
 - `inspector.rs` (what the desktop's device inspector offers a device: tools, Tools sections and panes by (platform, form factor), each hidden one with its reason; #1350)
 - `intent.rs` (Android intents, #2440: the request checked, every extra type by its `am` flag, flags by name, the shell-quoted `am start|broadcast|startservice` command and the reading of what `am` printed; the native path's typed agent request and its reply read with `am`'s words, #2617)

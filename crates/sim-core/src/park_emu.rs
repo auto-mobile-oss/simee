@@ -29,6 +29,10 @@ pub struct Record {
     /// corrected meanwhile isn't stepped twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_skew_s: Option<i64>,
+    /// When the park inflated the balloon (`balloon_mib`, #2719), the target it had before in MiB,
+    /// which an unpark gives back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balloon_before_mib: Option<u64>,
 }
 
 impl Record {
@@ -93,7 +97,7 @@ mod tests {
     use super::*;
 
     fn record(lead_ns: i64) -> Record {
-        Record { avd: "spare-1".into(), pid: 4242, since_s: 1_795_000_000, lead_ns, wall_skew_s: None }
+        Record { avd: "spare-1".into(), pid: 4242, since_s: 1_795_000_000, lead_ns, wall_skew_s: None, balloon_before_mib: None }
     }
 
     #[test]
