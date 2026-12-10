@@ -214,19 +214,28 @@ pub fn sniff(head: &[u8]) -> Option<Container> {
 }
 
 /// Whether `head` (a file's first bytes, maybe cut mid-character) reads as text: UTF-16 with its
-/// byte order mark, or UTF-8 with no NUL and no control character but tab, newline, carriage
-/// return and form feed. An empty file is text.
+/// byte order mark, UTF-8, or a legacy 8-bit encoding (Windows-1252, Latin-1: a CSV saved by Excel),
+/// with no NUL and no control character but tab, newline, carriage return, form feed and escape
+/// (a log's color codes). Bytes that are not UTF-8 must still be mostly printable ASCII, so a
+/// binary file's first bytes are not text. An empty file is text.
 fn is_text(head: &[u8]) -> bool {
     if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
         return true;
     }
-    let valid = match std::str::from_utf8(head) {
-        Ok(s) => s,
+    let allowed = |b: u8| b >= 0x20 || matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b);
+    if head.iter().any(|&b| !allowed(b) || b == 0x7f) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
         // Cut in the middle of a character at the end of the head: the rest is valid.
-        Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or_default(),
-        Err(_) => return false,
-    };
-    !valid.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c'))
+        Err(e) if e.error_len().is_none() => true,
+        // Not UTF-8: an 8-bit encoding when most of it is printable ASCII.
+        Err(_) => {
+            let ascii = head.iter().filter(|&&b| (0x20..0x7f).contains(&b) || b.is_ascii_whitespace()).count();
+            ascii * 10 >= head.len() * 7
+        }
+    }
 }
 
 /// What the file `name` (its file name) with first bytes `head` is: its extension must name a
@@ -356,8 +365,20 @@ mod tests {
     fn text_cut_mid_character_is_still_text() {
         let s = "na\u{ef}ve".as_bytes();
         assert_eq!(sniff(&s[..s.len() - 2]), Some(Container::Text));
-        // Invalid in the middle is not.
-        assert_eq!(sniff(b"ab\xC3(cd"), None);
+        // Not UTF-8 but mostly ASCII: an 8-bit encoding (here Latin-1 "abÃ(cd"), still text.
+        assert_eq!(sniff(b"ab\xC3(cd"), Some(Container::Text));
+    }
+
+    #[test]
+    fn legacy_encodings_and_color_codes_are_text() {
+        // Windows-1252, as Excel saves a CSV: "café;naïve" with 0xE9 and 0xEF.
+        assert_eq!(classify("prices.csv", b"name;price\r\ncaf\xE9;3\r\nna\xEFve;4\r\n"), Ok(Format::Csv));
+        // A log with ANSI color codes.
+        assert_eq!(classify("build.log", b"\x1b[32mok\x1b[0m test a\n"), Ok(Format::Text));
+        // Binary named as text is still refused: mostly non-ASCII, or control bytes, or NUL.
+        for head in [&[0xFF, 0xD8, 0xFF, 0xE0, 0x10, 0x4A][..], b"\x01\x02\x03", b"abc\0def", b"\x89PNG\r\n\x1a\n"] {
+            assert!(classify("notes.txt", head).is_err(), "{head:?}");
+        }
     }
 
     #[test]
