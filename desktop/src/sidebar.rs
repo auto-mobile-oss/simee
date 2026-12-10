@@ -72,6 +72,8 @@ pub enum PaneId {
     Events,
     /// A timeline script's steps as lanes, with play and scrub (#2161, [`crate::storyboard`]).
     Storyboard,
+    /// What `doctor` found on this host, with a fix for each finding (#2382, [`crate::health`]).
+    Health,
 }
 
 impl PaneId {
@@ -81,7 +83,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 16] = [
+    pub const ALL: [PaneId; 17] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -98,6 +100,7 @@ impl PaneId {
         PaneId::CameraSources,
         PaneId::Events,
         PaneId::Storyboard,
+        PaneId::Health,
     ];
 
     /// Its registration in [`PANES`].
@@ -185,7 +188,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 16] = [
+pub static PANES: [Pane; 17] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -258,6 +261,7 @@ pub static PANES: [Pane; 16] = [
         body: crate::storyboard::body,
         popout: None,
     },
+    Pane { pane: PaneId::Health, id: "health", name: "Health", icon: &icons::WRENCH, body: crate::health::body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -899,6 +903,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     }
     if pane == PaneId::Storyboard {
         crate::storyboard::demo(s);
+    }
+    if pane == PaneId::Health {
+        crate::health::demo(&mut s.health);
     }
 }
 

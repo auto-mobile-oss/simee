@@ -1,5 +1,5 @@
 //! Named values for the debug surface: render-server overlays, Dynamic Type sizes, status bar
-//! enums and biometric notifications.
+//! enums, biometric notifications and the shake notification.
 
 /// Core Animation render-server debug overlays: (id, key, label). Ids were mapped by toggling each
 /// option on a running device and comparing frames.
@@ -67,6 +67,21 @@ pub fn biometric_notification(face: bool, matched: bool) -> &'static str {
 /// The Darwin notification whose state is the biometric enrollment flag.
 pub const BIOMETRIC_ENROLLMENT: &str = "com.apple.BiometricKit.enrollmentChanged";
 
+/// The Darwin notification UIKit in a simulator turns into a shake motion event (`motionBegan`
+/// and `motionEnded` with `.motionShake` on the first responder, so SwiftUI's shake handlers too),
+/// the one Simulator.app's Device > Shake posted (#2486; measured on iOS 27.2).
+pub const SHAKE: &str = "com.apple.UIKit.SimulatorShake";
+
+/// `shake`'s parameters an iOS device can't honor, of those `given`: UIKit's shake is one motion
+/// event with no length or strength, so Android's `duration_ms` and `intensity` (its accelerometer
+/// swing) are refused rather than ignored. `None` when every one given applies.
+pub fn ios_shake_refusal(given: &[&str]) -> Option<String> {
+    let swing = given.iter().find(|name| matches!(**name, "duration_ms" | "intensity"))?;
+    Some(format!(
+        "`{swing}` is Android's (its accelerometer swing); an iOS shake is UIKit's one shake motion event, with no length or strength"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +96,18 @@ mod tests {
         assert_eq!(content_size("12"), None);
         assert_eq!(index_of(DATA_NETWORKS, "lte"), Some(4));
         assert_eq!(biometric_notification(true, false), "com.apple.BiometricKit_Sim.pearl.nomatch");
+    }
+
+    #[test]
+    fn an_ios_shake_is_uikits_notification_and_refuses_androids_swing() {
+        assert_eq!(SHAKE, "com.apple.UIKit.SimulatorShake");
+        assert_eq!(ios_shake_refusal(&["device", "backend", "set"]), None);
+        // The first one given is named.
+        for (given, named) in
+            [(&["device", "duration_ms"][..], "duration_ms"), (&["intensity"], "intensity"), (&["intensity", "duration_ms"], "intensity")]
+        {
+            let why = ios_shake_refusal(given).unwrap_or_else(|| panic!("{given:?} refused"));
+            assert!(why.starts_with(&format!("`{named}` is Android's")), "{why}");
+        }
     }
 }

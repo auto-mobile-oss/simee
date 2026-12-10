@@ -191,6 +191,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `log show` spawned through CoreSimulator; stock is `xcrun simctl spawn <udid> log show`.
     ("logs", Platform::Android, Support::Since(30), Support::All),
     ("logs", Platform::Ios, Support::All, Support::All),
+    // `shake` on iOS (#2486): UIKit's shake notification. Native: posted through CoreSimulator.
+    // Stock: `simctl spawn <udid> notifyutil -p`. Android's has one path (the console's
+    // accelerometer) and refuses `backend`.
+    ("shake", Platform::Ios, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -341,7 +345,13 @@ mod tests {
         for (m, platform, _, _) in DECLARED {
             let source = match platform {
                 Platform::Ios => {
-                    concat!(include_str!("ios.rs"), include_str!("ios/text.rs"), include_str!("ios/ready.rs"), include_str!("observe.rs"))
+                    concat!(
+                        include_str!("ios.rs"),
+                        include_str!("ios/text.rs"),
+                        include_str!("ios/ready.rs"),
+                        include_str!("ios/shake.rs"),
+                        include_str!("observe.rs")
+                    )
                 }
                 Platform::Android => {
                     concat!(

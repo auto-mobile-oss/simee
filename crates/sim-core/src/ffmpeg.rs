@@ -545,21 +545,13 @@ mod tests {
     #[cfg(unix)]
     mod unix {
         use super::*;
-        use std::os::unix::fs::PermissionsExt as _;
-
         fn fake(dir: &Path, version: &str, encoders: &str, help: &str, exit: i32) -> PathBuf {
             std::fs::create_dir_all(dir).expect("dir");
             let bin = dir.join("ffmpeg");
             let script = format!(
-                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in\n-version) cat <<'EOF'\n{version}EOF\nexit {exit};;\n-encoders) cat <<'EOF'\n{encoders}EOF\nexit {exit};;\nfull) cat <<'EOF'\n{help}EOF\nexit {exit};;\nesac; done\nexit 9\n"
+                "for a in \"$@\"; do case \"$a\" in\n-version) cat <<'EOF'\n{version}EOF\nexit {exit};;\n-encoders) cat <<'EOF'\n{encoders}EOF\nexit {exit};;\nfull) cat <<'EOF'\n{help}EOF\nexit {exit};;\nesac; done\nexit 9\n"
             );
-            // Written by a child `sh`, never through a descriptor of this process: a parallel
-            // test's fork could inherit one and hold the script open for writing as it runs
-            // (ETXTBSY).
-            let mut sh =
-                Command::new("sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(&bin).stdin(Stdio::piped()).spawn().expect("sh");
-            std::io::Write::write_all(&mut sh.stdin.take().expect("stdin"), script.as_bytes()).expect("write");
-            assert!(sh.wait().expect("sh").success(), "writing {}", bin.display());
+            crate::script::write_script(&bin, &script);
             bin
         }
 
@@ -589,19 +581,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("dir");
             let bin = dir.join("ffmpeg");
-            std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").expect("write");
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            crate::script::write_script(&bin, "exec sleep 30\n");
             let started = Instant::now();
-            // A parallel test's fork can briefly hold the fresh script open for writing (ETXTBSY).
-            let mut tries = 0;
-            let e = loop {
-                let e = probe_within(&bin, Origin::Path, Duration::from_millis(200)).expect_err("hung");
-                tries += 1;
-                if !e.contains("Text file busy") || tries == 20 {
-                    break e;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
+            let e = probe_within(&bin, Origin::Path, Duration::from_millis(200)).expect_err("hung");
             assert!(e.contains("didn't answer within") && started.elapsed() < Duration::from_secs(10), "{e} after {:?}", started.elapsed());
             let _ = std::fs::remove_dir_all(&dir);
         }

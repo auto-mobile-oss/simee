@@ -48,7 +48,11 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         },
         "memory" => d.memory(android, target_mib(p)?).map(|r| memory_json(&r)),
         "motion_trace" => motion_trace(d, p),
-        _ => d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| Value::Null),
+        _ => {
+            // iOS's shake has two paths; Android's is the console's alone (#2486).
+            crate::backend::refuse_on_bypass("shake", p, "on Android")?;
+            d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| Value::Null)
+        }
     }
 }
 
@@ -506,7 +510,9 @@ mod tests {
         let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
         for method in METHODS {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *method)).expect(method);
-            assert_eq!(row["platforms"], json!(["android"]), "{method}");
+            // iOS shakes too, through UIKit's notification (#2486).
+            let platforms = if *method == "shake" { json!(["android", "ios"]) } else { json!(["android"]) };
+            assert_eq!(row["platforms"], platforms, "{method}");
         }
     }
 
@@ -690,6 +696,8 @@ mod tests {
             (json!({"intensity": "hard"}), "intensity must be a number"),
             (json!({"duration_ms": 60001}), "at most 60 s"),
             (json!({"duration_ms": -1}), "duration_ms must be a whole number"),
+            // `backend` is iOS's (#2486): Android's shake has one path.
+            (json!({"backend": "native"}), "`shake` on Android has one path and takes no `backend`"),
         ] {
             let err = run(&mut f, "shake", p.clone()).expect_err(&p.to_string());
             assert!(err.contains(says), "{p}: {err}");

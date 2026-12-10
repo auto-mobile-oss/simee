@@ -435,7 +435,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_second_authorize_is_refused_while_one_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let sdk = scratch("once");
         let play = image(&sdk, 30, "google_apis_playstore", "user");
         image(&sdk, 30, "google_apis", "userdebug");
@@ -444,8 +443,7 @@ mod tests {
         std::fs::write(android.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
         // An adb that is slow and then fails: no device, no root.
         let adb = sdk.join("adb");
-        std::fs::write(&adb, "#!/bin/sh\nsleep 1\nexit 1\n").expect("fake adb");
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_core::script::write_script(&adb, "sleep 1\nexit 1\n");
         let fb = decide(&play, &sdk, true, false, false, Host { adb: Some(adb), android_dir: Some(android) }).expect("authorizes");
         let first = fb.on_boot_completed("emulator-5554".into(), Duration::ZERO).expect("starts");
         // The guest reset before the first finished: its next debug boot's completion is refused.

@@ -51,7 +51,13 @@ getrandom.workspace = true
 # for guest kernels.
 flate2.workspace = true
 
+[features]
+# `script::write_script`, for other crates' tests.
+testing = ["emu-proto/testing"]
+
 [dev-dependencies]
+# `script`'s own tests, which run in emu-proto.
+emu-proto = { workspace = true, features = ["testing"] }
 # `environment`'s metering tests count the allocations a frame makes (none); installs the test
 # binaries' global allocator.
 allocation-counter.workspace = true

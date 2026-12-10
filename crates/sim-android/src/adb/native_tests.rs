@@ -687,10 +687,8 @@ mod via {
 
     /// A fake `adb` binary that answers `shell` with `binary:` and its command.
     fn fake_binary(dir: &std::path::Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("adb");
-        std::fs::write(&path, "#!/bin/sh\nshift 2\n[ \"$1\" = shell ] && { echo \"binary: $2\"; exit 0; }\nexit 9\n").expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&path, "shift 2\n[ \"$1\" = shell ] && { echo \"binary: $2\"; exit 0; }\nexit 9\n");
         path
     }
 
@@ -716,15 +714,11 @@ mod via {
 
     /// A fake `adb` binary that answers `exec-out` with `binary:` and its command, and logs the call.
     fn fake_exec_binary(dir: &std::path::Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("adb-exec");
         let log = dir.join("exec-calls");
-        let body = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\nshift 2\n[ \"$1\" = exec-out ] && {{ echo \"binary: $2\"; exit 0; }}\nexit 9\n",
-            log.display()
-        );
-        std::fs::write(&path, body).expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let body =
+            format!("echo \"$@\" >> '{}'\nshift 2\n[ \"$1\" = exec-out ] && {{ echo \"binary: $2\"; exit 0; }}\nexit 9\n", log.display());
+        crate::testing::write_script(&path, &body);
         path
     }
 
@@ -760,10 +754,8 @@ mod via {
 
     /// A fake `adb` binary that logs every call and fails it.
     fn fake_logging_binary(dir: &std::path::Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("adb-log");
-        std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 9\n", dir.join("calls").display())).expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::write_script(&path, &format!("echo \"$@\" >> '{}'\nexit 9\n", dir.join("calls").display()));
         path
     }
 

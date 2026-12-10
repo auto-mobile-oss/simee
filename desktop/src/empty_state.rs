@@ -4,8 +4,11 @@
 //!
 //! [`classify`] is pure data: the scan's facts in, an [`Empty`] with its cause and its [`Fix`]
 //! out, so every case is tested without a window. [`Fix::perform`] reaches the existing screens
-//! (the New device sheet, the Tooling page); nothing here installs anything itself. The New
-//! device sheet's own "no images or runtimes" states use [`Fix::OpenTooling`] too.
+//! (the New device sheet, the Tooling and Health pages); nothing here installs anything itself.
+//! A missing Xcode or Android SDK points at the Health page (#2382), which says what `doctor`
+//! found and carries the fix; the New device sheet's own "no images or runtimes" states use
+//! [`Fix::OpenTooling`], where the images and runtimes are installed.
+//! An SDK-location setting still doesn't exist, so changing it stays a follow-up.
 
 use rune::tok::{Theme, radius, type_};
 use rune::{El, col, row, text};
@@ -19,6 +22,8 @@ pub enum Fix {
     NewDevice,
     /// Open the Tooling page: Xcodes and runtimes, the Android SDK's inventory and its setup.
     OpenTooling,
+    /// Open the Health page: what the host check found, with a fix for each problem.
+    OpenHealth,
 }
 
 impl Fix {
@@ -29,6 +34,8 @@ impl Fix {
             // The Tooling page lists Xcodes, the SDK and runtimes; it has no setup flow yet, so
             // the buttons say only what they do.
             (Fix::OpenTooling, _) => "Open Tooling",
+            (Fix::OpenHealth, Cause::Xcode) => "Check Xcode",
+            (Fix::OpenHealth, _) => "Open Health",
         }
     }
 
@@ -37,6 +44,7 @@ impl Fix {
         match self {
             Fix::NewDevice => crate::new_device::open(s),
             Fix::OpenTooling => crate::sidebar::select(s, PaneId::Tooling, crate::panes::Cause::Key),
+            Fix::OpenHealth => crate::sidebar::select(s, PaneId::Health, crate::panes::Cause::Key),
         }
     }
 }
@@ -79,14 +87,15 @@ pub fn classify(error: Option<&str>, sdk_missing: bool, apple: bool) -> Empty {
     let error = error.filter(|e| apple || !about_xcode(e));
     match error {
         Some(e) if apple && about_xcode(e) => {
-            Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.to_owned(), fix: Fix::OpenTooling }
+            Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.to_owned(), fix: Fix::OpenHealth }
         }
         Some(e) => Empty { cause: Cause::Scan, title: "Couldn't list devices", detail: e.to_owned(), fix: Fix::OpenTooling },
         None if sdk_missing => Empty {
             cause: Cause::NoSdk,
             title: "No Android SDK found",
-            detail: "ANDROID_HOME and ANDROID_SDK_ROOT name no SDK, and there is none in the default place. Set one up in Tooling.".into(),
-            fix: Fix::OpenTooling,
+            detail: "ANDROID_HOME and ANDROID_SDK_ROOT name no SDK, and there is none in the default place. Health says what to set up."
+                .into(),
+            fix: Fix::OpenHealth,
         },
         None => Empty { cause: Cause::None, title: "No devices", detail: "Create one to get started.".into(), fix: Fix::NewDevice },
     }
@@ -131,12 +140,12 @@ mod tests {
         let none = classify(None, false, true);
         assert_eq!((none.cause, none.fix), (Cause::None, Fix::NewDevice));
         let xcode = classify(Some("no simulator service: Xcode isn't selected"), false, true);
-        assert_eq!((xcode.cause, xcode.fix, Fix::OpenTooling.label(xcode.cause)), (Cause::Xcode, Fix::OpenTooling, "Open Tooling"));
+        assert_eq!((xcode.cause, xcode.fix, Fix::OpenHealth.label(xcode.cause)), (Cause::Xcode, Fix::OpenHealth, "Check Xcode"));
         assert!(xcode.detail.contains("Xcode isn't selected"), "the scan's own words stay");
         let other = classify(Some("the state directory is unreadable"), false, true);
-        assert_eq!((other.cause, Fix::OpenTooling.label(other.cause)), (Cause::Scan, "Open Tooling"));
+        assert_eq!((other.cause, other.fix, Fix::OpenTooling.label(other.cause)), (Cause::Scan, Fix::OpenTooling, "Open Tooling"));
         let sdk = classify(None, true, true);
-        assert_eq!((sdk.cause, Fix::OpenTooling.label(sdk.cause)), (Cause::NoSdk, "Open Tooling"));
+        assert_eq!((sdk.cause, sdk.fix, Fix::OpenHealth.label(sdk.cause)), (Cause::NoSdk, Fix::OpenHealth, "Open Health"));
         // An error outranks a missing SDK, and off a Mac an Xcode error is no Xcode problem.
         assert_eq!(classify(Some("boom"), true, true).cause, Cause::Scan);
         assert_eq!(classify(Some("xcode-select: no developer directory"), false, false).cause, Cause::None);
@@ -187,11 +196,20 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_sdk_is_named_and_opens_tooling() {
+    fn a_missing_sdk_is_named_and_opens_health() {
         let mut rt = runtime(|s| s.scan.sdk_missing = true);
         assert!(rt.find("empty-state-detail").is_some());
         press(&mut rt, "empty-state-action");
-        assert_eq!(rt.state.layouts.page, Some(PaneId::Tooling));
+        assert_eq!(rt.state.layouts.page, Some(PaneId::Health));
+    }
+
+    /// #2382: an Xcode the simulator service can't use is the same page's fix (the scan only says
+    /// so on a Mac, so the fix is performed directly).
+    #[test]
+    fn the_xcode_fix_opens_health() {
+        let mut s = crate::init();
+        Fix::OpenHealth.perform(&mut s);
+        assert_eq!(s.layouts.page, Some(PaneId::Health));
     }
 
     #[test]

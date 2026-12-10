@@ -1126,7 +1126,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("phone_call", r#"[{direction: "inbound"|"outbound", number: string, state: string}]"#),
     ("sms", "null"),
     ("sensor", "{name: string, values: [number]} | {sensors: [string]}"),
-    ("shake", "null"),
+    ("shake", r#"null|{backend_used: "native"|"stock", fallback_reason?: string}"#),
     (
         "motion_trace",
         r#"{sensors: [string], interval_ms: number, duration_ms: number, samples: [{t_ms: number, sensor: string, values: [number]}]}

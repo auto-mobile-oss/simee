@@ -8,6 +8,10 @@
 //! Each tap waits until the region has been still for `--idle-ms`, takes it as the baseline, times
 //! a no-op `identity` call (the API's own round trip), then sends `touch` down and records when the
 //! reply came back and when the first changed frame arrived; then `touch` up after `--hold-ms`.
+//! `--gesture swipe` (#2521) times a swipe's moves instead: after the down, `--moves` `touch` moves
+//! `--step-px` right and down (`sim_core::touch_latency::swipe_points`), each `--move-ms` after the
+//! last one's frame, each timed to the first frame changing the region around its own point; the
+//! down is not counted. Swipes are not timed on the guest's side.
 //! With `--adb` (Android), the guest's side is recorded too: the kernel's timestamp of the touch
 //! (`getevent -lt` on the touch screen's tracking id, streamed over a pty so lines arrive as they happen) and the
 //! present time SurfaceFlinger gives the frame of `--layer` (`dumpsys SurfaceFlinger --latency`),
@@ -15,6 +19,7 @@
 //!
 //!     cargo run --release -p simee-api --example input_latency -- --socket S --device D --x X --y Y \
 //!         [--region X,Y,W,H] [--taps 60] [--warmup 3] [--idle-ms 300] [--hold-ms 60] [--timeout-ms 3000]
+//!         [--gesture tap|swipe [--moves 10] [--step-px 60] [--move-ms 50]]
 //!         [--csv FILE] [--avd-dir DIR [--adb ADB --serial emulator-N [--input /dev/input/event0]
 //!         [--layer "PointerLocation"]]]
 //!
@@ -33,42 +38,43 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::touch_latency::{self, ChangeWatch, Gesture, Region, region_around};
 
-/// A rectangle in device pixels.
-#[derive(Clone, Copy, Debug)]
-struct Region {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
+fn parse_region(s: &str) -> Region {
+    let v: Vec<u32> = s.split(',').map(|n| n.trim().parse().expect("--region X,Y,W,H")).collect();
+    assert_eq!(v.len(), 4, "--region X,Y,W,H");
+    Region { x: v[0], y: v[1], w: v[2], h: v[3] }
 }
 
-impl Region {
-    fn parse(s: &str) -> Region {
-        let v: Vec<u32> = s.split(',').map(|n| n.trim().parse().expect("--region X,Y,W,H")).collect();
-        assert_eq!(v.len(), 4, "--region X,Y,W,H");
-        Region { x: v[0], y: v[1], w: v[2], h: v[3] }
-    }
-
-    /// The region's RGBA bytes of a `width` x `height` frame whose pixels are `scale` device pixels.
-    fn crop(&self, rgba: &[u8], width: u32, height: u32, scale: u32) -> Vec<u8> {
-        let s = scale.max(1);
-        let (x0, y0) = ((self.x / s).min(width), (self.y / s).min(height));
-        let (x1, y1) = (((self.x + self.w) / s).min(width), ((self.y + self.h) / s).min(height));
-        let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
-        for y in y0..y1 {
-            let row = (y * width * 4) as usize;
-            out.extend_from_slice(&rgba[row + (x0 * 4) as usize..row + (x1 * 4) as usize]);
-        }
-        out
-    }
-}
-
-/// A frame as the watcher saw it: when it arrived, its number, and the region's pixels.
+/// A frame as the watcher saw it: when it arrived, its number, and its pixels (`width` x
+/// `height`, each `scale` device pixels).
 struct Seen {
     at: Instant,
     frame: u64,
-    region: Vec<u8>,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    scale: u32,
+}
+
+impl Seen {
+    /// The RGBA bytes of a region given in device pixels.
+    fn crop(&self, r: Region) -> Vec<u8> {
+        let s = self.scale.max(1);
+        let (x0, y0) = ((r.x / s).min(self.width), (r.y / s).min(self.height));
+        let (x1, y1) = (((r.x + r.w) / s).min(self.width), ((r.y + r.h) / s).min(self.height));
+        let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            let row = (y * self.width * 4) as usize;
+            out.extend_from_slice(&self.rgba[row + (x0 * 4) as usize..row + (x1 * 4) as usize]);
+        }
+        out
+    }
+
+    /// The screen's size in device pixels.
+    fn device_size(&self) -> (u32, u32) {
+        (self.width * self.scale.max(1), self.height * self.scale.max(1))
+    }
 }
 
 /// One kept connection to `simee serve`.
@@ -98,7 +104,7 @@ impl Api {
 }
 
 /// Frames from emu's display socket, through the shared ring, at full size.
-fn android_frames(avd_dir: PathBuf, region: Region, tx: Sender<Seen>) {
+fn android_frames(avd_dir: PathBuf, tx: Sender<Seen>) {
     use sim_android::display::{Display, Frames};
     use sim_core::stream::Input;
     let mut display = Display::connect(&avd_dir).expect("the display socket");
@@ -109,7 +115,7 @@ fn android_frames(avd_dir: PathBuf, region: Region, tx: Sender<Seen>) {
         let Ok((header, rgba)) = frames.next_frame() else { return };
         let at = Instant::now();
         let scale = header.device_width / header.width.max(1);
-        let seen = Seen { at, frame: header.frame, region: region.crop(&rgba, header.width, header.height, scale) };
+        let seen = Seen { at, frame: header.frame, rgba, width: header.width, height: header.height, scale };
         if tx.send(seen).is_err() {
             return;
         }
@@ -120,7 +126,7 @@ fn android_frames(avd_dir: PathBuf, region: Region, tx: Sender<Seen>) {
 /// framebuffer for the region (dropped and left to the next callback when the surface changed
 /// while it was being copied).
 #[cfg(target_os = "macos")]
-fn ios_frames(udid: String, region: Region, tx: Sender<Seen>) {
+fn ios_frames(udid: String, tx: Sender<Seen>) {
     use std::sync::Condvar;
     let device = sim_coresim::Context::new().and_then(|c| c.device(&udid)).expect("the simulator");
     let display = device.display().expect("its display");
@@ -149,7 +155,7 @@ fn ios_frames(udid: String, region: Region, tx: Sender<Seen>) {
         if display.seed() != before {
             continue;
         }
-        let seen = Seen { at, frame: count, region: region.crop(&frame.rgba, frame.width, frame.height, 1) };
+        let seen = Seen { at, frame: count, rgba: frame.rgba, width: frame.width, height: frame.height, scale: 1 };
         if tx.send(seen).is_err() {
             return;
         }
@@ -157,30 +163,69 @@ fn ios_frames(udid: String, region: Region, tx: Sender<Seen>) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn ios_frames(_: String, _: Region, _: Sender<Seen>) {
+fn ios_frames(_: String, _: Sender<Seen>) {
     panic!("iOS needs macOS");
 }
 
-/// Waits until no frame changes the region for `idle`; returns the region as it stands.
-fn settle(rx: &Receiver<Seen>, last: &mut Vec<u8>, idle: Duration, max: Duration) -> bool {
+/// Waits until no frame changes the region for `idle`, keeping `latest` the newest frame.
+fn settle(rx: &Receiver<Seen>, latest: &mut Seen, region: Region, idle: Duration, max: Duration) -> bool {
     let start = Instant::now();
     let mut quiet = Instant::now();
+    let mut last = latest.crop(region);
     while start.elapsed() < max {
         let left = idle.saturating_sub(quiet.elapsed());
         if left.is_zero() {
             return true;
         }
         match rx.recv_timeout(left) {
-            Ok(seen) if seen.region != *last => {
-                *last = seen.region;
-                quiet = Instant::now();
+            Ok(seen) => {
+                let now = seen.crop(region);
+                if now != last {
+                    last = now;
+                    quiet = Instant::now();
+                }
+                *latest = seen;
             }
-            Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => return true,
             Err(RecvTimeoutError::Disconnected) => panic!("the frame watcher stopped"),
         }
     }
     false
+}
+
+/// Takes every frame already queued, keeping the newest.
+fn drain(rx: &Receiver<Seen>, latest: &mut Seen) {
+    while let Ok(seen) = rx.try_recv() {
+        *latest = seen;
+    }
+}
+
+/// Waits for the first frame stamped at or after `t0` whose region differs from `baseline`, within
+/// `timeout` of `t0`: its time from `t0`, the unchanged frames before it, and its number. A frame
+/// stamped before `t0` becomes the baseline (`touch_latency::ChangeWatch`).
+fn first_change(
+    rx: &Receiver<Seen>,
+    latest: &mut Seen,
+    region: Region,
+    baseline: Vec<u8>,
+    t0: Instant,
+    timeout: Duration,
+) -> (Option<f64>, u32, u64) {
+    let mut watch = ChangeWatch::new(baseline);
+    while t0.elapsed() < timeout {
+        match rx.recv_timeout(timeout.saturating_sub(t0.elapsed())) {
+            Ok(seen) => {
+                let changed = watch.frame(seen.crop(region), seen.at < t0);
+                let (at, frame) = (seen.at, seen.frame);
+                *latest = seen;
+                if changed {
+                    return (Some(ms(at.saturating_duration_since(t0))), watch.unchanged(), frame);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (None, watch.unchanged(), 0)
 }
 
 /// The guest's touch-down timestamps (seconds, its CLOCK_MONOTONIC), each with when its line
@@ -246,7 +291,9 @@ fn presents(adb: &str, serial: &str, layer: &str, into: &mut Vec<f64>) {
     }
 }
 
+/// One timed input: a tap's touch down (`step` 0) or a swipe's move `step` (from 1).
 struct Tap {
+    step: usize,
     t0: Instant,
     noop_ms: f64,
     reply_ms: f64,
@@ -260,12 +307,7 @@ fn ms(d: Duration) -> f64 {
 }
 
 fn quantile(v: &[f64], q: f64) -> f64 {
-    let mut v: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
-    if v.is_empty() {
-        return f64::NAN;
-    }
-    v.sort_by(f64::total_cmp);
-    v[((v.len() - 1) as f64 * q).round() as usize]
+    touch_latency::quantile(v, q).unwrap_or(f64::NAN)
 }
 
 fn main() {
@@ -274,6 +316,7 @@ fn main() {
     let (mut taps, mut warmup, mut idle_ms, mut hold_ms, mut timeout_ms) = (60usize, 3usize, 300u64, 60u64, 3000u64);
     let (mut csv, mut adb, mut serial) = (None, None::<String>, String::new());
     let (mut input, mut layer_prefix) = ("/dev/input/event0".to_owned(), "PointerLocation".to_owned());
+    let (mut gesture, mut moves, mut step_px, mut move_ms) = (Gesture::Tap, 10usize, 60u32, 50u64);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
@@ -283,7 +326,11 @@ fn main() {
             "--avd-dir" => avd_dir = Some(PathBuf::from(v())),
             "--x" => x = v().parse().ok(),
             "--y" => y = v().parse().ok(),
-            "--region" => region = Some(Region::parse(&v())),
+            "--region" => region = Some(parse_region(&v())),
+            "--gesture" => gesture = Gesture::parse(&v()).unwrap_or_else(|e| panic!("--gesture: {e}")),
+            "--moves" => moves = v().parse().expect("--moves N"),
+            "--step-px" => step_px = v().parse().expect("--step-px N"),
+            "--move-ms" => move_ms = v().parse().expect("--move-ms N"),
             "--taps" => taps = v().parse().expect("--taps N"),
             "--warmup" => warmup = v().parse().expect("--warmup N"),
             "--idle-ms" => idle_ms = v().parse().expect("--idle-ms N"),
@@ -300,17 +347,19 @@ fn main() {
     let (x, y) = (x.expect("--x"), y.expect("--y"));
     assert!(!socket.is_empty() && !device.is_empty(), "--socket and --device are required");
     let region = region.unwrap_or(Region { x: x.saturating_sub(32), y: y.saturating_sub(32), w: 64, h: 64 });
+    let move_gap = Duration::from_millis(move_ms);
     let (idle, hold, timeout) = (Duration::from_millis(idle_ms), Duration::from_millis(hold_ms), Duration::from_millis(timeout_ms));
 
     let (tx, rx) = channel();
     let watcher_device = device.clone();
     let android = avd_dir.clone();
     std::thread::spawn(move || match android {
-        Some(dir) => android_frames(dir, region, tx),
-        None => ios_frames(watcher_device, region, tx),
+        Some(dir) => android_frames(dir, tx),
+        None => ios_frames(watcher_device, tx),
     });
     let mut api = Api::connect(&socket);
-    let guest = adb.as_deref().filter(|_| avd_dir.is_some()).map(|adb| {
+    // The guest's side times touch downs only: a tap's.
+    let guest = adb.as_deref().filter(|_| avd_dir.is_some() && gesture == Gesture::Tap).map(|adb| {
         let layer = layer_name(adb, &serial, &layer_prefix).unwrap_or_else(|| panic!("no SurfaceFlinger layer named {layer_prefix}*"));
         eprintln!("input_latency: guest timestamps from {input} and layer {layer}");
         let (child, downs) = getevent(adb, &serial, &input);
@@ -318,38 +367,46 @@ fn main() {
     });
     // The watcher's first frame (Android sends the newest on hello; iOS needs a damage callback, so
     // a touch on the region starts it).
-    let mut last = rx.recv_timeout(Duration::from_secs(2)).map(|s| s.region).unwrap_or_default();
+    let empty = || Seen { at: Instant::now(), frame: 0, rgba: Vec::new(), width: 0, height: 0, scale: 1 };
+    let mut latest = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| empty());
     let start = Instant::now();
     let mut results = Vec::new();
     let mut present_times = Vec::new();
     for i in 0..warmup + taps {
-        if !settle(&rx, &mut last, idle, Duration::from_secs(10)) {
-            eprintln!("input_latency: tap {i}: the region never settled; tapping anyway");
+        if !settle(&rx, &mut latest, region, idle, Duration::from_secs(10)) {
+            eprintln!("input_latency: {} {i}: the region never settled; touching anyway", gesture.as_str());
         }
-        let baseline = last.clone();
+        let baseline = latest.crop(region);
         let t = Instant::now();
         api.call("identity", json!({}));
         let noop_ms = ms(t.elapsed());
         let t0 = Instant::now();
         api.call("touch", json!({"device": device, "x": x, "y": y, "phase": "down"}));
         let reply_ms = ms(t0.elapsed());
-        let (mut frame_ms, mut unchanged, mut frame) = (None, 0, 0);
-        while t0.elapsed() < timeout {
-            match rx.recv_timeout(timeout.saturating_sub(t0.elapsed())) {
-                Ok(seen) if seen.region != baseline => {
-                    frame_ms = Some(ms(seen.at.saturating_duration_since(t0)));
-                    frame = seen.frame;
-                    last = seen.region;
-                    break;
-                }
-                Ok(_) => unchanged += 1,
-                Err(_) => break,
+        let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, region, baseline, t0, timeout);
+        let mut taken = vec![Tap { step: 0, t0, noop_ms, reply_ms, frame_ms, unchanged, frame }];
+        let (mut ux, mut uy) = (x, y);
+        if gesture == Gesture::Swipe {
+            // Each move after a gap, timed to the first frame changing the region around its point.
+            let (width, height) = latest.device_size();
+            for (n, (mx, my)) in touch_latency::swipe_points(x, y, step_px, moves, width.max(1), height.max(1), 100).into_iter().enumerate()
+            {
+                std::thread::sleep(move_gap);
+                drain(&rx, &mut latest);
+                let at = region_around(mx, my, region.w.max(region.h), width.max(1), height.max(1));
+                let baseline = latest.crop(at);
+                let t0 = Instant::now();
+                api.call("touch", json!({"device": device, "x": mx, "y": my, "phase": "move"}));
+                let reply_ms = ms(t0.elapsed());
+                let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, at, baseline, t0, timeout);
+                taken.push(Tap { step: n + 1, t0, noop_ms, reply_ms, frame_ms, unchanged, frame });
+                (ux, uy) = (mx, my);
             }
         }
         std::thread::sleep(hold);
-        api.call("touch", json!({"device": device, "x": x, "y": y, "phase": "up"}));
+        api.call("touch", json!({"device": device, "x": ux, "y": uy, "phase": "up"}));
         if i >= warmup {
-            results.push(Tap { t0, noop_ms, reply_ms, frame_ms, unchanged, frame });
+            results.extend(taken.into_iter().filter(|t| gesture == Gesture::Tap || t.step > 0));
         }
         if let Some((adb, layer, ..)) = &guest
             && (i + 1) % 20 == 0
@@ -357,7 +414,7 @@ fn main() {
             presents(adb, &serial, layer, &mut present_times);
         }
     }
-    settle(&rx, &mut last, idle, Duration::from_secs(5));
+    settle(&rx, &mut latest, region, idle, Duration::from_secs(5));
 
     // The guest's side: each tap's touch-down kernel time (the first DOWN whose line arrived after
     // the tap was sent) and the first present of the layer after it.
@@ -377,13 +434,13 @@ fn main() {
     }
 
     let mut out = String::from(
-        "tap,t0_s,noop_ms,touch_reply_ms,frame_ms,unchanged_frames,frame,guest_down_s,guest_present_s,guest_ms,getevent_line_ms\n",
+        "tap,t0_s,noop_ms,touch_reply_ms,frame_ms,unchanged_frames,frame,guest_down_s,guest_present_s,guest_ms,getevent_line_ms,gesture,step\n",
     );
     let opt = |v: Option<f64>, digits: usize| v.map_or(String::new(), |v| format!("{v:.digits$}"));
     for (n, (tap, (down, present, line))) in results.iter().zip(&guest_cols).enumerate() {
         let guest_ms = down.zip(*present).map(|(d, p)| (p - d) * 1000.0);
         out.push_str(&format!(
-            "{n},{:.6},{:.3},{:.3},{},{},{},{},{},{},{}\n",
+            "{n},{:.6},{:.3},{:.3},{},{},{},{},{},{},{},{},{}\n",
             tap.t0.duration_since(start).as_secs_f64(),
             tap.noop_ms,
             tap.reply_ms,
@@ -393,7 +450,9 @@ fn main() {
             opt(*down, 6),
             opt(*present, 6),
             opt(guest_ms, 3),
-            opt(*line, 3)
+            opt(*line, 3),
+            gesture.as_str(),
+            tap.step
         ));
     }
     if let Some(path) = &csv {
@@ -408,7 +467,10 @@ fn main() {
         stage("api round trip (identity)", results.iter().map(|t| t.noop_ms).collect()),
         stage("touch down reply (API receive + input sent)", results.iter().map(|t| t.reply_ms).collect()),
         stage("input sent -> first changed frame seen", results.iter().filter_map(|t| t.frame_ms.map(|f| f - t.reply_ms)).collect()),
-        stage("tap -> first changed frame seen", frames.clone()),
+        stage(
+            if gesture == Gesture::Swipe { "swipe move -> first changed frame seen" } else { "tap -> first changed frame seen" },
+            frames.clone(),
+        ),
     ];
     let guest: Vec<f64> = guest_cols.iter().filter_map(|(d, p, _)| d.zip(*p).map(|(d, p)| (p - d) * 1000.0)).collect();
     if !guest.is_empty() {
@@ -418,7 +480,10 @@ fn main() {
         stages.push(stage("guest kernel event -> SurfaceFlinger present", guest));
         stages.push(stage("host: tap -> kernel + present -> seen", rest));
     }
-    let summary = json!({"taps": results.len(), "missed": missed, "stages": stages});
+    let l = touch_latency::summarize(&results.iter().map(|t| t.frame_ms).collect::<Vec<_>>());
+    let latency =
+        json!({"n": l.n, "missed": l.missed, "median_ms": l.median_ms, "p90_ms": l.p90_ms, "p99_ms": l.p99_ms, "max_ms": l.max_ms});
+    let summary = json!({"gesture": gesture.as_str(), "taps": results.len(), "missed": missed, "latency": latency, "stages": stages});
     println!("{}", serde_json::to_string_pretty(&summary).expect("json"));
     for s in &stages {
         eprintln!(
@@ -431,6 +496,6 @@ fn main() {
         );
     }
     if missed > 0 {
-        eprintln!("input_latency: {missed} taps saw no changed frame within {timeout_ms} ms");
+        eprintln!("input_latency: {missed} {} inputs saw no changed frame within {timeout_ms} ms", gesture.as_str());
     }
 }

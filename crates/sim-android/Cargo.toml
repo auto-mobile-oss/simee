@@ -56,10 +56,12 @@ sim-coresim.workspace = true
 [dev-dependencies]
 # `adb/native_tests.rs`: a fake adbd checks the signature the client sends.
 rsa.workspace = true
+# `testing::write_script` is `emu_proto::script`'s, which the crate's own tests need too.
+emu-proto = { workspace = true, features = ["testing"] }
 
 [features]
 # The fake emulator in `testing`, for other crates' tests.
-testing = []
+testing = ["emu-proto/testing"]
 
 [lints]
 workspace = true

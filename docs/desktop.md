@@ -1728,6 +1728,45 @@ to the previous or next step start.
 - **Not yet.** The path isn't remembered between runs, and the preview moves the window's own
   3D view (it doesn't come back to the camera it had).
 
+## Health page (#2382, #2501, #2013)
+
+Health is a page of the left pane's bottom group beside Tooling, Recordings and Camera sources,
+shown in the stage's place in every layout with a left pane. It is the `doctor` method's report
+(the CLI's `simee doctor`, MCP's `doctor`): this host against the support matrix and the setup
+both platforms need, so a missing Xcode, an unsigned `emu`, no hypervisor or a full disk is
+said in the window and not only in a terminal.
+
+- **Layout.** Findings are grouped by area (This host, Android, Xcode, Disk space, Ports, in the
+  order `doctor` lists them). Each has a status icon and its word (OK, Info, Warning, Failed),
+  never color alone, the finding in a sentence and, when `doctor` gave one, one fix button.
+  A line at the top counts them (`1 failed, 3 warnings, 4 OK`, or `Everything checks out`).
+- **Fixes.** A command fix copies the command (a person runs it: it may need `sudo` or a
+  restart); a doc fix opens the repository's page in the browser; a method fix (the Android
+  system image install) asks on the confirmation sheet and then runs with `confirm: true`. The
+  page reads the host again after it. `storage`, which only reads, opens Tooling's Disk use.
+- **Data.** The page's own worker thread calls `doctor`: on first showing, on Re-check and after a
+  fix. A `doctor` that fails (an older build, a scoped API) is said with its reason and a
+  Re-check, never an empty list. The parsing is `health::Report::parse`, data on every host.
+- **First run.** The first time a read finds a warning or a failure, the page opens by itself as
+  a checklist above the list (what needs attention, numbered; Done puts it away) and
+  `health_first_run_done` in the settings file is set, so it happens once. A read that finds
+  nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
+  window, never in a headless run.
+- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
+  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
+  open Tooling.
+- **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
+  reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
+  PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
+  Mac.
+- **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
+  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
+  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+
+Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
+same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
+group folds its pages into a disclosure past six entries (Resources, the pages, API).
+
 ## Events, Logs and Network while a recording plays (#1056)
 
 While a recording plays, the inspector's **Events** pane lists its input, device, app and marker

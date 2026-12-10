@@ -1656,8 +1656,7 @@ fn a_canceled_stage_stops_the_download_and_leaves_the_install_alone() {
     };
     // A "curl" that outlives the test unless it is killed.
     let slow = work.join("slow-curl");
-    std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").expect("script");
-    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    sim_core::script::write_script(&slow, "sleep 30\n");
     sdk.curl = slow;
     let d = platform_tools(&work, "37.0.3");
     let flag = Arc::clone(&stop);
@@ -1956,8 +1955,7 @@ fn a_provision_with_no_room_downloads_nothing() {
     // A curl that records being run: it must not be.
     let ran = work.join("curl-ran");
     let curl = work.join("curl");
-    std::fs::write(&curl, format!("#!/bin/sh\ntouch {}\n", ran.display())).expect("curl");
-    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+    sim_core::script::write_script(&curl, &format!("touch {}\n", ran.display()));
     sdk.curl = curl;
     let d = Download {
         path: "system-images;android-36;google_apis;arm64-v8a".into(),
