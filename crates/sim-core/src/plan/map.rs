@@ -33,6 +33,17 @@ pub struct Call {
     pub resolve: Option<Resolve>,
 }
 
+/// The device a plan runs on, as the runner knows it: what a plan can't say itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Target {
+    /// Used when the step, its device and the plan name no platform.
+    pub platform: Option<PlanPlatform>,
+    /// The device's display is landscape in its natural orientation (a tablet, Automotive): on
+    /// Android `user_rotation` 0 is then landscape, so `rotate` maps the plan's orientation name
+    /// to the rotation that gives it.
+    pub landscape_natural: bool,
+}
+
 /// A step and the calls that run it, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MappedStep {
@@ -59,19 +70,23 @@ fn object(v: Value) -> Map<String, Value> {
     }
 }
 
-/// The platform a step runs on: its own `platform`, else its device's, else the plan's.
-fn platform(plan: &Plan, step: &Step) -> Option<PlanPlatform> {
+/// The platform a step runs on: its own `platform`, else its device's, else the plan's, else the
+/// target's (the platform of the device the runner drives).
+fn platform(plan: &Plan, step: &Step, target: Target) -> Option<PlanPlatform> {
     step.params
         .get("platform")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .or_else(|| step.device.as_ref().and_then(|d| plan.devices.iter().find(|x| &x.label == d)).and_then(|d| d.platform))
         .or(plan.platform)
+        .or(target.platform)
 }
 
 /// A step's parameters, consumed as the mapping reads them.
 struct Params<'a> {
     step: &'a Step,
     left: Map<String, Value>,
+    /// Fields inside a parameter that the mapping does not use, as `commands[1].key`.
+    extra: Vec<String>,
 }
 
 impl<'a> Params<'a> {
@@ -80,7 +95,7 @@ impl<'a> Params<'a> {
         left.remove("device");
         // A step's `platform` picks the call shape ([`platform`]); it is no tool parameter.
         left.remove("platform");
-        Params { step, left }
+        Params { step, left, extra: Vec::new() }
     }
 
     fn bad(&self, message: impl std::fmt::Display) -> PlanError {
@@ -164,7 +179,7 @@ impl<'a> Params<'a> {
             optional: s.optional,
             device: s.device.clone(),
             calls,
-            ignored: self.left.keys().cloned().collect(),
+            ignored: self.left.keys().cloned().chain(self.extra).collect(),
         }
     }
 }
@@ -189,17 +204,17 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 ];
 
 /// Map one step.
-pub(super) fn map_step(plan: &Plan, index: usize, step: &Step) -> Result<MappedStep, PlanError> {
+pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -> Result<MappedStep, PlanError> {
     let mut p = Params::new(step);
     let calls = match step.tool.as_str() {
-        "launchApp" => launch(plan, &mut p)?,
+        "launchApp" => launch(plan, target, &mut p)?,
         "terminateApp" => {
             let id = p.need_text(&["appId", "bundleId", "packageName"])?;
             vec![call("terminate", object(json!({"bundle_id": id})))]
         }
         "tapOn" | "tapOnText" => tap(&mut p)?,
         "observe" => observe(&mut p)?,
-        "inputText" => input_text(plan, &mut p)?,
+        "inputText" => input_text(plan, target, &mut p)?,
         "sendKeys" => send_keys(&mut p)?,
         "pressButton" => press_button(&mut p)?,
         "imeAction" => {
@@ -211,7 +226,7 @@ pub(super) fn map_step(plan: &Plan, index: usize, step: &Step) -> Result<MappedS
             let url = p.need_text(&["url", "link"])?;
             vec![call("open_url", object(json!({"url": url})))]
         }
-        "rotate" => rotate(plan, &mut p)?,
+        "rotate" => rotate(plan, target, &mut p)?,
         "scroll" => gesture("scroll", &mut p)?,
         "swipeOn" | "swipeOnScreen" => {
             // AutoMobile's swipeOn moves the finger toward `direction`, unless the plan asks for
@@ -235,16 +250,14 @@ pub(super) fn map_step(plan: &Plan, index: usize, step: &Step) -> Result<MappedS
     Ok(p.finish(calls, index))
 }
 
-fn launch(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
+fn launch(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let id = p.need_text(&["appId", "bundleId", "packageName"])?;
     let cold = p.flag(&["coldBoot"])?.unwrap_or(false);
     let clear = p.flag(&["clearAppData"])?.unwrap_or(false);
     let mut calls = Vec::new();
     if clear {
         // `pm clear` stops the app and wipes its data dir; iOS has no such method.
-        let ios =
-            p.step.device.as_ref().and_then(|d| plan.devices.iter().find(|x| &x.label == d)).and_then(|d| d.platform).or(plan.platform);
-        if ios.is_some_and(|x| x != PlanPlatform::Android) {
+        if platform(plan, p.step, target).is_some_and(|x| x != PlanPlatform::Android) {
             return Err(unsupported(
                 p.step.at,
                 "launchApp",
@@ -258,7 +271,7 @@ fn launch(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     Ok(calls)
 }
 
-fn rotate(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
+fn rotate(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let mut args = Map::new();
     let Some(o) = p.text(&["orientation"])? else {
         // A plain turn: Android turns 90° clockwise, iOS to its next orientation.
@@ -268,15 +281,18 @@ fn rotate(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     if !known.contains(&o.as_str()) && !o.starts_with("${") {
         return Err(p.bad(format!("`orientation` is portrait or landscape, not `{o}`")));
     }
-    match platform(plan, p.step) {
+    match platform(plan, p.step, target) {
         // Android's rotate takes no `orientation`: it sets the user rotation and, as AutoMobile
         // does unless `lockOrientation: false`, turns auto-rotate off so the sensor keeps it.
         Some(PlanPlatform::Android) => {
-            let side = match o.as_str() {
-                "portrait" => 0,
-                "landscape" | "landscape-left" => 1,
-                "portrait-upside-down" => 2,
-                "landscape-right" => 3,
+            // `user_rotation` counts quarter turns from the natural orientation, so on a
+            // landscape-natural device (a tablet, Automotive) the portrait names move to 1 and 3
+            // (the windowing service's own table).
+            let side = match (o.as_str(), target.landscape_natural) {
+                ("portrait", false) | ("landscape" | "landscape-left", true) => 0,
+                ("landscape" | "landscape-left", false) | ("portrait", true) => 1,
+                ("portrait-upside-down", false) | ("landscape-right", true) => 2,
+                ("landscape-right", false) | ("portrait-upside-down", true) => 3,
                 _ => return Err(p.bad("on Android `orientation` is written out, not a placeholder")),
             };
             let lock = p.flag(&["lockOrientation"])?.unwrap_or(true);
@@ -290,7 +306,7 @@ fn rotate(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
             return Err(unsupported(
                 p.step.at,
                 "rotate",
-                "rotate with `orientation` needs the plan's or the step's device `platform`: Android sets `user_rotation`, iOS `orientation`",
+                "rotate with `orientation` needs a `platform` (the step's, its device's, the plan's or the target device's): Android sets `user_rotation`, iOS `orientation`",
             ));
         }
     }
@@ -301,6 +317,9 @@ fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let x = p.number(&["x"])?;
     let y = p.number(&["y"])?;
     let duration = p.number(&["duration"])?;
+    if matches!(duration, Some(Value::String(_))) {
+        return Err(p.bad("`duration` is a number of milliseconds written out, not a placeholder"));
+    }
     let held = duration.as_ref().and_then(Value::as_f64).is_some_and(|d| d > 0.0);
     // AutoMobile: a positive duration without an action is a long press; with `tap`, an error.
     let action = match p.text(&["action"])? {
@@ -360,13 +379,13 @@ fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
 }
 
 /// AutoMobile's import replaces a field's text on every platform but iOS, where it inserts.
-fn replaces(plan: &Plan, step: &Step) -> bool {
-    platform(plan, step) != Some(PlanPlatform::Ios)
+fn replaces(plan: &Plan, target: Target, step: &Step) -> bool {
+    platform(plan, step, target) != Some(PlanPlatform::Ios)
 }
 
-fn input_text(plan: &Plan, p: &mut Params) -> Result<Vec<Call>, PlanError> {
+fn input_text(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let text = p.need_text(&["text", "value"])?;
-    let clear = p.flag(&["clearText", "clear"])?.or_else(|| replaces(plan, p.step).then_some(true));
+    let clear = p.flag(&["clearText", "clear"])?.or_else(|| replaces(plan, target, p.step).then_some(true));
     let ime = p.text(&["imeAction"])?;
     let mut args = object(json!({"text": text}));
     if let Some(c) = clear {
@@ -394,9 +413,18 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector }) });
     }
     let mut clear = false;
-    for c in &commands {
+    for (i, c) in commands.iter().enumerate() {
         let field = |k: &str| c.get(k).and_then(Value::as_str);
-        match field("action") {
+        let action = field("action");
+        let used: &[&str] = match action {
+            Some("type") => &["action", "text", "operation"],
+            Some("key") => &["action", "key"],
+            _ => &["action"],
+        };
+        if let Some(fields) = c.as_object() {
+            p.extra.extend(fields.keys().filter(|k| !used.contains(&k.as_str())).map(|k| format!("commands[{i}].{k}")));
+        }
+        match action {
             Some("clear") => clear = true,
             Some("type") => {
                 let text = field("text").filter(|t| !t.is_empty()).ok_or_else(|| p.bad("a `type` command needs `text`"))?;
