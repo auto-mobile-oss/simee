@@ -282,7 +282,7 @@ fn the_editor_shows_a_conflict_the_file_left() {
         s.prefs.current.keymap.insert("split-right".into(), "mod+shift+d".into());
     });
     settle(&mut rt);
-    assert_eq!(label(&rt, "shortcuts-conflict-0"), "Split the pane down and Split the pane right are both ⌘⇧D");
+    assert_eq!(label(&rt, "shortcuts-conflict-0"), "Split the pane right and Split the pane down are both ⌘⇧D");
 }
 
 #[test]

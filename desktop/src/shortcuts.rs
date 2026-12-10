@@ -437,6 +437,17 @@ pub fn close(s: &mut State) {
     s.shortcuts = Ui::default();
 }
 
+/// Escape or a click outside the dialog (Rune's modal answers Escape before the window's keys):
+/// stops a recording first, then closes.
+fn dismiss(s: &mut State) {
+    if s.shortcuts.recording.is_some() {
+        s.shortcuts.recording = None;
+        s.shortcuts.refused = None;
+    } else {
+        close(s);
+    }
+}
+
 fn edit(s: &mut State) {
     s.shortcuts = Ui { open: Some(Mode::Editor), ..Ui::default() };
 }
@@ -506,7 +517,7 @@ pub fn menu_on(h: Host) -> MenuEntry<State> {
 }
 
 /// [`menu_on`] for the build's host, which macOS installs.
-#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS installs the menu from the build host's spellings"))]
 pub fn menu() -> MenuEntry<State> {
     menu_on(sl::host())
 }
@@ -561,7 +572,7 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(Color::BLACK.alpha(0.45))
             .center()
-            .modal(false, |s: &mut State| close(s))
+            .modal(false, dismiss)
             .child(frame),
     )
 }
