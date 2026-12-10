@@ -656,10 +656,13 @@ case "$*" in
 esac
 "#;
 
-/// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); anything else
-/// fails loudly.
+/// The guest's `cmd`: `alarm set-time <ms>` moves the fake clock ([`FAKE_DATE`]); `uimode night
+/// [yes|no|auto]` sets and reads the night mode (`no` at first), kept in `night` beside it, as an
+/// API 36 guest answers; anything else fails loudly.
 const FAKE_CMD: &str = r#"case "$*" in
   "alarm set-time "*) echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$(dirname "$0")/clock.offset"; echo true;;
+  "uimode night") echo "Night mode: $(cat "$(dirname "$0")/night" 2>/dev/null || echo no)";;
+  "uimode night yes"|"uimode night no"|"uimode night auto") echo "$3" > "$(dirname "$0")/night"; echo "Night mode: $3";;
   *) echo "fake cmd: unhandled: $*" >&2; exit 2;;
 esac
 "#;

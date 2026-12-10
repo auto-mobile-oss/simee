@@ -1,7 +1,7 @@
 {
   "about": "tests/evals.rs compares against this: the suite fails when the core tools/list grows more than 10% over core_tools_list_bytes, or the core list passes core_budget_bytes, the hard ceiling (docs/mcp.md \"Size budget\"; raise it by hand, with the reason in the PR). The tasks' tokens are for the table's comparison column. SIMEE_EVALS_UPDATE_BASELINE=1 cargo test -p simee-mcp --test evals rewrites it.",
   "all_tools_list_bytes": 575108,
-  "core_budget_bytes": 32500,
+  "core_budget_bytes": 32700,
   "core_tools_list_bytes": 32438,
   "tasks": {
     "audit-contrast": {

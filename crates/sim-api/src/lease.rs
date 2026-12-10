@@ -112,11 +112,15 @@ pub(crate) fn holder(device: &str) -> Option<String> {
 
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
 /// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
-/// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it.
+/// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it. An
+/// `acquire` puts back what a lease ended by its ttl or its connection changed first, so the new
+/// holder's changes are never undone by the maintainer's later restore.
 pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let mut out = call_table(s, p)?;
-    if matches!(str_param(p, "action"), Some("release" | "force")) {
-        out["restored"] = Value::Array(crate::awake::settle(s));
+    match str_param(p, "action") {
+        Some("release" | "force") => out["restored"] = Value::Array(crate::awake::settle(s)),
+        Some("acquire") => crate::awake::log_failed(&crate::awake::settle(s)),
+        _ => {}
     }
     Ok(out)
 }

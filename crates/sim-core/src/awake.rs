@@ -134,8 +134,13 @@ impl Ledger {
     /// Drains what ended: each device's priors made by an owner that no longer holds its lease
     /// (`holder` names the device's holder now), and its following. Priors made with no lease stay.
     pub fn ended(&mut self, holder: impl Fn(&str) -> Option<String>) -> Vec<(String, Ended)> {
+        self.ended_where(|_| true, holder)
+    }
+
+    /// [`Ledger::ended`] for the devices `device` picks; the others' entries stay.
+    pub fn ended_where(&mut self, device: impl Fn(&str) -> bool, holder: impl Fn(&str) -> Option<String>) -> Vec<(String, Ended)> {
         let mut out: BTreeMap<String, Ended> = BTreeMap::new();
-        let gone = |device: &str, owner: &str| holder(device).as_deref() != Some(owner);
+        let gone = |d: &str, owner: &str| device(d) && holder(d).as_deref() != Some(owner);
         for (device, entries) in &mut self.priors {
             let mut drained = Vec::new();
             entries.retain(|setting, prior| match &prior.owner {
@@ -193,6 +198,16 @@ mod tests {
     use super::*;
 
     const D: &str = "emulator-5554";
+
+    #[test]
+    fn ended_where_drains_only_the_devices_it_picks() {
+        let mut l = Ledger::new();
+        l.record(D, Setting::StayOn, Some("gone"), "0");
+        l.record("other", Setting::StayOn, Some("gone"), "1");
+        let ended = l.ended_where(|d| d == "other", |_| None);
+        assert_eq!(ended, vec![("other".to_owned(), Ended { priors: vec![(Setting::StayOn, "1".to_owned())], unfollowed: false })]);
+        assert!(l.has(D, Setting::StayOn) && !l.has("other", Setting::StayOn));
+    }
 
     #[test]
     fn the_first_prior_stays_and_a_lease_holder_takes_it_over() {

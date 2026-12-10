@@ -7639,6 +7639,8 @@ pub(crate) mod tests {
             "intent" | "ime" | "notification_policy" | "app_ops" | "users" => vec![("backend", json!("stock"))],
             // A URI the dummy string isn't.
             "content" => vec![("uri", json!("content://settings/system"))],
+            // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
+            "appearance" => vec![("mode", json!("dark"))],
             _ => Vec::new(),
         }
     }
@@ -7728,10 +7730,6 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
-        (
-            "appearance",
-            "takes `mode` or `follow_host` (no field is required) and runs `cmd uimode`, which the shared fake adb lacks: android_settings.rs runs it on a fake guest and awake.rs checks the alternatives",
-        ),
         (
             "observe",
             "takes only `device` and starts the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
