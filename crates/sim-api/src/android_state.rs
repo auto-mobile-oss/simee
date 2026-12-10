@@ -123,6 +123,8 @@ mod tests {
     /// A session over AVD `phone` on an API 36 image, running (with the fake adb) unless
     /// `running` is false. Keep the emulator: it answers the console for as long as it lives.
     fn session(tag: &str, running: bool) -> (Session, sim_core::scratch::Scratch, FakeAdb, Option<FakeEmulator>) {
+        // The erase test forgets a reset baseline: keep it away from the user's real state dir.
+        crate::isolate_for_tests();
         let root = sim_core::scratch::Scratch::short(&format!("sa-state-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
