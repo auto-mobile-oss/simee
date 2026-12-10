@@ -216,7 +216,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 32] = [
+pub const SHARED_LABELS: [&str; 33] = [
     "xcode-env test",
     "mac pool test",
     "nightly red issue test",
@@ -232,6 +232,7 @@ pub const SHARED_LABELS: [&str; 32] = [
     "ios-safe-areas test",
     "farm-bench-ios test",
     "windows-matrix test",
+    "winget-manifest test",
     "golden-cache test",
     "apt-install test",
     "cache-usage test",
@@ -252,7 +253,7 @@ pub const SHARED_LABELS: [&str; 32] = [
 ];
 
 /// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 19;
+const STUB_TESTS: usize = 20;
 
 /// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
@@ -328,6 +329,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
         steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
+        steps.push(step("winget-manifest test", "bash", &["scripts/test-winget-manifest.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
         steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
         steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
@@ -749,6 +751,7 @@ mod tests {
                 "ios-safe-areas test",
                 "farm-bench-ios test",
                 "windows-matrix test",
+                "winget-manifest test",
                 "golden-cache test",
                 "apt-install test",
                 "cache-usage test",
