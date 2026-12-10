@@ -444,12 +444,16 @@ fn event_error(in_handler: bool, in_timer: bool, path: &str) -> Failure {
     })
 }
 
-/// The per-module call rules (`channelUseError`): the commerce catalog, camera previews and
-/// webView nodes a literal argument names.
+/// The per-module call rules (`channelUseError`): the realtime channels, commerce catalog,
+/// notification channels, media players, camera previews and webView nodes a call names.
 fn module_call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
     let path = &use_.path;
     let call = use_.action.get("call").and_then(Value::as_str).unwrap_or_default();
     let literal = |name: &str| use_.action.get("args")?.get(name)?.as_object()?.get("value")?.as_str();
+    // AutoMobile's order: realtime, auth, commerce, notifications, media, camera, webView.
+    if let Some(error) = crate::realtime::call_error(&use_.action, path, declared.root) {
+        return Some(error);
+    }
     if call.starts_with("commerce.") {
         let Some(commerce) = declared.root.get("commerce").and_then(Value::as_object) else {
             return Some(fail(format!("{path}.call"), format!("{call} requires a root commerce block")));
@@ -458,6 +462,12 @@ fn module_call_error(use_: &CallUse<'_>, declared: &Declared<'_>) -> Failure {
         let id = literal("productId")?;
         return (!products.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id)))
             .then(|| fail(format!("{path}.args.productId.value"), "Unknown product"));
+    }
+    if let Some(error) = crate::notify::call_error(&use_.action, path, declared.root) {
+        return Some(error);
+    }
+    if let Some(error) = crate::media::call_error(&use_.action, path, &declared.players) {
+        return Some(error);
     }
     if matches!(call, "camera.takePhoto" | "camera.startRecording" | "camera.stopRecording") {
         let preview = literal("preview")?;

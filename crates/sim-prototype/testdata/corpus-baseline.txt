@@ -4,39 +4,18 @@
 # fixture that starts to match must be removed from it. `PROTOTYPE_CORPUS_REPORT=1 cargo test -p
 # simee-prototype --test corpus` rewrites it after a fixture starts to match.
 invalid/auth-block-sign-in-without-block.json
-invalid/chat-scroll-horizontal-reverse.json
-invalid/chat-scroll-to-duplicate-id.json
-invalid/chat-scroll-to-unknown-id.json
 invalid/choreography-total-delay-too-long.json
 invalid/data-object-last-generated-unset.json
 invalid/data-object-upsert-key-not-member.json
-invalid/media-call-unknown-player.json
-invalid/media-video-player-ghost-payload.json
 invalid/motion-zoomable-double-tap.json
 invalid/motion3-press-nonpressable.json
-invalid/notify-cancel-no-target.json
-invalid/notify-cancel-two-targets.json
-invalid/notify-post-duplicate-action-id.json
-invalid/notify-post-undeclared-channel.json
-invalid/notify-post-without-channels-block.json
-invalid/notify-schedule-duplicate-action-id.json
-invalid/notify-schedule-undeclared-channel.json
-invalid/ns-accessory-scroll-target.json
 invalid/on-appear-reserved-request-event.json
 invalid/prepend-data-outside-data.json
 invalid/prepend-data-target-not-array.json
-invalid/realtime-dynamic-call-channel.json
-invalid/realtime-review-channel-utf8-at-limit.json
-invalid/realtime-review-send-json-numeric-boundary.json
-invalid/realtime-review-send-json.json
-invalid/realtime-review-send-string.json
 invalid/realtime-review-upsert-missing.json
 invalid/realtime-review-upsert-nullParent.json
 invalid/realtime-review-upsert-nullPath.json
 invalid/realtime-review-upsert-scalar.json
-invalid/realtime-send-sse.json
-invalid/realtime-unknown-call-channel.json
-invalid/realtime-unknown-prototype-channel.json
 invalid/realtime-upsert-literal-null.json
 invalid/realtime-upsert-path.json
 invalid/realtime-upsert-target-not-array.json
@@ -77,5 +56,3 @@ invalid/strict-url-javascript.json
 invalid/strict-url-noAuthority.json
 invalid/strings-required.json
 invalid/timer-after-data-action-error.json
-invalid/timer-maxruns-without-every.json
-invalid/timer-too-many-distinct-ids.json
