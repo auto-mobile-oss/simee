@@ -298,7 +298,7 @@ mod tests {
                 x ^= x << 13;
                 x ^= x >> 7;
                 x ^= x << 17;
-                src.push(if x % 3 == 0 { 0xff } else { x as u8 });
+                src.push(if x.is_multiple_of(3) { 0xff } else { x as u8 });
             }
             let len = (x as usize >> 8) % 512 + 1;
             if let Ok(out) = lz4_block(&src, len) {
