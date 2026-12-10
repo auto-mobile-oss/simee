@@ -98,3 +98,28 @@ The device is silent on the host unless it was booted with `audio`; routing is i
   `emu.log`, `display.sock`.
 - The desktop window shows the live guest console beside the screen.
 - `adb`, logcat and `adb emu` work unchanged.
+
+## Host daemons that starve devices
+
+`simee call host` lists `hogs`: host processes outside simee's devices that stay at or over 30% of a
+core in each third of 30 s, or that respawn (one instance at a time, replaced by a new pid or start
+time) at least 3 times in a minute and 4 or more times a minute. Each has `process`, `pid`,
+`cpu_pct`, `respawns_per_min` and `since` (Unix seconds). A known offender also has a `hint`, and
+holds the verdict with the reason `host_daemon:<name>`; any other hog is reported and doesn't hold,
+since the load check already weighs it. A device's own processes and simee's are never hogs.
+
+Hogs are read from `/proc` each second, so they are reported on Linux hosts only. On macOS `host`
+sets `hogs_unavailable`: libproc is read per pid, and simee reads it only for device processes, not
+for every process each second. A crash loop faster than one sample (a process that starts and exits
+between two seconds) reads as no respawns.
+
+What simee can't fix without root: unloading or disabling a system launch daemon. Fixes for an admin:
+
+| Daemon | What it is | Fix |
+|---|---|---|
+| `bluetoothd` respawning | restarts when no controller answers (a Mac with no Bluetooth in use) | `sudo launchctl bootout system/com.apple.bluetoothd`, or keep Bluetooth on |
+| `WirelessRadioManagerd` spinning | follows radio state changes | turn Wi-Fi and Bluetooth off if the host doesn't need them, or reboot |
+| `mds`, `mdworker` busy | Spotlight indexing, often a device's data directory | per user, no root: `touch <dir>/.metadata_never_index`; as admin `sudo mdutil -i off <volume>` |
+
+The Spotlight marker is the one fix a user can make alone: Spotlight skips a directory that holds a
+`.metadata_never_index` file.

@@ -225,7 +225,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "host",
         r#"{snapshot: object, averages: [object], load_trend: string, thermal_state: string|null, thresholds: object,
-            verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string], history_note?: string}"#,
+            verdict: {verdict: "admit"|"hold"|"backoff", reason: string, reasons: [string], load_limit: number|null}, reasons: [string],
+            hogs: [{process: string, pid: number, cpu_pct: number, respawns_per_min: number, since: number, hint?: string}],
+            hogs_unavailable?: string, history_note?: string}"#,
     ),
     (
         "devices_usage",
