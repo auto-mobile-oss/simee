@@ -340,6 +340,8 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
   - `frames`
   - `frame_stats`
   - `contrast_check`
+  - `screenshot_compare`
+  - `screen_compare`
   - `a11y_tree`
   - `a11y_element`
   - `logs`
@@ -617,6 +619,7 @@ reverse):
 | `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
+| `screenshot_compare`, `screen_compare` | Android, iOS (two PNG files, two saved observe frames or a fresh capture of a device, compared on the host; need no device unless a source is `device`; not in the core toolset) |
 | `audio_transcribe` | Android, iOS (a WAV file on the host, such as a capture's `path`; needs no device; Whisper on candle, in a simee built with `--features transcribe`, the model fetched on first use; a task for a tasks-capable client) |
 | `audio_capture_start`, `audio_capture_stop` | Android, iOS (Android: emu's playback tap writes the PCM the guest plays to a WAV, one capture per device, simee's emu only; its id names the AVD, so the stop needs no device; the stop adds `peak_hz`, the strongest tone, and `mute` is iOS's) |
 | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` | Android, iOS (Android: an app's SharedPreferences and DataStore files over adb, `run-as` for a debuggable app or root, a write stops the running app (every process of it) first; iOS: its domain and app-group suites; see [api.md](api.md#app-preferences-prefs_)) |

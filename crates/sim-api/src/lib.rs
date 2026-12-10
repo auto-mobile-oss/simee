@@ -67,6 +67,7 @@ mod camera_device;
 mod carplay_shim;
 pub mod catalog;
 mod certs;
+mod compare;
 mod contrast;
 mod db;
 mod doctor;

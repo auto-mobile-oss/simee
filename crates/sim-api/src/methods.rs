@@ -1012,6 +1012,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          color alone (WCAG 1.4.1); blur findings carry no `collapsed`",
     ),
     (
+        "screenshot_compare",
+        "a, b, device?, mask?, frame?, mask_nodes?, system_masks?(true), metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
+         PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
+         `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
+         distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is \
+         content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: \
+         weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). Differing pixels \
+         within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or \
+         `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} \
+         rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and \
+         keyboard in it are masked unless `system_masks` is false, `mask_nodes` (node ids or identifiers in it) are masked too, and each \
+         region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), \
+         `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a \
+         percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. \
+         Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
+    ),
+    (
+        "screen_compare",
+        "a, b, device?, keep_text?(false), threshold?(0.75); iOS: set?",
+        "Compares two observed screens by their hierarchy (#3044), on the host: is this the same screen as the baseline? `a` and `b` are each a \
+         saved observe frame's path (an `observe` answer written to a file) or `device` (a fresh `observe` of the call's `device`, default the \
+         booted one; `device:<query>` names another). Scores the windows (a window opened or closed, ignoring system windows, the status bar and \
+         the keyboard), the focused window and its screen (the activity or view controller) and the interactive controls (their ids and roles; \
+         `keep_text: true` also their text), over the match `diff::tree` makes between the frames (by identifier or resource id, then unique \
+         role and label, then parents and children), so one screen scrolled or with other data in its rows is the same screen, and a dialog over \
+         it is not. Answers `same` (the score is at least `threshold`, 0 to 1, and neither the focused window nor the screen differs), `score` \
+         (0 to 1) and `reasons`, one line each, empty when the same. Frames of different platforms are not the same screen. Needs no device \
+         unless a source is `device`",
+    ),
+    (
         "a11y_tree",
         "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
         "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), \
@@ -2990,6 +3021,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "audio_capture_stop",
     // Needs no device: a WAV file's speech as text (`transcribe.rs`, #2952).
     "audio_transcribe",
+    // Two images or two observe frames compared on the host; a device only as a source of a fresh capture (`compare.rs`, #3044).
+    "screenshot_compare",
+    "screen_compare",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -4765,6 +4799,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
+        // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
+        m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // The device's own id keys its saved finish: resolved there.
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.

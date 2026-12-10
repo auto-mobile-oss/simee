@@ -1101,6 +1101,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("audio_mute", "{muted: boolean}"),
     (
+        "screenshot_compare",
+        r#"{same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
+            compared: number, differing: number, antialiased: number, a: string, b: string, masks: [{x: number, y: number, width: number, height: number}],
+            regions: [{rect: {x: number, y: number, width: number, height: number}, kind: "noise"|"content", ssim: number, shift: number,
+            pixels: number, node?: {id: string, role: string, label: string|null, identifier: string|null}}]}"#,
+    ),
+    ("screen_compare", "{same: boolean, score: number, reasons: [string], threshold: number, keep_text: boolean, a: string, b: string}"),
+    (
         "audio_transcribe",
         "{text: string, segments: [{start_ms: number, end_ms: number, text: string}], model: string, language: string|null, path: string,
             duration_ms: number, sample_rate: number, elapsed_ms: number}",

@@ -8,6 +8,8 @@ junit.xml
 # Reference images tests compare renders against (`SIMEE_UPDATE_GOLDEN=1` rewrites them).
 !crates/sim-core/testdata/*.png
 !crates/sim-core/testdata/highlight/*.png
+# `screenshot_compare`'s fixture images (`SIMEE_BLESS=1` rewrites them).
+!crates/sim-api/tests/fixtures/compare/*.png
 !ondevice/android/**/*.png
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
