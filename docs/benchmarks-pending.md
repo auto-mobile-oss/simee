@@ -199,6 +199,8 @@ conflict. Don't put tables, headings or text that depends on order here.
   idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
   protocol; and any vCPU stall while the guest reports free pages during settle.
 
+- A balloon target per farm device (#2719): `footprint <emu pid>` 5 minutes after boot of one API 36 google_apis AVD (2 GiB RAM), without `-balloon` and with `boot {balloon_mib: 1024}` (the driver loads at first stage, the target is set once the device settles), median of 3 each, under the quiet-host protocol, with lowmemorykiller kills from logcat and the time to the first app launch after the inflate. Only smoke runs exist (2026-12-10, debug emu, this Mac with other lanes' builds and devices running, load 2-32, quiet gate not passed): phys_footprint 4090 MB without (4038-4100) and 3098 MB with (3061-3247); lmkd kills 3 (0-7) without and 43 (41-44) with, all cached apps (oom_score_adj 905 and up) in the minute after the inflate, guest available memory 175 MB. A 1 GiB target on a 2 GiB guest evicts the cached set, so the balloon stays opt-in; smaller targets (256, 512 MiB) are unmeasured.
+
 - What `ui_updates` costs the app it measures, per source (#1241): the SwiftUI tracer
   (`launch {ui_trace}`, `source: "trace"`), the Compose trace source and the Compose inspector.
   The app's CPU and frame rate or frame time with the source off, idle or after its window, and

@@ -476,7 +476,7 @@ fn an_update_leaves_out_what_its_node_leaves_out() {
     n.insert("future".into(), json!("kept, not hashed"));
     d.seq = 2;
     let mut after = a.clone();
-    let held = after.windows.get_mut(&12).expect("app");
+    let held = after.windows.get_mut(&12).map(Arc::make_mut).expect("app");
     held.nodes.insert("a".into(), HeldNode { fields: without(&n, &["child_keys"]), child_keys: vec![] });
     d.windows.changed.push(WindowChange {
         id: 12,
@@ -785,4 +785,177 @@ fn any_diff_is_refused_by_a_receiver_holding_another_read() {
         assert!(held.apply(&wrong).is_err(), "round {round}: another epoch");
         same(&held, &a);
     }
+}
+
+// ---- window_hash writes the canonical bytes without building the hash input ----------------------
+
+/// A small deterministic generator, so a failure names the seed.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+/// A scalar or small object of the kinds a node's fields take, null included.
+fn field(r: &mut Lcg) -> Value {
+    match r.next(7) {
+        0 => Value::Null,
+        1 => json!(r.next(2) == 0),
+        2 => json!(r.next(5000) as i64 - 100),
+        3 => json!(-0.0),
+        4 => json!(format!("s{}é", r.next(9))),
+        5 => json!({"x": r.next(9), "gone": null, "a": [1, null]}),
+        _ => json!([]),
+    }
+}
+
+fn random_node(r: &mut Lcg, depth: u32) -> Value {
+    let mut n = Map::new();
+    for name in NODE_HASHED {
+        match (name, r.next(6)) {
+            (_, 0) => {}
+            ("children", _) => {
+                let kids = if depth == 0 { 0 } else { r.next(4) };
+                match r.next(8) {
+                    // A leaf may leave `children` out, or null; an odd value hashes as it is.
+                    0 => {}
+                    1 => {
+                        n.insert("children".into(), Value::Null);
+                    }
+                    2 => {
+                        n.insert("children".into(), json!("odd"));
+                    }
+                    _ => {
+                        n.insert("children".into(), Value::Array((0..kids).map(|_| random_node(r, depth - 1)).collect()));
+                    }
+                }
+            }
+            (name, _) => {
+                n.insert(name.to_owned(), field(r));
+            }
+        }
+    }
+    // Members the hash leaves out.
+    n.insert("id".into(), json!("0.1"));
+    n.insert("order".into(), json!(3));
+    n.insert("child_keys".into(), json!(["a"]));
+    n.insert("zzz".into(), json!("not hashed"));
+    Value::Object(n)
+}
+
+fn random_window(r: &mut Lcg) -> Value {
+    let mut w = Map::new();
+    for name in WINDOW_HASHED {
+        match (name, r.next(6)) {
+            (_, 0) => {}
+            ("root", 1) => {
+                w.insert("root".into(), json!(7));
+            }
+            ("root", _) => {
+                w.insert("root".into(), random_node(r, 3));
+            }
+            (name, _) => {
+                w.insert(name.to_owned(), field(r));
+            }
+        }
+    }
+    w.insert("id".into(), json!(9));
+    w.insert("hash".into(), json!("ignored"));
+    Value::Object(w)
+}
+
+#[test]
+fn window_hash_matches_the_hash_input_it_replaced_on_random_windows() {
+    for seed in 0..300 {
+        let w = random_window(&mut Lcg(seed));
+        assert_eq!(window_hash(&w), hash_hex(&window_hash_input(&w)), "seed {seed}");
+    }
+    for odd in [json!(null), json!(3), json!("w"), json!([1, 2])] {
+        assert_eq!(window_hash(&odd), hash_hex(&window_hash_input(&odd)));
+    }
+}
+
+/// Median of `runs` timings, in milliseconds.
+fn median_ms(runs: usize, mut f: impl FnMut()) -> f64 {
+    let mut t: Vec<f64> = (0..runs)
+        .map(|_| {
+            let at = std::time::Instant::now();
+            f();
+            at.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    t.sort_by(f64::total_cmp);
+    t[runs / 2]
+}
+
+/// A window of `n` nodes: a root and 24 children, each holding the rest in groups of 10.
+fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
+    use crate::ios_ax::{Observation, Window, WindowKind};
+    let leaf = |i: usize| {
+        let mut l = crate::A11yNode::new(crate::Role::Button);
+        l.id = format!("0.{i}");
+        l.label = Some(format!("Item {i}"));
+        l.identifier = Some(format!("item-{i}"));
+        l.bounds = Some(crate::Bounds { x: 0, y: i as i32, width: 100, height: 20 });
+        l.enabled = Some(true);
+        l.actions = vec!["press".into()];
+        l.order = i as u32;
+        l.native.insert("key".into(), json!(format!("k{i}")));
+        l.native.insert("ax_id".into(), json!(i));
+        l.native.insert("class".into(), json!("UIButton"));
+        l.native.insert("pid".into(), json!(123));
+        l.native.insert("traits".into(), json!(["button", "staticText"]));
+        l
+    };
+    let mut root = leaf(0);
+    root.children = (1..n)
+        .map(leaf)
+        .collect::<Vec<_>>()
+        .chunks(60)
+        .map(|c| {
+            let mut g = leaf(0);
+            g.children = c.to_vec();
+            g
+        })
+        .collect();
+    Observation {
+        windows: vec![Window {
+            pid: 1,
+            bundle_id: Some("com.example".into()),
+            kind: WindowKind::Application,
+            class: None,
+            bounds: None,
+            focused: true,
+            root,
+        }],
+        focus: None,
+        errors: Vec::new(),
+        enabled_app_accessibility: false,
+        automation: None,
+        helper_ms: 1.0,
+    }
+}
+
+/// `cargo test -p simee-a11y --release -- --ignored --nocapture observe_frame_bench`
+#[test]
+#[ignore = "a benchmark"]
+fn observe_frame_bench() {
+    let o = synthetic_observation(1500);
+    let screen = crate::ios_ax::Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+    let read = crate::ios_wire::Read {
+        device: "UDID-1",
+        epoch: "00000000000000aa",
+        seq: 1,
+        captured_ns: 1,
+        device_uptime_ms: 1,
+        rotation: 0,
+        rotation_error: None,
+    };
+    let ms = median_ms(200, || {
+        std::hint::black_box(crate::ios_wire::observe_frame(&o, screen, &read));
+    });
+    println!("observe_frame, 1500 nodes: median of 200 runs {ms:.3} ms");
 }

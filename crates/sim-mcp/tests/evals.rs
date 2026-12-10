@@ -769,10 +769,15 @@ impl Exchange {
         contents.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
     }
 
-    /// The text blocks of a tool result, joined.
+    /// The text blocks of a tool result, joined; the whole `structuredContent` when the text is
+    /// the one-line summary of a big result (a server opted in to the short text).
     fn text(&self) -> String {
         let content = self.response["result"]["content"].as_array().cloned().unwrap_or_default();
-        content.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
+        let text = content.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        match self.response["result"].get("structuredContent") {
+            Some(structured) if text.ends_with("full result in structuredContent") => structured.to_string(),
+            _ => text,
+        }
     }
 }
 

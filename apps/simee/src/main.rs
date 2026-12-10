@@ -334,6 +334,13 @@ enum Cmd {
         /// Android: link the front camera to this source first, as `camera link --front` does.
         #[arg(long, value_name = "SOURCE")]
         camera_front: Option<String>,
+        /// Android: start emu with a virtio-balloon (free memory given back to the host; its
+        /// driver loads at boot, no root).
+        #[arg(long)]
+        balloon: bool,
+        /// Android: once the device settles, the balloon holds this many MiB (implies --balloon).
+        #[arg(long, value_name = "MIB")]
+        balloon_mib: Option<u64>,
         /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
@@ -387,6 +394,12 @@ enum Cmd {
         /// Android: the first console port to hand out (default 5554).
         #[arg(long)]
         first_port: Option<u16>,
+        /// Android: start each emu with a virtio-balloon (as `boot --balloon`).
+        #[arg(long)]
+        balloon: bool,
+        /// Android: once each device settles, its balloon holds this many MiB (implies --balloon).
+        #[arg(long, value_name = "MIB")]
+        balloon_mib: Option<u64>,
         /// Park the last N devices once they settle (warm spares at about 0 CPU; see `park`).
         /// Android: each spare is settled after its boot, then its guest's clock frozen.
         #[arg(long, value_name = "N")]
@@ -412,6 +425,10 @@ enum Cmd {
         /// Park a device that isn't settled (its work stops where it is).
         #[arg(long)]
         force: bool,
+        /// Android: inflate the balloon (a device booted with --balloon) to this many MiB before
+        /// the freeze; `unpark` gives the prior target back.
+        #[arg(long, value_name = "MIB")]
+        balloon_mib: Option<u64>,
     },
     /// Lease a device (Android and iOS): while an owner holds it, other owners' mutating calls on it
     /// are refused with `device_owned_by_other` naming the holder (reads still work). The lease lives
@@ -2516,6 +2533,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             audio,
             camera_back,
             camera_front,
+            balloon,
+            balloon_mib,
             companions,
             admission,
             admission_timeout,
@@ -2541,6 +2560,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if audio {
                 params["audio"] = json!(true);
             }
+            set_balloon(&mut params, balloon, balloon_mib);
             if companions {
                 params["companions"] = json!(true);
             }
@@ -2557,6 +2577,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
             if let Some(note) = timed["note"].as_str() {
                 writeln!(err, "{note}")?;
+            }
+            if let Some(line) = balloon_line(&device, &timed["balloon"]) {
+                writeln!(err, "{line}")?;
             }
             for c in timed["companions"].as_array().into_iter().flatten() {
                 match c["error"].as_str() {
@@ -2589,6 +2612,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             settle_cpu,
             profile,
             first_port,
+            balloon,
+            balloon_mib,
             park_spare,
             admission,
             admission_timeout,
@@ -2617,15 +2642,30 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
             set_admission(&mut params, admission, admission_timeout);
+            set_balloon(&mut params, balloon, balloon_mib);
             let r = call("boot_many", params)?;
             for c in r["cloned"].as_array().into_iter().flatten() {
                 writeln!(err, "simee: cloned {} as {} in {} s", text(&c["device"]), text(&c["name"]), c["clone_s"])?;
             }
             let n = if clone_from.is_some() { count.unwrap_or(0) as usize } else { devices.len() };
             print_boot_many(&r, n, json, out, err)?;
+            if !json {
+                for d in items(&r["devices"]) {
+                    if let Some(line) = balloon_line(&text(&d["device"]), &d["balloon"]) {
+                        writeln!(err, "{line}")?;
+                    }
+                }
+            }
         }
-        Cmd::Park { device, force } => {
-            let r = call("park", json!({"device": device, "force": force}))?;
+        Cmd::Park { device, force, balloon_mib } => {
+            let mut params = json!({"device": device, "force": force});
+            if let Some(mib) = balloon_mib {
+                params["balloon_mib"] = json!(mib);
+            }
+            let r = call("park", params)?;
+            if let Some(line) = balloon_line(&device, &r["balloon"]) {
+                writeln!(err, "{line}")?;
+            }
             writeln!(out, "{}", park_line(&r))?;
             if let Some(note) = r["note"].as_str() {
                 writeln!(err, "simee: {note}")?;
@@ -3953,6 +3993,27 @@ fn set_admission(params: &mut Value, mode: Option<AdmissionMode>, timeout: Optio
     if let Some(t) = timeout {
         params["admission_timeout_s"] = json!(t);
     }
+}
+
+/// `--balloon` and `--balloon-mib` as `boot`'s and `boot_many`'s parameters (#2719), each only when
+/// given: an iOS device rejects neither, and an Android one boots without the balloon by default.
+fn set_balloon(params: &mut Value, balloon: bool, mib: Option<u64>) {
+    if balloon {
+        params["balloon"] = json!(true);
+    }
+    if let Some(mib) = mib {
+        params["balloon_mib"] = json!(mib);
+    }
+}
+
+/// One line for a `balloon` result (`boot`, `boot_many`'s devices, `park`): what it holds, or why
+/// its target wasn't set. None when the call sized no balloon.
+fn balloon_line(device: &str, b: &Value) -> Option<String> {
+    let target = b.get("target_mib")?;
+    Some(match b["error"].as_str() {
+        Some(why) => format!("simee: {device}: {why}"),
+        None => format!("simee: {device}: balloon {} MiB (target {target} MiB)", b["balloon_bytes"].as_u64().unwrap_or(0) >> 20),
+    })
 }
 
 /// `boot-many`'s output for result `r` of `n` devices: a line per device and a summary (or the
@@ -6240,6 +6301,24 @@ mod tests {
         assert!(matches!(parse(&["boot", "a", "--audio"]), Ok(Cmd::Boot { audio: true, .. })));
         assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { companions: false, .. })), "linked devices stay as they are");
         assert!(matches!(parse(&["boot", "a", "--companions"]), Ok(Cmd::Boot { companions: true, .. })));
+        // The balloon (#2719): off unless asked; a target is a whole number of MiB.
+        assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { balloon: false, balloon_mib: None, .. })));
+        assert!(matches!(parse(&["boot", "a", "--balloon-mib", "1024"]), Ok(Cmd::Boot { balloon_mib: Some(1024), .. })));
+        assert!(matches!(parse(&["boot-many", "a", "b", "--balloon"]), Ok(Cmd::BootMany { balloon: true, .. })));
+        assert!(matches!(parse(&["park", "a", "--balloon-mib", "512"]), Ok(Cmd::Park { balloon_mib: Some(512), .. })));
+        assert!(parse(&["boot", "a", "--balloon-mib", "1G"]).is_err());
+        let mut p = json!({});
+        set_balloon(&mut p, false, None);
+        assert_eq!(p, json!({}), "nothing sent unless asked");
+        set_balloon(&mut p, true, Some(1024));
+        assert_eq!(p, json!({"balloon": true, "balloon_mib": 1024}));
+        let line = |b: Value| balloon_line("q", &b);
+        assert_eq!(line(json!(null)), None);
+        assert_eq!(
+            line(json!({"target_mib": 1024, "balloon_bytes": 1u64 << 30})).as_deref(),
+            Some("simee: q: balloon 1024 MiB (target 1024 MiB)")
+        );
+        assert_eq!(line(json!({"target_mib": 1024, "error": "no"})).as_deref(), Some("simee: q: no"));
     }
 
     #[test]
