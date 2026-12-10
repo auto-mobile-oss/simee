@@ -2748,13 +2748,16 @@ mod tests {
         crate::isolate_for_tests();
         let (mut s, root, adb, _emulator) = session("install-if-changed");
         let tools = root.join("sdk/platform-tools");
-        let dumpsys = |when: &str| {
+        let dumpsys_for = |when: &str, user0: bool| {
             std::fs::write(
                 tools.join("dumpsys.package"),
-                format!("Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1\n    lastUpdateTime=2026-12-10 {when}\n"),
+                format!(
+                    "Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1\n    lastUpdateTime=2026-12-10 {when}\n    User 0: ceDataInode=7 installed={user0} hidden=false\n"
+                ),
             )
             .expect("dumpsys")
         };
+        let dumpsys = |when: &str| dumpsys_for(when, true);
         dumpsys("10:00:00");
         let apk = root.join("app.apk");
         std::fs::write(&apk, crate::install_check::test_apk("com.example.app", b"one")).expect("apk");
@@ -2769,20 +2772,31 @@ mod tests {
         assert_eq!(out["skipped"], true, "{out}");
         assert_eq!(installs(), 1, "the identical build isn't copied again");
 
+        // `pm uninstall --user 0` keeps the package's section (installed=false): not a skip.
+        dumpsys_for("10:00:00", false);
+        let out = run(&mut s, "install", p.clone()).expect("uninstalled for user 0");
+        assert!(out["reason"].as_str().is_some_and(|r| r.contains("isn't installed")), "{out}");
+        assert_eq!(installs(), 2);
+        dumpsys("10:00:00");
+        // `user` with `if_changed` is refused before anything reaches the device.
+        let e = run(&mut s, "install", json!({"path": apk, "if_changed": true, "user": "10", "backend": "stock"})).expect_err("user");
+        assert!(e.contains("`user`"), "{e}");
+        assert_eq!(installs(), 2);
+
         // An install from outside simee moves lastUpdateTime: the record no longer vouches.
         dumpsys("11:00:00");
         assert_eq!(run(&mut s, "install", p.clone()).expect("reinstalled")["skipped"], false);
-        assert_eq!(installs(), 2);
+        assert_eq!(installs(), 3);
         // A rebuild with the same package and version is installed.
         std::fs::write(&apk, crate::install_check::test_apk("com.example.app", b"two")).expect("rebuilt");
         let out = run(&mut s, "install", p.clone()).expect("rebuilt");
         assert!(out["reason"].as_str().is_some_and(|r| r.contains("differs")), "{out}");
-        assert_eq!(installs(), 3);
+        assert_eq!(installs(), 4);
 
         // reset_data clears the app's data on a skip too.
         let out = run(&mut s, "install", json!({"path": apk, "if_changed": true, "reset_data": true, "backend": "stock"})).expect("reset");
         assert_eq!((out["skipped"].as_bool(), out["reset_data"].as_bool()), (Some(true), Some(true)), "{out}");
-        assert_eq!(installs(), 3);
+        assert_eq!(installs(), 4);
         assert!(adb.calls().iter().any(|c| c == "shell pm clear --user 0 com.example.app"), "{:?}", adb.calls());
 
         // Without the options the answer is the install's own.

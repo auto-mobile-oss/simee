@@ -75,8 +75,10 @@ pub(crate) fn android_build(files: &[PathBuf]) -> Result<(String, String), Strin
     Ok((package, identity::digest(&parts)))
 }
 
-/// An iOS bundle's id and digest: its `Info.plist`, its executable and
-/// `_CodeSignature/CodeResources` (empty when unsigned).
+/// An iOS bundle's id and digest. A signed bundle's is its `Info.plist`, its executable and
+/// `_CodeSignature/CodeResources` (which hashes every other file). An unsigned bundle has no seal
+/// to stand for the rest, so its digest is every file's ([`every_file`]): a rebuild that changes
+/// only a resource, a framework or `<App>.debug.dylib` is a new build.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn ios_build(app: &Path) -> Result<(String, String), String> {
     let plist = read(&app.join("Info.plist"))?;
@@ -85,8 +87,40 @@ pub(crate) fn ios_build(app: &Path) -> Result<(String, String), String> {
     let exe = info["CFBundleExecutable"].as_str().ok_or_else(|| format!("{}/Info.plist has no CFBundleExecutable", app.display()))?;
     let binary =
         crate::app_info::read_executable(app, exe).ok_or_else(|| format!("{}: can't read its executable `{exe}`", app.display()))?;
-    let seal = std::fs::read(app.join("_CodeSignature/CodeResources")).unwrap_or_default();
+    let seal_path = app.join("_CodeSignature/CodeResources");
+    let seal = match std::fs::read(&seal_path) {
+        Ok(seal) => seal,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((id.to_owned(), every_file(app)?)),
+        Err(e) => return Err(format!("{}: {e}", seal_path.display())),
+    };
     Ok((id.to_owned(), identity::digest(&[("Info.plist", &plist), ("executable", &binary), ("CodeResources", &seal)])))
+}
+
+/// The digest of every file under `dir`: each one's path relative to `dir` (`/`-separated, sorted)
+/// with its contents' SHA-256, a link with its target (never followed), one file in memory at a
+/// time.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn every_file(dir: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    let mut pending = vec![(dir.to_path_buf(), String::new())];
+    while let Some((at, rel)) = pending.pop() {
+        for entry in std::fs::read_dir(&at).map_err(|e| format!("{}: {e}", at.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", at.display()))?;
+            let name = format!("{rel}{}", entry.file_name().to_string_lossy());
+            let kind = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if kind.is_dir() {
+                pending.push((entry.path(), format!("{name}/")));
+            } else if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+                files.push((format!("link {name}"), identity::digest(&[("target", target.to_string_lossy().as_bytes())])));
+            } else {
+                files.push((format!("file {name}"), identity::digest(&[("file", &read(&entry.path())?)])));
+            }
+        }
+    }
+    files.sort();
+    let parts: Vec<(&str, &[u8])> = files.iter().map(|(name, hash)| (name.as_str(), hash.as_bytes())).collect();
+    Ok(identity::digest(&parts))
 }
 
 /// The record file of `device`, under the state directory.
@@ -140,7 +174,7 @@ pub(crate) struct Android {
 
 impl Android {
     /// `None` when neither option is set; otherwise the build's identity (which refuses an
-    /// `.aab`, `existing` and, with `reset_data`, another `user`).
+    /// `.aab`, `existing` and another `user`).
     pub(crate) fn read(p: &Value, files: &[PathBuf], existing: bool, user: bool) -> Result<Option<Self>, String> {
         let options = Options::read(p)?;
         if !options.any() {
@@ -149,8 +183,8 @@ impl Android {
         if existing {
             return Err("`if_changed` and `reset_data` take an app's files (`path`), not `existing`".into());
         }
-        if options.reset_data && user {
-            return Err("`reset_data` clears user 0's data: leave out `user`".into());
+        if user {
+            return Err("`if_changed` and `reset_data` act on user 0 (its install and its data): leave out `user`".into());
         }
         let (package, digest) = android_build(files)?;
         Ok(Some(Self { options, package, digest, reason: None }))
@@ -378,6 +412,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_ios_build_is_every_file_of_its_bundle() {
+        let dir = sim_core::scratch::Scratch::new("install-check-unsigned");
+        let app = dir.path().join("Demo.app");
+        std::fs::create_dir_all(app.join("Frameworks/Lib.framework")).expect("dirs");
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.example.demo</string>
+            <key>CFBundleExecutable</key><string>Demo</string></dict></plist>"#;
+        std::fs::write(app.join("Info.plist"), plist).expect("plist");
+        std::fs::write(app.join("Demo"), b"stub").expect("exe");
+        std::fs::write(app.join("Demo.debug.dylib"), b"code").expect("dylib");
+        std::fs::write(app.join("main.jsbundle"), b"js").expect("js");
+        std::fs::write(app.join("Frameworks/Lib.framework/Lib"), b"lib").expect("lib");
+        let (_, first) = ios_build(&app).expect("first");
+        for (file, bytes) in [("Demo.debug.dylib", &b"code2"[..]), ("main.jsbundle", b"js2"), ("Frameworks/Lib.framework/Lib", b"lib2")] {
+            std::fs::write(app.join(file), bytes).expect("changed");
+            assert_ne!(ios_build(&app).expect("changed").1, first, "a change to {file} is a new build");
+        }
+        let (_, now) = ios_build(&app).expect("now");
+        assert_eq!(ios_build(&app).expect("again").1, now, "the same files are the same build");
+        std::fs::write(app.join("extra.png"), b"").expect("added");
+        assert_ne!(ios_build(&app).expect("added").1, now, "an added file is a new build");
+        std::fs::remove_file(app.join("extra.png")).expect("rm");
+        std::fs::rename(app.join("main.jsbundle"), app.join("other.jsbundle")).expect("renamed");
+        assert_ne!(ios_build(&app).expect("renamed").1, now, "a renamed file is a new build");
+    }
+
+    #[test]
     fn ios_skips_an_identical_installed_bundle_and_clears_its_data() {
         let dir = sim_core::scratch::Scratch::new("install-check-dev");
         let data = dir.path().join("data");
@@ -433,6 +494,8 @@ mod tests {
         assert!(e.contains("existing"), "{e}");
         let e = Android::read(&json!({"reset_data": true}), &files, false, true).err().expect("user");
         assert!(e.contains("user"), "{e}");
+        let e = Android::read(&json!({"if_changed": true}), &files, false, true).err().expect("if_changed with user");
+        assert!(e.contains("`user`"), "{e}");
         assert!(Android::read(&json!({"if_changed": "yes"}), &files, false, false).is_err(), "a bool");
     }
 

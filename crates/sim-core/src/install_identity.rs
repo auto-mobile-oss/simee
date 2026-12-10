@@ -114,20 +114,27 @@ pub fn decide(build: &str, on_device: Option<OnDevice<'_>>, recorded: Option<&In
 /// What `dumpsys package <package>` (its whole output) says of the installed app, as the marker
 /// [`decide`] compares: its `codePath` (a new random directory for every install) and its
 /// `lastUpdateTime` (whole seconds), from the package's own `Package [<package>]` section. `None`
-/// when the output has no such section (not installed); `Some(None)` when it names neither.
+/// when the app isn't installed for user 0: no such section, or a section whose `User 0:` line
+/// doesn't say `installed=true` (the section stays after `pm uninstall --user 0`, and while
+/// another user has the app). `Some(None)` when it names neither field.
 pub fn android_marker(dumpsys: &str, package: &str) -> Option<Option<String>> {
     let head = format!("Package [{package}]");
     let mut lines = dumpsys.lines().skip_while(|l| !l.trim_start().starts_with(&head));
     let first = lines.next()?;
     let depth = first.len() - first.trim_start().len();
-    let (mut code, mut updated) = (None, None);
+    let (mut code, mut updated, mut user0) = (None, None, false);
     for line in lines.take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > depth) {
         let line = line.trim();
         if let Some(v) = line.strip_prefix("codePath=") {
             code.get_or_insert(v);
         } else if let Some(v) = line.strip_prefix("lastUpdateTime=") {
             updated.get_or_insert(v);
+        } else if let Some(v) = line.strip_prefix("User 0:") {
+            user0 |= v.split_whitespace().any(|f| f == "installed=true");
         }
+    }
+    if !user0 {
+        return None;
     }
     Some(match (code, updated) {
         (None, None) => None,
@@ -445,13 +452,26 @@ mod tests {
 
     #[test]
     fn the_android_marker_is_the_packages_own_code_path_and_update_time() {
-        let dump = "Packages:\n  Package [com.example.app.debug] (1):\n    codePath=/data/app/~~X==/other\n    lastUpdateTime=2026-12-10 09:00:00\n  Package [com.example.app] (2e55320):\n    userId=10210\n    codePath=/data/app/~~lLhw==/com.example.app-SgWm==\n    lastUpdateTime=2026-12-10 11:39:18\n    User 0: ceDataInode=1\n      firstInstallTime=2026-12-10 11:39:07\n\nQueries:\n  codePath=/elsewhere\n";
+        let dump = "Packages:\n  Package [com.example.app.debug] (1):\n    codePath=/data/app/~~X==/other\n    lastUpdateTime=2026-12-10 09:00:00\n  Package [com.example.app] (2e55320):\n    userId=10210\n    codePath=/data/app/~~lLhw==/com.example.app-SgWm==\n    lastUpdateTime=2026-12-10 11:39:18\n    User 0: ceDataInode=1 installed=true hidden=false\n      firstInstallTime=2026-12-10 11:39:07\n\nQueries:\n  codePath=/elsewhere\n";
         assert_eq!(
             android_marker(dump, "com.example.app"),
             Some(Some("/data/app/~~lLhw==/com.example.app-SgWm== 2026-12-10 11:39:18".into()))
         );
         assert_eq!(android_marker("Packages:\n", "com.example.app"), None, "not installed");
-        assert_eq!(android_marker("  Package [com.example.app] (1):\n    userId=1\n", "com.example.app"), Some(None));
+        assert_eq!(
+            android_marker(
+                "  Package [com.example.app] (1):\n    userId=1\n    User 0: ceDataInode=1 installed=true hidden=false\n",
+                "com.example.app"
+            ),
+            Some(None)
+        );
+        // The section outlives an uninstall for user 0 (`pm uninstall --user 0`) and stays while
+        // another user has the app: user 0 must have it installed.
+        let gone = dump.replace("User 0: ceDataInode=1 installed=true", "User 0: ceDataInode=1 installed=false");
+        assert_eq!(android_marker(&gone, "com.example.app"), None, "uninstalled for user 0");
+        let other = dump.replace("User 0: ceDataInode=1 installed=true", "User 10: ceDataInode=1 installed=true");
+        assert_eq!(android_marker(&other, "com.example.app"), None, "installed only for user 10");
+        assert_eq!(android_marker("  Package [com.example.app] (1):\n    userId=1\n", "com.example.app"), None, "no user line");
         // A reinstall in the same second moves the code path.
         let again = dump.replace("~~lLhw==/com.example.app-SgWm==", "~~Zq==/com.example.app-Tt==");
         assert_ne!(android_marker(dump, "com.example.app"), android_marker(&again, "com.example.app"));

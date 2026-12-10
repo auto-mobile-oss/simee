@@ -795,6 +795,21 @@ the same over the guest channel, is missing, so `auto` runs stock. `simee displa
 [--cutout ..] [--nav-mode ..] [--oem ..] [--force-dark true|false] [--backend ..]` and `simee rotate
 <device> [--lock true|false] [--user-rotation 0-3]` call them.
 
+## Installing only a changed build (`install {if_changed, reset_data}`)
+
+`if_changed: true` answers `{skipped: true, reason}` when the device already has the identical
+build (#3051). On iOS the installed bundle is compared with the one given: a signed bundle by its
+`Info.plist`, executable and `_CodeSignature/CodeResources` (the seal hashes every other file), an
+unsigned bundle by every file it holds. On Android the host keeps a record of what simee installed
+on each device, trusted only while `dumpsys package` still shows user 0 with the app installed and
+the same `codePath` and `lastUpdateTime`. Android refuses `user` with either option: both act on
+user 0. A skip changes nothing on the device, so `grant_all`, `downgrade` and `test` don't apply
+to it. `reset_data: true` clears the app's data too, on a skip or after the install: `pm clear`
+on Android; on iOS the app is terminated and its data container emptied (its directories and
+metadata kept). The iOS reset leaves App Group containers and the keychain alone, and `cfprefsd`
+may still hold the app's preferences in memory, so `UserDefaults` written before the reset can
+survive it until `cfprefsd` drops its cache.
+
 ## App bundles (`app_export`, `app_import`)
 
 One app, not a whole device (#174): the portable bundle of `export` (a manifest, content-addressed
