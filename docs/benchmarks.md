@@ -1749,3 +1749,7 @@ comes from it.
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet
 each. An unmeasured claim goes there until a row here replaces it.
+
+Host Spotlight cost of an iOS farm (#2737): not measurable on a host with indexing off, where both
+arms of the A/B are the same. The `.noindex` farm-set recipe in
+[farm.md](farm.md#a-farm-device-set-outside-spotlight) is how to measure it on a host with indexing on.
