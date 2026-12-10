@@ -217,3 +217,23 @@ fn the_sdk_renderer_chosen_over_simees_is_a_warning() {
     f.android.renderer = Renderer { source: Some("simee's".into()), ..Renderer::default() };
     assert!(!findings(&f).iter().any(|f| f.id == "renderer_sdk"), "simee's renderer in use, or the SDK's alone: no warning");
 }
+
+/// A bad `SIMEE_RENDERER` fails with its error and the fix to unset or correct it, not to
+/// install a renderer; a missing renderer keeps its own fix.
+#[test]
+fn a_bad_renderer_override_fails_with_its_own_fix() {
+    let mut f = linux(kvm(true, true), "x86_64", "x86_64");
+    f.android.renderer = Renderer {
+        problem: Some("the renderer override bogus is not a directory (named by SIMEE_RENDERER)".into()),
+        bad_override: true,
+        ..Renderer::default()
+    };
+    let all = findings(&f);
+    let r = find(&all, "renderer");
+    assert!(r.status == Level::Fail && r.finding.contains("bogus is not a directory"), "{r:?}");
+    assert!(matches!(&r.fix, Some(Fix::Command { command }) if command.starts_with("unset SIMEE_RENDERER")), "{r:?}");
+    f.android.renderer = Renderer { problem: Some("none".into()), ..Renderer::default() };
+    let all = findings(&f);
+    let r = find(&all, "renderer");
+    assert!(matches!(&r.fix, Some(Fix::Command { command }) if command == "emu -provision-renderer"), "{r:?}");
+}
