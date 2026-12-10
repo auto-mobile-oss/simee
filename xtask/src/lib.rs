@@ -54,16 +54,49 @@ pub fn docs_command() -> (&'static str, Vec<&'static str>) {
     ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "generated_docs_are_current"])
 }
 
+/// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
+const DOC_FILES: [&str; 2] = ["docs/api.md", "docs/mcp.md"];
+
+/// The environment the generator test runs with: bless mode, and the checkout to write into. The
+/// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused
+/// worktree and a shared target directory can leave pointing at another checkout (#3083).
+pub fn docs_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    vec![("SIMEE_BLESS", "1".into()), ("SIMEE_REPO_ROOT", root.as_os_str().to_owned())]
+}
+
+/// Whether `cargo test` output says the generator test ran: a filter that matches nothing exits 0
+/// with `running 0 tests`, which must not read as "the blocks are current".
+pub fn generator_ran(output: &str) -> bool {
+    output.contains("generated_docs_are_current ... ok")
+}
+
+/// The files whose text differs between two snapshots taken in `DOC_FILES` order.
+pub fn changed_docs<'a>(before: &[Option<String>], after: &[Option<String>], names: &[&'a str]) -> Vec<&'a str> {
+    names.iter().zip(before.iter().zip(after)).filter(|(_, (b, a))| b != a).map(|(n, _)| *n).collect()
+}
+
+fn read_docs(root: &Path) -> Vec<Option<String>> {
+    DOC_FILES.iter().map(|f| std::fs::read_to_string(root.join(f)).ok()).collect()
+}
+
 fn regenerate_docs(root: &Path) -> Result<(), Failure> {
     let (program, args) = docs_command();
-    let status = Command::new(program).args(&args).env("SIMEE_BLESS", "1").current_dir(root).status();
-    match status {
-        Ok(s) if s.success() => {
-            println!("docs/api.md and docs/mcp.md: generated blocks are current");
-            Ok(())
+    let before = read_docs(root);
+    let out = Command::new(program).args(&args).envs(docs_env(root)).current_dir(root).output();
+    let Ok(out) = out else { return Err(Failure::Check) };
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() || !generator_ran(&text) {
+        eprint!("{text}");
+        if out.status.success() {
+            eprintln!("cargo xtask docs: the generator test did not run, so no block was checked");
         }
-        _ => Err(Failure::Check),
+        return Err(Failure::Check);
     }
+    match changed_docs(&before, &read_docs(root), &DOC_FILES).as_slice() {
+        [] => println!("docs/api.md and docs/mcp.md: generated blocks are current"),
+        files => println!("rewrote the generated blocks in {}", files.join(", ")),
+    }
+    Ok(())
 }
 
 pub fn run(args: &[String]) -> Result<(), Failure> {
@@ -658,7 +691,12 @@ fn rerun(step: &Step) -> String {
 
 /// The repository root: the parent of this crate's manifest directory.
 pub fn repo_root() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into())
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
+    // The checkout the command runs in wins over the path this binary was built at (#3083).
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| cwd.ancestors().find(|d| d.join("xtask/Cargo.toml").is_file()).map(Path::to_path_buf))
+        .unwrap_or(built)
 }
 
 fn output(root: &Path, program: &str, args: &[&str]) -> Option<String> {
@@ -746,6 +784,18 @@ mod tests {
         assert_eq!(program, "cargo");
         assert!(args.contains(&"generated_docs_are_current"), "{args:?}");
         assert!(parse(&["docs".to_owned()]).is_err(), "`docs` is a task of its own, not a check mode");
+    }
+
+    #[test]
+    fn the_docs_task_names_the_checkout_and_notices_a_test_that_did_not_run() {
+        let env = docs_env(Path::new("/work/tree"));
+        assert!(env.contains(&("SIMEE_BLESS", "1".into())));
+        assert!(env.contains(&("SIMEE_REPO_ROOT", "/work/tree".into())), "{env:?}");
+        assert!(generator_ran("test docs_gen::generated_docs_are_current ... ok\n"));
+        assert!(!generator_ran("running 0 tests\n\ntest result: ok. 0 passed"));
+        let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
+        assert_eq!(changed_docs(&[a.clone(), a.clone()], &[a.clone(), b], &DOC_FILES), ["docs/mcp.md"]);
+        assert!(changed_docs(&[a.clone(), None], &[a, None], &DOC_FILES).is_empty());
     }
 
     #[test]
