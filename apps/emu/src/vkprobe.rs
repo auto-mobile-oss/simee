@@ -245,8 +245,6 @@ fn probe_on(lib64: &Path, icd: Icd) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     /// A scratch directory of its own per test.
