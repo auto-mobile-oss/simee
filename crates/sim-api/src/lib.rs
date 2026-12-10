@@ -496,8 +496,15 @@ fn respond_warning(id: &Value, outcome: &Result<Value, String>, binary: Option<u
 
 /// Answers one request line with `call`, appending the response line to `out`; returns the raw
 /// bytes to send after it, when the request asked for them (and `binary` allows it) and the
-/// result has some.
-fn reply(line: &str, binary: bool, out: &mut Vec<u8>, call: impl FnOnce(&str, &Value) -> Result<Value, String>) -> Option<Vec<u8>> {
+/// result has some. `canned` lets a method with a static answer skip `call` (not while the server
+/// refuses calls: that reply must say so).
+fn reply(
+    line: &str,
+    binary: bool,
+    canned: bool,
+    out: &mut Vec<u8>,
+    call: impl FnOnce(&str, &Value) -> Result<Value, String>,
+) -> Option<Vec<u8>> {
     let req = match serde_json::from_str::<Request>(line) {
         Ok(req) => req,
         Err(e) => {
@@ -505,6 +512,16 @@ fn reply(line: &str, binary: bool, out: &mut Vec<u8>, call: impl FnOnce(&str, &V
             return None;
         }
     };
+    // A static answer is written as its stored bytes (the same line `respond` would make).
+    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
+    {
+        out.extend_from_slice(b"{\"id\":");
+        serde_json::to_writer(&mut *out, &req.id).ok();
+        out.extend_from_slice(b",\"ok\":true,\"result\":");
+        out.extend_from_slice(result);
+        out.extend_from_slice(b"}\n");
+        return None;
+    }
     let (outcome, bytes) = match req.binary == Value::Bool(true) && binary {
         true => params::taking_bytes(|| call(&req.method, &req.params)),
         false => (call(&req.method, &req.params), None),
@@ -517,7 +534,7 @@ fn reply(line: &str, binary: bool, out: &mut Vec<u8>, call: impl FnOnce(&str, &V
 /// Handles one request line, appending its whole reply to `out`: the response line (newline
 /// included) and, for a binary reply, its raw bytes.
 pub fn handle_line_into(session: &mut methods::Session, line: &str, out: &mut Vec<u8>) {
-    if let Some(bytes) = reply(line, true, out, |m, p| methods::call(session, m, p)) {
+    if let Some(bytes) = reply(line, true, true, out, |m, p| methods::call(session, m, p)) {
         out.extend_from_slice(&bytes);
     }
 }
@@ -526,7 +543,7 @@ pub fn handle_line_into(session: &mut methods::Session, line: &str, out: &mut Ve
 /// request asks).
 pub fn handle_line(session: &mut methods::Session, line: &str) -> String {
     let mut out = Vec::new();
-    reply(line, false, &mut out, |m, p| methods::call(session, m, p));
+    reply(line, false, true, &mut out, |m, p| methods::call(session, m, p));
     out.pop();
     String::from_utf8(out).unwrap_or_default()
 }
@@ -561,11 +578,11 @@ fn serve_stream(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Val
         out.clear();
         // Counted while it runs and its reply goes out, so a shutdown waits for both.
         let Some(_running) = shutdown::enter() else {
-            reply(&line, false, &mut out, |_, _| Err(shutdown::SHUTTING_DOWN.to_owned()));
+            reply(&line, false, false, &mut out, |_, _| Err(shutdown::SHUTTING_DOWN.to_owned()));
             let _ = writer.write_all(&out);
             break;
         };
-        let bytes = reply(&line, true, &mut out, |m, p| shutdown::outcome(call(m, p)));
+        let bytes = reply(&line, true, true, &mut out, |m, p| shutdown::outcome(call(m, p)));
         // The bytes go out from the result's own buffer, not copied after the line.
         if writer.write_all(&out).and_then(|()| bytes.map_or(Ok(()), |b| writer.write_all(&b))).is_err() {
             break;
@@ -1425,6 +1442,21 @@ mod tests {
             }
         }
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_static_reply_is_the_line_a_method_call_serializes_to() {
+        let mut s = methods::Session::default();
+        for (method, params) in [("help", Value::Null), ("help", json!({})), ("form_factors", Value::Null), ("form_factors", json!({}))] {
+            for id in [json!(7), json!("x"), Value::Null] {
+                let line = json!({"id": id, "method": method, "params": params}).to_string();
+                let mut slow = Vec::new();
+                respond(&id, &methods::call(&mut s, method, &params), None, &mut slow);
+                let mut fast = Vec::new();
+                handle_line_into(&mut s, &line, &mut fast);
+                assert_eq!(String::from_utf8_lossy(&fast), String::from_utf8_lossy(&slow), "{line}");
+            }
+        }
     }
 
     /// A session maker that records which thread made each session.

@@ -86,6 +86,10 @@ rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host lo
 - On a kept connection the server spends under 1 µs on a no-op (parse, dispatch, response line);
   the rest is the socket round trip. A larger result costs building it and writing it
   (`cargo test --release -p simee-api call_overhead -- --ignored --nocapture` splits it up).
+- `help` and `form_factors` without parameters are static, so the server writes their stored bytes
+  into the response line: the line is the one a call would serialize to, without rebuilding or
+  cloning the 25 KB table (a Linux VM run, not the table's host: 535 µs to 6 µs in process; the
+  Mac row is in [not yet measured](benchmarks-pending.md)).
 - A new connection costs about 15 µs more: the connection thread is reused (a thread whose client
   disconnected waits 30 s for the next, at most 8 wait), and its session is still made new for it.
 - MCP adds JSON-RPC framing, the tool result's text and `structuredContent`, and handing each call
