@@ -591,7 +591,8 @@ reverse):
 | `console`, `xr`, `vehicle`, `touchpad` | Android |
 | `select` | Android, iOS (iOS: HID key chords, native only) |
 | `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording; or `continuous: true` with `angle`, through the runtime's hinge relay as Xcode's slider, returning at once) |
-| `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
+| `battery`, `cellular`, `phone_call`, `sms`, `sensor` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back) |
+| `shake` | Android, iOS (Android: the console's `sensor`, the accelerometer swung and restored; iOS: UIKit's shake motion event from its `com.apple.UIKit.SimulatorShake` notification, posted natively through CoreSimulator or with `backend: stock` by `simctl spawn notifyutil -p`) |
 | `memory` | Android (emu's console `memory`: the emulator's host RSS, how much of it is guest RAM and, with `-balloon`, the balloon's size and target and the guest's free memory; a target sizes the balloon) |
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `app_export`, `app_import` | Android, iOS (one app as a bundle: Android: its APKs and its data directory as tar with owner and mode, over `run-as` or root; iOS: its bundle, data and group containers; `app_import` takes a bundle of the device's own platform) |

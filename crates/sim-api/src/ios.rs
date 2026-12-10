@@ -45,6 +45,7 @@ mod golden;
 mod park;
 mod paste;
 mod ready;
+mod shake;
 mod text;
 mod trust_store;
 pub(crate) use act::{act_node, global as global_action};
@@ -5725,6 +5726,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 other => Err(format!("unknown action `{other}`")),
             }
         }
+        // UIKit's shake motion event (#2486): native posts its notification, stock `notifyutil -p`.
+        "shake" => shake::call(s, p),
         "exec" => {
             sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
             let out = s.device(p)?.exec(need_str(p, "program")?, &strings(p, "args"), &pairs(p, "env")).map_err(err)?;
