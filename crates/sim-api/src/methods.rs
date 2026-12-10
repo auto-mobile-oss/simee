@@ -7558,6 +7558,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// [`call`], tried again while the process-wide park board refuses with `busy:`: another test's
+    /// call in flight (a `storage` with no `device` asks for `booted`, which names this test's one
+    /// running fake) is aboard for milliseconds, so the refusal says nothing about the schema (#3019).
+    fn call_unbusy(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        let mut result = call(s, method, p);
+        for _ in 0..200 {
+            if !result.as_ref().is_err_and(|e| e.contains("busy: ")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            result = call(s, method, p);
+        }
+        result
+    }
+
     /// Drives `method` on the Android dispatcher, on the running fake device `device`, from the
     /// schema's required fields.
     fn probe_android(s: &mut Session, method: &str, device: &str) -> Probe {
@@ -7579,7 +7594,7 @@ pub(crate) mod tests {
         // Give the parameters the dispatcher asks for beyond the required ones: each must be a member of
         // a group of alternatives, or the schema leaves out something every call needs.
         let mut added: Vec<String> = Vec::new();
-        let mut last = call(s, method, &params);
+        let mut last = call_unbusy(s, method, &params);
         for _ in 0..8 {
             let Err(error) = &last else { break };
             let names = missing_names(error);
@@ -7593,7 +7608,7 @@ pub(crate) mod tests {
             }
             params[first] = dummy(&schema["properties"][first]);
             added.push(first.clone());
-            last = call(s, method, &params);
+            last = call_unbusy(s, method, &params);
         }
         for group in crate::schema::one_of(method) {
             let given = added.iter().filter(|n| group.contains(n)).count();
@@ -7612,7 +7627,7 @@ pub(crate) mod tests {
         for name in &others {
             let mut without = params.clone();
             without.as_object_mut().map(|o| o.remove(name.as_str()));
-            match call(s, method, &without) {
+            match call_unbusy(s, method, &without) {
                 Ok(_) => panic!("`{method}` works without `{name}`, but its schema requires it"),
                 Err(error) if missing_names(&error).contains(name) => confirmed += 1,
                 Err(_) => {}
