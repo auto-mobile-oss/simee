@@ -6,7 +6,7 @@
 //! `prototypeTooltip.ts`).
 
 use serde_json::{Value, json};
-use simee_prototype::{ValidationOptions, validate_value};
+use simee_prototype::{ValidationOptions, validate_spec, validate_value};
 
 fn spec(root: Value) -> Value {
     json!({"id": "widgets", "window": {"placement": {"type": "fullscreen"}}, "root": root})
@@ -49,6 +49,29 @@ fn string_placeholders_name_default_keys() {
     for bad in ["{t:}", "{t:title|-1}", "{t:title|1234567890}", "{t:title", "{t:title|{data:x}}", "{t:1x}"] {
         assert_eq!(refused(&strings(text(bad))), pair("root.text", "Invalid string placeholder"), "{bad}");
     }
+}
+
+#[test]
+fn the_first_string_placeholder_in_authored_order_is_reported() {
+    // Members are visited as authored, not sorted: `text` precedes `semantics` in one node and
+    // follows it in the other. Only spec text has an authored order; a decoded value is sorted.
+    let first_error = |root: &str| {
+        let text = format!(r#"{{"id": "strings", "window": {{"placement": {{"type": "fullscreen"}}}}, "root": {root}}}"#);
+        let e = validate_spec(&text, &ValidationOptions::default()).expect_err("refused");
+        (e.path, e.message)
+    };
+    let semantics = r#""semantics": {"heading": true, "label": "{t:title}", "hint": "{t:hint}"}"#;
+    let required = "String placeholders require strings";
+    assert_eq!(first_error(&format!(r#"{{"type": "text", "text": "{{t:title}}", {semantics}}}"#)), pair("root.text", required));
+    assert_eq!(first_error(&format!(r#"{{"type": "text", {semantics}, "text": "{{t:title}}"}}"#)), pair("root.semantics.label", required));
+    // Members nested in a screen are found by the same paths.
+    let stack = format!(
+        r#"{{"type": "stack", "id": "s", "start": "home", "screens": {{"home": {{"type": "text", "text": "{{t:a}}", {semantics}}}}}}}"#
+    );
+    assert_eq!(first_error(&stack), pair("root.screens[\"home\"].text", required));
+    // A decoded value falls back to sorted members.
+    let decoded: Value = serde_json::from_str(&format!(r#"{{"id": "strings", "window": {{"placement": {{"type": "fullscreen"}}}}, "root": {{"type": "text", "text": "{{t:title}}", {semantics}}}}}"#)).expect("JSON");
+    assert_eq!(refused(&decoded), pair("root.semantics.hint", required));
 }
 
 #[test]
@@ -414,4 +437,33 @@ fn tooltips_report_after_the_behavior_checks_and_before_pagers() {
     let mut anchored = spec.clone();
     anchored["root"]["children"][0]["style"] = json!({});
     assert_eq!(refused(&anchored), pair("root.children[3].anchorTo", "Unknown anchorTo id \"target\""));
+}
+
+#[test]
+fn hostile_nesting_and_key_names_cost_no_order_table() {
+    use std::time::Instant;
+    // ~127 nested objects with 32 KiB key names: the walk refuses the unknown keys first.
+    let key = "k".repeat(32 * 1024);
+    let mut deep = String::from(r#""x""#);
+    for _ in 0..120 {
+        deep = format!(r#"{{"{key}": {deep}}}"#);
+    }
+    let attack = format!(
+        r#"{{"id": "a", "window": {{"placement": {{"type": "fullscreen"}}}}, "root": {{"type": "text", "text": "{{t:a}}", "semantics": {{"label": "{{t:b}}"}}, "{key}": {deep}}}}}"#
+    );
+    let start = Instant::now();
+    let large = ValidationOptions { large_budget: true, ..ValidationOptions::default() };
+    let e = validate_spec(&attack, &large).expect_err("refused");
+    assert!(e.message.starts_with("Unknown") || e.message.contains("key"), "{}", e.message);
+    // Opaque data with long keys is valid; the table never enters it.
+    let mut shallow = String::from(r#""x""#);
+    for _ in 0..6 {
+        shallow = format!(r#"{{"{key}": {shallow}}}"#);
+    }
+    let data = format!(
+        r#"{{"id": "a", "window": {{"placement": {{"type": "fullscreen"}}}}, "data": {shallow}, "root": {{"type": "text", "text": "{{t:a}}", "semantics": {{"label": "{{t:b}}"}}}}}}"#
+    );
+    let e = validate_spec(&data, &large).expect_err("refused");
+    assert_eq!(e.message, "String placeholders require strings");
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
 }

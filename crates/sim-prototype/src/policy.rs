@@ -8,7 +8,10 @@
 //! sensitive-sink taint analysis and sensitive platform modules are not ported yet; secure text
 //! field keys inside repeats are matched as templates instead of being expanded per row.
 
+use crate::contract::contract;
 use crate::json::{cmp_utf16, key_path};
+use crate::repeat::{RepeatData, applicable, key_scopes};
+use crate::template::has_placeholder;
 use crate::validate::{Ctx, Failure, Located, fail};
 use serde_json::{Map, Value};
 
@@ -548,6 +551,9 @@ fn secure_library_error(spec: &Value, ctx: &Ctx<'_>) -> Failure {
         })
         .collect();
     fields.sort_by(|a, b| cmp_utf16(&a.0, &b.0));
+    if let Some(error) = scan_budget_error(spec, &fields) {
+        return Some(error);
+    }
     for (path, sink) in fields {
         let reads = match sink {
             Sink::Key(key) => secure.named(&Key::parse(key)).is_some(),
@@ -564,6 +570,37 @@ fn secure_library_error(spec: &Value, ctx: &Ctx<'_>) -> Failure {
             && secure.named(&Key::parse(key)).is_some()
         {
             return Some(fail(format!("storage.keys[{index}]"), "Secure value cannot be persisted"));
+        }
+    }
+    None
+}
+
+/// Expanded UTF-8 bytes the secure scan may read (`secureScanBudgetError`).
+const SCAN_BUDGET_BYTES: usize = 4_194_304;
+
+/// The bytes a sink's authored text costs.
+fn sink_bytes(sink: &Sink) -> usize {
+    match sink {
+        Sink::Key(text) | Sink::Text(text) => text.len(),
+        Sink::Derived(_) => 0,
+    }
+}
+
+/// Bounds the scan before it allocates per-row strings: every sink's authored bytes are charged
+/// once per repeat row that holds it (at least once), in sink path order.
+fn scan_budget_error(spec: &Value, fields: &[&(String, Sink)]) -> Failure {
+    let data = RepeatData::new(spec, contract().limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
+    let scopes = key_scopes(spec, &data);
+    let mut expanded = 0usize;
+    for (path, sink) in fields {
+        // A sink binds `{index}`, so it appears once per item of each scope that holds it.
+        let copies: usize = applicable(&scopes, path)
+            .iter()
+            .map(|scope| if has_placeholder("{index}", &scope.binding) { scope.items.len() } else { 1 })
+            .sum();
+        expanded = expanded.saturating_add(sink_bytes(sink).saturating_mul(copies.max(1)));
+        if expanded > SCAN_BUDGET_BYTES {
+            return Some(fail(path.as_str(), "Secure binding scan exceeds 4194304 expanded UTF-8 bytes"));
         }
     }
     None
@@ -845,5 +882,30 @@ mod tests {
             })
         };
         assert_eq!(library(spec("textField")), Some(("root.children[1].onTap[0].context.p.state".into(), PAYLOAD.into())));
+    }
+
+    #[test]
+    fn a_secure_scan_stops_at_the_expanded_byte_budget() {
+        let spec = |row_bytes: usize, rows: usize| {
+            json!({
+                "id": "share",
+                "window": {"placement": {"type": "fullscreen"}},
+                "requires": {"platform": ["share"]},
+                "state": {"secret": ""},
+                "root": {"type": "column", "children": [
+                    {"type": "textField", "stateKey": "secret", "secure": true},
+                    {"type": "column",
+                     "repeat": {"as": "row", "items": (0..rows).map(|_| json!({"k": "x"})).collect::<Vec<_>>()},
+                     "children": [{"type": "button", "label": "Share", "onTap": [
+                        {"type": "platform", "call": "share.open", "args": {"text": {"value": "a".repeat(row_bytes)}}}
+                     ]}]}
+                ]}
+            })
+        };
+        let message = "Secure binding scan exceeds 4194304 expanded UTF-8 bytes";
+        let at = "root.children[1].children[0].onTap[0].args.text.value".to_owned();
+        // 128 rows of 32768 bytes is exactly the budget; one more byte is over it.
+        assert_eq!(library(spec(32768, 128)), None);
+        assert_eq!(library(spec(32769, 128)), Some((at, message.into())));
     }
 }

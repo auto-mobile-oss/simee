@@ -25,11 +25,15 @@ pub(crate) fn layout_errors(spec: &Value, ctx: &Ctx<'_>, repeats: &RepeatData<'_
 }
 
 /// The behavior checks AutoMobile runs after its host vocabulary (platform) checks and before the
-/// node references: `shimmer`, attention loops, keyframe triggers, charts, then `linkify`.
+/// node references: `shimmer`, the motion rules (`press`, attention loops, zoomable images,
+/// stagger delays), keyframe triggers, charts, then `linkify`.
 pub(crate) fn behavior_errors(spec: &Value, ctx: &Ctx<'_>) -> Failure {
     let nodes = &ctx.nodes;
     crate::widgets::shimmer_error(nodes)
+        .or_else(|| crate::motion::press_error(nodes))
         .or_else(|| crate::widgets::loops_error(nodes))
+        .or_else(|| crate::motion::zoomable_error(nodes))
+        .or_else(|| crate::motion::choreography_error(nodes))
         .or_else(|| crate::widgets::keyframes_error(spec, nodes))
         .or_else(|| crate::widgets::chart_error(nodes, spec.get("data")))
         .or_else(|| crate::links::linkify_error(spec))

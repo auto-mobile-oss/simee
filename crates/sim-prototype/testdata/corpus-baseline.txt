@@ -1,11 +1,4 @@
-# Invalid corpus fixtures this crate does not reject yet (see tests/corpus.rs). Every one is a spec
-# the contract walk accepts but a semantic check AutoMobile runs afterwards rejects; that part of
-# the validator is ported incrementally (docs/prototype.md "Not yet"). The list only shrinks: a
-# fixture that starts to match must be removed from it. `PROTOTYPE_CORPUS_REPORT=1 cargo test -p
-# simee-prototype --test corpus` rewrites it after a fixture starts to match.
-invalid/choreography-total-delay-too-long.json
-invalid/motion-zoomable-double-tap.json
-invalid/motion3-press-nonpressable.json
-invalid/share-secure-scan-budget.json
-invalid/strict-bound-017-node-text-transition-delayMs-boundary.json
-invalid/strings-required.json
+# Invalid corpus fixtures this crate does not reject yet (see tests/corpus.rs): empty, every one
+# of them now matches. A fixture that stops matching must be fixed, not listed here; the list only
+# shrinks. `PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it.
+
