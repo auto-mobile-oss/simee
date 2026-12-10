@@ -453,7 +453,8 @@ fn a_panicking_take_clears_its_slot() {
     *run_lock() = None;
 }
 
-#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
+// OpenH264 only: VideoToolbox's bytes are its own.
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "openh264"))]
 #[test]
 fn a_take_encodes_to_the_same_mp4_bytes_every_time() {
     let _g = fresh();
