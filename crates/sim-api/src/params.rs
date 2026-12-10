@@ -298,7 +298,7 @@ pub fn opt_form_factor(p: &Value) -> Result<Option<FormFactor>, String> {
 }
 
 /// `tap`: x, y and hold_ms as touch samples in device pixels; without hold_ms the touch is held
-/// `default_hold`, which each platform sets (Android 60 ms, iOS 10 ms).
+/// `default_hold`, which each platform sets (Android 8 ms, iOS 10 ms).
 pub fn tap_samples(p: &Value, default_hold: Duration) -> Result<Vec<Sample>, String> {
     let at = Point::new(need_f64(p, "x")?, need_f64(p, "y")?);
     Ok(gesture::tap(at, opt_u64(p, "hold_ms").map_or(default_hold, Duration::from_millis)))
