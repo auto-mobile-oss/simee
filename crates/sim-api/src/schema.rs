@@ -195,6 +195,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "from_ns" | "to_ns" | "t_ns" => Int,
         "q" | "track" => Str,
         "reverse" => Bool,
+        // `reset`'s apps left alone (#2464); elsewhere a flag.
+        "keep" if method == "reset" => Strings,
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,

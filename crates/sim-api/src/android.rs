@@ -1131,6 +1131,21 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_settings_provider::run(&crate::android_settings_provider::Stock(&adb), &req),
             ),
         ),
+        // A device back at its baseline (#2464): settings through the agent where it runs, else adb's.
+        "reset" => {
+            let adb = d.adb(&android)?;
+            let dir = crate::device_reset::default_dir("android")?;
+            let agent_ok = d.api_level(&android).is_some_and(|l| l >= 30) && sim_android::settings_agent::available(&android).is_ok();
+            let mut out = if agent_ok {
+                let settings = crate::android_settings_provider::Agent { adb: &adb, android: &android };
+                crate::device_reset::run(&crate::device_reset::AndroidTarget { adb: &adb, settings }, "android", udid, &dir, p)?
+            } else {
+                let settings = crate::android_settings_provider::Stock(&adb);
+                crate::device_reset::run(&crate::device_reset::AndroidTarget { adb: &adb, settings }, "android", udid, &dir, p)?
+            };
+            out["settings_path"] = json!(if agent_ok { "agent" } else { "adb" });
+            Ok(out)
+        }
         // Device-wide state (#2446): the same two backends, native missing.
         "system" => crate::backend::run(
             "system",

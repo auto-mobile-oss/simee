@@ -1,0 +1,418 @@
+//! `reset` (#2464): a device returned to its baseline between sessions, in place, on Android and
+//! iOS. `action: capture` records what the device holds (its apps; on Android also the settings
+//! provider's system, secure and global tables) in `<simee state>/baselines/<platform>/<id>.json`;
+//! `action: apply` (the default) reads it again and carries out `sim_core::device_baseline`'s plan:
+//! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
+//! put back and added ones deleted. `status` shows the plan without running it, `forget` drops the
+//! record. A step that fails is reported (`failed`) and the rest still run; `clean` says whether
+//! the device is back at its baseline. Each platform supplies a [`Target`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use sim_core::device_baseline::{self as baseline, Baseline, Plan, Rows, State};
+
+use crate::params::str_param;
+
+/// The device calls a reset needs.
+pub(crate) trait Target {
+    /// The apps a baseline holds (Android: third-party packages; iOS: every installed app).
+    fn apps(&self) -> Result<BTreeSet<String>, String>;
+    /// The settings namespaces this platform captures (none on iOS).
+    fn namespaces(&self) -> &'static [&'static str];
+    fn list(&self, namespace: &str) -> Result<Rows, String>;
+    fn uninstall(&self, app: &str) -> Result<(), String>;
+    /// Clears the app's data (and stops it).
+    fn clear(&self, app: &str) -> Result<(), String>;
+    fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), String>;
+}
+
+/// `<simee state>/baselines/<platform>`.
+pub(crate) fn default_dir(platform: &str) -> Result<PathBuf, String> {
+    crate::state_dir()
+        .map(|d| d.join("baselines").join(platform))
+        .ok_or_else(|| "no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR".to_owned())
+}
+
+fn record_path(dir: &Path, device: &str) -> Result<PathBuf, String> {
+    baseline::file_name(device).map(|f| dir.join(f)).ok_or_else(|| format!("`{device}` can't name a baseline record"))
+}
+
+fn read_state(t: &dyn Target) -> Result<State, String> {
+    let mut settings = BTreeMap::new();
+    for ns in t.namespaces() {
+        settings.insert((*ns).to_owned(), t.list(ns)?);
+    }
+    Ok(State { apps: t.apps()?, settings })
+}
+
+fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
+    let path = record_path(dir, device)?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("{device} has no baseline: `reset {{action: \"capture\"}}` records one"));
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes the record whole (a temporary file renamed over it), so a reader never sees half.
+fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = record_path(dir, &b.device)?;
+    let tmp = dir.join(format!(".{}.{}.tmp", b.device, std::process::id()));
+    let text = serde_json::to_string_pretty(b).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn keep_param(p: &Value) -> Result<BTreeSet<String>, String> {
+    match p.get("keep").filter(|v| !v.is_null()) {
+        None => Ok(BTreeSet::new()),
+        Some(Value::Array(items)) => {
+            items.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("keep lists app ids, not {v}"))).collect()
+        }
+        Some(v) => Err(format!("keep must be a list of app ids, not {v}")),
+    }
+}
+
+fn ms(t: Instant) -> u64 {
+    u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn plan_json(plan: &Plan) -> Value {
+    json!({
+        "uninstall": plan.uninstall,
+        "clear": plan.clear,
+        "missing": plan.missing,
+        "put": plan.put,
+        "delete": plan.delete,
+        "ignored": plan.ignored,
+    })
+}
+
+/// Runs `reset`'s `action` on the device `t` reaches, recorded under `dir` as `device`.
+pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &Value) -> Result<Value, String> {
+    let action = str_param(p, "action").unwrap_or("apply");
+    let keep = keep_param(p)?;
+    if !keep.is_empty() && action != "apply" && action != "status" {
+        return Err("keep applies to `apply` and `status`".into());
+    }
+    let start = Instant::now();
+    match action {
+        "capture" => {
+            let now = read_state(t)?;
+            let captured_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let b = Baseline {
+                platform: platform.to_owned(),
+                device: device.to_owned(),
+                captured_unix,
+                apps: now.apps,
+                settings: now.settings,
+            };
+            let path = store(dir, &b)?;
+            let rows: usize = b.settings.values().map(BTreeMap::len).sum();
+            Ok(json!({
+                "action": "capture", "device": device, "apps": b.apps.len(), "settings_rows": rows,
+                "record": path.display().to_string(), "capture_ms": ms(start),
+            }))
+        }
+        "status" => {
+            let b = load(dir, device)?;
+            let plan = baseline::plan(&b, &read_state(t)?, &keep);
+            Ok(json!({
+                "action": "status", "device": device, "captured_unix": b.captured_unix,
+                "at_baseline": plan.settings_and_apps_match(), "plan": plan_json(&plan), "read_ms": ms(start),
+            }))
+        }
+        "forget" => {
+            let path = record_path(dir, device)?;
+            let forgot = match std::fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
+            Ok(json!({"action": "forget", "device": device, "forgot": forgot}))
+        }
+        "apply" => apply(t, device, &load(dir, device)?, &keep, start),
+        other => Err(format!("unknown action `{other}` (capture, apply, status or forget)")),
+    }
+}
+
+fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &BTreeSet<String>, start: Instant) -> Result<Value, String> {
+    let plan = baseline::plan(b, &read_state(t)?, keep);
+    let read_ms = ms(start);
+    let mut failed = Vec::new();
+    let mut step = |what: &str, target: String, r: Result<(), String>| {
+        if let Err(error) = r {
+            failed.push(json!({"step": what, "target": target, "error": error}));
+        }
+    };
+    let apps = Instant::now();
+    for app in &plan.uninstall {
+        step("uninstall", app.clone(), t.uninstall(app));
+    }
+    for app in &plan.clear {
+        step("clear", app.clone(), t.clear(app));
+    }
+    let apps_ms = ms(apps);
+    let settings = Instant::now();
+    for r in &plan.put {
+        step("put", format!("{}/{}", r.namespace, r.key), t.put(&r.namespace, &r.key, &r.value));
+    }
+    for r in &plan.delete {
+        step("delete", format!("{}/{}", r.namespace, r.key), t.delete(&r.namespace, &r.key));
+    }
+    let settings_ms = ms(settings);
+    let clean = failed.is_empty() && plan.missing.is_empty();
+    Ok(json!({
+        "action": "apply", "device": device, "clean": clean,
+        "uninstalled": plan.uninstall, "cleared": plan.clear, "missing": plan.missing,
+        "settings_put": plan.put.len(), "settings_deleted": plan.delete.len(), "ignored": plan.ignored, "failed": failed,
+        "read_ms": read_ms, "apps_ms": apps_ms, "settings_ms": settings_ms, "reset_ms": ms(start),
+    }))
+}
+
+/// Android: `pm` over adb for the apps, the settings provider (simee's agent where it runs, else
+/// adb's `settings`) for the rows.
+pub(crate) struct AndroidTarget<'a, P: crate::android_settings_provider::Provider> {
+    pub adb: &'a sim_android::apps::Adb,
+    pub settings: P,
+}
+
+const PM_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn request(namespace: &str) -> Result<sim_core::settings_provider::Request, String> {
+    let ns = sim_core::settings_provider::Namespace::parse(namespace)?;
+    Ok(sim_core::settings_provider::Request { namespace: ns, user: None, action: sim_core::settings_provider::Action::List })
+}
+
+impl<P: crate::android_settings_provider::Provider> Target for AndroidTarget<'_, P> {
+    fn apps(&self) -> Result<BTreeSet<String>, String> {
+        Ok(self.adb.apps(false)?.into_iter().collect())
+    }
+
+    fn namespaces(&self) -> &'static [&'static str] {
+        &baseline::ANDROID_NAMESPACES
+    }
+
+    fn list(&self, namespace: &str) -> Result<Rows, String> {
+        self.settings.list(&request(namespace)?)
+    }
+
+    fn uninstall(&self, app: &str) -> Result<(), String> {
+        self.adb.uninstall(app)
+    }
+
+    fn clear(&self, app: &str) -> Result<(), String> {
+        let package = sim_android::apps::package_name(app)?;
+        let (_, out) = self.adb.shell_output(&format!("pm clear {package}"), PM_LIMIT)?;
+        if out.trim() == "Success" { Ok(()) } else { Err(format!("pm clear {package}: {}", out.trim())) }
+    }
+
+    fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        self.settings.put(&request(namespace)?, key, value)
+    }
+
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        self.settings.delete(&request(namespace)?, key).map(|_| ())
+    }
+}
+
+/// Empties an iOS app's data container under the device's data directory `data`: what its
+/// top-level directories hold and any other file, keeping those directories and the container's
+/// metadata, so the app finds a fresh install's layout. No container is nothing to clear.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn clear_ios_container(data: &Path, bundle_id: &str) -> Result<(), String> {
+    let Some(container) = crate::db::find_container(&data.join("Containers/Data/Application"), bundle_id) else { return Ok(()) };
+    let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, String> {
+        Ok(std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect())
+    };
+    let remove = |entry: &std::fs::DirEntry| {
+        let path = entry.path();
+        // A link is removed, never followed.
+        let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        gone.map_err(|e| format!("{}: {e}", path.display()))
+    };
+    for top in entries(&container)? {
+        if top.file_name() == ".com.apple.mobile_container_manager.metadata.plist" {
+            continue;
+        }
+        if top.file_type().is_ok_and(|t| t.is_dir()) {
+            for inner in entries(&top.path())? {
+                remove(&inner)?;
+            }
+        } else {
+            remove(&top)?;
+        }
+    }
+    Ok(())
+}
+
+/// The identifiers of the apps whose bundle containers are in the device's data directory `data`:
+/// the user's apps, not the runtime's.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn ios_user_apps(data: &Path) -> BTreeSet<String> {
+    let Ok(dirs) = std::fs::read_dir(data.join("Containers/Bundle/Application")) else { return BTreeSet::new() };
+    dirs.flatten().filter_map(|e| crate::db::container_id(&e.path())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// A device in memory: its apps and settings, and each call it took.
+    #[derive(Default)]
+    struct Fake {
+        apps: RefCell<BTreeSet<String>>,
+        settings: RefCell<BTreeMap<String, Rows>>,
+        calls: RefCell<Vec<String>>,
+        refuse_put: Option<&'static str>,
+    }
+
+    impl Target for Fake {
+        fn apps(&self) -> Result<BTreeSet<String>, String> {
+            Ok(self.apps.borrow().clone())
+        }
+        fn namespaces(&self) -> &'static [&'static str] {
+            &baseline::ANDROID_NAMESPACES
+        }
+        fn list(&self, ns: &str) -> Result<Rows, String> {
+            Ok(self.settings.borrow().get(ns).cloned().unwrap_or_default())
+        }
+        fn uninstall(&self, app: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("uninstall {app}"));
+            self.apps.borrow_mut().remove(app);
+            Ok(())
+        }
+        fn clear(&self, app: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("clear {app}"));
+            Ok(())
+        }
+        fn put(&self, ns: &str, key: &str, value: &str) -> Result<(), String> {
+            if self.refuse_put == Some(key) {
+                return Err(format!("{key} is read-only"));
+            }
+            self.calls.borrow_mut().push(format!("put {ns}/{key}={value}"));
+            self.settings.borrow_mut().entry(ns.to_owned()).or_default().insert(key.to_owned(), Some(value.to_owned()));
+            Ok(())
+        }
+        fn delete(&self, ns: &str, key: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("delete {ns}/{key}"));
+            self.settings.borrow_mut().entry(ns.to_owned()).or_default().remove(key);
+            Ok(())
+        }
+    }
+
+    fn device() -> Fake {
+        let f = Fake::default();
+        f.apps.borrow_mut().extend(["com.base".to_owned(), "com.driver".to_owned()]);
+        f.settings.borrow_mut().insert("system".into(), Rows::from([("font_scale".to_owned(), Some("1.0".to_owned()))]));
+        f
+    }
+
+    #[test]
+    fn capture_then_apply_returns_the_device_to_its_baseline() {
+        let dir = sim_core::scratch::Scratch::short("reset-apply");
+        let f = device();
+        let cap = run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        assert_eq!((cap["apps"].as_u64(), cap["settings_rows"].as_u64()), (Some(2), Some(1)), "{cap}");
+        // A session installs an app and changes a setting.
+        f.apps.borrow_mut().insert("com.session".into());
+        f.settings.borrow_mut().get_mut("system").expect("system").insert("font_scale".into(), Some("1.3".into()));
+        f.settings.borrow_mut().entry("global".into()).or_default().insert("added".into(), Some("1".into()));
+        let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
+        assert_eq!(status["at_baseline"], false, "{status}");
+        assert!(f.calls.borrow().is_empty(), "status changes nothing");
+        let out = run(&f, "android", "phone", &dir, &json!({"keep": ["com.driver"]})).expect("apply");
+        assert_eq!(out["clean"], true, "{out}");
+        assert_eq!(*f.calls.borrow(), ["uninstall com.session", "clear com.base", "put system/font_scale=1.0", "delete global/added"]);
+        let again = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
+        assert_eq!(again["at_baseline"], true, "{again}");
+    }
+
+    #[test]
+    fn a_system_managed_row_is_ignored_and_leaves_the_device_clean() {
+        let dir = sim_core::scratch::Scratch::short("reset-ignored");
+        let f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        f.settings.borrow_mut().entry("system".into()).or_default().insert("system_locales".into(), Some("en-US".into()));
+        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        assert_eq!((&out["clean"], &out["ignored"]), (&json!(true), &json!(["system/system_locales"])), "{out}");
+        assert!(f.calls.borrow().iter().all(|c| !c.contains("system_locales")), "{:?}", f.calls.borrow());
+    }
+
+    #[test]
+    fn a_failed_step_is_reported_and_the_rest_still_run() {
+        let dir = sim_core::scratch::Scratch::short("reset-fail");
+        let mut f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        f.refuse_put = Some("font_scale");
+        f.settings.borrow_mut().get_mut("system").expect("system").insert("font_scale".into(), Some("2".into()));
+        f.apps.borrow_mut().remove("com.base");
+        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        assert_eq!(out["clean"], false, "{out}");
+        assert_eq!(out["missing"], json!(["com.base"]));
+        assert_eq!(out["failed"][0]["target"], "system/font_scale", "{out}");
+        assert_eq!(*f.calls.borrow(), ["clear com.driver"]);
+    }
+
+    #[test]
+    fn apply_without_a_baseline_and_bad_parameters_are_refused_before_any_change() {
+        let dir = sim_core::scratch::Scratch::short("reset-refuse");
+        let f = device();
+        let e = run(&f, "android", "phone", &dir, &json!({})).expect_err("no baseline");
+        assert!(e.contains("capture"), "{e}");
+        let e = run(&f, "android", "phone", &dir, &json!({"action": "rewind"})).expect_err("action");
+        assert!(e.contains("capture, apply, status or forget"), "{e}");
+        let e = run(&f, "android", "phone", &dir, &json!({"keep": "com.driver"})).expect_err("keep");
+        assert!(e.contains("list"), "{e}");
+        let e = run(&f, "android", "../x", &dir, &json!({"action": "capture"})).expect_err("id");
+        assert!(e.contains("can't name"), "{e}");
+        assert!(f.calls.borrow().is_empty());
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        assert_eq!(run(&f, "android", "phone", &dir, &json!({"action": "forget"})).expect("forget")["forgot"], true);
+        assert_eq!(run(&f, "android", "phone", &dir, &json!({"action": "forget"})).expect("forget")["forgot"], false);
+    }
+
+    #[test]
+    fn an_ios_data_container_is_emptied_but_keeps_its_layout_and_metadata() {
+        let data = sim_core::scratch::Scratch::short("reset-ios");
+        let c = data.join("Containers/Data/Application/AAAA");
+        std::fs::create_dir_all(c.join("Documents/sub")).expect("dirs");
+        std::fs::create_dir_all(c.join("Library/Preferences")).expect("dirs");
+        std::fs::write(c.join("Documents/sub/f"), b"x").expect("f");
+        std::fs::write(c.join("Library/Preferences/p.plist"), b"x").expect("p");
+        std::fs::write(c.join("stray"), b"x").expect("stray");
+        let meta = crate::prefs::plist::Plist::Dict(vec![(
+            "MCMMetadataIdentifier".into(),
+            crate::prefs::plist::Plist::String("com.example.demo".into()),
+        )]);
+        std::fs::write(c.join(".com.apple.mobile_container_manager.metadata.plist"), crate::prefs::plist::encode(&meta).expect("encode"))
+            .expect("meta");
+        clear_ios_container(&data, "com.example.demo").expect("clear");
+        let mut left: Vec<_> = std::fs::read_dir(&c).expect("read").flatten().map(|e| e.file_name().into_string().expect("utf8")).collect();
+        left.sort();
+        assert_eq!(left, [".com.apple.mobile_container_manager.metadata.plist", "Documents", "Library"]);
+        assert_eq!(std::fs::read_dir(c.join("Documents")).expect("docs").count(), 0);
+        clear_ios_container(&data, "com.other").expect("no container is nothing to clear");
+        // Only a bundle container in the device's data makes a user app.
+        assert!(ios_user_apps(&data).is_empty());
+        let bundle = data.join("Containers/Bundle/Application/BBBB");
+        std::fs::create_dir_all(&bundle).expect("bundle");
+        std::fs::copy(
+            c.join(".com.apple.mobile_container_manager.metadata.plist"),
+            bundle.join(".com.apple.mobile_container_manager.metadata.plist"),
+        )
+        .expect("meta");
+        assert_eq!(ios_user_apps(&data).into_iter().collect::<Vec<_>>(), ["com.example.demo"]);
+    }
+}

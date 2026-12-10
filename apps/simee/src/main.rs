@@ -556,6 +556,17 @@ enum Cmd {
     },
     /// Erase all content and settings (device must be shut down).
     Erase { device: String },
+    /// Return a booted device to its baseline in place (#2464): `capture` records it, `apply`
+    /// uninstalls apps installed since, clears the baseline apps' data and puts settings back.
+    Reset {
+        device: String,
+        /// capture, apply, status or forget.
+        #[arg(default_value = "apply")]
+        action: String,
+        /// An app left alone (never uninstalled or cleared); repeat for more.
+        #[arg(long)]
+        keep: Vec<String>,
+    },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
         device: String,
@@ -2883,6 +2894,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
+        Cmd::Reset { device, action, keep } => {
+            let r = call("reset", json!({"device": device, "action": action, "keep": keep}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
@@ -6284,6 +6299,9 @@ mod tests {
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
+        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action == "apply" && keep.is_empty()));
+        assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action == "capture"));
+        assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
