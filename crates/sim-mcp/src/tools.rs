@@ -925,8 +925,77 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
         return json!({"content": [{"type": "image", "data": png, "mimeType": "image/png"},
             {"type": "text", "text": meta.to_string()}], "structuredContent": meta});
     }
-    let text = if value.is_null() { "ok".to_owned() } else { lifecycle_text(name, &value) };
+    let text = if value.is_null() {
+        "ok".to_owned()
+    } else if let Some(summary) = (era == Era::Modern).then(|| summary_text(&value)).flatten() {
+        summary
+    } else {
+        lifecycle_text(name, &value)
+    };
     json!({"content": [{"type": "text", "text": text}], "structuredContent": structured(value, era)})
+}
+
+/// A result over this many bytes of JSON is sent to a current-revision client as structure only.
+const SUMMARY_OVER: usize = 4096;
+
+/// The one-line text of a result too big to send twice. The current revision's clients read
+/// `structuredContent` (the older ones may not), so the text names what is in it: `ok: 1432 nodes,
+/// 3 windows; full result in structuredContent`. `None` while the JSON fits in [`SUMMARY_OVER`].
+fn summary_text(value: &Value) -> Option<String> {
+    // Count first and serialize only past the cap's worth: a small result pays nothing here.
+    if !exceeds(value, SUMMARY_OVER) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    match value {
+        Value::Array(items) => parts.push(format!("{} items", items.len())),
+        Value::Object(fields) => {
+            let nodes = count_nodes(value);
+            if nodes > 0 {
+                parts.push(format!("{nodes} nodes"));
+            }
+            for (key, v) in fields {
+                if let Value::Array(items) = v
+                    && !matches!(key.as_str(), "node" | "children")
+                {
+                    parts.push(format!("{} {key}", items.len()));
+                }
+            }
+        }
+        _ => {}
+    }
+    let counts = if parts.is_empty() { String::new() } else { format!(" {}", parts.join(", ")) };
+    Some(format!("ok:{counts}; full result in structuredContent"))
+}
+
+/// Whether `value`'s JSON is longer than `limit` bytes, stopping as soon as it is.
+fn exceeds(value: &Value, limit: usize) -> bool {
+    struct Cap(usize);
+    impl std::io::Write for Cap {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(buf.len()).ok_or_else(|| std::io::Error::other("over"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Cap(limit), value).is_err()
+}
+
+/// The accessibility nodes under `value`: the objects in every `node` or `children` array, at any depth.
+fn count_nodes(value: &Value) -> usize {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(k, v)| match (k.as_str(), v) {
+                ("node" | "children", Value::Array(items)) => items.len() + items.iter().map(count_nodes).sum::<usize>(),
+                _ => count_nodes(v),
+            })
+            .sum(),
+        Value::Array(items) => items.iter().map(count_nodes).sum(),
+        _ => 0,
+    }
 }
 
 /// A screenshot result's inline image: its base64 and media type (`png`, or `jpeg` when asked for).
