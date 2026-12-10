@@ -31,8 +31,8 @@ use serde_json::{Value, json};
 
 use crate::cert::days_from_civil;
 
-/// The `date` format a [`Mark`] is read from: the guest's local time to the millisecond.
-pub const DATE_FORMAT: &str = "+%Y-%m-%dT%H:%M:%S.%3N";
+/// The `date` format a [`Mark`] is read from: the guest's local time to the millisecond, then its UTC offset.
+pub const DATE_FORMAT: &str = "+%Y-%m-%dT%H:%M:%S.%3N%z";
 
 /// The dump that holds the vibrations at API level `api`: `vibrator_manager` from API 31, the
 /// older `vibrator` service before.
@@ -157,51 +157,77 @@ impl Event {
     }
 }
 
-/// When a recording started: the guest's local time, read from `date` ([`DATE_FORMAT`]).
+/// When a recording started: the guest's local time, read from `date` ([`DATE_FORMAT`]), and the
+/// guest's UTC offset then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark {
     /// Milliseconds since 1970 of the guest's local time.
     pub ms: i64,
-    year: i64,
+    /// The guest's offset from UTC in minutes when the mark was taken; `None` for a mark kept
+    /// before the offset was recorded (its zone is taken to be unchanged).
+    pub offset_min: Option<i32>,
 }
 
 impl Mark {
-    /// Reads `date`'s output (`2026-12-10T16:54:42.145`; the fraction is optional).
+    /// Reads `date`'s output (`2026-12-10T16:54:42.145-0600`; the fraction and the offset are
+    /// optional).
     pub fn parse(out: &str) -> Result<Mark, String> {
         let s = out.trim();
         let bad = || format!("the guest's `date` printed `{s}`, not a date and time");
         let (date, time) = s.split_once('T').ok_or_else(bad)?;
+        let (time, offset_min) = match time.rfind(['+', '-']) {
+            Some(i) => (&time[..i], Some(offset(&time[i..]).ok_or_else(bad)?)),
+            None => (time, None),
+        };
         let mut d = date.splitn(3, '-').map(str::parse::<i64>);
         let (Some(Ok(year)), Some(Ok(month)), Some(Ok(day))) = (d.next(), d.next(), d.next()) else { return Err(bad()) };
         let ms = clock(time).ok_or_else(bad)?;
-        Ok(Mark { ms: days_from_civil(year, month, day) * DAY_MS + ms, year })
+        Ok(Mark { ms: days_from_civil(year, month, day) * DAY_MS + ms, offset_min })
     }
 
-    /// Rebuilds a mark from its [`Mark::ms`] (as kept between calls).
-    pub fn from_ms(ms: i64) -> Mark {
-        Mark { ms, year: crate::cert::civil(ms.div_euclid(DAY_MS)).0 }
+    /// Rebuilds a mark from its parts (as kept between calls).
+    pub fn new(ms: i64, offset_min: Option<i32>) -> Mark {
+        Mark { ms, offset_min }
     }
 
-    /// Milliseconds from the mark to `e`: negative when it came before. A time with no year takes
-    /// the mark's, or the next year's when that puts it within half a year after the mark.
-    pub fn at_ms(&self, e: &Event) -> i64 {
+    /// This mark's time as the guest's clock would show it now, `now` being the guest's time and
+    /// offset at the read: a zone or DST change between the two moves the wall clock the dump
+    /// prints, not the instant.
+    fn in_zone_of(&self, now: &Mark) -> i64 {
+        match (self.offset_min, now.offset_min) {
+            (Some(then), Some(now)) => self.ms + i64::from(now - then) * 60_000,
+            _ => self.ms,
+        }
+    }
+
+    /// Milliseconds from the mark to `e`, `now` being the guest's clock at the read: negative when
+    /// it came before. A time with no year takes the latest year that doesn't put it after `now`
+    /// (a dump never holds the future), so a December event read in January is last year's.
+    pub fn at_ms(&self, e: &Event, now: &Mark) -> i64 {
+        self.resolve(e, now) - self.in_zone_of(now)
+    }
+
+    fn resolve(&self, e: &Event, now: &Mark) -> i64 {
         match e.stamp {
-            Stamp::Full(ms) => ms - self.ms,
+            Stamp::Full(ms) => ms,
             Stamp::NoYear(month, day, ms) => {
-                let at = |year: i64| days_from_civil(year, i64::from(month), i64::from(day)) * DAY_MS + ms - self.ms;
-                let this = at(self.year);
-                if this < -HALF_YEAR_MS { at(self.year + 1) } else { this }
+                let year = crate::cert::civil(now.ms.div_euclid(DAY_MS)).0;
+                let at = |year: i64| days_from_civil(year, i64::from(month), i64::from(day)) * DAY_MS + ms;
+                if at(year) > now.ms { at(year - 1) } else { at(year) }
             }
         }
     }
 
-    /// The events since the mark (at or after it), oldest first, each with its `at_ms`. An API 30
-    /// time is to the second, so one in the mark's own second counts.
-    pub fn since<'a>(&self, events: &'a [Event]) -> Vec<(i64, &'a Event)> {
+    /// The events since the mark (at or after it, and not after `now`), oldest first, each with
+    /// its `at_ms`. An API 30 time is to the second, so one in the mark's own second counts.
+    pub fn since<'a>(&self, events: &'a [Event], now: &Mark) -> Vec<(i64, &'a Event)> {
         let mut out: Vec<(i64, &Event)> = events
             .iter()
             .filter_map(|e| {
-                let at = self.at_ms(e);
+                if self.resolve(e, now) > now.ms {
+                    return None;
+                }
+                let at = self.at_ms(e, now);
                 let slack = if matches!(e.stamp, Stamp::Full(_)) { 999 } else { 0 };
                 (at + slack >= 0).then_some((at.max(0), e))
             })
@@ -211,24 +237,98 @@ impl Mark {
     }
 }
 
+/// `+0530`, `-0600` or `+05:30` as minutes east of UTC.
+fn offset(s: &str) -> Option<i32> {
+    let sign = match s.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits: String = s[1..].chars().filter(|c| *c != ':').collect();
+    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m): (i32, i32) = (digits[..2].parse().ok()?, digits[2..].parse().ok()?);
+    (h < 24 && m < 60).then_some(sign * (h * 60 + m))
+}
+
 const DAY_MS: i64 = 86_400_000;
-const HALF_YEAR_MS: i64 = 183 * DAY_MS;
+
+/// What a dump held: the vibrations read, and the lines in its history that looked like
+/// vibrations (or sat under a vibrations header) and could not be read.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub events: Vec<Event>,
+    /// How many history lines were not understood: a format this reader doesn't know.
+    pub unparsed: usize,
+    /// The first few of them, as printed (cut to 200 characters).
+    pub unparsed_lines: Vec<String>,
+}
+
+/// How many unread lines [`Parsed::unparsed_lines`] keeps.
+const KEEP_UNPARSED: usize = 3;
 
 /// Every vibration in a dump of either service, in the order printed. A line it can't read is
-/// skipped.
+/// skipped (see [`parse_dump`] for counting them).
 pub fn parse(out: &str) -> Vec<Event> {
-    out.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("startTime: ") {
-                legacy(rest)
-            } else if let Some(rest) = line.strip_prefix("createTime: ") {
-                previous(rest)
-            } else {
-                recent(line)
+    parse_dump(out).events
+}
+
+/// Like [`parse`], and counts the history lines it could not read: a line that starts like a
+/// record (`startTime: `, `createTime: `, `MM-dd HH:mm:ss`), or any other line under a
+/// `... vibrations:` header, that no format reads. An empty history has none.
+pub fn parse_dump(out: &str) -> Parsed {
+    let mut parsed = Parsed::default();
+    // The indent of the `... vibrations:` header whose lines we are under.
+    let mut section: Option<usize> = None;
+    for raw in out.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if section.is_some_and(|h| indent <= h) {
+            section = None;
+        }
+        let event = if let Some(rest) = line.strip_prefix("startTime: ") {
+            legacy(rest)
+        } else if let Some(rest) = line.strip_prefix("createTime: ") {
+            previous(rest)
+        } else {
+            recent(line)
+        };
+        if let Some(e) = event {
+            parsed.events.push(e);
+            continue;
+        }
+        if line.ends_with(':') {
+            let header = line.to_ascii_lowercase();
+            if header.ends_with(" vibrations:") || header.contains(" vibrations for ") {
+                section = Some(indent);
             }
-        })
-        .collect()
+            continue;
+        }
+        if section.is_some() || looks_like_record(line) {
+            parsed.unparsed += 1;
+            if parsed.unparsed_lines.len() < KEEP_UNPARSED {
+                parsed.unparsed_lines.push(line.chars().take(200).collect());
+            }
+        }
+    }
+    parsed
+}
+
+/// A line that starts the way a vibration record does in some format.
+fn looks_like_record(line: &str) -> bool {
+    line.starts_with("startTime: ") || line.starts_with("createTime: ") || {
+        // `MM-dd HH:mm:ss`
+        let b = line.as_bytes();
+        b.len() >= 14
+            && [0, 1, 3, 4, 6, 7, 9, 10, 12, 13].iter().all(|i| b[*i].is_ascii_digit())
+            && b[2] == b'-'
+            && b[5] == b' '
+            && b[8] == b':'
+    }
 }
 
 /// An event with only its time read.
@@ -411,16 +511,40 @@ fn split_top(s: &str) -> Vec<&str> {
 
 /// An API 30 line after `startTime: `: `Dec 10, 2026, 10:56:04 PM, effect: OneShot{...}, ...`.
 fn legacy(rest: &str) -> Option<Event> {
-    let (time, rest) = rest.split_once(", effect: ")?;
-    let stamp = Stamp::Full(us_date(time)?);
-    let (effect, rest) = match rest.find("}, ") {
-        Some(i) => (&rest[..=i], &rest[i + 3..]),
-        None => (rest, ""),
+    let Some((time, after)) = rest.split_once(", effect: ") else { return startup(rest) };
+    let Some(date) = us_date(time) else { return startup(rest) };
+    let (effect, rest) = match after.find("}, ") {
+        Some(i) => (&after[..=i], &after[i + 3..]),
+        None => (after, ""),
     };
-    let mut e = blank(time, stamp);
+    let mut e = blank(time, Stamp::Full(date));
     legacy_effect(&mut e, effect);
     for field in split_top(rest) {
         if let Some(v) = field.split_once("Usage=").map(|(_, v)| v) {
+            e.usage = v.split_whitespace().next().map(str::to_owned);
+        } else if let Some(v) = field.strip_prefix("uid: ") {
+            e.uid = v.trim().parse().ok();
+        } else if let Some(v) = field.strip_prefix("opPkg: ") {
+            e.package = Some(v.trim().to_owned());
+        } else if let Some(v) = field.strip_prefix("reason: ") {
+            e.reason = Some(v.trim().to_owned());
+        }
+    }
+    Some(e)
+}
+
+/// An API 31-32 line after `startTime: `: `MM-dd HH:mm:ss.SSS, endTime: ..., status: ..., effect:
+/// OneShot{...}, attrs: ..., uid: ..., opPkg: ..., reason: ...`. From the Android 12 source
+/// (`VibratorManagerService`'s `DebugInfo`), not a captured device: no fixture has it.
+fn startup(rest: &str) -> Option<Event> {
+    let (time, rest) = rest.split_once(", ")?;
+    let mut e = blank(time, no_year(time)?);
+    for field in split_top(rest) {
+        if let Some(v) = field.strip_prefix("status: ") {
+            e.status = Some(v.trim().to_owned());
+        } else if let Some(v) = field.strip_prefix("effect: ") {
+            legacy_effect(&mut e, v.trim());
+        } else if let Some(v) = field.split_once("Usage=").map(|(_, v)| v) {
             e.usage = v.split_whitespace().next().map(str::to_owned);
         } else if let Some(v) = field.strip_prefix("uid: ") {
             e.uid = v.trim().parse().ok();
@@ -541,6 +665,9 @@ mod tests {
         Mark::parse(s).expect("mark")
     }
 
+    /// A read a minute after the dumps' last event.
+    const LATER: &str = "2026-12-10T23:59:00.000";
+
     #[test]
     fn the_dump_follows_the_api_level() {
         assert_eq!(command(30), ["dumpsys", "vibrator"]);
@@ -553,7 +680,7 @@ mod tests {
         let events = parse(API36);
         assert_eq!(events.len(), 7, "{events:#?}");
         let m = mark("2026-12-10T16:54:47.000");
-        let since = m.since(&events);
+        let since = m.since(&events, &mark(LATER));
         let (at, first) = since[0];
         assert_eq!(at, 132);
         assert_eq!(first.kind, Kind::OneShot);
@@ -592,20 +719,88 @@ mod tests {
     #[test]
     fn a_mark_keeps_only_later_events_oldest_first() {
         let events = parse(API36);
-        let since = mark("2026-12-10T16:54:48.500").since(&events);
+        let since = mark("2026-12-10T16:54:48.500").since(&events, &mark(LATER));
         let times: Vec<_> = since.iter().map(|(at, e)| (*at, e.time.as_str())).collect();
         assert_eq!(
             times,
             [(275, "12-10 16:54:48.775"), (690, "12-10 16:54:49.190"), (9118, "12-10 16:54:57.618"), (10031, "12-10 16:54:58.531")]
         );
-        assert!(mark("2026-12-10T17:00:00.000").since(&events).is_empty());
+        assert!(mark("2026-12-10T17:00:00.000").since(&events, &mark(LATER)).is_empty());
     }
 
     #[test]
     fn a_time_with_no_year_after_new_year_is_in_the_next_year() {
         let e = recent("01-01 00:00:00.250 | effect | finished | duration: 1ms | played: Step=1ms(amplitude=1.00)").expect("line");
-        assert_eq!(mark("2026-12-31T23:59:59.000").at_ms(&e), 1250);
-        assert_eq!(Mark::from_ms(mark("2026-12-31T23:59:59.000").ms), mark("2026-12-31T23:59:59.000"));
+        let (m, now) = (mark("2026-12-31T23:59:59.000"), mark("2027-01-01T00:00:10.000"));
+        assert_eq!(m.at_ms(&e, &now), 1250);
+        assert_eq!(Mark::new(m.ms, None), Mark { ms: m.ms, offset_min: None });
+    }
+
+    fn line(time: &str) -> Event {
+        recent(&format!("{time} | effect | finished | duration: 1ms | played: Step=1ms(amplitude=1.00)")).expect("line")
+    }
+
+    #[test]
+    fn history_from_before_the_mark_is_never_new_across_a_new_year() {
+        let events = [
+            line("12-31 23:59:55.000"), // after the mark, last year
+            line("12-30 10:00:00.000"), // before the mark
+            line("06-01 08:00:00.000"), // a snapshot's old history
+            line("01-01 00:00:05.000"), // after the mark, this year
+            line("01-05 09:00:00.000"), // after `now`: only new if the year were wrong
+        ];
+        let (m, now) = (mark("2026-12-31T23:59:50.000"), mark("2027-01-01T00:00:10.000"));
+        let since: Vec<_> = m.since(&events, &now).iter().map(|(at, e)| (*at, e.time.clone())).collect();
+        assert_eq!(since, [(5000, "12-31 23:59:55.000".to_owned()), (15000, "01-01 00:00:05.000".to_owned())]);
+        // The guest's clock a snapshot-resume jumped on: May's history is before the mark.
+        let (m, now) = (mark("2026-12-10T10:00:00.000"), mark("2026-12-10T10:05:00.000"));
+        assert!(m.since(&[line("05-02 12:00:00.000")], &now).is_empty());
+    }
+
+    #[test]
+    fn a_zone_change_after_the_mark_moves_the_mark_with_it() {
+        let m = mark("2026-12-10T16:00:00.000-0600");
+        assert_eq!(m.offset_min, Some(-360));
+        assert_eq!(mark("2026-12-10T16:00:00.000+05:30").offset_min, Some(330));
+        assert_eq!(mark("2026-12-10T16:00:00.000").offset_min, None);
+        assert!(Mark::parse("2026-12-10T16:00:00.000-06").is_err());
+        // Two minutes later the zone became UTC (+6 h on the wall clock): the dump prints UTC,
+        // so an event at 22:01:00 UTC is 1 minute after the mark, and one at 16:01 is not new.
+        let now = mark("2026-12-10T22:02:00.000+0000");
+        let events = [line("12-10 22:01:00.000"), line("12-10 16:01:00.000")];
+        let since = m.since(&events, &now);
+        assert_eq!(since.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [60_000]);
+        // The same zone: nothing moves, and an unrecorded offset is taken as unchanged.
+        let same = mark("2026-12-10T16:02:00.000-0600");
+        assert_eq!(m.at_ms(&line("12-10 16:01:00.000"), &same), 60_000);
+        assert_eq!(Mark::new(m.ms, None).at_ms(&line("12-10 16:01:00.000"), &now), 60_000);
+    }
+
+    #[test]
+    fn an_api31_line_reads_and_an_unknown_format_is_counted() {
+        let api31 = "  Previous vibrations:\n    startTime: 12-10 16:57:43.862, endTime: 12-10 16:57:43.912, status: FINISHED, \
+                     effect: OneShot{mDuration=50, mAmplitude=-1}, originalEffect: null, attrs: VibrationAttributes: Usage=TOUCH Flags=0, \
+                     uid: 10123, opPkg: com.example.app, reason: tap\n";
+        let parsed = parse_dump(api31);
+        assert_eq!((parsed.events.len(), parsed.unparsed), (1, 0), "{parsed:#?}");
+        let e = &parsed.events[0];
+        assert_eq!((e.kind, e.duration_ms(), e.package.as_deref(), e.uid), (Kind::OneShot, Some(50), Some("com.example.app"), Some(10123)));
+        assert_eq!((e.status.as_deref(), e.usage.as_deref(), e.reason.as_deref()), (Some("FINISHED"), Some("TOUCH"), Some("tap")));
+        // A format nothing here reads: counted, with its first lines kept; the good ones stay.
+        let odd = format!("  Recent vibrations:\n    vib#1 at 16:57 by app\n    vib#2 at 16:58 by app\n{api31}");
+        let parsed = parse_dump(&odd);
+        assert_eq!((parsed.events.len(), parsed.unparsed), (1, 2));
+        assert_eq!(parsed.unparsed_lines, ["vib#1 at 16:57 by app", "vib#2 at 16:58 by app"]);
+        let torn = parse_dump("  Previous vibrations:\n    startTime: tomorrow, whatever\n");
+        assert_eq!((torn.events.len(), torn.unparsed), (0, 1));
+    }
+
+    #[test]
+    fn the_captured_dumps_leave_nothing_unparsed() {
+        for dump in [API30, API34, API36] {
+            let p = parse_dump(dump);
+            assert_eq!(p.unparsed, 0, "{:?}", p.unparsed_lines);
+        }
     }
 
     #[test]
@@ -626,7 +821,7 @@ mod tests {
         assert_eq!((events[3].kind, events[3].repeat), (Kind::Waveform, Some(0)));
         assert_eq!(events[4].effect.as_deref(), Some("tick"));
         assert_eq!(events[4].reason.as_deref(), Some("tick"));
-        let since = mark("2026-12-10T16:57:44.000").since(&events);
+        let since = mark("2026-12-10T16:57:44.000").since(&events, &mark(LATER));
         assert_eq!(since.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [275, 788, 1098, 2021]);
     }
 
@@ -662,11 +857,11 @@ mod tests {
         assert_eq!(events[3].repeat, Some(0));
         assert_eq!(events[4].effect.as_deref(), Some("tick"));
         // 10:56:04 PM is 22:56:04; an event in the mark's own second counts, at 0.
-        let since = mark("2026-12-10T22:56:04.500").since(&events);
+        let since = mark("2026-12-10T22:56:04.500").since(&events, &mark(LATER));
         assert_eq!(since.len(), 5);
         assert_eq!(since[0].0, 0);
         assert_eq!(since[2].0, 500);
-        assert_eq!(mark("2026-12-10T22:56:05.100").since(&events).len(), 3);
+        assert_eq!(mark("2026-12-10T22:56:05.100").since(&events, &mark(LATER)).len(), 3);
     }
 
     #[test]

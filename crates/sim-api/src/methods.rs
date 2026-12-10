@@ -1526,7 +1526,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waveform's steps), repeat?, played_ms? (how long it ran), status? (finished, cancelled_by_user, ignored_background...), \
          usage?, package?, uid?, reason?}. Read from the vibrator service's history (`dumpsys vibrator_manager`, API 30: \
          `dumpsys vibrator`, times to the second), which is bounded: a long recording loses its oldest events. Returns {recording, \
-         since?, count?, events, source, limits, backend_used}. backend: native is simee's own adb client, stock the `adb` \
+         since?, count?, events, unparsed?, unparsed_lines?, source, limits, backend_used}. A history line in a format this reader does not know is counted in unparsed (first lines in unparsed_lines, a note in limits) and never reads as no vibrations: when none of a history parses, read fails. Times print with no year or UTC offset: the year is inferred from the read and the offset at start is kept. backend: native is simee's own adb client, stock the `adb` \
          binary. Not on iOS yet (#2948's in-process shim)",
     ),
     (

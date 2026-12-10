@@ -766,7 +766,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "haptics",
-        r#"{recording: boolean, since?: string, count?: number, events: [{at_ms: number, time: string,
+        r#"{recording: boolean, since?: string, count?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
             kind: "oneshot"|"waveform"|"predefined"|"composed"|"other", source: "vibrator_service", duration_ms: number|null,
             amplitude: number|null, effect?: string, pattern?: [{duration_ms: number, amplitude: number|null}], repeat?: number,
             played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string}],
