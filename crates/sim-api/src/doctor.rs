@@ -357,7 +357,9 @@ mod tests {
         }
         let both = renderer(&sdk("simee-doctor-both", true, true));
         let (sdk_lib, simee_lib) = both.sdk_over_simee.expect("the SDK's wins over an installed simee one");
-        assert!(sdk_lib.ends_with("emulator/lib64") && simee_lib.contains("simee/renderer/36.1.1"), "{sdk_lib} {simee_lib}");
+        // Compared as paths: Windows spells them with backslashes.
+        assert!(Path::new(&sdk_lib).ends_with("emulator/lib64"), "{sdk_lib}");
+        assert!(Path::new(&simee_lib).ends_with("simee/renderer/36.1.1/lib64"), "{simee_lib}");
         assert!(both.source.is_some() && both.problem.is_none());
         let sdk_only = renderer(&sdk("simee-doctor-sdk", true, false));
         assert!(sdk_only.source.is_some() && sdk_only.sdk_over_simee.is_none());
