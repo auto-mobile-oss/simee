@@ -130,7 +130,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
         "reclaim" => {
-            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected; the default plan only reads)"
+            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected, or with `trim: true` removes regenerable data (logs, caches, wallpapers) from shut-down iOS simulators and keeps them; the default plan only reads)"
         }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         "fault" => {
@@ -735,19 +735,22 @@ fn reclaim_preview(backend: &dyn Backend, args: &Value) -> Result<Value, String>
 /// the first few by name.
 fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-    let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"]
+    let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform", "trim"]
         .into_iter()
         .filter_map(|k| args.get(k).filter(|v| !v.is_null()).map(|v| format!("{k}: {}", text(v))))
         .collect();
     let rule = if rule.is_empty() { String::new() } else { format!(" ({})", rule.join(", ")) };
     let token = args.get("plan_token").and_then(Value::as_str).filter(|t| !t.is_empty());
+    // A trim (#2751) keeps its devices: it removes their regenerable data.
+    let trims = args.get("trim") == Some(&Value::Bool(true));
+    let verb = if trims { "trim" } else { "delete" };
     let run = match token {
         Some(t) => format!("run the reclaim plan with token `{t}`{rule}"),
         None => format!("run a reclaim of the named items{rule} with no reviewed plan token"),
     };
     let what = match preview {
-        None => "delete everything it selects".to_owned(),
-        Some(Err(e)) => format!("delete everything it selects (what that is couldn't be read now: {e})"),
+        None => format!("{verb} everything it selects"),
+        Some(Err(e)) => format!("{verb} everything it selects (what that is couldn't be read now: {e})"),
         Some(Ok(plan)) => {
             let selected = plan["selected"].as_array().map(Vec::as_slice).unwrap_or_default();
             let bytes = plan["reclaimable_bytes"].as_u64().unwrap_or(0);
@@ -757,7 +760,8 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
                 .map(|i| {
                     let (name, id) = (text(&i["name"]), text(&i["id"]));
                     let label = if name.is_empty() || name == id { format!("`{id}`") } else { format!("`{name}` ({id})") };
-                    let size = i["bytes"].as_u64().map_or(String::new(), |b| format!(", {}", sim_core::storage::human_bytes(b)));
+                    let bytes = if trims { &i["trim"]["bytes"] } else { &i["bytes"] };
+                    let size = bytes.as_u64().map_or(String::new(), |b| format!(", {}", sim_core::storage::human_bytes(b)));
                     format!("{label} ({}{size})", text(&i["kind"]))
                 })
                 .collect();
@@ -771,10 +775,10 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
                 _ => String::new(),
             };
             if selected.is_empty() {
-                format!("delete nothing: the plan selects no item now{changed}")
+                format!("{verb} nothing: the plan selects no item now{changed}")
             } else {
                 format!(
-                    "delete {} item{} ({}): {}{changed}",
+                    "{verb} {} item{} ({}): {}{changed}",
                     selected.len(),
                     if selected.len() == 1 { "" } else { "s" },
                     sim_core::storage::human_bytes(bytes),
@@ -783,9 +787,14 @@ fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String 
             }
         }
     };
+    let gone = if trims {
+        "Trimmed devices stay with their apps and data; only their logs, caches and, on slim devices, rendered wallpapers go"
+    } else {
+        "Devices go with everything on them"
+    };
     format!(
-        "{run}: {what}. Devices go with everything on them. Running, kept and linked devices and anything in use are never \
-         selected; nothing runs if the selection changed since the plan was reviewed"
+        "{run}: {what}. {gone}. Running, kept and linked devices and anything in use are never selected; nothing runs if the \
+         selection changed since the plan was reviewed"
     )
 }
 

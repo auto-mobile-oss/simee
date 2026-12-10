@@ -231,10 +231,12 @@ fn a_device_is_booted_by_its_device_plist() {
     let shutdown = std::fs::read_to_string(dev.join("device.plist")).expect("read").replace("<integer>3</integer>", "<integer>1</integer>");
     std::fs::write(dev.join("device.plist"), shutdown).expect("write");
     assert!(!booted(&dev));
+    assert_eq!(state(&dev), Some(1), "shut down, as a trim reads it");
     let binary = plist::encode(&Plist::Dict(vec![("state".into(), Plist::Integer(3))])).expect("encode");
     std::fs::write(dev.join("device.plist"), binary).expect("write");
     assert!(booted(&dev), "a binary device.plist");
     assert!(!booted(&root.join("gone")), "a deleted device");
+    assert_eq!(state(&root.join("gone")), None);
     std::fs::remove_dir_all(root).ok();
 }
 

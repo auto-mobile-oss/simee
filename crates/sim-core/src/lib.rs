@@ -64,6 +64,7 @@ pub mod device_lease;
 pub mod device_path;
 pub mod device_stuck;
 pub mod device_system;
+pub mod device_trim;
 pub mod diff;
 pub mod display_profile;
 pub mod dns;

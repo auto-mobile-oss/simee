@@ -50,6 +50,8 @@ fn item(source: &str, id: &str, bytes: u64) -> Item {
 struct Fake {
     calls: Vec<String>,
     fail: Vec<String>,
+    /// What a trim plan finds on each device (#2751): piece names; none means nothing to trim.
+    trims: BTreeMap<String, Vec<&'static str>>,
 }
 
 impl Host for Fake {
@@ -68,6 +70,22 @@ impl Host for Fake {
     fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
         self.calls.push(format!("recording {}", item.id));
         Ok(())
+    }
+    fn trim_plan(&mut self, item: &Item) -> Result<crate::storage_trim::Plan, String> {
+        if self.fail.contains(&item.id) {
+            return Err("its data directory can't be read".into());
+        }
+        let names = self.trims.get(&item.id).cloned().unwrap_or_default();
+        let found = sim_core::device_trim::PIECES
+            .iter()
+            .filter(|p| names.contains(&p.name))
+            .map(|piece| crate::storage_trim::Found { piece, entries: vec![], bytes: 100 })
+            .collect();
+        Ok(crate::storage_trim::Plan { slim: names.contains(&"poster_store"), found })
+    }
+    fn trim(&mut self, item: &Item, planned: &[String]) -> Result<u64, String> {
+        self.calls.push(format!("trim {} {}", item.id, planned.join(",")));
+        Ok(100 * planned.len() as u64)
     }
     fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
         self.calls.push(format!("cleanup {} {}", platform.as_str(), ids.join(",")));
@@ -117,6 +135,15 @@ fn opts(p: Value) -> Options {
     reclaim_options(&p).expect("options")
 }
 
+/// `trim` (#2751) is a rule of its own: alone it selects, and it must be a boolean.
+#[test]
+fn trim_is_a_rule_that_selects_alone() {
+    let o = opts(json!({"trim": true}));
+    assert!(o.rule.trim && o.dry_run);
+    assert!(reclaim_options(&json!({"trim": "yes"})).is_err());
+    assert!(reclaim_options(&json!({"trim": false})).expect_err("no rule").contains("`trim`"), "the refusal names it");
+}
+
 #[test]
 fn options_need_a_rule_default_to_a_dry_run_and_check_types() {
     let o = opts(json!({"unused_days": 14}));
@@ -144,7 +171,7 @@ fn reclaim_refuses_a_key_it_doesnt_know() {
     assert!(reclaim_options(&json!(["broken"])).is_err(), "parameters are an object");
     // Every key the method documents is known, nulls included (the CLI sends them).
     let all = json!({"items": null, "unused_days": 3, "orphaned": null, "broken": true, "created_by": null, "kinds": null,
-        "platform": null, "dry_run": true, "plan_token": null, "confirm": false});
+        "platform": null, "trim": null, "dry_run": true, "plan_token": null, "confirm": false});
     assert!(reclaim_options(&all).is_ok());
     // The CLI says its device set on every call (#409): the default set's passes, another can't
     // narrow a reclaim and is refused rather than ignored.
@@ -250,6 +277,49 @@ fn a_run_needs_the_reviewed_token_and_a_yes() {
     assert_eq!(r["freed_bytes"], 14);
     let pinned = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "pinned").expect("pinned").clone();
     assert_eq!((pinned["status"].as_str(), pinned["reason"].as_str()), (Some("kept"), Some("pinned")));
+}
+
+/// A trim (#2751) keeps its devices: the plan sizes each by its pieces, a device with nothing to
+/// trim or unreadable data is kept, the run needs the token and trims only what the plan named.
+#[test]
+fn a_trim_plans_each_devices_pieces_and_runs_only_with_its_token() {
+    let mut items = world();
+    let mut empty = item("sim_device", "EMPTY", 900);
+    empty.path = Some("/x/EMPTY".into());
+    items.push(empty);
+    items.push(item("sim_device", "BROKEN", 900));
+    let mut host = Fake {
+        trims: BTreeMap::from([("UDID-1".to_owned(), vec!["diagnostics", "caches", "poster_store"])]),
+        fail: vec!["BROKEN".into()],
+        ..Fake::default()
+    };
+    let plan = reclaim(&items, &[], &opts(json!({"trim": true})), NOW, &mut host);
+    let selected = plan["selected"].as_array().expect("selected");
+    assert_eq!(selected.len(), 1, "{plan}");
+    assert_eq!((selected[0]["id"].as_str(), selected[0]["action"].as_str()), (Some("UDID-1"), Some("trim")));
+    assert_eq!(selected[0]["trim"]["profile"], "slim");
+    assert_eq!(plan["reclaimable_bytes"], 300, "what the trim frees, not the device's 800");
+    let why = |id: &str| plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == id).map(|k| k["why"].to_string());
+    assert!(why("EMPTY").expect("EMPTY").contains("nothing regenerable"), "{plan}");
+    assert!(why("BROKEN").expect("BROKEN").contains("can't be read"), "{plan}");
+    assert!(why("KEPT").is_some() && why("WATCH").is_some(), "kept and linked devices stay out");
+    assert!(why("pixel").is_none() && plan["selected"].to_string().find("pixel").is_none(), "AVDs aren't trimmed");
+    let token = plan["plan_token"].as_str().expect("token").to_owned();
+    // A rule's run without the token trims nothing.
+    let r = reclaim(&items, &[], &opts(json!({"trim": true, "dry_run": false, "confirm": true})), NOW, &mut host);
+    assert_eq!(r["executed"], false);
+    assert!(host.calls.is_empty(), "{:?}", host.calls);
+    // The device would lose another piece now (its profile changed): replanned, nothing trimmed.
+    host.trims.insert("UDID-1".into(), vec!["diagnostics", "caches"]);
+    let run = json!({"trim": true, "dry_run": false, "confirm": true, "plan_token": token});
+    let r = reclaim(&items, &[], &opts(run.clone()), NOW, &mut host);
+    assert_eq!(r["status"], "replanned");
+    assert!(host.calls.is_empty(), "{:?}", host.calls);
+    host.trims.insert("UDID-1".into(), vec!["diagnostics", "caches", "poster_store"]);
+    let r = reclaim(&items, &[], &opts(run), NOW, &mut host);
+    assert_eq!(host.calls, vec!["trim UDID-1 diagnostics,caches,poster_store"]);
+    assert_eq!((r["done"].as_u64(), r["freed_bytes"].as_u64()), (Some(1), Some(300)));
+    assert_eq!(r["results"][0]["status"], "trimmed");
 }
 
 #[test]

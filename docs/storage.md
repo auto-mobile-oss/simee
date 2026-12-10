@@ -61,6 +61,7 @@ simee reclaim --unused 14d --kind device  # devices not booted in two weeks
 simee reclaim --orphaned                  # images and runtimes no device uses, devices whose runtime is gone
 simee reclaim --created-by lane           # devices tagged as made by lanes or tests
 simee reclaim lane-1 0D2C...-UDID         # named items
+simee reclaim --trim                      # shut-down simulators lose their logs and caches, and stay
 ```
 
 Every rule given must hold, and `--kind` and `--platform` narrow further. A reclaim is a dry run
@@ -91,6 +92,32 @@ a link, an image or runtime something uses, and anything marked kept. Each item 
 already removes it: devices through `delete`, stubs after a fresh check that they are still stubs,
 recordings through `recording_delete`, and images, runtimes, goldens and caches through
 `tooling_cleanup`, so its pins, lock file, Xcode pairings and tooling policy still apply.
+
+## Trim a device instead of deleting it
+
+`--trim` (`trim: true`) keeps the devices a rule selects and removes only data that comes back by
+itself (#2751). Alone it selects every shut-down iOS simulator; with other rules (`--unused 7d`,
+named UDIDs) it narrows like any rule, and the same protections hold: never a booted device (its
+`device.plist` is read again, and no `launchd_sim` may run for it, right before each piece goes), a
+linked or kept one, or one whose state can't be told.
+
+| Piece | Where, in the device's `data` | Trimmed on | After a trim |
+| --- | --- | --- | --- |
+| `diagnostics` | `var/db/diagnostics` | every device | the unified log starts a new store; its history is gone |
+| `caches` | `Library/Caches` | every device | written again on demand |
+| `poster_store` | `Library/Application Support/PRBPosterExtensionDataStore` | `slim` devices | stays empty: slim keeps PosterBoard off |
+
+A device runs `slim` when simee's launchd ledger for it (`simee-profiles` beside its launchd
+overrides) has the profile applied and not undone. Only the entries of each directory go: the
+directory stays, and a symlink is removed as itself, never followed. A device whose directory, `data` directory or a piece's parent (`Library`, `var/db`) is a symlink is refused with a "symlink" reason. The plan lists each device's
+pieces and what they hold, and the token covers them: a device that would lose other pieces at run
+time (its profile was applied or undone since) runs nothing and shows the new plan.
+
+Left alone: `var/db/uuidtext` (the log's string tables, shared by every log) and the UAF model
+assets (`private/var/MobileAsset/AssetsV2/com_apple_MobileAsset_UAF_*`, 1-2 GB a device). Those
+come back even on a slim device that has subscribed to them: `assetsubscriptiond`, which slim keeps
+on, downloaded 2.1 GB of them again within 10 minutes of a boot (iOS 27.2, a slim clone of a
+long-used iPhone 17).
 
 ## On the desktop
 
