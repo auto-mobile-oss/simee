@@ -4,7 +4,8 @@
 //!
 //! 1. the app's executable (the traced process's own path; a simulator app is a host process) and
 //!    its UUID for the host's architecture (`dwarfdump --uuid`);
-//! 2. its dSYM: the caller's `dsym`, else `<App>.app.dSYM` beside the bundle, else the one
+//! 2. its dSYM: the caller's `dsym`, else `<Executable>.dSYM` beside the executable (inside the
+//!    bundle, where `swiftc -g` and `dsymutil` write it), else `<App>.app.dSYM` beside the bundle, else the one
 //!    Spotlight indexed for that UUID (`mdfind com_apple_xcode_dsym_uuids == <UUID>`; Xcode's
 //!    DerivedData products are indexed), each checked to have the same UUID; with none, the
 //!    executable itself, whose debug map `atos` can follow to the build's object files;
@@ -112,11 +113,21 @@ fn dwarf_file(path: &Path) -> Option<PathBuf> {
     files.into_iter().next()
 }
 
-/// `<App>.app.dSYM` beside the bundle the executable is in.
-fn beside(exec: &Path) -> Option<PathBuf> {
-    let bundle = exec.parent()?;
-    let name = bundle.file_name()?.to_str()?;
-    name.ends_with(".app").then(|| bundle.with_file_name(format!("{name}.dSYM")))
+/// The dSYMs a build leaves by the app: `<Executable>.dSYM` beside the executable (where `swiftc -g`
+/// and `dsymutil` write it, inside the bundle, so `simctl install` copies it along), then
+/// `<App>.app.dSYM` beside the bundle (Xcode's products directory).
+fn beside(exec: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Some(name) = exec.file_name().and_then(|n| n.to_str()) {
+        found.push(exec.with_file_name(format!("{name}.dSYM")));
+    }
+    if let Some(bundle) = exec.parent()
+        && let Some(name) = bundle.file_name().and_then(|n| n.to_str())
+        && name.ends_with(".app")
+    {
+        found.push(bundle.with_file_name(format!("{name}.dSYM")));
+    }
+    found
 }
 
 /// The symbols of the app whose executable is `exec`, from `dsym` when the caller gave one.
@@ -133,7 +144,12 @@ pub fn load(tools: &Tools, cache: &Cache, exec: &Path, dsym: Option<&Path>) -> R
     let (source, from_dsym) = if let Some(given) = dsym {
         (matches(given).map_err(|e| format!("dsym: {e}"))?, true)
     } else {
-        let found = beside(exec).filter(|p| p.exists()).into_iter().chain(tools.spotlight(&uuid)).find_map(|p| matches(&p).ok());
+        // Spotlight is asked only when no dSYM is by the app.
+        let found = beside(exec)
+            .into_iter()
+            .filter(|p| p.exists())
+            .chain(std::iter::once_with(|| tools.spotlight(&uuid)).flatten())
+            .find_map(|p| matches(&p).ok());
         match found {
             Some(file) => (file, true),
             None => (exec.to_owned(), false),
@@ -419,6 +435,20 @@ esac
     }
 
     #[test]
+    fn a_dsym_beside_the_executable_inside_the_bundle_is_found() {
+        // swiftc -g and dsymutil write `<executable>.dSYM` next to the executable, so a bundle built
+        // that way carries its dSYM inside it, and `simctl install` copies it along.
+        let fake = Fake::new("inside", UUID, NM, false);
+        let dwarf = fake.dir.join("Build/UpdatesSample.app/UpdatesSample.dSYM/Contents/Resources/DWARF");
+        std::fs::create_dir_all(&dwarf).expect("dir");
+        std::fs::write(dwarf.join("UpdatesSample"), "").expect("dwarf");
+        let resolved = load(&fake.tools(), &Cache::default(), &fake.exec(), None).expect("resolved");
+        assert!(resolved.from_dsym, "{resolved:?}");
+        assert!(resolved.source.ends_with("UpdatesSample.app/UpdatesSample.dSYM/Contents/Resources/DWARF/UpdatesSample"), "{resolved:?}");
+        assert!(!fake.calls().iter().any(|c| c.starts_with("mdfind")), "found before Spotlight");
+    }
+
+    #[test]
     fn a_spotlight_dsym_of_another_build_is_passed_over() {
         let fake = Fake::new("stale", "00000000-0000-0000-0000-000000000000", NM, true);
         // The executable's debug map still finds CounterLabel's line here.
@@ -462,8 +492,7 @@ esac
             .status()
             .expect("swiftc");
         assert!(built.success());
-        // swiftc names the dSYM after the executable; beside the bundle is where load looks.
-        std::fs::rename(app.join("Sample.dSYM"), dir.join("Sample.app.dSYM")).expect("move dSYM");
+        // swiftc writes `Sample.dSYM` beside the executable, inside the bundle, where load looks first.
         let resolved = load(&Tools::default(), &Cache::default(), &exec, None).expect("resolved");
         assert!(resolved.from_dsym);
         assert!(!resolved.getters.iter().any(|(g, _)| g.path == "Message"), "the model's getter: {:?}", resolved.getters);
