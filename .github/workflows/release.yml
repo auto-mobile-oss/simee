@@ -147,6 +147,13 @@ jobs:
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: scripts/release/windows-sign.sh "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe"
+      # The iOS camera shim, which `camera_link` on an iOS simulator looks for in `ios-camera/`
+      # beside simee (simee.app carries its own copy). A shim that doesn't build ships without it.
+      - name: Build the iOS camera shim (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          shims/ios-camera/build.sh target/ios-camera ||
+            echo "::warning::the iOS camera shim didn't build, so the archive goes out without ios-camera/"
       - name: Package
         if: runner.os != 'Windows'
         shell: bash
@@ -158,6 +165,10 @@ jobs:
           mkdir -p "dist/$name"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           cp "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "dist/$name/"
+          if [ -f target/ios-camera/libsimee-camera.dylib ]; then
+            mkdir "dist/$name/ios-camera"
+            cp target/ios-camera/libsimee-camera.dylib target/ios-camera/libsimee-camera-hooks.dylib "dist/$name/ios-camera/"
+          fi
           # simee starts emu as `emulator/emu`, a hard link (tar keeps it one): a stock emulator
           # run with -grpc keeps only advertisements whose executable path contains `emulator` (#984).
           mkdir "dist/$name/emulator"

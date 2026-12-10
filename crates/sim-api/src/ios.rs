@@ -5797,9 +5797,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "logs" => logs(s, p),
         "processes" => serde_json::to_value(processes_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
         "kill" => {
-            let pid = p.get("pid").and_then(Value::as_i64).ok_or("missing number parameter `pid`")?;
+            // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
+            let tree = device_tree(&s.device(p)?.info().udid)?;
+            let pid = app_pid(&tree, p)?;
             let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
-            kill_in(&device_tree(&s.device(p)?.info().udid)?, pid, signal)
+            kill_in(&tree, i64::from(pid), signal)
         }
         "connections" => {
             let bytes = opt_bool(p, "bytes")?.unwrap_or(false);
