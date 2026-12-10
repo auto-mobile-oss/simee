@@ -297,6 +297,12 @@ device was listed, gone right after the server restarted, and listed again withi
   Where that can't be done, `memory` loads it over adb as root (`no_driver` where it can't;
   [android.md](android.md#performance-notes), #914). `boot` and `boot_many` take `balloon` and
   `balloon_mib` (the target once the device settles); `park` takes `balloon_mib`.
+  There is no default target, for `boot_many` either. On a 2 GiB API 36 phone, the smallest
+  measured target that saves 300 MB of host memory (512 MiB) also makes lowmemorykiller evict
+  cached apps, and 256 MiB evicts none but saves less (smoke numbers in
+  [benchmarks-pending.md](benchmarks-pending.md), #2719). For a farm: `balloon_mib: 256` on
+  devices whose apps must stay warm, a larger target only where cold starts are acceptable, and
+  `park {balloon_mib}` for idle spares, which holds the larger target only while frozen.
   Not yet measured: how far an idle device's footprint drops. The console's `memory` (and the
   API's `memory` method, #776) reports the emu process's host RSS, the guest's free, available
   and total memory from the balloon's stats queue (asked for fresh on each call), and the

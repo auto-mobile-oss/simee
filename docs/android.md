@@ -2321,6 +2321,13 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `MemAvailable` were within 0.5% on two of three calls 5 s apart and within 18% and 4% on the
   third, where free memory moved between the two reads.
 
+- **A balloon target for farm devices (#2719).** A target taken from a settled guest is taken
+  from its page cache and cached apps first: on a 2 GiB API 36 google_apis phone, lowmemorykiller
+  killed no app after a 256 MiB inflate, 6-17 cached apps after 512 MiB and 27-33 after 768 MiB
+  (smoke runs, [benchmarks-pending.md](benchmarks-pending.md)), while the host footprint fell by
+  less than the target (free page reporting had already given some of it back). No target both
+  kept the kills at the no-balloon level and saved 300 MB, so `boot_many` sets none by default;
+  `docs/farm-android.md` says which to pick.
 - **Where an idle emu's memory goes (#997).** `ps` and `phys_footprint` said about 4 GB for a
   2 GB guest. About half of that is guest RAM counted twice. Measured on a throwaway API 36
   `google_apis` AVD (720x1280, 2048 MB), each emulator about 160 s after `sys.boot_completed`,
