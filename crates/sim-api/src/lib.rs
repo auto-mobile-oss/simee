@@ -33,6 +33,7 @@ mod android_display_profile;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
+mod android_haptics;
 mod android_ime;
 mod android_intent;
 mod android_locale;

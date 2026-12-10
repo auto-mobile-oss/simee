@@ -101,6 +101,7 @@ pub mod gesture;
 pub mod getprop;
 pub mod goldfish;
 pub mod hang;
+pub mod haptics;
 pub mod hid;
 pub mod highlight;
 #[cfg(not(target_family = "wasm"))]

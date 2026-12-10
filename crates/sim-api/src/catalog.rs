@@ -253,6 +253,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "display_profile" => Set,
         // The screen lock credential (#2473): sets or clears it; a PIN is secret and never read back.
         "screen_lock" => Set,
+        // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
+        "haptics" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -349,6 +351,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // A lease's status changes nothing: only it reads.
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
+        return Some(Effect::Read);
+    }
+    // `haptics {action: read}` only reads the vibrations recorded so far.
+    if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);
     }
     // `privacy {action: read}` only reads the app's permission states.
@@ -614,6 +620,7 @@ pub fn group(method: &str) -> Option<Group> {
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,
+        "haptics" => Debug,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

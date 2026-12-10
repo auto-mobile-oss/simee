@@ -402,6 +402,7 @@ below are generated from the method table and `sim_api::catalog` (`cargo xtask d
 - `debug`
   - `jobs`
   - `alarms`
+  - `haptics`
   - `ca_debug`
   - `ca_debug_state`
   - `exec`

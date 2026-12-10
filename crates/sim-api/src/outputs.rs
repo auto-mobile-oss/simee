@@ -765,6 +765,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{lock: "pin"|"password"|"none", commands: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "haptics",
+        r#"{recording: boolean, since?: string, count?: number, unparsed?: number, unparsed_lines?: [string], events: [{at_ms: number, time: string,
+            kind: "oneshot"|"waveform"|"predefined"|"composed"|"other", source: "vibrator_service", duration_ms: number|null,
+            amplitude: number|null, effect?: string, pattern?: [{duration_ms: number, amplitude: number|null}], repeat?: number,
+            played_ms?: number, status?: string, usage?: string, package?: string, uid?: number, reason?: string}],
+            source: string, limits: [string], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "push_file",
         r#"{host_path: string, device_path: string, bytes: number, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),

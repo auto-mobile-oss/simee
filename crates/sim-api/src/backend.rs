@@ -106,6 +106,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `screen_lock` (#2473). Stock: `locksettings set-pin|set-password|clear` over the `adb` binary.
     // Native, the `LockSettings` binder calls, is missing.
     ("screen_lock", Platform::Android, Support::Missing, Support::All),
+    // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
+    // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
+    ("haptics", Platform::Android, Support::All, Support::All),
     // `intent` and `app_links` (#2440). Native (#2617): simee's guest agent (the settings agent):
     // the intent's binder calls (`am`'s own: startActivityAsUser, broadcastIntent, startService)
     // from API 30, the agent's floor; `DomainVerificationManager` from API 31, where it starts
@@ -371,6 +374,7 @@ mod tests {
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
                         include_str!("android_screen_lock.rs"),
+                        include_str!("android_haptics.rs"),
                         include_str!("android_transfer.rs"),
                         include_str!("android_wake_unlock.rs"),
                         include_str!("android_logs.rs")
