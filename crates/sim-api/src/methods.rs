@@ -314,16 +314,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot_many",
-        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: clone_from?, count?, env?, shaped?, \
+        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), \
-         park_spare?, set?; Android: first_port?(5554), balloon?, balloon_mib?",
+         set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
          none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
-         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
+         they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled \
+         first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
@@ -536,7 +537,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's \
          `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and \
          those that weren't loaded (Android: not on this image). \
-         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). \
+         Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup (saves CPU after a boot, not settle time). \
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd)",
     ),
     (
@@ -3124,8 +3125,17 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
-/// safe point when canceled (#297).
+/// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
+/// (`call_trace`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let Some(trace) = crate::call_trace::path() else { return call_untraced(s, method, p) };
+    let started = std::time::Instant::now();
+    let result = call_untraced(s, method, p);
+    crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
+    result
+}
+
+fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
@@ -5896,7 +5906,9 @@ pub(crate) mod tests {
                 "`boot_many` takes `profile` for iOS devices only (on Android, call `profile` on the booted device)",
             ),
             (json!({"env": {"A": "1"}}), "`boot_many` takes `env` for iOS devices only"),
-            (json!({"park_spare": 1}), "`boot_many` takes `park_spare` for iOS devices only"),
+            // Android parks spares too (#2717): only a count past the list is refused up front.
+            (json!({"park_spare": 2}), "park_spare is 2, more than the 1 devices given"),
+            (json!({"park_spare": "one"}), "park_spare must be a whole number of devices"),
             (json!({"concurrency": 0}), "concurrency must be at least 1"),
             (json!({"first_port": 80}), "first_port must be a console port from "),
         ] {

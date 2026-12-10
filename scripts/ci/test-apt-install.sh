@@ -35,7 +35,14 @@ cat >"$stub" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$LOG"
 case " $* " in
-  *" update "*) touch "$WORK/updated" ;;
+  *" update "*)
+    touch "$WORK/updated"
+    if [ "$STUB" = nosource ] && ! ls "$APT_SOURCES_DIR"/*.sources >/dev/null 2>&1; then
+      echo "Get:1 https://packages.microsoft.com/ubuntu/26.04/prod resolute InRelease [3964 B]"
+    else
+      echo "Get:1 http://archive.ubuntu.com/ubuntu resolute InRelease"
+    fi
+    ;;
   *" --no-download "*) echo installed >>"$LOG" ;;
   *" --download-only "*)
     case $STUB in
@@ -43,6 +50,12 @@ case " $* " in
       slow-azure) if grep -q azure "$APT_MIRRORS"; then exec sleep 30; fi ;;
       stale) [ -e "$WORK/updated" ] || exit 100 ;;
       slow) exec sleep 30 ;;
+      nosource)
+        if ! ls "$APT_SOURCES_DIR"/*.sources >/dev/null 2>&1; then
+          echo "E: Unable to locate package nasm" >&2
+          exit 100
+        fi
+        ;;
     esac
     ;;
 esac
@@ -50,7 +63,7 @@ EOF
 chmod +x "$stub"
 
 run() { # stub mode, then packages; sets out, status, LOG and APT_MIRRORS
-  export LOG="$work/$1.log" WORK="$work/$1" APT_MIRRORS="$work/$1.mirrors"
+  export LOG="$work/$1.log" WORK="$work/$1" APT_MIRRORS="$work/$1.mirrors" APT_SOURCES_DIR="$work/$1.sources.d" APT_CODENAME=resolute
   mkdir -p "$WORK"
   : >"$LOG"
   printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n' >"$APT_MIRRORS"
@@ -88,6 +101,15 @@ check "a download that never finishes fails" "$(is test "$status" -eq 1)"
 check "it fails with an error annotation naming the limits" "$(is grep -q "^::error::apt-install: nasm didn't download in 3 attempt(s) (limits 1 1 1 s" <<<"$out")"
 check "it never installs" "$(is test -z "$(grep -x installed "$LOG")")"
 check "the last mirror is never removed" "$(is test "$(grep -c . "$APT_MIRRORS")" -eq 1)"
+
+run nosource nasm
+check "a runner with no Ubuntu source recovers" "$(is test "$status" -eq 0)"
+check "it adds the archive for the release's codename and its updates" "$(is grep -q 'Suites: resolute resolute-updates' "$APT_SOURCES_DIR/simee-ubuntu.sources")"
+check "it says it added the source" "$(is grep -q '^::warning::apt-install: the update fetched nothing from the Ubuntu archive' <<<"$out")"
+check "it updates again after adding the source" "$(is test "$(grep -cx update "$LOG")" -eq 2)"
+
+run stale nasm
+check "a stale index with the archive in place adds no source" "$(is test ! -e "$APT_SOURCES_DIR/simee-ubuntu.sources")"
 
 out=$(bash "$script" 2>&1)
 check "no packages is a usage error" "$(is test $? -eq 2)"

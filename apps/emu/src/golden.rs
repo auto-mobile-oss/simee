@@ -1,5 +1,5 @@
 //! The golden user data behind `-create-avd` (#226; the store and its rules are
-//! `emu_avd::golden`): boots the first AVD of an image once, to the launcher, and stops it
+//! `emu_avd::golden`): boots the first AVD of an image to the launcher (twice with adb), and stops it
 //! through emu's console, so its settled user data can be kept and cloned.
 //!
 //! The boot is a child `emu -avd NAME` (one emulator process per guest): its stdout says which
@@ -31,6 +31,10 @@ const NO_ADB_DWELL: Duration = Duration::from_secs(120);
 const IDLE_BELOW: f64 = 0.25;
 /// How often a build that hasn't booted yet says it is still going.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
+/// How long the golden's second boot (the reboot after it settled) may take to `boot completed`.
+/// The same as the first boot's: a software-mode warm boot alone is close to 3 minutes on a quiet
+/// host, and this one also carries the one-time work the reboot exists for.
+const REBOOT_LIMIT: Duration = BOOT_LIMIT;
 /// How long the guest gets to power itself off (`reboot -p`) before the console stops emu instead.
 const POWEROFF_LIMIT: Duration = Duration::from_secs(120);
 /// How long emu may take to exit after the console's `kill`.
@@ -284,7 +288,27 @@ fn drive(
     say(&format!("boot completed after {:.0} s; waiting for the launcher and an idle guest", started.elapsed().as_secs_f64()));
     let adb = env.sdk_adb();
     match &adb {
-        Some(adb) => settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?,
+        Some(adb) => {
+            settle(adb, port, booted_at, say).map_err(|why| Error::Config(format!("{why}; see {}", log_path.display())))?;
+            // The second boot of a user data does one-time work of its own (#2720: a clone's first
+            // boot spent 30 CPU-s in its tail, the clone's next boots 20 to 24). Booting the golden
+            // twice pays it here, once per image, instead of in every clone.
+            say("settled; rebooting once, so clones start past the second boot's one-time work");
+            let _ = adb_shell(adb, port, "reboot", Duration::from_secs(30));
+            let rebooted = Instant::now();
+            wait_booted(&rx, REBOOT_LIMIT).map_err(|why| match why {
+                NotBooted::Exited => died(child, "exited during the golden's second boot"),
+                NotBooted::TimedOut => Error::Config(format!(
+                    "{} didn't reach boot completed again within {} s of its reboot; see {}",
+                    avd.name,
+                    REBOOT_LIMIT.as_secs(),
+                    log_path.display()
+                )),
+            })?;
+            say(&format!("second boot completed after {:.0} s", rebooted.elapsed().as_secs_f64()));
+            settle(adb, port, Instant::now(), say)
+                .map_err(|why| Error::Config(format!("{why} (second boot); see {}", log_path.display())))?;
+        }
         None => {
             say(&format!(
                 "no adb in the SDK (`emu -provision-package platform-tools` installs it): giving the guest {} s instead",
@@ -322,6 +346,30 @@ fn drive(
         }
         Some(status) => Err(Error::Config(format!("emu exited with {status} after the console stop; see {}", log_path.display()))),
         None => Err(died(child, "didn't exit after the console stop")),
+    }
+}
+
+/// Why [`wait_booted`] gave up.
+#[derive(Debug, PartialEq, Eq)]
+enum NotBooted {
+    /// emu's stdout ended: it exited.
+    Exited,
+    TimedOut,
+}
+
+/// Waits up to `limit` for emu's next `boot completed` line on `rx`.
+fn wait_booted(rx: &mpsc::Receiver<Line>, limit: Duration) -> Result<(), NotBooted> {
+    let until = Instant::now() + limit;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(NotBooted::TimedOut);
+        }
+        match rx.recv_timeout(left.min(Duration::from_secs(1))) {
+            Ok(Line::Booted) => return Ok(()),
+            Ok(Line::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err(NotBooted::Exited),
+            Ok(Line::Port(_) | Line::Other) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -625,6 +673,20 @@ mod tests {
         assert_eq!(busy_share(""), None);
         // The probe's output has the activity lines after the samples.
         assert!(busy_share(&format!("{STAT_IDLE}  topResumedActivity=ActivityRecord{{1 u0 x/.Y t5}}\n")).is_some());
+    }
+
+    #[test]
+    fn the_second_boot_waits_for_emus_next_boot_completed_line() {
+        let (tx, rx) = mpsc::channel();
+        for l in [Line::Other, Line::Port(5554), Line::Booted] {
+            tx.send(l).expect("send");
+        }
+        assert_eq!(wait_booted(&rx, Duration::from_secs(5)), Ok(()), "other lines are skipped");
+        assert_eq!(wait_booted(&rx, Duration::from_millis(50)), Err(NotBooted::TimedOut), "no second line yet");
+        tx.send(Line::End).expect("send");
+        assert_eq!(wait_booted(&rx, Duration::from_secs(5)), Err(NotBooted::Exited), "emu's stdout ended");
+        drop(tx);
+        assert_eq!(wait_booted(&rx, Duration::from_secs(5)), Err(NotBooted::Exited), "the reader is gone");
     }
 
     #[test]

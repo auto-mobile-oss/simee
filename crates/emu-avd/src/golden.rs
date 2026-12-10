@@ -3,7 +3,7 @@
 //! A fresh AVD's first boot formats and encrypts user data, decompresses the image's compressed
 //! APEX files one at a time and runs the first-boot work of `system_server`: 190 to 200 s more
 //! than a warm boot in software mode (docs/research/software-mode-profile.md). The first AVD
-//! made from an image boots once to the launcher and is stopped; its simee disks
+//! made from an image boots to the launcher (and with adb reboots and settles again) and is stopped; its simee disks
 //! ([`CLONED_DISKS`], the set `-clone-avd` copies) are kept here, and every later AVD of that
 //! image starts from a copy-on-write clone of them.
 //!
@@ -289,7 +289,7 @@ impl Env {
         if stale.exists() {
             let _ = std::fs::remove_dir_all(&stale);
         }
-        say(&format!("no golden for this image yet: booting {name} once to settle it ({})", key.name));
+        say(&format!("no golden for this image yet: booting {name} to settle it ({})", key.name));
         let disks = state_dir(&avd.dir);
         let built = build(&avd).and_then(|()| {
             if disks.join("userdata.img").is_file() {
@@ -553,7 +553,7 @@ mod tests {
             )
             .expect("first");
         assert_eq!((one.source, builds.load(Ordering::SeqCst)), (Source::Built, 1));
-        assert!(said.iter().any(|m| m.contains("booting one once")), "{said:?}");
+        assert!(said.iter().any(|m| m.contains("booting one to settle it")), "{said:?}");
         let key = one.key.clone();
         let g = env.find_golden(&key).expect("golden kept");
         assert_eq!(g.disks.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), CLONED_DISKS);

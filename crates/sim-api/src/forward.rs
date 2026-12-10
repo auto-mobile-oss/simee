@@ -80,10 +80,19 @@ const ENVIRONMENT: &[&str] = &["DEVELOPER_DIR", "HOME", "TMPDIR"];
 /// Prefixes of variables that are part of the environment.
 const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 
-/// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets):
-/// a server never reads them, so they don't keep a client from using it.
-const CLIENT_ONLY: &[&str] =
-    &["SIMEE_SOCKET", "SIMEE_IN_PROCESS", "SIMEE_REQUIRE_SERVER", "SIMEE_AUTOSTART", "SIMEE_VERBOSE", "SIMEE_LEASE_OWNER", "SIMEE_E2E_"];
+/// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets), or
+/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738): no result depends on them, so
+/// they don't keep a client from using a server.
+const CLIENT_ONLY: &[&str] = &[
+    "SIMEE_SOCKET",
+    "SIMEE_IN_PROCESS",
+    "SIMEE_REQUIRE_SERVER",
+    "SIMEE_AUTOSTART",
+    "SIMEE_VERBOSE",
+    "SIMEE_LEASE_OWNER",
+    "SIMEE_CALL_TRACE",
+    "SIMEE_E2E_",
+];
 
 /// Whether variable `key` is part of the environment a server must share with its clients.
 fn in_environment(key: &str) -> bool {
@@ -407,6 +416,8 @@ mod tests {
             ("SIMEE_REQUIRE_SERVER", "1"),
             ("SIMEE_AUTOSTART", "1"),
             ("SIMEE_E2E_UDID", "U"),
+            // A trace of the server's calls only observes them (#2738).
+            ("SIMEE_CALL_TRACE", "/tmp/calls.jsonl"),
             ("PYENV", "1"),
         ]));
         assert_eq!(environment_of(with_client, Some(&path(&[&shim, &empty]))), ours);
