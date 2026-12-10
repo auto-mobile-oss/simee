@@ -9,6 +9,7 @@ the H.264 encoder (safe; its FFI is `sim-coresim`'s `videotoolbox.rs` behind the
 - `examples/encode_bench.rs` (scripts/bench/encode.sh)
 - `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.
 - `examples/publish_device.rs` (a device to WHIP). Linux and Windows: `openh264.rs` (`OpenH264Encoder`, OpenH264 built from source, behind the off-by-default `openh264` feature so the Linux cross-clippy from macOS needs no C++ toolchain)
+- `highlight.rs` (`HighlightSource`: a CPU-picture source with the device's live highlight shapes drawn on a copy, #2525; Linux's `AndroidSource`)
 - `i420.rs` (BGRA/RGBA to BT.709 I420 and the `max_size` downscale, on reused buffers)
 - `linux_source.rs`
 - `offline.rs` (`RgbaEncoder`: RGBA pictures to access units on the host's encoder for a file made frame by frame, #2155)

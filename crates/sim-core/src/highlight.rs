@@ -310,6 +310,38 @@ pub fn draw(canvas: &mut Canvas, shapes: &[Shape], opacity: f32) -> Result<(), S
     Ok(())
 }
 
+/// Draws `shapes` over a canvas that shows a device whose screen is `device` pixels, at a smaller
+/// (or any) size: a shape without a `source_width` and `source_height` is in device pixels, so its
+/// box and its stroke are scaled by the canvas's width and height over the device's. At the
+/// device's own size it is [`draw`].
+pub fn draw_on_device(canvas: &mut Canvas, shapes: &[Shape], opacity: f32, device: (u32, u32)) -> Result<(), String> {
+    if device.0 == 0 || device.1 == 0 || (canvas.width, canvas.height) == device {
+        return draw(canvas, shapes, opacity);
+    }
+    let (sx, sy) = (canvas.width as f32 / device.0 as f32, canvas.height as f32 / device.1 as f32);
+    let scaled: Vec<Shape> = shapes
+        .iter()
+        .map(|shape| {
+            let mut shape = shape.clone();
+            let (bounds, stroke) = match &mut shape {
+                Shape::Rect { bounds, stroke_width, .. }
+                | Shape::Circle { bounds, stroke_width, .. }
+                | Shape::HandDrawnCircle { bounds, stroke_width, .. } => (bounds, Some(stroke_width)),
+                Shape::Label { bounds, .. } => (bounds, None),
+            };
+            if bounds.source_width.is_none() {
+                bounds.source_width = Some(device.0);
+                bounds.source_height = Some(device.1);
+                if let Some(stroke) = stroke {
+                    *stroke = Some((stroke.unwrap_or(DEFAULT_STROKE) * sx.min(sy)).max(1.0));
+                }
+            }
+            shape
+        })
+        .collect();
+    draw(canvas, &scaled, opacity)
+}
+
 /// A line segment from `a` to `b` with round caps of radius `r`.
 #[derive(Clone, Copy, Debug)]
 struct Capsule {

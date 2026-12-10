@@ -590,7 +590,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the scanned-out outer screen. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units: width and height, but on a folded Android foldable the guest's layout, not the scanned-out outer screen. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -623,6 +623,10 @@
               "raw"
             ],
             "type": "string"
+          },
+          "highlights": {
+            "default": false,
+            "type": "boolean"
           },
           "max_size": {
             "type": "integer"

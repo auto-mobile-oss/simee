@@ -34,6 +34,7 @@
 mod android_frames;
 pub mod annexb;
 mod config;
+pub mod highlight;
 pub mod hub;
 pub mod i420;
 #[cfg(target_os = "linux")]

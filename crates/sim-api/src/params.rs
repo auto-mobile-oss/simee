@@ -784,6 +784,21 @@ pub fn taking_bytes<R>(f: impl FnOnce() -> R) -> (R, Option<Vec<u8>>) {
     (r, bytes)
 }
 
+/// Runs `f` with this thread's byte taking (if any) paused, so a call nested in another method
+/// returns its bytes as base64 for that method to decode; the outer taking resumes after.
+pub fn inline_bytes<R>(f: impl FnOnce() -> R) -> R {
+    /// Puts the outer taker back however `f` ends.
+    struct Resume(Option<Option<Vec<u8>>>);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            TAKEN.with(|t| *t.borrow_mut() = outer);
+        }
+    }
+    let _resume = Resume(TAKEN.with(|t| t.borrow_mut().take()));
+    f()
+}
+
 /// A bytes field's value: `{"binary": <len>}` with the bytes moved to this thread's taker when it
 /// has none yet, else the bytes as base64 (the text moves into the value; `json!` would copy it).
 fn bytes_field(bytes: Cow<'_, [u8]>) -> Value {
