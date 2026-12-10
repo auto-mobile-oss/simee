@@ -29,7 +29,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, El, GrowthSpec, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::Value;
 use sim_debug::net::Connection;
-use sim_netshape::capture::Body;
+use sim_netshape::capture::{self, Body};
 use sim_netshape::proxy::Flow;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -44,6 +44,7 @@ const OPENED_TOLERANCE_MS: u64 = 5;
 const DNS_SAME_LOOKUP_MS: u64 = 10_000;
 
 use crate::debug::{DebugAction, Queue, act, bytes};
+use crate::device_menu::row_menu::{self, Item, Open};
 use crate::icons;
 
 /// The most rows kept; the oldest go first.
@@ -402,6 +403,8 @@ pub struct Stream {
     pub paused: crate::breakpoints::Paused,
     /// The device's breakpoints and their editor (#1866).
     pub breakpoint_rules: crate::breakpoint_rules::BreakpointRules,
+    /// The row menu (#2021), opened on a request's row: the request's id.
+    pub menu: Option<Open<u64>>,
     /// The open detail's laid-out height and its tabs' height, as last drawn (0 until then): the
     /// tabs stay pinned only while they leave the body room (#2055).
     detail_fit: (f32, f32),
@@ -551,6 +554,7 @@ impl Stream {
         self.mocks = crate::mocks::Mocks::default();
         self.paused = crate::breakpoints::Paused::default();
         self.breakpoint_rules = crate::breakpoint_rules::BreakpointRules::default();
+        self.menu = None;
     }
 
     fn next(&mut self) -> u64 {
@@ -848,6 +852,9 @@ impl Stream {
         }
         if self.selected.is_some_and(|id| !self.rows.iter().any(|r| r.id == id)) {
             self.selected = None;
+        }
+        if self.menu.as_ref().is_some_and(|m| !self.rows.iter().any(|r| r.id == m.target)) {
+            self.menu = None;
         }
     }
 
@@ -1206,7 +1213,10 @@ fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: 
     .checked(selected)
     .radius(radius::SM)
     .hover(t.hover)
-    .on_press(move |s: &mut S| s.requests().select(id));
+    .on_press(move |s: &mut S| s.requests().select(id))
+    // Right-click, and Shift+F10 or the Menu key on the focused row (#2021).
+    .focusable(true)
+    .on_secondary_press(move |s: &mut S, _, _: &mut Tx| open_menu(s.requests(), id));
     if selected {
         line = line.fill(tok::accent(0, true).alpha(0.35));
     }
@@ -1239,6 +1249,65 @@ fn table_row<S: Streams>(r: &Request, selected: bool, utc_offset: i64, android: 
         }
     }
     line
+}
+
+// ----- the row menu -----------------------------------------------------------------------------
+
+/// `r` as a `curl` command that sends it again, safe to paste anywhere: the values of credential
+/// headers and of secret query parameters read `[redacted]` ([`sim_netshape::capture`]'s lists, the
+/// ones the HAR export uses), and the body isn't included. Framing headers curl sets itself
+/// (`:pseudo` headers, `Content-Length`) are left out.
+pub fn curl(r: &Request) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut cmd = format!("curl -X {} {}", r.method.to_ascii_uppercase(), quote(&capture::redact_url(&r.url())));
+    for (name, value) in capture::redact(&r.request_headers) {
+        if name.starts_with(':') || name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        cmd.push_str(&format!(" -H {}", quote(&format!("{name}: {value}"))));
+    }
+    cmd
+}
+
+/// What a request's menu offers: its URL always; the rest need the request captured whole, as Run,
+/// Mock and Break in the detail do, and say why when it wasn't.
+fn menu_items(r: &Request) -> Vec<Item> {
+    let why = replayable(r).err().map(str::to_owned);
+    vec![
+        Item::new("copy-url", "Copy URL", 'u', &icons::LINK),
+        Item::new("copy-curl", "Copy as curl", 'c', &icons::TERMINAL).unless(why.clone()),
+        Item::new("break", "Break on this host", 'b', &icons::PAUSE).unless(why.clone()),
+        Item::new("mock", "Mock this request", 'm', &icons::PEN).unless(why),
+    ]
+}
+
+/// Opens the menu on row `id`, under it.
+fn open_menu(st: &mut Stream, id: u64) {
+    let Some(r) = st.rows.iter().find(|r| r.id == id) else { return };
+    st.menu = Some(Open { target: id, anchor: format!("request-{id}"), items: menu_items(r) });
+}
+
+fn close<S: Streams>(s: &mut S) {
+    s.requests().menu = None;
+}
+
+/// Does what item `id` says to the row the menu is on, and closes the menu. Break and Mock open
+/// the section's form filled from the request: nothing is saved until its own Save and its
+/// confirmation.
+fn pick<S: Streams>(s: &mut S, id: &'static str, tx: &mut Tx) {
+    let st = s.requests();
+    let Some(menu) = st.menu.take() else { return };
+    if menu.pickable(id).is_none() {
+        return;
+    }
+    let Some(r) = st.rows.iter().find(|r| r.id == menu.target).cloned() else { return };
+    match id {
+        "copy-url" => tx.copy(capture::redact_url(&r.url())),
+        "copy-curl" => tx.copy(curl(&r)),
+        "break" => st.breakpoint_rules.create_for_host(&r),
+        "mock" => st.mocks.create(Some(&r)),
+        _ => {}
+    }
 }
 
 /// What the view says above the table: what this platform's rows are.
@@ -1529,6 +1598,9 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
     if st.paused.shown() {
         c = c.child(crate::breakpoints::view::<S>(&st.paused, t));
     }
+    c = c.children(st.menu.as_ref().map(|m| {
+        row_menu::card_for::<S>("requests-row-menu", "Actions for this request".into(), &m.anchor, &m.items, t, pick::<S>, close::<S>)
+    }));
     if let Some(e) = &st.error {
         return c.child(
             col()
@@ -2027,7 +2099,23 @@ pub static SCENES: &[crate::Scene] = &[
     ("network-paused-light", network_paused_light_scene),
     ("network-replay", network_replay_scene),
     ("network-replay-confirm", network_replay_confirm_scene),
+    ("network-row-menu", network_row_menu_scene),
+    ("windows-network-row-menu", windows_network_row_menu_scene),
 ];
+
+/// `network-row-menu` (#2021): the menu of a decrypted request's row, everything on offer.
+pub fn network_row_menu_scene(s: &mut crate::State) {
+    network_scene(s);
+    let st = &mut s.debug.requests;
+    if let Some(id) = st.rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).map(|r| r.id) {
+        open_menu(st, id);
+    }
+}
+
+/// `windows-network-row-menu`: the same under the Windows look and frame.
+pub fn windows_network_row_menu_scene(s: &mut crate::State) {
+    crate::host_look::as_windows(s, network_row_menu_scene);
+}
 
 /// `network` (#641, #662): the iPhone with its Network pane: shaping, and proxied requests and
 /// sockets of every category, an HTTPS request selected with its detail open.
@@ -3479,6 +3567,212 @@ mod tests {
             press(&mut rt, "requests-retry");
             assert_eq!(rt.state.actions, [crate::Action::Debug(crate::debug::DebugAction::Reload)]);
         }
+
+        // ----- the row menu (#2021) -------------------------------------------------------------
+
+        use crate::registry::testing as t;
+        use crate::requests::{Source, replayable};
+
+        const MENU: &str = "requests-row-menu";
+
+        /// The inspected scene's decrypted feed request: everything on the menu can be picked.
+        fn feed(rt: &Runtime<State>) -> u64 {
+            let rows = &rt.state.debug.requests.rows;
+            rows.iter().find(|r| r.path.as_deref() == Some("/v1/feed?page=2")).expect("the feed request").id
+        }
+
+        /// Where the left end of row `key` is: the table is wider than the sidebar, so a row's middle
+        /// may be scrolled out of view.
+        fn row_start(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+            // Where it is drawn, which the scrolling moves from where it is laid out.
+            let at = |k: &str| rt.presented(k).unwrap_or_else(|| panic!("{k} is built")).0;
+            (at("requests-scroll")[0] + 12.0, at(key)[1] + at(key)[3] / 2.0)
+        }
+
+        fn click_row(rt: &mut Runtime<State>, key: &str) {
+            let (x, y) = row_start(rt, key);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        }
+
+        fn right_click_row(rt: &mut Runtime<State>, key: &str) {
+            let (x, y) = row_start(rt, key);
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            settle(rt);
+        }
+
+        /// The inspected scene with its selection dropped: the detail is closed, so the whole table
+        /// is in view and every row can be reached with the pointer.
+        fn table_only() -> Runtime<State> {
+            let mut rt = runtime(crate::requests::network_inspected_scene);
+            rt.update(|s, _| s.debug.requests.selected = None);
+            settle(&mut rt);
+            rt
+        }
+
+        fn menu_target(rt: &Runtime<State>) -> Option<u64> {
+            rt.state.debug.requests.menu.as_ref().map(|m| m.target)
+        }
+
+        #[test]
+        fn a_right_click_opens_the_rows_menu() {
+            let mut rt = table_only();
+            assert!(rt.find(MENU).is_none());
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            assert_eq!(menu_target(&rt), Some(id));
+            assert!(rt.find(MENU).is_some());
+            for item in ["copy-url", "copy-curl", "break", "mock"] {
+                assert!(rt.find(&format!("{MENU}-{item}")).is_some(), "{item}");
+            }
+            assert_eq!(rt.state.debug.requests.selected, None, "the menu doesn't select the row");
+        }
+
+        /// Shift+F10 and the Menu key open the focused row's menu, as a right click does.
+        #[test]
+        fn shift_f10_and_the_menu_key_open_a_focused_rows_menu() {
+            let mut rt = table_only();
+            let other = rt.state.debug.requests.rows.iter().find(|r| r.id != feed(&rt)).expect("another row").id;
+            // Pressing a row focuses it (and selects it); neither opens a menu.
+            click_row(&mut rt, &format!("request-{other}"));
+            assert_eq!(menu_target(&rt), None);
+            t::chord(&mut rt, rune::Key::Function(10), true, false);
+            assert_eq!(menu_target(&rt), Some(other), "Shift+F10");
+            t::key(&mut rt, rune::Key::Escape);
+            assert_eq!(menu_target(&rt), None, "Escape closes it");
+            t::key(&mut rt, rune::Key::ContextMenu);
+            assert_eq!(menu_target(&rt), Some(other), "the Menu key");
+        }
+
+        #[test]
+        fn escape_closes_the_menu_and_a_letter_picks() {
+            let mut rt = table_only();
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            t::key(&mut rt, rune::Key::Escape);
+            assert_eq!(menu_target(&rt), None);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            t::typed(&mut rt, "u");
+            assert_eq!(menu_target(&rt), None, "a pick closes the menu");
+            assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some("https://api.example.com/v1/feed?page=2"));
+        }
+
+        #[test]
+        fn copy_url_and_copy_as_curl_copy_without_credentials() {
+            let mut rt = table_only();
+            let id = feed(&rt);
+            rt.update(|s, _| {
+                let r = s.debug.requests.rows.iter_mut().find(|r| r.id == id).expect("row");
+                r.full_url = Some("https://api.example.com/v1/feed?page=2&api_key=hunter2".into());
+                r.request_headers.push(("Authorization".into(), "Bearer s3cret".into()));
+                r.request_headers.push(("Content-Length".into(), "0".into()));
+            });
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            let copied = || clipboard.content().map(|c| c.text().to_owned()).unwrap_or_default();
+            right_click_row(&mut rt, &format!("request-{id}"));
+            t::press(&mut rt, &format!("{MENU}-copy-curl"));
+            let curl = copied();
+            assert_eq!(
+                curl,
+                "curl -X GET 'https://api.example.com/v1/feed?page=2&api_key=[redacted]' -H 'accept: application/json' \
+                 -H 'user-agent: Playground/1.0' -H 'Authorization: [redacted]'"
+            );
+            assert!(!curl.contains("hunter2") && !curl.contains("s3cret"));
+            right_click_row(&mut rt, &format!("request-{id}"));
+            t::press(&mut rt, &format!("{MENU}-copy-url"));
+            assert_eq!(copied(), "https://api.example.com/v1/feed?page=2&api_key=[redacted]", "secret query values redacted, as in curl");
+        }
+
+        /// Break on this host opens the breakpoint form for the host alone; its Save asks first and
+        /// then queues `network_breakpoints` with that rule.
+        #[test]
+        fn break_on_this_host_fills_the_breakpoint_form_and_saves_through_the_existing_call() {
+            use crate::debug::DebugAction::BreakpointSet;
+            let mut rt = table_only();
+            rt.poll = None;
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            t::press(&mut rt, &format!("{MENU}-break"));
+            assert_eq!(menu_target(&rt), None);
+            let bp = &mut rt.state.debug.requests.breakpoint_rules;
+            assert!(bp.open && bp.take_list_request(), "the section opens and lists");
+            let rule = bp.editor.as_ref().expect("the form").rule().expect("a rule");
+            assert_eq!(rule["match"], serde_json::json!({"host": "api.example.com"}), "the host, not the method or path");
+            rt.update(|s, _| {
+                s.debug.requests.breakpoint_rules.listed(&serde_json::json!({"paused": [], "breakpoints": [], "inspecting": true}))
+            });
+            settle(&mut rt);
+            press(&mut rt, "bp-rule-save");
+            press(&mut rt, "tool-confirm-yes");
+            let [crate::Action::Debug(BreakpointSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0]["match"], serde_json::json!({"host": "api.example.com"}));
+        }
+
+        /// A menu whose row leaves the list (the stream keeps only so many) closes with it.
+        #[test]
+        fn the_menu_closes_when_its_row_is_dropped() {
+            let mut rt = table_only();
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            assert_eq!(menu_target(&rt), Some(id));
+            rt.update(|s, _| {
+                s.debug.requests.rows.retain(|r| r.id != id);
+                s.debug.requests.settle();
+            });
+            settle(&mut rt);
+            assert_eq!(menu_target(&rt), None);
+            assert!(rt.find(MENU).is_none());
+        }
+
+        /// Mock this request opens the mock form filled from the request, as the detail's Mock does.
+        #[test]
+        fn mock_this_request_opens_the_mock_form() {
+            let mut rt = table_only();
+            rt.poll = None;
+            let id = feed(&rt);
+            right_click_row(&mut rt, &format!("request-{id}"));
+            t::press(&mut rt, &format!("{MENU}-mock"));
+            assert_eq!(menu_target(&rt), None);
+            let mocks = &rt.state.debug.requests.mocks;
+            assert!(mocks.open);
+            let rule = mocks.editor.as_ref().expect("the form").rule().expect("a rule");
+            assert_eq!((rule["match"]["method"].as_str(), rule["match"]["path"].as_str()), (Some("GET"), Some("/v1/feed")));
+        }
+
+        /// A request the proxy only tunneled can't be copied as curl, broken on or mocked, and the
+        /// menu says why; its URL can still be copied, and a press on a dimmed item does nothing.
+        #[test]
+        fn a_tunnel_offers_only_its_url() {
+            let mut rt = table_only();
+            let tunnel =
+                rt.state.debug.requests.rows.iter().find(|r| r.source == Source::Proxy && replayable(r).is_err()).expect("a tunnel").id;
+            right_click_row(&mut rt, &format!("request-{tunnel}"));
+            let items = &rt.state.debug.requests.menu.as_ref().expect("open").items;
+            let why = |id: &str| items.iter().find(|i| i.id == id).and_then(|i| i.why.clone());
+            assert_eq!(why("copy-url"), None);
+            for id in ["copy-curl", "break", "mock"] {
+                assert!(why(id).is_some_and(|w| w.contains("Not decrypted")), "{id}: {:?}", why(id));
+            }
+            t::press(&mut rt, &format!("{MENU}-break"));
+            assert!(!rt.state.debug.requests.breakpoint_rules.open, "nothing opened");
+        }
+    }
+
+    #[test]
+    fn curl_quotes_single_quotes_and_leaves_pseudo_headers_out() {
+        let mut st = Stream::default();
+        demo(&mut st, false);
+        let mut r = st.rows.iter().find(|r| r.full_url.is_some()).expect("a decrypted row").clone();
+        r.method = "post".into();
+        r.full_url = Some("https://a.test/it's".into());
+        r.request_headers = vec![(":authority".into(), "a.test".into()), ("x-note".into(), "it's".into())];
+        assert_eq!(curl(&r), r"curl -X POST 'https://a.test/it'\''s' -H 'x-note: it'\''s'");
     }
 
     #[test]

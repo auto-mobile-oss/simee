@@ -264,7 +264,6 @@ apps/simee/tooling_cli.rs
 desktop/admission.rs
 desktop/bezel.rs
 desktop/data.rs
-desktop/device_menu.rs
 desktop/disk_use.rs
 desktop/hud.rs
 desktop/jobs.rs
