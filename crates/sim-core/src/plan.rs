@@ -23,7 +23,7 @@ use serde_saphyr::Spanned;
 
 pub mod map;
 
-pub use map::{Call, MappedStep, Resolve};
+pub use map::{Call, MappedStep, Resolve, Target};
 
 /// The most steps and devices a plan may have. A plan is data from outside; these keep one file
 /// from making validation or mapping allocate without bound.
@@ -186,9 +186,16 @@ impl Plan {
         raw.finish()
     }
 
-    /// Map every step to simee method calls, or fail at the first step that has none.
-    pub fn map(&self) -> Result<Vec<MappedStep>, PlanError> {
-        self.steps.iter().enumerate().map(|(i, s)| map::map_step(self, i, s)).collect()
+    /// Map every step to simee method calls, or fail at the first step that has none. `platform`
+    /// is the platform of the device the runner drives: the fallback when the step, its device
+    /// and the plan name none.
+    pub fn map(&self, platform: Option<PlanPlatform>) -> Result<Vec<MappedStep>, PlanError> {
+        self.map_for(Target { platform, ..Target::default() })
+    }
+
+    /// [`Plan::map`] for a described target device.
+    pub fn map_for(&self, target: Target) -> Result<Vec<MappedStep>, PlanError> {
+        self.steps.iter().enumerate().map(|(i, s)| map::map_step(self, target, i, s)).collect()
     }
 }
 
