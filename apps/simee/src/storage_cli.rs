@@ -55,6 +55,10 @@ pub struct ReclaimArgs {
     /// Only this platform's items: android or ios.
     #[arg(long)]
     pub platform: Option<String>,
+    /// Trim instead of delete: shut-down iOS simulators lose their logs and caches (and, on slim
+    /// devices, rendered wallpapers) and stay. Alone, every one of them.
+    #[arg(long)]
+    pub trim: bool,
     /// Plan only (the default; says so explicitly in scripts).
     #[arg(long, conflicts_with_all = ["run", "plan_token"])]
     pub dry_run: bool,
@@ -205,6 +209,7 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
         "created_by": a.created_by,
         "kinds": (!a.kinds.is_empty()).then_some(&a.kinds),
         "platform": a.platform,
+        "trim": a.trim.then_some(true),
     });
     let plan = call("reclaim", params.clone())?;
     let runs = a.run || a.plan_token.is_some();
@@ -232,7 +237,11 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
         );
     }
     if !a.yes {
-        let question = "Delete everything selected above? Devices go with everything on them.";
+        let question = if a.trim {
+            "Trim the devices selected above? They stay; their logs, caches and the pieces listed go."
+        } else {
+            "Delete everything selected above? Devices go with everything on them."
+        };
         match ask(question)? {
             Some(true) => {}
             Some(false) => anyhow::bail!("nothing deleted"),
@@ -254,7 +263,8 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
             let why = i["reason"].as_str().map_or(String::new(), |w| format!("  {w}"));
             writeln!(out, "{:<9} {:<9} {}{freed}{why}", text(&i["status"]), text(&i["kind"]), text(&i["id"]))?;
         }
-        writeln!(out, "freed {} ({} deleted)", human_bytes(r["freed_bytes"].as_u64().unwrap_or(0)), r["done"].as_u64().unwrap_or(0))?;
+        let done = if a.trim { "trimmed" } else { "deleted" };
+        writeln!(out, "freed {} ({} {done})", human_bytes(r["freed_bytes"].as_u64().unwrap_or(0)), r["done"].as_u64().unwrap_or(0))?;
     }
     Ok(())
 }
@@ -289,14 +299,20 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "nothing to reclaim")?;
     }
     for i in selected {
+        // A trim (#2751) frees what its pieces hold, not the device.
+        let bytes = if i["trim"].is_object() { &i["trim"]["bytes"] } else { &i["bytes"] };
         writeln!(
             out,
             "{:<14} {:<9} {:>9}  {}",
             text(&i["action"]),
             text(&i["kind"]),
-            i["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes),
+            bytes.as_u64().map_or_else(|| "-".to_owned(), human_bytes),
             name(i)
         )?;
+        for p in i["trim"]["pieces"].as_array().into_iter().flatten() {
+            let size = p["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes);
+            writeln!(out, "{:<14} {:<9} {size:>9}    {} ({})", "", "", text(&p["path"]), text(&p["comes_back"]))?;
+        }
     }
     for k in r["kept"].as_array().into_iter().flatten() {
         writeln!(out, "{:<14} {:<9} {:>9}  {}: {}", "kept", text(&k["kind"]), "", text(&k["name"]), text(&k["why"]))?;
@@ -320,7 +336,7 @@ fn flags(rule: &Value) -> String {
     if let Some(d) = rule["unused_days"].as_u64() {
         f.push(format!("--unused {d}d"));
     }
-    for (key, flag) in [("orphaned", "--orphaned"), ("broken", "--broken")] {
+    for (key, flag) in [("orphaned", "--orphaned"), ("broken", "--broken"), ("trim", "--trim")] {
         if rule[key] == true {
             f.push(flag.into());
         }
@@ -400,6 +416,7 @@ mod tests {
             created_by: None,
             kinds: vec!["device".into()],
             platform: None,
+            trim: false,
             dry_run: false,
             run: false,
             plan_token: None,
@@ -437,6 +454,43 @@ mod tests {
         assert!(out.contains("delete") && out.contains("lane-1") && out.contains("3.0 GB"), "{out}");
         assert!(out.contains("kept") && out.contains("pixel: kept: marked"), "{out}");
         assert!(out.contains("simee reclaim --unused 14d --kind device --plan-token 0123456789abcdef"), "{out}");
+    }
+
+    /// A trim's plan (#2751) shows what each device's trim frees and its pieces, and the run asks
+    /// about a trim, not a deletion.
+    #[test]
+    fn a_trim_plan_shows_its_pieces_and_asks_about_a_trim() {
+        let trim_plan = json!({"rule": {"trim": true}, "plan_token": "0123456789abcdef", "count": 1, "reclaimable_bytes": 400_000_000u64,
+            "note": "upper bound", "selected": [{"action": "trim", "kind": "device", "bytes": 3_000_000_000u64, "id": "U", "name": "U",
+            "trim": {"bytes": 400_000_000u64, "pieces": [{"path": "Library/Caches", "bytes": 400_000_000u64, "comes_back": "on demand"}]}}]});
+        let mut calls: Vec<Value> = Vec::new();
+        let mut out = Vec::new();
+        let mut question = String::new();
+        reclaim(
+            ReclaimArgs { trim: true, unused: None, kinds: vec![], run: true, ..reclaim_args() },
+            &mut |_, p| {
+                calls.push(p.clone());
+                Ok(if p["dry_run"] == false {
+                    json!({"executed": true, "done": 1, "freed_bytes": 1, "results": []})
+                } else {
+                    trim_plan.clone()
+                })
+            },
+            &mut out,
+            &mut Vec::new(),
+            &mut |q| {
+                question = q.to_owned();
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        let out = String::from_utf8(out).expect("utf8");
+        assert_eq!(calls[0]["trim"], true);
+        assert!(out.contains("400.0 MB") && !out.contains("3.0 GB"), "the trim's bytes, not the device's: {out}");
+        assert!(out.contains("Library/Caches (on demand)"), "{out}");
+        assert!(question.starts_with("Trim") && question.contains("stay"), "{question}");
+        assert!(out.contains("(1 trimmed)"), "{out}");
+        assert_eq!(flags(&json!({"trim": true, "items": ["U"]})), "U --trim");
     }
 
     #[test]
@@ -680,6 +734,7 @@ mod tests {
                 created_by: Some("lane".into()),
                 kinds: vec![Kind::Snapshot],
                 platform: Some(Platform::Android),
+                trim: true,
             },
         ];
         for rule in rules {

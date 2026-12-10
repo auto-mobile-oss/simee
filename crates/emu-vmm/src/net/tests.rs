@@ -1150,6 +1150,29 @@ fn full_upload_loss_drops_the_guests_datagrams_and_pings_but_never_arp() {
     assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
 }
 
+/// `gsm data` off (the telephony data gate shut) loses every packet both ways while `network
+/// loss` says none, ARP still answers, and opening the gate lets traffic through again.
+#[test]
+fn a_shut_data_gate_drops_the_guests_traffic_until_it_opens() {
+    let server = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let dst = SocketAddrV4::new(GW, server.local_addr().expect("addr").port());
+    let src = SocketAddrV4::new(GUEST, 40200);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut n = nat(Config { data_off: Some(gate.clone()), loss_seed: Some(1), ..Config::default() });
+    n.transmit(&arp_request(GW));
+    assert!(next_frame(&mut n, Duration::from_secs(5), is_arp_reply).is_some(), "ARP is link control, never lost");
+    n.transmit(&udp_frame(src, dst, b"off"));
+    n.transmit(&ping_frame(GW, 0x98, 1, b"off"));
+    assert!(received(&server, Duration::from_millis(300)).is_empty(), "no data while the gate is shut");
+    assert!(next_frame(&mut n, Duration::from_millis(200), is_echo_reply).is_none(), "the echo request was lost");
+    gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(120));
+    n.transmit(&udp_frame(src, dst, b"on"));
+    assert_eq!(received(&server, Duration::from_secs(2)), [b"on".to_vec()]);
+    n.transmit(&ping_frame(GW, 0x98, 2, b"on"));
+    assert!(next_frame(&mut n, Duration::from_secs(5), is_echo_reply).is_some());
+}
+
 /// For other devices' tests: a NAT at 100% loss both ways, sent a ping, loses it (true), so a
 /// test that runs beside it knows the loss is live.
 #[cfg(unix)]

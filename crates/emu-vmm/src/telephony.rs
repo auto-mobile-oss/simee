@@ -2,6 +2,7 @@
 //! `qemud:gsm` pipe), shared with the console's `sms` and `gsm` commands. Each guest boot gets a
 //! fresh modem (the radio HAL re-initializes it); host events produce unsolicited bytes that go
 //! out through whichever of the two the guest's radio opened last.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::modem::{Modem, ModemError, RegState};
@@ -12,6 +13,11 @@ use crate::virtio::console::{PortBackend, PortHandle};
 pub struct Telephony {
     modem: Mutex<Modem>,
     port: Mutex<Option<Out>>,
+    /// Set while `gsm data` is neither home nor roaming: the cellular NAT (eth0's) drops the
+    /// guest's IP packets both ways, as stock's `android_net_disable` does. The AIDL radio HAL
+    /// (API 31+) reports data registration from `+CREG` alone, so this is the only way a data
+    /// state change alone reaches the guest there. Wi-Fi's NAT never reads it.
+    data_off: Arc<AtomicBool>,
 }
 
 /// Where unsolicited modem bytes go.
@@ -38,9 +44,10 @@ impl Telephony {
         }
     }
 
-    /// A new guest boot: fresh modem state, new port.
+    /// A new guest boot: fresh modem state (data registered), new port.
     pub fn attach(&self, port: PortHandle) {
         self.with(|m| *m = Modem::new());
+        self.data_off.store(false, Ordering::Relaxed);
         *self.port.lock().unwrap_or_else(|e| e.into_inner()) = Some(Out::Console(port));
     }
 
@@ -98,9 +105,17 @@ impl Telephony {
         self.push(b);
     }
 
+    /// `gsm data <state>`: the modem's data registration, and the data gate: unless the state
+    /// is home or roaming, the cellular NAT drops the guest's traffic until it is again.
     pub fn set_data(&self, s: RegState) {
         let b = self.with(|m| m.set_data_state(s));
+        self.data_off.store(!s.registered(), Ordering::Relaxed);
         self.push(b);
+    }
+
+    /// The data gate the cellular NAT reads ([`crate::net::Config::data_off`]).
+    pub fn data_gate(&self) -> Arc<AtomicBool> {
+        self.data_off.clone()
     }
 
     pub fn states(&self) -> (RegState, RegState) {
@@ -161,8 +176,17 @@ mod tests {
         assert!(reply(&mut port, "AT+CFUN=1\r").contains("OK"));
 
         t.set_voice(RegState::Roaming);
+        let gate = t.data_gate();
+        assert!(!gate.load(Ordering::Relaxed), "data is on at boot");
         t.set_data(RegState::Searching);
         assert_eq!(t.states(), (RegState::Roaming, RegState::Searching));
+        assert!(gate.load(Ordering::Relaxed), "searching carries no data: the NAT drops it");
+        t.set_data(RegState::Roaming);
+        assert!(!gate.load(Ordering::Relaxed), "roaming carries data");
+        for s in [RegState::Unregistered, RegState::Denied] {
+            t.set_data(s);
+            assert!(gate.load(Ordering::Relaxed), "{s:?} carries no data");
+        }
 
         t.call(CallOp::Incoming, "5551234").expect("ring");
         assert_eq!(t.list_calls().len(), 1);
@@ -176,5 +200,9 @@ mod tests {
 
         t.sms_deliver("5551234", "hello").expect("sms");
         assert!(t.sent_sms().is_empty(), "nothing sent by the guest yet");
+
+        t.attach(handles[0].clone());
+        assert!(!gate.load(Ordering::Relaxed), "a new boot registers data again");
+        assert_eq!(t.states().1, RegState::Home);
     }
 }

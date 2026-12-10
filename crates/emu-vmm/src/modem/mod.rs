@@ -144,7 +144,9 @@ impl RegState {
         }
     }
 
-    fn registered(self) -> bool {
+    /// Home or roaming: a registration that carries traffic. Stock's `gsm data` turns the
+    /// guest's network off (`android_net_disable`) for any other state.
+    pub fn registered(self) -> bool {
         matches!(self, RegState::Home | RegState::Roaming)
     }
 }
@@ -556,8 +558,11 @@ impl Modem {
     }
 
     /// Sets the data registration state; returns the `+CGREG`/`+CEREG` updates. While data is
-    /// not registered, `AT+CGCONTRDP` fails, so data calls cannot come up. (The HAL derives
-    /// the registration it reports from `+CREG` alone.)
+    /// not registered, `AT+CGCONTRDP` fails, so data calls cannot come up. The AIDL radio HAL
+    /// (API 31+) derives the data registration it reports from `+CREG` alone and only stores
+    /// `+CGREG`, so these updates reach the reference RIL (API 30 and older) only; what turns
+    /// data off on every image is [`crate::telephony::Telephony`]'s data gate, which the
+    /// cellular NAT reads, as stock's `gsm data` sets `android_net_disable`.
     pub fn set_data_state(&mut self, state: RegState) -> Vec<u8> {
         self.data = state;
         let mut out = Vec::new();

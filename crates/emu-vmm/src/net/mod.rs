@@ -87,6 +87,11 @@ pub struct Config {
     /// What `network loss` draws its drops from; `None` (the default) seeds from the clock, once
     /// per boot. Tests fix it, so the packets lost are always the same ones.
     pub loss_seed: Option<u64>,
+    /// The cellular data gate (`gsm data`, [`crate::telephony::Telephony::data_gate`]): while
+    /// set, the guest's IP packets are dropped both ways, as at 100% `network loss` (ARP still
+    /// answers), and its open flows stall until the gate opens. eth0's NAT reads it; Wi-Fi's
+    /// has none. Read live, like `network`.
+    pub data_off: Option<Arc<AtomicBool>>,
 }
 
 /// Caps on the guest's flows. The guest is untrusted and every flow is a host file descriptor
@@ -155,6 +160,7 @@ impl Default for Config {
             network: Arc::default(),
             flows: Arc::default(),
             loss_seed: None,
+            data_off: None,
         }
     }
 }

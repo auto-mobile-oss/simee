@@ -350,7 +350,7 @@ fn row_el(item: &Item, index: usize, of: usize, on: bool, dark: bool, t: Theme) 
     if item.pinned {
         r = r.child(icon(&icons::STAR, 12.0).color(accent));
     }
-    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press_tx(
+    r.child(text(item.hint.clone()).font(type_::MONO_CAPTION).color(t.text_secondary.alpha(0.8))).on_press(
         move |s: &mut State, tx: &mut Tx| {
             if let Some(item) = items(s).into_iter().nth(index) {
                 crate::panes::sliding(s, tx, |s| run(s, &item, false));

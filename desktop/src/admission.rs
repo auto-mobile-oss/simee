@@ -434,7 +434,7 @@ fn scrim(sheet: &Sheet, t: Theme) -> El {
         .role("link")
         .font(type_::LABEL)
         .color(tok::accent(0, true))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, show_resources));
+        .on_press(|s: &mut State, tx: &mut Tx| crate::panes::sliding(s, tx, show_resources));
     // Boot N is the default when the host takes some; otherwise Cancel.
     let default = sheet.choices.iter().copied().find(|c| matches!(c, Choice::Boot(_))).unwrap_or(Choice::Cancel);
     // In macOS order (Cancel first, the primary last), laid out as the host orders them (#2021).

@@ -604,17 +604,26 @@ pub fn run_feed(
 /// isn't; one whose state can't be read is taken as booted.
 pub fn booted(device_dir: &Path) -> bool {
     let Ok(bytes) = std::fs::read(device_dir.join("device.plist")) else { return device_dir.exists() };
-    let state = if plist::is_binary(&bytes) {
-        match plist::decode(&bytes).ok().as_ref().and_then(|p| p.get("state")) {
+    state_in(&bytes).is_none_or(|n| sim_core::device::DeviceState::from_raw(n) == sim_core::device::DeviceState::Booted)
+}
+
+/// The raw `state` in the `device.plist` of the device whose directory is `device_dir`; `None`
+/// when it can't be read.
+pub fn state(device_dir: &Path) -> Option<u64> {
+    state_in(&std::fs::read(device_dir.join("device.plist")).ok()?)
+}
+
+fn state_in(bytes: &[u8]) -> Option<u64> {
+    if plist::is_binary(bytes) {
+        match plist::decode(bytes).ok().as_ref().and_then(|p| p.get("state")) {
             Some(Plist::Integer(n)) => u64::try_from(*n).ok(),
             _ => None,
         }
     } else {
-        String::from_utf8_lossy(&bytes)
+        String::from_utf8_lossy(bytes)
             .split_once("<key>state</key>")
             .and_then(|(_, rest)| rest.trim_start().strip_prefix("<integer>")?.split_once("</integer>")?.0.trim().parse().ok())
-    };
-    state.is_none_or(|n| sim_core::device::DeviceState::from_raw(n) == sim_core::device::DeviceState::Booted)
+    }
 }
 
 /// The request the in-device helper takes for a batch: the domain, its container, the values to

@@ -1043,7 +1043,7 @@ pub fn pane_toggle(s: &State, side: Side, t: Theme) -> El {
         Side::Sidebar => ("sidebar-toggle", &crate::icons::SIDEBAR_LEFT, ViewItem::Sidebar),
         Side::Inspector => ("inspector-toggle", &crate::icons::SIDEBAR_RIGHT, ViewItem::Inspector),
     };
-    glyph_toggle(key, glyph, item.title(s), &item.shortcut(), shown(s, side), t).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    glyph_toggle(key, glyph, item.title(s), &item.shortcut(), shown(s, side), t).on_press(move |s: &mut State, tx: &mut Tx| {
         sliding(s, tx, |s| toggle(s, side, Cause::Button));
     })
 }
@@ -1227,7 +1227,7 @@ pub fn open_at<S>(spec: &mut rune::AppSpec<S>, store: &Store) -> Option<rune::Wi
     }
     let (min_w, min_h) = spec.min_size.unwrap_or((0.0, 0.0));
     spec.size = (frame.width.max(min_w), frame.height.max(min_h));
-    Some(rune::WindowOptions { position: Some((frame.x, frame.y)), ..rune::WindowOptions::default() })
+    Some(rune::WindowOptions::default().position((frame.x, frame.y)))
 }
 
 /// Headless scenes: the demo with its panes hidden or resized.

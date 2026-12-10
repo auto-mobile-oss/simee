@@ -1577,7 +1577,11 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
     let app = menu(w.frame_rate).iter().map(MenuEntry::item).fold(app, rune::App::menu_item);
     #[cfg(target_os = "macos")]
     let w = Window { app: Some(app.handle()), ..w };
-    rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
+    rune::WindowSpec::from_app(key, app).state(w).options({
+        let mut options = rune::WindowOptions::default();
+        options.position = position;
+        options
+    })
 }
 
 /// A pop-out's View menu: Pop Back In, and its own Frame Rate (checked while its HUD is on).

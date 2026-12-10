@@ -190,13 +190,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "reclaim",
-        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), dry_run?(true), plan_token?, confirm?",
+        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), trim?, dry_run?(true), plan_token?, confirm?",
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
          or golden whose image or runtime is known to be gone; unknown is never orphaned; and a CoreSimulator temp or log directory whose UDID is in no device set, with no `launchd_sim` running for it and a newest file older than a day, removed directly after the same checks again, action `remove_leftover`), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
-         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
+         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. `trim: true` (#2751) trims instead of deleting, and alone selects every shut-down iOS simulator: each keeps its apps and data and loses only what comes back by itself, its unified log store (`var/db/diagnostics`) and `Library/Caches`, and on a device whose simee launchd ledger has the `slim` profile applied also its rendered wallpapers (`PRBPosterExtensionDataStore`, which slim's PosterBoard doesn't render again); UAF model assets are left (they download again even on slim). Each selected device carries `trim` (`profile`, `bytes`, `pieces`), `reclaimable_bytes` counts what the trims free, a device with nothing to trim is kept, the pieces are in the `plan_token`, and the run checks again that the device is shut down (its `device.plist` and no `launchd_sim`), action `trim`, status `trimmed`. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
          plan's `plan_token` (a selection that changed since runs nothing: `status: replanned`). Devices go through `delete`, \
          stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \
@@ -2401,9 +2401,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "cellular",
         "device, rssi?(0-31), voice?(home|roaming|searching|denied|unregistered), data?(home|roaming|searching|denied|unregistered)",
         "The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to \
-         31 for -51 dBm or more, which the guest shows as bars) and the voice and data registrations (data unregistered drops \
-         cellular data only; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as `gsm status` reports them (null \
-         for a state it calls unknown)",
+         31 for -51 dBm or more, shown as bars) and the voice and data registrations (data unregistered, searching or \
+         denied drops guest IP traffic at the emulator's NAT: Wi-Fi is off by default, so that is all of it, DNS included, \
+         and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock parity unverified, a device \
+         check is pending; on API 31+ the radio HAL reports data registration from voice's, so `dumpsys telephony.registry` shows \
+         only voice changes; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as \
+         `gsm status` reports them (null for a state it calls unknown)",
     ),
     (
         "phone_call",

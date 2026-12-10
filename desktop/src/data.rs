@@ -450,7 +450,7 @@ pub fn certificates(d: &Debug, t: Theme) -> El {
                     .radius(radius::SM)
                     .fill(t.control_off)
                     .hover(t.hover)
-                    .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         crate::settings_window::open_on(s, tx, crate::settings_window::Page::Network);
                     })
                     .child(text("CA in Settings").font(type_::LABEL).color(t.text)),

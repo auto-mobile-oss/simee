@@ -846,7 +846,7 @@ fn line(i: &Item, udid: &str, nested: bool, dark: bool, t: Theme) -> El {
         return line;
     }
     let (udid, p) = (udid.to_owned(), i.pick);
-    line.focusable(true).hover(t.hover).on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &udid, p, tx))
+    line.focusable(true).hover(t.hover).on_press(move |s: &mut State, tx: &mut Tx| pick(s, &udid, p, tx))
 }
 
 /// Open In's line: a press, the pointer over it, its letter or → shows its submenu.

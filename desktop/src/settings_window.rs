@@ -939,7 +939,7 @@ fn spec(w: Window) -> rune::WindowSpec<Window> {
         Some(titlebar) => app.titlebar(titlebar),
         None => app,
     };
-    let options = rune::WindowOptions { min_size: Some(size), max_size: Some(size), ..rune::WindowOptions::default() };
+    let options = rune::WindowOptions::default().min_size(size).max_size(size);
     rune::WindowSpec::from_app("settings", app).state(w).options(crate::host_look::options(Some(options)).unwrap_or_default())
 }
 
