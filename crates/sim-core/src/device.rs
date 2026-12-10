@@ -379,6 +379,116 @@ pub fn unknown_privacy_service(name: &str) -> String {
     format!("unknown privacy service `{name}` ({} or a kTCCService identifier)", names.join(", "))
 }
 
+/// A `privacy` call's action, on both platforms (#2470): `grant` and `revoke` as they always
+/// were; `deny` leaves the permission denied with no prompt (Android's `user-fixed` flag, iOS's
+/// TCC `denied`); `reset` returns it to not determined, so the app's next request prompts; `read`
+/// changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyAction {
+    Grant,
+    Revoke,
+    Deny,
+    Reset,
+    Read,
+}
+
+impl PrivacyAction {
+    pub fn parse(word: &str) -> Result<PrivacyAction, String> {
+        Ok(match word {
+            "grant" => PrivacyAction::Grant,
+            "revoke" => PrivacyAction::Revoke,
+            "deny" => PrivacyAction::Deny,
+            "reset" => PrivacyAction::Reset,
+            "read" => PrivacyAction::Read,
+            other => return Err(format!("unknown action `{other}` (grant, revoke, deny, reset or read)")),
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrivacyAction::Grant => "grant",
+            PrivacyAction::Revoke => "revoke",
+            PrivacyAction::Deny => "deny",
+            PrivacyAction::Reset => "reset",
+            PrivacyAction::Read => "read",
+        }
+    }
+
+    /// The state a permission this action changed reads as afterwards; `None` for a read, and for
+    /// `revoke`, which reads denied on iOS and not determined on Android (a bare `pm revoke`).
+    pub fn expected(self) -> Option<PrivacyState> {
+        match self {
+            PrivacyAction::Grant => Some(PrivacyState::Granted),
+            PrivacyAction::Deny => Some(PrivacyState::Denied),
+            PrivacyAction::Reset => Some(PrivacyState::NotDetermined),
+            PrivacyAction::Revoke | PrivacyAction::Read => None,
+        }
+    }
+}
+
+/// One permission's state as `privacy` reads it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyState {
+    Granted,
+    Denied,
+    /// iOS's limited access (photos, contacts).
+    Limited,
+    /// Never decided, or reset: the app's next request prompts.
+    NotDetermined,
+}
+
+impl PrivacyState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrivacyState::Granted => "granted",
+            PrivacyState::Denied => "denied",
+            PrivacyState::Limited => "limited",
+            PrivacyState::NotDetermined => "not_determined",
+        }
+    }
+}
+
+/// A TCC `access` row's `auth_value` as a state (0 denied, 1 unknown, 2 allowed, 3 limited); no
+/// row is not determined.
+pub fn tcc_state(auth_value: Option<i64>) -> PrivacyState {
+    match auth_value {
+        Some(0) => PrivacyState::Denied,
+        Some(2) => PrivacyState::Granted,
+        Some(3) => PrivacyState::Limited,
+        _ => PrivacyState::NotDetermined,
+    }
+}
+
+/// Location's state from locationd's `clients.plist` entry for the app (`Authorization`: 1
+/// denied, 2 when in use, 4 always; no key, or 0, not determined). `always` asks after
+/// `location-always`, which when-in-use access holds only in part ([`PrivacyState::Limited`]).
+pub fn location_state(always: bool, authorization: Option<i64>) -> PrivacyState {
+    match authorization {
+        Some(1) => PrivacyState::Denied,
+        Some(4) => PrivacyState::Granted,
+        Some(2) if always => PrivacyState::Limited,
+        Some(2) => PrivacyState::Granted,
+        _ => PrivacyState::NotDetermined,
+    }
+}
+
+/// The key locationd's `clients.plist` files an app under.
+pub fn location_client_key(bundle_id: &str) -> String {
+    format!("i{bundle_id}:")
+}
+
+/// simee's short name for a privacy service identifier, the reverse of [`privacy_service`];
+/// `None` for an identifier it has no name for, and for `kTCCServiceAll`.
+pub fn privacy_service_name(id: &str) -> Option<&'static str> {
+    PRIVACY_SERVICES.iter().find(|(short, full)| *full == id && *short != "all").map(|(short, _)| *short)
+}
+
+/// The named services that are TCC rows (short name, `kTCCService…`): every one but `all` and
+/// the two CoreLocation names, which locationd keeps.
+pub fn tcc_services() -> Vec<(&'static str, &'static str)> {
+    PRIVACY_SERVICES.iter().filter(|(short, id)| *short != "all" && id.starts_with("kTCCService")).copied().collect()
+}
+
 /// How a user-supplied device reference matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection {
@@ -923,6 +1033,50 @@ mod tests {
         assert_eq!(privacy_service("contacts").as_deref(), Some("kTCCServiceAddressBook"));
         assert_eq!(privacy_service("kTCCServiceCamera").as_deref(), Some("kTCCServiceCamera"));
         assert_eq!(privacy_service("nope"), None);
+    }
+
+    #[test]
+    fn privacy_actions_and_tcc_states() {
+        for (word, action) in [
+            ("grant", PrivacyAction::Grant),
+            ("revoke", PrivacyAction::Revoke),
+            ("deny", PrivacyAction::Deny),
+            ("reset", PrivacyAction::Reset),
+            ("read", PrivacyAction::Read),
+        ] {
+            assert_eq!(PrivacyAction::parse(word), Ok(action));
+            assert_eq!(action.as_str(), word);
+        }
+        assert_eq!(PrivacyAction::parse("allow"), Err("unknown action `allow` (grant, revoke, deny, reset or read)".into()));
+        // TCC's auth_value: 0 denied, 1 unknown, 2 allowed, 3 limited; no row is not determined.
+        assert_eq!(tcc_state(Some(0)), PrivacyState::Denied);
+        assert_eq!(tcc_state(Some(1)), PrivacyState::NotDetermined);
+        assert_eq!(tcc_state(Some(2)), PrivacyState::Granted);
+        assert_eq!(tcc_state(Some(3)), PrivacyState::Limited);
+        assert_eq!(tcc_state(None), PrivacyState::NotDetermined);
+        assert_eq!(PrivacyState::NotDetermined.as_str(), "not_determined");
+        // What each change should read back as.
+        assert_eq!(PrivacyAction::Grant.expected(), Some(PrivacyState::Granted));
+        assert_eq!(PrivacyAction::Deny.expected(), Some(PrivacyState::Denied));
+        assert_eq!(PrivacyAction::Reset.expected(), Some(PrivacyState::NotDetermined));
+        assert_eq!(PrivacyAction::Read.expected(), None);
+        // Identifiers back to simee's names; `all` is no single service.
+        assert_eq!(privacy_service_name("kTCCServiceAddressBook"), Some("contacts"));
+        assert_eq!(privacy_service_name("kTCCServiceCamera"), Some("camera"));
+        assert_eq!(privacy_service_name("kTCCServiceUbiquity"), None);
+        assert_eq!(privacy_service_name("kTCCServiceAll"), None);
+        assert_eq!(tcc_services().len(), PRIVACY_SERVICES.len() - 3, "all and the two CoreLocation names aren't TCC rows");
+        // locationd's clients.plist `Authorization`: 1 denied, 2 when in use, 4 always; none is
+        // not determined (reset removes the key).
+        assert_eq!(location_state(false, Some(2)), PrivacyState::Granted);
+        assert_eq!(location_state(false, Some(4)), PrivacyState::Granted);
+        assert_eq!(location_state(true, Some(4)), PrivacyState::Granted);
+        assert_eq!(location_state(true, Some(2)), PrivacyState::Limited, "always asked, when in use held");
+        assert_eq!(location_state(false, Some(1)), PrivacyState::Denied);
+        assert_eq!(location_state(true, Some(1)), PrivacyState::Denied);
+        assert_eq!(location_state(false, None), PrivacyState::NotDetermined);
+        assert_eq!(location_state(true, Some(0)), PrivacyState::NotDetermined);
+        assert_eq!(location_client_key("com.example.app"), "icom.example.app:");
     }
 
     #[test]

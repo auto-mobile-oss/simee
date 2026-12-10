@@ -1,5 +1,5 @@
 //! iOS's settings methods on Android devices (#159): `appearance` (`cmd uimode night`), `privacy`
-//! (`pm grant|revoke`, or an app-op for an app built before runtime permissions), `content_size`
+//! (`pm grant|revoke`, `deny` and `reset` with `pm set|clear-permission-flags`, `read` from `dumpsys package`, or an app-op for an app built before runtime permissions; #2470), `content_size`
 //! (`settings put system font_scale`), and Android's own `display_density` (`wm density` / `wm
 //! size`). Each runs over adb's shell and reads back what it set; a reading that isn't what was set
 //! is an error. `privacy`, `content_size` and `display_density` answer with that reading and the
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::accessibility;
 use sim_core::android_settings::{self as settings, Argv, Display, FontSize, Night};
+use sim_core::device::PrivacyAction;
 use sim_core::fault::refusal;
 use sim_core::platform::Platform;
 
@@ -22,7 +23,7 @@ pub(crate) const METHODS: [&str; 6] = ["appearance", "privacy", "content_size", 
 /// One `privacy` call, its parameters checked.
 #[derive(Debug, PartialEq)]
 pub(crate) struct PrivacyCall {
-    grant: bool,
+    action: PrivacyAction,
     service: String,
     package: String,
 }
@@ -44,19 +45,22 @@ pub(crate) fn parse(method: &str, p: &Value) -> Result<Plan, String> {
     Ok(match method {
         "appearance" => Plan::Appearance(Night::parse(need_str(p, "mode")?)?),
         "privacy" => {
-            // Every missing parameter is said before any value is checked.
-            let (action, service, bundle) = (need_str(p, "action")?, need_str(p, "service")?, need_str(p, "bundle_id")?);
-            let grant = match action {
-                "grant" => true,
-                "revoke" => false,
-                other => return Err(format!("unknown action `{other}` (grant or revoke)")),
+            // Every missing parameter is said before any value is checked; a read takes every service
+            // by default.
+            let action = need_str(p, "action")?;
+            let service = match str_param(p, "service") {
+                Some(s) => s,
+                None if action == "read" => "all",
+                None => need_str(p, "service")?,
             };
+            let bundle = need_str(p, "bundle_id")?;
+            let action = PrivacyAction::parse(action)?;
             if !settings::is_permission_name(service) {
                 // A service name is checked here; the permissions it means depend on the API level.
                 settings::service_permissions(service, u32::MAX)?;
             }
             let (service, package) = (service.to_owned(), sim_android::apps::package_name(bundle)?.to_owned());
-            Plan::Privacy(PrivacyCall { grant, service, package })
+            Plan::Privacy(PrivacyCall { action, service, package })
         }
         "content_size" => {
             let size = p.get("size").filter(|v| !v.is_null()).ok_or("missing parameter `size`")?;
@@ -176,24 +180,49 @@ impl<S: Shell> accessibility::Exec for AdbExec<'_, S> {
 }
 
 fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<String>) -> Result<Value, String> {
-    let PrivacyCall { grant, service, package } = call;
-    let wanted = match settings::is_permission_name(service) {
+    let PrivacyCall { action, service, package } = call;
+    let grant = *action == PrivacyAction::Grant;
+    let mut wanted = match settings::is_permission_name(service) {
         true => vec![service.clone()],
         false => settings::service_permissions(service, api_level(sh, api)?)?,
     };
     let before = settings::parse_package(&read(sh, &settings::package_get(package))?, package)?;
-    let change = settings::privacy(package, *grant, &wanted, &before, service)?;
+    if service == "all" && matches!(action, PrivacyAction::Read | PrivacyAction::Reset) {
+        // The whole app: every runtime permission it has, its own included.
+        for p in &before.runtime {
+            if !wanted.contains(p) {
+                wanted.push(p.clone());
+            }
+        }
+    }
+    let change = settings::privacy(package, *action, &wanted, &before, service)?;
     for cmd in &change.commands {
         run(sh, cmd, &mut ran)?;
     }
     let after = settings::parse_package(&read(sh, &settings::package_get(package))?, package)?;
     let mut permissions = serde_json::Map::new();
+    let mut states = serde_json::Map::new();
     for p in wanted.iter().filter(|p| before.requested.contains(p)) {
         let granted = after.granted.get(p).copied();
-        if change.permissions.contains(p) && granted != Some(*grant) {
-            return Err(format!("{p} reads granted={} after `pm {}`", granted.map_or("nothing".into(), |g| g.to_string()), verb(*grant)));
+        let flags = after.flags.get(p).cloned().unwrap_or_default();
+        let state = settings::permission_state(granted, &flags);
+        if change.permissions.contains(p) {
+            match action.expected() {
+                Some(want) if !grant && state != want => {
+                    return Err(format!("{p} reads {} after `{}` (wanted {})", state.as_str(), action.as_str(), want.as_str()));
+                }
+                _ if matches!(action, PrivacyAction::Grant | PrivacyAction::Revoke) && granted != Some(grant) => {
+                    return Err(format!(
+                        "{p} reads granted={} after `pm {}`",
+                        granted.map_or("nothing".into(), |g| g.to_string()),
+                        verb(grant)
+                    ));
+                }
+                _ => {}
+            }
         }
         permissions.insert(p.clone(), json!(granted));
+        states.insert(p.clone(), json!({"state": state.as_str(), "granted": granted, "flags": flags}));
     }
     let mut app_ops = serde_json::Map::new();
     for op in wanted.iter().filter(|p| before.requested.contains(p)).filter_map(|p| settings::app_op(p)) {
@@ -211,9 +240,11 @@ fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<S
     Ok(json!({
         "bundle_id": package,
         "service": service,
+        "action": action.as_str(),
         "granted": grant,
         "target_sdk": after.target_sdk,
         "permissions": permissions,
+        "states": states,
         "app_ops": app_ops,
         "commands": ran,
     }))
@@ -262,7 +293,8 @@ mod tests {
             out += "      android.permission.ACCESS_COARSE_LOCATION\n    User 0: installed=true\n      runtime permissions:\n";
             for p in ["CAMERA", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"] {
                 let g = self.get(&format!("perm:{p}")).unwrap_or("false".into());
-                out += &format!("        android.permission.{p}: granted={g}, flags=[ USER_SET ]\n");
+                let f = self.get(&format!("flags:{p}")).map(|f| format!(", flags=[ {f} ]")).unwrap_or_default();
+                out += &format!("        android.permission.{p}: granted={g}{f}\n");
             }
             out
         }
@@ -327,6 +359,14 @@ mod tests {
                 ["getprop", "ro.build.version.sdk"] => "34\n".into(),
                 ["dumpsys", "package", "com.example.app"] => self.dumpsys(),
                 ["dumpsys", "package", _] => "Unable to find package\n".into(),
+                ["pm", "set-permission-flags", "com.example.app", perm, "user-set", "user-fixed"] => {
+                    self.set(&format!("flags:{}", perm.trim_start_matches("android.permission.")), Some("USER_SET|USER_FIXED"));
+                    String::new()
+                }
+                ["pm", "clear-permission-flags", "com.example.app", perm, "user-set", "user-fixed"] => {
+                    self.set(&format!("flags:{}", perm.trim_start_matches("android.permission.")), None);
+                    String::new()
+                }
                 ["pm", verb, "com.example.app", perm] => {
                     let p = perm.strip_prefix("android.permission.").unwrap_or(perm);
                     // An app built before runtime permissions keeps what pm says.
@@ -458,9 +498,53 @@ mod tests {
     }
 
     #[test]
+    fn privacy_denies_resets_and_reads_each_permission_state() {
+        let g = guest();
+        let app = |action: &str, service: &str| json!({"action": action, "service": service, "bundle_id": "com.example.app"});
+        let cam = "android.permission.CAMERA";
+        let r = go(&g, "privacy", app("grant", "camera")).expect("grant");
+        assert_eq!(r["states"][cam], json!({"state": "granted", "granted": true, "flags": []}));
+        let r = go(&g, "privacy", app("deny", "camera")).expect("deny");
+        assert_eq!(
+            r["commands"],
+            json!([
+                format!("pm revoke com.example.app {cam}"),
+                format!("pm set-permission-flags com.example.app {cam} user-set user-fixed")
+            ])
+        );
+        assert_eq!(r["states"][cam], json!({"state": "denied", "granted": false, "flags": ["USER_SET", "USER_FIXED"]}));
+        assert_eq!((r["action"].clone(), r["granted"].clone()), (json!("deny"), json!(false)));
+        let r = go(&g, "privacy", app("reset", "camera")).expect("reset");
+        assert_eq!(r["states"][cam], json!({"state": "not_determined", "granted": false, "flags": []}));
+        // A read runs no command; without a service it reads every runtime permission the app has.
+        let before = g.log.borrow().len();
+        let r = go(&g, "privacy", json!({"action": "read", "bundle_id": "com.example.app"})).expect("read");
+        assert_eq!(r["commands"], json!([]));
+        assert_eq!(r["service"], "all");
+        assert_eq!(r["states"].as_object().map(|o| o.len()), Some(3), "{r}");
+        assert!(
+            g.log.borrow()[before..].iter().all(|l| l.starts_with("dumpsys") || l.starts_with("appops get") || l.starts_with("getprop"))
+        );
+        // The whole app's reset reaches every runtime permission.
+        go(&g, "privacy", app("grant", "all")).expect("grant all");
+        let r = go(&g, "privacy", app("reset", "all")).expect("reset all");
+        assert!(r["states"].as_object().expect("states").values().all(|s| s["state"] == "not_determined"), "{r}");
+        // A reading that didn't change is an error.
+        let inert = Guest { inert: true, ..guest() };
+        let e = go(&inert, "privacy", app("deny", "camera")).expect_err("inert");
+        assert_eq!(e, format!("{cam} reads not_determined after `deny` (wanted denied)"));
+    }
+
+    #[test]
     fn privacy_parameters_are_checked_before_the_device() {
         let p = |v: Value| parse("privacy", &v);
-        assert!(p(json!({"action": "allow", "service": "camera", "bundle_id": "a.b"})).expect_err("action").contains("grant or revoke"));
+        assert!(
+            p(json!({"action": "allow", "service": "camera", "bundle_id": "a.b"}))
+                .expect_err("action")
+                .contains("grant, revoke, deny, reset or read")
+        );
+        assert_eq!(p(json!({"action": "deny", "bundle_id": "a.b"})), Err("missing string parameter `service`".into()));
+        assert!(p(json!({"action": "read", "bundle_id": "a.b"})).is_ok(), "a read takes every service by default");
         assert!(
             p(json!({"action": "grant", "service": "motion", "bundle_id": "a.b"})).expect_err("motion").contains("no Android equivalent")
         );

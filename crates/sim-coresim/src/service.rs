@@ -1090,6 +1090,12 @@ impl Device {
         device_call!(self, "set privacy", setPrivacyAccessForService: &*rt::nsstring(service), bundleID: &*rt::nsstring(bundle_id), granted: granted)
     }
 
+    /// Returns a privacy permission to not determined for an app (`simctl privacy reset`), so its
+    /// next request prompts.
+    pub fn reset_privacy(&self, service: &str, bundle_id: &str) -> Result<()> {
+        device_call!(self, "reset privacy", resetPrivacyAccessForService: &*rt::nsstring(service), bundleID: &*rt::nsstring(bundle_id))
+    }
+
     /// Posts a Darwin notification inside the device.
     pub fn post_notification(&self, name: &str) -> Result<()> {
         device_call!(self, "post notification", postDarwinNotification: &*rt::nsstring(name))

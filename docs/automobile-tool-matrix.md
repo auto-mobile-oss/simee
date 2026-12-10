@@ -231,7 +231,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `run-as <pkg>` file ops: ls, cat, rm, mkdir, mv, tar (server/AndroidAppFileProvider.ts:165) | app file read, write, list, delete | `ls`, `read`, `write`, `rm`, `du`, `clear_container` | covered | |
 | `pm clear [--user N]` (daemon/sessionBroker/androidDeviceMutationResetPort.ts:650) | clearAppData | `clear_container` (Android: `pm_clear?`) | covered | |
 | `pm grant`, `pm revoke` (ctrlProxy/grantRecordAudioPermission.ts:44) | setAppPermissions | `privacy` | covered | |
-| `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (returns the read-back per permission) | partial: no read-only or reset action | #2470 |
+| `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (`action: read`, and each change's read-back per permission) | covered | #2470 |
 | `dumpsys package <pkg>` and `pm dump` for version, SDK, debuggable, signing, activities (features/observe/GetAppMetadata.ts:119; features/action/AndroidLaunchActivity.ts:179) | getAppInfo, inspectPackageSigning | `app_info` (version, SDK, debuggable or entitlements, signing, activities; native and stock) | covered |  |
 | `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | done: stock and native (get and set to verified; a user's selection, verify and reset are `pm`'s alone), e2e case and parity check | #2617 |
 | `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (no package kind) | gap | #2514 |
@@ -349,8 +349,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl ui <udid> content_size [cat]` (`utils/ios-cmdline-tools/iosSettings.ts:54`) | Dynamic Type read/set | `content_size` | partial: `size` set only, no read param in the table | unfiled |
 | `simctl ui <udid> increase_contrast [on\|off]` (`features/utility/AccessibilityDisplayPreferences.ts:394`) | increase contrast read/set | `increase_contrast`, `accessibility` (reads every field back) | covered | none |
 | `simctl privacy <udid> grant\|revoke <service> <bundle>` (`features/deviceCondition/iosSimulatorConditionInjectors.ts:251`) | permissions | `privacy` (`action(grant\|revoke)`, `service`, `bundle_id`) | covered | #2451 |
-| `simctl privacy <udid> reset all` (`daemon/sessionBroker/iosMinimalReset.ts:152`) | reset all permissions | `privacy` has no `reset` action | partial: no reset action | unverified (#2417 lists "permissions read and reset"; child not identified) |
-| `sqlite3 -readonly <TCC.db>` (`utils/ios-cmdline-tools/SimulatorTccSqliteClient.ts:501`) | read permission state | none (`privacy` writes only) | gap | unverified (#2417 "permissions read and reset") |
+| `simctl privacy <udid> reset all` (`daemon/sessionBroker/iosMinimalReset.ts:152`) | reset all permissions | `privacy {action: reset, service: all}` | covered | #2470 |
+| `sqlite3 -readonly <TCC.db>` (`utils/ios-cmdline-tools/SimulatorTccSqliteClient.ts:501`) | read permission state | `privacy {action: read}` (TCC.db and locationd's clients.plist read in process) | covered | #2470 |
 | `simctl push <udid> <bundle> <file>` (`utils/ios-cmdline-tools/SimCtlClient.ts:969`) | push notification payload | `push` | covered | #2451 |
 | `simctl status_bar <udid> override --time ...` (`features/utility/SimctlStatusBarController.ts:23`) | override status bar | `status_bar` | covered | #2451 |
 | `simctl status_bar <udid> clear` (`features/utility/SimctlStatusBarController.ts:60`) | clear overrides | `clear_status_bar` | covered | #2451 |
@@ -418,7 +418,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_click_focused_input` (Android WebSocketRequest.kt:307) | Click the focused input node | `act` with the key of observe's `focus` | partial: composed from `observe` and `act`; no single method | unverified |
 | `request_hit_test` (Android WebSocketRequest.kt:349) | Node at a screen point | `hit_test` | covered | - |
 | `request_launch_app` (iOS RequestType.swift:38) | Launch an app by bundle id | `launch` | covered | - |
-| `request_reset_permissions` (iOS RequestType.swift:41) | Reset an app's privacy permissions | `privacy` (grant, revoke) | partial: no reset action | #2470 |
+| `request_reset_permissions` (iOS RequestType.swift:41) | Reset an app's privacy permissions | `privacy {action: reset}` | covered | #2470 |
 | `request_rotate` (iOS RequestType.swift:44) | Rotate the device | `rotate` | covered | - |
 | `request_location` (iOS RequestType.swift:45) | Set the simulated location | `location` | covered | - |
 | `set_hinge_angle` (iOS RequestType.swift:46) | Set a foldable's hinge angle | `fold` | covered | - |
@@ -434,7 +434,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_settings_get / request_settings_put / request_settings_list` (Android WebSocketRequest.kt:373) | Read, write and list Android settings by namespace | none (`exec` running `settings`) | gap | #2444 |
 | `install_ca_cert / install_ca_cert_from_path / remove_ca_cert` (Android WebSocketRequest.kt:402) | Install and remove a user or system CA certificate | `cert_install`, `cert_remove`, `certs` | covered | - |
 | `get_device_owner_status` (Android WebSocketRequest.kt:428) | Whether CtrlProxy is device owner (for CA install) | none | not needed: it gates CtrlProxy's device-admin cert install; `cert_install` writes the system store as root | - |
-| `get_permission` (Android WebSocketRequest.kt:432) | Read (or request) one runtime permission's state | `privacy` (grant, revoke only) | partial: no read | #2470 |
+| `get_permission` (Android WebSocketRequest.kt:432) | Read (or request) one runtime permission's state | `privacy {action: read}` | covered (read; requesting is the app's) | #2470 |
 | `get_current_focus` (Android WebSocketRequest.kt:444; iOS RequestType.swift:55) | Current accessibility focus | `observe` (frame `focus`) | covered | - |
 | `get_traversal_order` (Android WebSocketRequest.kt:448; iOS RequestType.swift:56) | Accessibility traversal order | `observe` (node `order`) | covered | - |
 | `add_highlight` (Android WebSocketRequest.kt:456; iOS RequestType.swift:57) | Draw a highlight over the screen | `highlight` (host-drawn shapes: `rect`, `circle`, `hand_drawn_circle`, `label`) | covered: the method exists; its desktop check is open | #2525 |

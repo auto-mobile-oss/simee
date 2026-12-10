@@ -1187,16 +1187,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "privacy",
-        "device, action(grant|revoke), service, bundle_id; iOS: set?",
-        "Privacy permission. iOS: service is one of simee's names (all, calendar, contacts, contacts-limited, \
+        "device, action(grant|revoke|deny|reset|read), service?, bundle_id; iOS: set?",
+        "Privacy permission (#2470): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
+         prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
+         action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
+         doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
+         denied), reset through its reset call; read from the device's TCC.db access rows (auth_value) and locationd's \
+         clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
+         its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
          bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
          errors with that list. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
-         (`appops set ... allow|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, \
-         app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
+         (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
+         `pm clear-permission-flags` with the same flags after `pm revoke`; read and a whole-app reset cover every runtime \
+         permission in `dumpsys package`; returns {bundle_id, service, action, granted, target_sdk, permissions: {name: granted}, \
+         states: {name: {state, granted, flags}}, app_ops: {op: mode}, commands} as read back (docs/api.md \"Android settings\")",
     ),
     (
         "push",
@@ -7607,6 +7615,8 @@ pub(crate) mod tests {
             "motion_trace" => vec![("duration_ms", json!(1))],
             // `usage | android_keycode`: a HID usage Android has a key for (Return), not the dummy 1.
             "key" => vec![("usage", json!(0x28))],
+            // `service` is required by every action but `read`, whose default is the whole app.
+            "privacy" => vec![("action", json!("read"))],
             // `path | existing`: a package the fake's `pm install-existing` knows, not the dummy path (no file).
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it

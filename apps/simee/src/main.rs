@@ -1143,7 +1143,8 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Grant or revoke a privacy permission for an app (photos, camera, contacts, all, ...).
+    /// Grant, revoke, deny, reset or read a privacy permission for an app (photos, camera, contacts,
+    /// all, ...); read prints each service's state as JSON.
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
     /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
@@ -3221,7 +3222,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pull_file", params)?)?)?;
         }
         Cmd::Privacy { device, action, service, bundle_id } => {
-            drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
+            let r = call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?;
+            if action == "read" {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            }
         }
         Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
             let params = json!({"device": device, "action": action, "namespace": namespace, "key": key, "value": value, "user": user, "backend": backend});

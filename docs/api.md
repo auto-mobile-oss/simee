@@ -419,7 +419,7 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `appearance` | Android, iOS | device, mode; iOS: set? | Light or dark UI |
 | `location` | Android, iOS | device, latitude, longitude; iOS: set? | Simulated location |
 | `location_route` | Android, iOS | device, action?(start\|pause\|resume\|stop\|status), gpx? \| kml? \| points?, speed? \| timestamps?, rate?, loop?, interval_ms?, wait?; iOS: set? | Play a route as timed location updates (#191): gpx or kml (the document, or a path to it) or points ([[latitude, longitude, altitude?]] or {latitude, longitude, altitude?, time_s?} objects), paced at speed m/s or by the route's own timestamps (the default; rate scales them), an update every interval_ms (100-60000, 1000 by default) on deadlines, looped if loop. iOS: each update is `location`; Android: the console's `geo fix` with altitude and speed. Starting returns once the first update reached the device and replaces a route already playing there; the route then plays in this process (wait: true plays it in the call). pause (one standing update), resume, stop, and status (the default without a route) return {state: playing\|paused\|finished\|stopped\|failed\|idle, progress, elapsed_s, duration_s, lap, distance_m, total_distance_m, updates, fix} |
-| `privacy` | Android, iOS | device, action(grant\|revoke), service, bundle_id; iOS: set? | Privacy permission. iOS: service is one of simee's names (all, calendar, contacts, contacts-limited, location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name errors with that list. Android: service is camera, microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that the app requests are changed with `pm grant\|revoke`, or, for an app that targets an API before 23, with their app-ops (`appops set ... allow\|ignore`); returns {bundle_id, service, granted, target_sdk, permissions: {name: granted}, app_ops: {op: mode}, commands} as read back (docs/api.md "Android settings") |
+| `privacy` | Android, iOS | device, action(grant\|revoke\|deny\|reset\|read), service?, bundle_id; iOS: set? | Privacy permission (#2470): grant, revoke, deny (denied with no prompt), reset (not determined: the next request prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every action reads back and returns states: {name: {state: granted\|denied\|limited\|not_determined, ...}}; a change that doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's denied), reset through its reset call; read from the device's TCC.db access rows (auth_value) and locationd's clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name errors with that list. Android: service is camera, microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that the app requests are changed with `pm grant\|revoke`, or, for an app that targets an API before 23, with their app-ops (`appops set ... allow\|ignore\|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset `pm clear-permission-flags` with the same flags after `pm revoke`; read and a whole-app reset cover every runtime permission in `dumpsys package`; returns {bundle_id, service, action, granted, target_sdk, permissions: {name: granted}, states: {name: {state, granted, flags}}, app_ops: {op: mode}, commands} as read back (docs/api.md "Android settings") |
 | `push` | Android, iOS | device, bundle_id, payload; iOS: set? | Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM |
 | `status_bar` | Android, iOS | device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?; iOS: set? | Override status bar. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name) |
 | `clear_status_bar` | Android, iOS | device; iOS: set? | Remove status bar overrides (Android: leaves demo mode) |
@@ -684,7 +684,8 @@ set and Android ignores it. The mappings live in `crates/sim-core/src/android_se
 
 `cmd uimode night` is read after the change and must say the mode that was set.
 
-`privacy` maps an iOS service to the runtime permissions an app asks for. Only the permissions the
+`privacy` maps an iOS service to the runtime permissions an app asks for (its actions on both
+platforms are below the Android details). Only the permissions the
 app's manifest requests are changed (`dumpsys package` says which); a service none of whose
 permissions the app requests is an error. A permission's full name (`android.permission.CAMERA`, or
 an app's own) is taken as it is.
@@ -709,9 +710,37 @@ holds its permissions from install, so `pm` can't change them: for it `privacy` 
 instead (`appops set <package> <op> allow|ignore`; `CAMERA`, `RECORD_AUDIO`, `FINE_LOCATION`,
 `COARSE_LOCATION`, `READ_CONTACTS`, `WRITE_CONTACTS`, `READ_CALENDAR`, `WRITE_CALENDAR`,
 `READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `POST_NOTIFICATION`). The result
-is `{bundle_id, service, granted, target_sdk, permissions: {name: granted}, app_ops: {op: mode},
-commands}`: each requested permission's `granted=` and each app-op's mode in force (the uid's where
-one is set, else the package's; `default` with no entry) after the change.
+is `{bundle_id, service, action, granted, target_sdk, permissions: {name: granted}, states: {name:
+{state, granted, flags}}, app_ops: {op: mode}, commands}`: each requested permission's `granted=`,
+its state and its runtime flags, and each app-op's mode in force (the uid's where one is set, else
+the package's; `default` with no entry) after the change.
+
+`privacy`'s actions (#2470), on both platforms:
+
+| `action` | Android | iOS | Reads back as |
+| --- | --- | --- | --- |
+| `grant` | `pm grant` | CoreSimulator's `setPrivacyAccessForService:` | `granted` |
+| `revoke` | `pm revoke` | the same call, not granted | iOS `denied`; Android `not_determined` unless the user had decided |
+| `deny` | `pm revoke`, then `pm set-permission-flags <pkg> <perm> user-set user-fixed` (no dialog; only Settings can grant it) | the same as `revoke` (TCC's `denied`: the app sees `.denied`, no alert) | `denied` |
+| `reset` | `pm revoke`, then `pm clear-permission-flags <pkg> <perm> user-set user-fixed` (the next request shows the dialog) | CoreSimulator's `resetPrivacyAccessForService:` (the next request shows the alert) | `not_determined` |
+| `read` | `dumpsys package` and `appops get` only | the stores below only | as it is |
+
+`service` is required but for `read`, which reads `all` without one. On Android `read` and a
+`reset` of `all` cover every runtime permission the app has in `dumpsys package`, its own included.
+A legacy app's `deny` sets its app-ops `ignore` and `reset` sets them `default`. A runtime
+permission is `granted` when `granted=true`, `denied` when not granted with `USER_SET`,
+`USER_FIXED`, `POLICY_FIXED` or `SYSTEM_FIXED` in its flags, and `not_determined` otherwise.
+
+On iOS each result is `{bundle_id, service, action, granted, states}`, the states read in process
+(no `sqlite3` or `plutil`): TCC services from the device's `Library/TCC/TCC.db` `access` rows for
+the app (`auth_value` 0 `denied`, 2 `granted`, 3 `limited`, no row `not_determined`), keyed by
+simee's names, with a row simee has no name for keyed by its `kTCCService…` identifier (`grant all`
+writes one `kTCCServiceAll` row, which stands for every service without a row of its own: those
+read its state with `via: "kTCCServiceAll"`); `location`
+and `location-always` from locationd's `Library/Caches/locationd/clients.plist` (`authorization`
+1 `denied`, 2 when in use, 4 always, none `not_determined`; `location-always` held only when in use
+reads `limited`). A change to one service that doesn't read back as the table says within 3 seconds
+is an error.
 
 `content_size` sets `settings put system font_scale`. iOS's default size, `large`, is Android's
 1.0; Android's own steps follow, and the three largest accessibility sizes share 2.0, the most

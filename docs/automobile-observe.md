@@ -37,7 +37,7 @@ storage, system and gesture. This table takes them in that order.
 | Clipboard (`request_clipboard`) | `clipboard_get`, `clipboard_set`: emu's clipboard pipe | today |
 | Rotate, shake, location, fingerprint | `rotate`, `shake`, `location` and `location_route`, `biometric`: emu's console (`console` sends any other console command) | today |
 | Settings (`request_settings_get`, `put`, `list`) | `exec` running `settings`; `accessibility`, `locale`, `display_density` and `appearance` for the common ones | today (no dedicated settings method) |
-| Permissions (`get_permission`) | `privacy` grants and revokes; reading one permission's state is `exec` running `dumpsys package` | today (grant and revoke) |
+| Permissions (`get_permission`) | `privacy` grants, revokes, denies, resets and reads (`action: read`, #2470) | today |
 | Launch, packages (`request_launch_intent`, `request_installed_packages`, `request_package_info`) | `launch`, `terminate`, `apps`, `install`, `uninstall` | today |
 | Device info (`request_device_info`) | `info`, `screen`, `devices` | today |
 | Preferences and DataStore (`get_preferences`, `set_preference`, `get_data_store`, ...) | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch` (SharedPreferences and DataStore) | today |

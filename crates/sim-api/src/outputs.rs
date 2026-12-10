@@ -695,8 +695,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "privacy",
-        "null | {bundle_id: string, service: string, granted: boolean, target_sdk: number|null, permissions: {*: boolean|null}, \
-         app_ops: {*: string|null}, commands: [string]}",
+        "{bundle_id: string, service: string, action: \"grant\"|\"revoke\"|\"deny\"|\"reset\"|\"read\", granted: boolean, \
+         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"not_determined\", service?: string, auth_value?: number|null, \
+         authorization?: number|null, granted?: boolean|null, flags?: [string]}}, target_sdk?: number|null, \
+         permissions?: {*: boolean|null}, app_ops?: {*: string|null}, commands?: [string]}",
     ),
     ("push", "null"),
     ("status_bar", "null"),
