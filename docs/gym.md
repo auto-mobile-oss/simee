@@ -1,7 +1,7 @@
 # Agent gym tasks
 
 A gym task is one YAML file: what the agent is asked, how the device starts, how long the agent has
-and how success is decided. `sim_core::gym::task` parses and validates it with no device; every
+and how success is decided. `sim_plan::gym::task` parses and validates it with no device; every
 error names the line and column it is about. Design and the reasons for the shape:
 [research/agent-gym.md](research/agent-gym.md) (epic #2567).
 

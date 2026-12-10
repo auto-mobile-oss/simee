@@ -34,7 +34,7 @@ so it can flag that before the bump ships.
 | --- | --- | --- |
 | Observe frames, one format on both platforms, a byte-defined hash and window diffs | `docs/observe.md`, `crates/sim-a11y/src/wire.rs` (`Frame::diff`), `a11y/ios_wire.rs` (#2113, #2180) | The tree each step is judged on. `Frame::diff` diffs two reads of one device; across devices node `key`s don't match (below) |
 | Screenshots, raw or PNG, color-blindness simulation | `screenshot` in `docs/api.md` (`format: raw`, #121) | The pixels for the perceptual diff |
-| Plans: parse, validate, map steps to methods; run them under a lease | #2467 (`sim_core::plan`), #2468 (`plan_run`), `docs/design/session-broker.md` "Plans" | The input. A plan run already keeps per-step timing and failure artifacts |
+| Plans: parse, validate, map steps to methods; run them under a lease | #2467 (`sim_plan::plan`), #2468 (`plan_run`), `docs/design/session-broker.md` "Plans" | The input. A plan run already keeps per-step timing and failure artifacts |
 | Recording export as a plan | #2500 (`recording_export {format: "plan"}`) | A person records once on one device; the export is the plan the matrix runs |
 | Sessions, leases, requirements, pools, reset, journal | #2465, #2461, #2466, #2464, #2462; `docs/design/session-broker.md` | One session per matrix cell; reset between cells; every setting the run changes reverts |
 | Golden clones | `docs/farm.md` "Goldens", `docs/farm-android.md` "Golden user data per system image", #1100 | Every cell starts from a byte-identical settled device of its image or runtime |
@@ -214,24 +214,24 @@ All engines take normalized artifacts of two cells (or two repeats of one) and r
 a severity, the step, and the evidence paths. Each is pure Rust in `sim-core` with unit tests on
 fixtures; the API method only loads files and calls them.
 
-- **Tree** (`sim_core::diff::tree`): match nodes across devices GumTree-style. Anchor first on exact
+- **Tree** (`sim_plan::diff::tree`): match nodes across devices GumTree-style. Anchor first on exact
   `identifier` / `resource-id` matches, then on (role, label) pairs that are unique in the window,
   then propagate to parents and children. Report unmatched nodes as added or missing, matched nodes
   whose label, value, enabled, checked or role changed as changed, and matched nodes whose normalized
   bounds moved past a tolerance as moved. Window level: an extra or missing window (a dialog, an IME),
   a different focus. `wire::Frame::diff` stays the within-device diff it is.
-- **Pixels** (`sim_core::diff::pixels`): a pixelmatch-style YIQ test with anti-alias detection over
+- **Pixels** (`sim_plan::diff::pixels`): a pixelmatch-style YIQ test with anti-alias detection over
   RGBA (the `Frame` type already in `sim-core`), grouped into connected regions, each region mapped
   to the deepest tree node whose bounds contain it, so a report says "the Total row" rather than
   "pixels at 412,1880". An SSIM score per region decides "rendering noise" against "content". No
   dependency is needed; if one is, it goes in the root `[workspace.dependencies]` with
   `default-features = false`.
-- **Traffic** (`sim_core::diff::traffic`): per step, the set of (method, host, path template,
+- **Traffic** (`sim_plan::diff::traffic`): per step, the set of (method, host, path template,
   outcome class) per app. Findings: a request that succeeded in the baseline and failed or never
   completed in the cell; a request present in one cell only; any flow from the app to a private,
   link-local, unique-local or multicast address, or a `.local` name, labeled "local network" with
   the Android 17 and iOS consequences above.
-- **Dialogs** (`sim_core::diff::dialogs`): the sequence of system alerts per step as #2449 reads them
+- **Dialogs** (`sim_plan::diff::dialogs`): the sequence of system alerts per step as #2449 reads them
   (kind, title, buttons), diffed as sequences. A permission prompt that appears only on one cell is a
   finding; the plan's own answers to prompts are part of the plan.
 - **Logs and crashes**: a crash, ANR or tombstone in one cell and not the baseline; a normalized
@@ -330,13 +330,13 @@ renderers (`docs/research/renderers.md`), which the SSIM grouping is meant to ab
 
 ## Proposed issues
 
-1. **sim-core: match and diff observe trees across devices.** Add `sim_core::diff::tree`, which
+1. **sim-core: match and diff observe trees across devices.** Add `sim_plan::diff::tree`, which
    matches two observe frames' nodes by identifier, resource id and unique (role, label) pairs, then
    by parents and children, and reports added, missing, changed and moved nodes and window-level
    differences. Android's runtime keys are not used. Unit tests on frames from API 36, API 37 and an
    iOS runtime. Related #2113, #2180.
 2. **sim-core: perceptual screenshot diff with regions mapped to tree nodes.** Add
-   `sim_core::diff::pixels`: a YIQ per-pixel test with anti-alias detection, connected regions, an
+   `sim_plan::diff::pixels`: a YIQ per-pixel test with anti-alias detection, connected regions, an
    SSIM score per region, masks from system windows and masked nodes, and each region named by the
    deepest node that contains it. Pure Rust over `Frame`, unit tested on captured screenshots.
 3. **sim-core: differential run spec, normalization rules and the report model.** Parse and

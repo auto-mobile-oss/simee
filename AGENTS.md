@@ -164,6 +164,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-coresim`: the iOS service boundary: devices, display, HID (Objective-C FFI); modules in [crates/sim-coresim/MAP.md](crates/sim-coresim/MAP.md).
 - `crates/sim-body`: the 3D device bodies and scenes: body table and meshes, scene, hinges, finishes, environment, brand mark; above `sim-core`; modules in [crates/sim-body/MAP.md](crates/sim-body/MAP.md).
 - `crates/sim-recording`: recordings on disk and their playback: store, manifest, tracks, timeline, WebM and fragmented MP4; above `sim-core`; modules in [crates/sim-recording/MAP.md](crates/sim-recording/MAP.md).
+- `crates/sim-plan`: spec documents read from YAML: AutoMobile plans mapped to API calls, the agent gym's task files, differential-testing specs and diffs; above `sim-core`; modules in [crates/sim-plan/MAP.md](crates/sim-plan/MAP.md).
 - `crates/sim-debug`: host-side introspection: process tree, sockets, traffic, containers, crash reports (no FFI); modules in [crates/sim-debug/MAP.md](crates/sim-debug/MAP.md).
 - `crates/sim-netshape`: no-root network shaping: the injected shaper, proxies, mock rules and breakpoints; modules in [crates/sim-netshape/MAP.md](crates/sim-netshape/MAP.md).
 - `crates/sim-audio`: driverless per-device audio capture, mute, route and volume; modules in [crates/sim-audio/MAP.md](crates/sim-audio/MAP.md).

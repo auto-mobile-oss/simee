@@ -1,0 +1,29 @@
+[package]
+name = "simee-plan"
+description = "Spec documents read from YAML with line and column errors: AutoMobile plans mapped to API calls, the agent gym's task files, and the differential-testing matrix, tree, pixel and report diffs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "testing"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
+
+[lib]
+doctest = false
+
+[dependencies]
+sim-a11y.workspace = true
+sim-core.workspace = true
+# `diff::spec`: cell and node patterns.
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `plan`, `gym::task` and `diff::spec`: YAML with the position of each node.
+serde-saphyr = { workspace = true }
+
+[lints]
+workspace = true

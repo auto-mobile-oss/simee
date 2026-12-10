@@ -465,6 +465,39 @@ What this says:
 - An edit in what stays in `sim-core` costs the same as before: `simee-trace` is below it and
   compiles for neither.
 
+## Split step: spec documents (#2633)
+
+`plan`, `gym` and `diff` (4,872 lines with their tests and `tests/plan_corpus/`) moved from `simee-core`
+to `simee-plan`, above it. The scan finds nothing in `simee-core` and no other crate using them, and
+they use only `a11y`, `frame`, `form_factor` and `platform`, so no caller changed and `simee-core`
+loses its `serde-saphyr` dependency (the desktop's and the website's lock files drop it and four
+crates only it pulled in). The `diff` tests still read `sim-core/testdata/observe/`, which
+`simee-a11y`'s tests read too.
+
+Measured 2026-12-10 in a 4-CPU Linux VM (a Hive worker, rustc 1.99.1, mold), idle otherwise, not the
+quiet-host protocol, so these never enter [benchmarks.md](benchmarks.md). "Before" is `f59aa881`,
+"after" is the same commit with this change; each has its own empty target directory;
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace --no-run -j 2 --timings`, one clean
+run each, then three rounds of a one-line change (the wall time of the rebuild; medians, rounds in
+brackets).
+
+| Measure | Before | After |
+|---|---|---|
+| `sim-core` source lines (tests included) | 87,086 | 82,218 (`sim-plan`: 4,872) |
+| `simee-core` lib compile in the clean build | 28.2 s | 20.1 s |
+| `simee-core` test unit in the clean build | 46.7 s | 44.7 s |
+| Total CPU of the clean build (`--timings`) | 782 s | 763 s |
+| Clean build wall (one run each) | 392 s | 384 s |
+| One-line change in `sim-core`'s `lib.rs` | 224.1 s [221.9-231.5], 21 crates | 227.0 s [221.7-233.0], 22 crates |
+| One-line change in the moved code (`plan`) | 229.8 s [228.5-231.3], 21 crates | 6.4 s [6.3-6.5] (2 rounds), 1 crate |
+
+What this says: a change to the plan, gym or diff code stops recompiling `simee-core` and its 20
+dependents (-97% wall). The clean build gets 1.4% cheaper in CPU and the lib `simee-core` hands to
+`simee-api` and the rest builds 8 s sooner. Edits to what stays in `simee-core` cost the same within
+noise, plus the one new crate that depends on it, as the earlier steps found. The third `plan` round
+for "after" is missing: the first round after the `lib.rs` rounds also rebuilt everything (reverting
+`lib.rs`), so it is left out.
+
 ## Split result: rebuild time before and after (#2641)
 
 Status: **not published, not the quiet-host protocol.** Measured 2026-12-09 in a 4-CPU, 3.8 GiB Linux VM (a Hive worker, x86_64,

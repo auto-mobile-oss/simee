@@ -49,8 +49,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_saphyr::{Location, Spanned};
 
-use crate::form_factor::{FormFactor, Kind};
-use crate::platform::Platform;
+use sim_core::form_factor::{FormFactor, Kind};
+use sim_core::platform::Platform;
 
 /// The most repeats a cell may ask for.
 pub const MAX_REPEAT: u32 = 20;
