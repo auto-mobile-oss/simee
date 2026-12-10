@@ -661,19 +661,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A booted device back at its baseline between sessions, in place (#2464).
     (
         "reset",
-        "device, action?(capture|apply|status|forget), keep?; iOS: set?",
+        "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
          provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
          `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
-         adb's `settings`); keep lists apps left alone (never uninstalled or cleared, as a test driver). A step that fails \
+         adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
+         never uninstalled or cleared, and on Android their settings rows stay as they are (their entries in \
+         enabled_accessibility_services, enabled_input_methods and the other component lists, and the rows that go with them: \
+         accessibility_enabled, default_input_method, selected_input_method_subtype). A step that fails \
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
          cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
-         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
-         `forget` drops the record. Every changed row is restored, not only those a session changed: a restore \
+         `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
+         as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
+         `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
          scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
@@ -4589,15 +4594,20 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
-    let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
+    // A deleted or erased device's reset baseline too: what the old device held is no baseline for
+    // the wiped one or a new device of the same id (#3097).
+    let deleted = matches!(method, "delete" | "erase").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
     // An erased or deleted device's kept frame goes too: it showed what was wiped (#1351).
     let thumbnail = if matches!(method, "delete" | "erase") { crate::thumbnail::file_of(s, p) } else { None };
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
     // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
     if let (Some(id), true) = (deleted, outcome.is_ok()) {
-        crate::finish::forget(&id);
-        crate::highlight::forget(&id);
+        crate::device_reset::forget(&id);
+        if method == "delete" {
+            crate::finish::forget(&id);
+            crate::highlight::forget(&id);
+        }
     }
     if outcome.is_ok() {
         crate::thumbnail::forget(thumbnail);

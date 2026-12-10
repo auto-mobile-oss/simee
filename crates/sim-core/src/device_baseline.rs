@@ -4,9 +4,11 @@
 //! keeps the record in `<simee state>/baselines/<platform>/<device>.json` and carries out the plan.
 //!
 //! The plan: an app installed since the capture is uninstalled, a baseline app still installed has
-//! its data cleared (unless `keep` names it), a baseline app that is gone is reported (a reset
-//! can't reinstall it), and each settings row that changed is put back, one added since is deleted.
-//! Only the namespaces the baseline holds are compared.
+//! its data cleared, a baseline app that is gone is reported (a reset can't reinstall it), and each
+//! settings row that changed is put back, one added since is deleted. Only the namespaces the
+//! baseline holds are compared. [`Keep`]'s apps (the AutoMobile driver by default, #3097) are left
+//! alone, and so are their settings rows: their entries in a component list such as
+//! `enabled_accessibility_services`, and the rows that go with them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +89,10 @@ pub struct Plan {
     pub delete: Vec<Delete>,
     /// System-managed rows that differ, left alone (`namespace/key`).
     pub ignored: Vec<String>,
+    /// Installed apps `keep` left alone (the AutoMobile driver among them by default).
+    pub kept_apps: Vec<String>,
+    /// Rows that differ but are a kept app's, left as they are (`namespace/key`).
+    pub kept_rows: Vec<String>,
 }
 
 impl Plan {
@@ -96,43 +102,157 @@ impl Plan {
     }
 }
 
-/// The plan from `baseline` to `now`. `keep` names apps left alone: never uninstalled, their data
-/// never cleared (a test driver's own app).
-pub fn plan(baseline: &Baseline, now: &State, keep: &BTreeSet<String>) -> Plan {
+/// The AutoMobile driver (CtrlProxy): its Android APK's package (an accessibility service, input
+/// method and device admin in one), and on iOS its host app, whose XCTest runners (one per form
+/// factor, `<id>.uitests.xctrunner`, `<id>.tv.uitests.xctrunner`, ...) carry it as a prefix.
+pub const AUTOMOBILE_DRIVER: &str = "dev.jasonpearson.automobile.ctrlproxy";
+
+/// The driver's ids before its rename to CtrlProxy: the Android package and the iOS host app.
+pub const AUTOMOBILE_DRIVER_LEGACY: [&str; 2] =
+    ["dev.jasonpearson.automobile.accessibilityservice", "dev.jasonpearson.automobile.XCTestServiceApp"];
+
+/// Whether `app` is the AutoMobile driver or one of its runners: `reset` keeps it by default, as
+/// uninstalling it or clearing its data ends the session it serves.
+pub fn is_automobile_driver(app: &str) -> bool {
+    app.strip_prefix(AUTOMOBILE_DRIVER).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        || AUTOMOBILE_DRIVER_LEGACY.contains(&app)
+}
+
+/// The apps a reset leaves alone: never uninstalled, their data never cleared, and their settings
+/// rows ([`ANDROID_COMPONENT_LISTS`], [`ANDROID_COMPONENT_ROWS`], [`ANDROID_COMPONENT_PEERS`]) left as
+/// they are now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// Named by the caller (a test driver's own app).
+    pub apps: BTreeSet<String>,
+    /// The AutoMobile driver too ([`is_automobile_driver`]); the default.
+    pub driver: bool,
+}
+
+impl Keep {
+    pub fn contains(&self, app: &str) -> bool {
+        self.apps.contains(app) || (self.driver && is_automobile_driver(app))
+    }
+
+    /// Whether `component` (`package/class`, an input method's with `;subtype` after it) is a kept app's.
+    fn owns(&self, component: &str) -> bool {
+        component.split_once('/').is_some_and(|(package, _)| self.contains(package))
+    }
+}
+
+/// Android settings rows holding a `:`-separated list of components: a kept app's entries stay as
+/// they are now, every other entry goes back to the baseline's.
+pub const ANDROID_COMPONENT_LISTS: &[(&str, &str)] = &[
+    ("secure", "enabled_accessibility_services"),
+    ("secure", "touch_exploration_granted_accessibility_services"),
+    ("secure", "accessibility_button_targets"),
+    ("secure", "accessibility_shortcut_target_service"),
+    ("secure", "enabled_input_methods"),
+];
+
+/// Android settings rows naming one component: one naming a kept app's, at the capture or now, is
+/// left as it is.
+pub const ANDROID_COMPONENT_ROWS: &[(&str, &str)] = &[("secure", "default_input_method")];
+
+/// Rows that go with a component row (`namespace`, the component row, its peer): a peer is left as
+/// it is while its component row names a kept app's component, at the capture or now (the
+/// accessibility switch with the enabled services, the input method's subtype with the input method).
+pub const ANDROID_COMPONENT_PEERS: &[(&str, &str, &str)] = &[
+    ("secure", "enabled_accessibility_services", "accessibility_enabled"),
+    ("secure", "default_input_method", "selected_input_method_subtype"),
+];
+
+fn is_component_list(namespace: &str, key: &str) -> bool {
+    ANDROID_COMPONENT_LISTS.iter().any(|(n, k)| *n == namespace && *k == key)
+}
+
+/// A row's components, empty for a missing or null row.
+fn components(value: Option<&Option<String>>) -> Vec<&str> {
+    value.and_then(Option::as_deref).map(|v| v.split(':').filter(|c| !c.is_empty()).collect()).unwrap_or_default()
+}
+
+/// Whether a row names a kept app's component, at the capture (`was`) or now (`is`).
+fn names_kept(keep: &Keep, was: Option<&Option<String>>, is: Option<&Option<String>>) -> bool {
+    components(was).into_iter().chain(components(is)).any(|c| keep.owns(c))
+}
+
+/// Whether the row `key` is a kept app's own, left as it is: a single component row or a peer.
+fn kept_row(keep: &Keep, namespace: &str, key: &str, was: &Rows, is: &Rows) -> bool {
+    let single = ANDROID_COMPONENT_ROWS.iter().any(|(n, k)| *n == namespace && *k == key);
+    if single && names_kept(keep, was.get(key), is.get(key)) {
+        return true;
+    }
+    ANDROID_COMPONENT_PEERS
+        .iter()
+        .filter(|(n, _, peer)| *n == namespace && *peer == key)
+        .any(|(_, row, _)| names_kept(keep, was.get(*row), is.get(*row)))
+}
+
+/// Whether a row differs between the capture and now (a null row that is now absent doesn't).
+fn differs(was: Option<&Option<String>>, is: Option<&Option<String>>) -> bool {
+    !(was == is || (matches!(was, Some(None)) && is.is_none()))
+}
+
+/// The plan from `baseline` to `now`, leaving `keep`'s apps and their settings rows alone.
+pub fn plan(baseline: &Baseline, now: &State, keep: &Keep) -> Plan {
     let mut plan = Plan {
-        uninstall: now.apps.difference(&baseline.apps).filter(|a| !keep.contains(*a)).cloned().collect(),
-        clear: baseline.apps.intersection(&now.apps).filter(|a| !keep.contains(*a)).cloned().collect(),
+        uninstall: now.apps.difference(&baseline.apps).filter(|a| !keep.contains(a)).cloned().collect(),
+        clear: baseline.apps.intersection(&now.apps).filter(|a| !keep.contains(a)).cloned().collect(),
         missing: baseline.apps.difference(&now.apps).cloned().collect(),
+        kept_apps: now.apps.iter().filter(|a| keep.contains(a)).cloned().collect(),
         ..Plan::default()
     };
     let empty = Rows::new();
-    for (namespace, was) in &baseline.settings {
-        let is = now.settings.get(namespace).unwrap_or(&empty);
-        for (key, value) in was {
+    for (namespace, was_rows) in &baseline.settings {
+        let is_rows = now.settings.get(namespace).unwrap_or(&empty);
+        let keys: BTreeSet<&String> = was_rows.keys().chain(is_rows.keys()).collect();
+        for key in keys {
+            let (was, is) = (was_rows.get(key), is_rows.get(key));
+            let row = || format!("{namespace}/{key}");
             if system_managed(namespace, key) {
-                if is.get(key) != Some(value) && !(value.is_none() && !is.contains_key(key)) {
-                    plan.ignored.push(format!("{namespace}/{key}"));
+                if differs(was, is) {
+                    plan.ignored.push(row());
                 }
                 continue;
             }
-            match (value, is.get(key)) {
-                // The same row, or a null row that is now absent (the provider can't put null).
-                (v, Some(n)) if v == n => {}
-                (None, None) => {}
-                (Some(v), _) => plan.put.push(Put { namespace: namespace.clone(), key: key.clone(), value: v.clone() }),
-                (None, Some(_)) => plan.delete.push(Delete { namespace: namespace.clone(), key: key.clone() }),
-            }
-        }
-        for key in is.keys().filter(|k| !was.contains_key(*k)) {
-            if system_managed(namespace, key) {
-                plan.ignored.push(format!("{namespace}/{key}"));
+            if kept_row(keep, namespace, key, was_rows, is_rows) {
+                if differs(was, is) {
+                    plan.kept_rows.push(row());
+                }
                 continue;
             }
-            plan.delete.push(Delete { namespace: namespace.clone(), key: key.clone() });
+            let target = if is_component_list(namespace, key) {
+                // The baseline's entries but a kept app's, and the kept apps' entries as they are now.
+                let mut list: Vec<&str> = components(was).into_iter().filter(|c| !keep.owns(c)).collect();
+                list.extend(components(is).into_iter().filter(|c| keep.owns(c)));
+                let now_list = components(is);
+                if list.iter().collect::<BTreeSet<_>>() == now_list.iter().collect::<BTreeSet<_>>() {
+                    // As it is now only because of a kept app's entries.
+                    if differs(was, is) {
+                        plan.kept_rows.push(row());
+                    }
+                    continue;
+                }
+                match (list.is_empty(), was) {
+                    (true, Some(Some(_))) => Some(Some(String::new())),
+                    (true, _) => None,
+                    (false, _) => Some(Some(list.join(":"))),
+                }
+            } else {
+                was.cloned()
+            };
+            match (target, is) {
+                (Some(v), Some(n)) if v == *n => {}
+                (Some(None) | None, None) => {}
+                (Some(Some(v)), _) => plan.put.push(Put { namespace: namespace.clone(), key: key.clone(), value: v }),
+                (Some(None) | None, Some(_)) => plan.delete.push(Delete { namespace: namespace.clone(), key: key.clone() }),
+            }
         }
     }
+    plan.put.sort_by(|a, b| (&a.namespace, &a.key).cmp(&(&b.namespace, &b.key)));
     plan.delete.sort_by(|a, b| (&a.namespace, &a.key).cmp(&(&b.namespace, &b.key)));
     plan.ignored.sort();
+    plan.kept_rows.sort();
     plan
 }
 
@@ -151,6 +271,11 @@ mod tests {
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// `apps` kept, and the driver too.
+    fn keep(apps: &[&str]) -> Keep {
+        Keep { apps: set(apps), driver: true }
     }
 
     fn rows(items: &[(&str, Option<&str>)]) -> Rows {
@@ -173,7 +298,7 @@ mod tests {
     #[test]
     fn apps_installed_since_are_uninstalled_baseline_apps_cleared_and_gone_ones_reported() {
         let now = State { apps: set(&["com.base.a", "com.driver", "com.new.x", "com.new.y"]), settings: baseline().settings };
-        let p = plan(&baseline(), &now, &set(&["com.driver"]));
+        let p = plan(&baseline(), &now, &keep(&["com.driver"]));
         assert_eq!(p.uninstall, ["com.new.x", "com.new.y"]);
         assert_eq!(p.clear, ["com.base.a"], "the kept driver's data is left alone");
         assert_eq!(p.missing, ["com.base.b"]);
@@ -184,7 +309,7 @@ mod tests {
     #[test]
     fn a_kept_app_installed_since_stays() {
         let now = State { apps: set(&["com.base.a", "com.base.b", "com.driver", "com.tool"]), settings: baseline().settings };
-        let p = plan(&baseline(), &now, &set(&["com.tool"]));
+        let p = plan(&baseline(), &now, &keep(&["com.tool"]));
         assert!(p.uninstall.is_empty(), "{p:?}");
         assert_eq!(p.clear, ["com.base.a", "com.base.b", "com.driver"]);
         assert!(p.settings_and_apps_match());
@@ -200,7 +325,7 @@ mod tests {
         // A namespace the baseline doesn't hold isn't compared.
         settings.insert("secure".into(), rows(&[("anything", Some("1"))]));
         let now = State { apps: baseline().apps, settings };
-        let p = plan(&baseline(), &now, &BTreeSet::new());
+        let p = plan(&baseline(), &now, &keep(&[]));
         let put: Vec<_> = p.put.iter().map(|r| (r.namespace.as_str(), r.key.as_str(), r.value.as_str())).collect();
         assert_eq!(put, [("global", "airplane_mode_on", "0"), ("system", "font_scale", "1.0")]);
         let delete: Vec<_> = p.delete.iter().map(|r| (r.namespace.as_str(), r.key.as_str())).collect();
@@ -217,7 +342,7 @@ mod tests {
         settings.get_mut("global").expect("global").insert("zen_mode_config_etag".into(), Some("2".into()));
         // Added since the capture, by the system.
         settings.get_mut("system").expect("system").insert("system_locales".into(), Some("en-US".into()));
-        let p = plan(&b, &State { apps: b.apps.clone(), settings }, &BTreeSet::new());
+        let p = plan(&b, &State { apps: b.apps.clone(), settings }, &keep(&[]));
         assert!(p.put.is_empty() && p.delete.is_empty(), "{p:?}");
         assert_eq!(p.ignored, ["global/zen_mode_config_etag", "secure/credential_service", "system/system_locales"]);
         assert!(p.settings_and_apps_match());
@@ -228,13 +353,13 @@ mod tests {
     fn a_device_at_its_baseline_plans_only_the_data_clear() {
         let b = baseline();
         let now = State { apps: b.apps.clone(), settings: b.settings.clone() };
-        let p = plan(&b, &now, &BTreeSet::new());
+        let p = plan(&b, &now, &keep(&[]));
         assert!(p.settings_and_apps_match(), "{p:?}");
         assert_eq!(p.clear.len(), 3);
         // A null row that has gone stays gone: nothing to put back.
         let mut settings = b.settings.clone();
         settings.get_mut("system").expect("system").remove("nulled");
-        assert!(plan(&b, &State { apps: b.apps.clone(), settings }, &BTreeSet::new()).settings_and_apps_match());
+        assert!(plan(&b, &State { apps: b.apps.clone(), settings }, &keep(&[])).settings_and_apps_match());
     }
 
     #[test]
@@ -250,5 +375,113 @@ mod tests {
         for bad in ["", ".hidden", "../x", "a/b", "a b"] {
             assert_eq!(file_name(bad), None, "{bad}");
         }
+    }
+
+    const DRIVER: &str = "dev.jasonpearson.automobile.ctrlproxy";
+    const DRIVER_SERVICE: &str = "dev.jasonpearson.automobile.ctrlproxy/dev.jasonpearson.automobile.ctrlproxy.CtrlProxy";
+
+    #[test]
+    fn the_automobile_driver_is_recognized_on_both_platforms() {
+        for id in [
+            DRIVER,
+            "dev.jasonpearson.automobile.ctrlproxy.uitests.xctrunner",
+            "dev.jasonpearson.automobile.ctrlproxy.tv.uitests.xctrunner",
+            "dev.jasonpearson.automobile.accessibilityservice",
+            "dev.jasonpearson.automobile.XCTestServiceApp",
+        ] {
+            assert!(is_automobile_driver(id), "{id}");
+        }
+        for id in ["dev.jasonpearson.automobile.ctrlproxyx", "dev.jasonpearson.automobile.playground", "com.example.ctrlproxy", ""] {
+            assert!(!is_automobile_driver(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_driver_is_kept_by_default_whether_installed_since_or_in_the_baseline() {
+        // Installed after the capture: not uninstalled.
+        let b = baseline();
+        let now = State { apps: set(&["com.base.a", "com.base.b", "com.driver", DRIVER]), settings: b.settings.clone() };
+        let p = plan(&b, &now, &keep(&[]));
+        assert!(p.uninstall.is_empty(), "{p:?}");
+        assert_eq!(p.kept_apps, [DRIVER]);
+        assert!(p.settings_and_apps_match(), "a kept driver is not a difference");
+        // In the baseline: its data isn't cleared (that would end the session).
+        let mut b2 = b.clone();
+        b2.apps.insert(DRIVER.into());
+        let p = plan(&b2, &now, &keep(&[]));
+        assert_eq!(p.clear, ["com.base.a", "com.base.b", "com.driver"], "{p:?}");
+        // Opted out, it is reset like any other app.
+        let p = plan(&b, &now, &Keep { apps: BTreeSet::new(), driver: false });
+        assert_eq!(p.uninstall, [DRIVER]);
+        assert!(p.kept_apps.is_empty());
+    }
+
+    #[test]
+    fn a_kept_apps_accessibility_service_and_its_peer_stay_enabled() {
+        let mut b = baseline();
+        b.settings.insert(
+            "secure".into(),
+            rows(&[("enabled_accessibility_services", Some("com.base.a/.Reader")), ("accessibility_enabled", Some("1"))]),
+        );
+        let mut settings = b.settings.clone();
+        // The session's driver enabled its service; a session app enabled another and dropped the baseline one.
+        let services = format!("{DRIVER_SERVICE}:com.session/.Spy");
+        settings
+            .insert("secure".into(), rows(&[("enabled_accessibility_services", Some(&services)), ("accessibility_enabled", Some("1"))]));
+        let now = State { apps: b.apps.iter().cloned().chain([DRIVER.to_owned()]).collect(), settings };
+        let p = plan(&b, &now, &keep(&[]));
+        let put: Vec<_> = p.put.iter().map(|r| (r.namespace.as_str(), r.key.as_str(), r.value.as_str())).collect();
+        let merged = format!("com.base.a/.Reader:{DRIVER_SERVICE}");
+        assert_eq!(put, [("secure", "enabled_accessibility_services", merged.as_str())], "{p:?}");
+        assert!(p.delete.is_empty(), "{p:?}");
+
+        // Captured with accessibility off and no services: the driver's row and its master switch stay as they are.
+        let mut b = baseline();
+        b.settings.insert("secure".into(), rows(&[("accessibility_enabled", Some("0"))]));
+        let mut settings = b.settings.clone();
+        settings.insert(
+            "secure".into(),
+            rows(&[("enabled_accessibility_services", Some(DRIVER_SERVICE)), ("accessibility_enabled", Some("1"))]),
+        );
+        let now = State { apps: b.apps.iter().cloned().chain([DRIVER.to_owned()]).collect(), settings };
+        let p = plan(&b, &now, &keep(&[]));
+        assert!(p.put.is_empty() && p.delete.is_empty(), "{p:?}");
+        assert_eq!(p.kept_rows, ["secure/accessibility_enabled", "secure/enabled_accessibility_services"]);
+        assert!(p.settings_and_apps_match());
+
+        // Not kept, the same rows go back to the baseline.
+        let p = plan(&b, &now, &Keep { apps: BTreeSet::new(), driver: false });
+        let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+        assert_eq!(put, [("accessibility_enabled", "0")]);
+        let delete: Vec<_> = p.delete.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(delete, ["enabled_accessibility_services"]);
+    }
+
+    #[test]
+    fn any_kept_apps_input_method_rows_stay() {
+        let mut b = baseline();
+        b.settings.insert(
+            "secure".into(),
+            rows(&[
+                ("default_input_method", Some("com.latin/.Ime")),
+                ("enabled_input_methods", Some("com.latin/.Ime")),
+                ("selected_input_method_subtype", Some("-1")),
+            ]),
+        );
+        let mut settings = b.settings.clone();
+        settings.insert(
+            "secure".into(),
+            rows(&[
+                ("default_input_method", Some("com.tool/.ToolIme")),
+                ("enabled_input_methods", Some("com.latin/.Ime;123:com.tool/.ToolIme:com.session/.Ime")),
+                ("selected_input_method_subtype", Some("0")),
+            ]),
+        );
+        let now = State { apps: b.apps.iter().cloned().chain(["com.tool".to_owned(), "com.session".to_owned()]).collect(), settings };
+        let p = plan(&b, &now, &keep(&["com.tool"]));
+        assert_eq!(p.uninstall, ["com.session"]);
+        let put: Vec<_> = p.put.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect();
+        assert_eq!(put, [("enabled_input_methods", "com.latin/.Ime:com.tool/.ToolIme")], "{p:?}");
+        assert_eq!(p.kept_rows, ["secure/default_input_method", "secure/selected_input_method_subtype"]);
     }
 }

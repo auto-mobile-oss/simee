@@ -3,18 +3,21 @@
 //! provider's system, secure and global tables) in `<simee state>/baselines/<platform>/<id>.json`;
 //! `action: apply` (the default) reads it again and carries out `sim_core::device_baseline`'s plan:
 //! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
-//! put back and added ones deleted. `status` shows the plan without running it, `forget` drops the
-//! record. A step that fails is reported (`failed`) and the rest still run; `clean` says whether
-//! the device is back at its baseline. Each platform supplies a [`Target`].
+//! put back and added ones deleted. The AutoMobile driver and the apps `keep` names are left alone
+//! with their settings rows (#3097; `keep_driver: false` resets the driver too). `status` shows the
+//! plan without running it, `forget` drops the record, and deleting or erasing the device drops it
+//! too ([`forget`]). A step that fails is reported (`failed`) and the rest still run; `clean` says
+//! whether the device is back at its baseline. Each platform supplies a [`Target`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use sim_core::device_baseline::{self as baseline, Baseline, Plan, Rows, State};
+use sim_core::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
 
-use crate::params::str_param;
+use crate::params::{opt_bool, str_param};
 
 /// The device calls a reset needs.
 pub(crate) trait Target {
@@ -61,25 +64,55 @@ fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A temporary file for `device`'s record no other capture uses: the process and a sequence number
+/// this process never repeats, so two captures of one device at once (two threads of one server,
+/// or two processes) each rename their own file.
+fn temp_path(dir: &Path, device: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    dir.join(format!(".{device}.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
+}
+
 /// Writes the record whole (a temporary file renamed over it), so a reader never sees half.
 fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = record_path(dir, &b.device)?;
-    let tmp = dir.join(format!(".{}.{}.tmp", b.device, std::process::id()));
+    let tmp = temp_path(dir, &b.device);
     let text = serde_json::to_string_pretty(b).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
     Ok(path)
 }
 
-fn keep_param(p: &Value) -> Result<BTreeSet<String>, String> {
-    match p.get("keep").filter(|v| !v.is_null()) {
-        None => Ok(BTreeSet::new()),
-        Some(Value::Array(items)) => {
-            items.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("keep lists app ids, not {v}"))).collect()
-        }
-        Some(v) => Err(format!("keep must be a list of app ids, not {v}")),
+/// Drops `device`'s baselines on both platforms: called when the device is deleted or erased, so a
+/// new device of the same id (an AVD made again under its name) or the erased one doesn't inherit a
+/// record of what the old one held. Both platforms' records of that id go (an id names one device).
+pub(crate) fn forget(device: &str) {
+    if let Some(state) = crate::state_dir() {
+        forget_in(&state, device);
     }
+}
+
+fn forget_in(state: &Path, device: &str) {
+    for platform in ["android", "ios"] {
+        if let Ok(path) = record_path(&state.join("baselines").join(platform), device) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) fn keep_param(p: &Value) -> Result<Keep, String> {
+    let apps = match p.get("keep").filter(|v| !v.is_null()) {
+        None => BTreeSet::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("keep lists app ids, not {v}")))
+            .collect::<Result<_, _>>()?,
+        Some(v) => return Err(format!("keep must be a list of app ids, not {v}")),
+    };
+    Ok(Keep { apps, driver: opt_bool(p, "keep_driver")?.unwrap_or(true) })
 }
 
 fn ms(t: Instant) -> u64 {
@@ -94,6 +127,8 @@ fn plan_json(plan: &Plan) -> Value {
         "put": plan.put,
         "delete": plan.delete,
         "ignored": plan.ignored,
+        "kept": plan.kept_apps,
+        "kept_rows": plan.kept_rows,
     })
 }
 
@@ -101,8 +136,8 @@ fn plan_json(plan: &Plan) -> Value {
 pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &Value) -> Result<Value, String> {
     let action = str_param(p, "action").unwrap_or("apply");
     let keep = keep_param(p)?;
-    if !keep.is_empty() && action != "apply" && action != "status" {
-        return Err("keep applies to `apply` and `status`".into());
+    if (!keep.apps.is_empty() || p.get("keep_driver").is_some_and(|v| !v.is_null())) && action != "apply" && action != "status" {
+        return Err("keep and keep_driver apply to `apply` and `status`".into());
     }
     let start = Instant::now();
     match action {
@@ -145,7 +180,7 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
     }
 }
 
-fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &BTreeSet<String>, start: Instant) -> Result<Value, String> {
+fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &Keep, start: Instant) -> Result<Value, String> {
     let plan = baseline::plan(b, &read_state(t)?, keep);
     let read_ms = ms(start);
     let mut failed = Vec::new();
@@ -174,7 +209,8 @@ fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &BTreeSet<String>, st
     Ok(json!({
         "action": "apply", "device": device, "clean": clean,
         "uninstalled": plan.uninstall, "cleared": plan.clear, "missing": plan.missing,
-        "settings_put": plan.put.len(), "settings_deleted": plan.delete.len(), "ignored": plan.ignored, "failed": failed,
+        "settings_put": plan.put.len(), "settings_deleted": plan.delete.len(), "ignored": plan.ignored,
+        "kept": plan.kept_apps, "kept_rows": plan.kept_rows, "failed": failed,
         "read_ms": read_ms, "apps_ms": apps_ms, "settings_ms": settings_ms, "reset_ms": ms(start),
     }))
 }
@@ -414,5 +450,63 @@ mod tests {
         )
         .expect("meta");
         assert_eq!(ios_user_apps(&data).into_iter().collect::<Vec<_>>(), ["com.example.demo"]);
+    }
+
+    #[test]
+    fn the_automobile_driver_survives_apply_unless_opted_out() {
+        let dir = sim_core::scratch::Scratch::short("reset-driver");
+        let driver = baseline::AUTOMOBILE_DRIVER;
+        let f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        // AutoMobile installs its driver after the capture and enables its service.
+        f.apps.borrow_mut().insert(driver.into());
+        let service = format!("{driver}/{driver}.CtrlProxy");
+        f.settings.borrow_mut().entry("secure".into()).or_default().insert("enabled_accessibility_services".into(), Some(service.clone()));
+        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        assert_eq!((&out["clean"], &out["kept"]), (&json!(true), &json!([driver])), "{out}");
+        assert_eq!(out["kept_rows"], json!(["secure/enabled_accessibility_services"]), "{out}");
+        assert_eq!(*f.calls.borrow(), ["clear com.base", "clear com.driver"]);
+        assert!(f.apps.borrow().contains(driver));
+        let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
+        assert_eq!(status["at_baseline"], true, "{status}");
+        // keep_driver: false resets it like any other app.
+        let out = run(&f, "android", "phone", &dir, &json!({"keep_driver": false})).expect("apply");
+        assert_eq!(out["uninstalled"], json!([driver]), "{out}");
+        assert!(f.calls.borrow().iter().any(|c| c == "delete secure/enabled_accessibility_services"), "{:?}", f.calls.borrow());
+        let e = run(&f, "android", "phone", &dir, &json!({"keep_driver": "no"})).expect_err("bool");
+        assert!(e.contains("keep_driver"), "{e}");
+    }
+
+    #[test]
+    fn two_captures_at_once_write_different_temporary_files() {
+        let dir = sim_core::scratch::Scratch::short("reset-tmp");
+        assert_ne!(temp_path(&dir, "phone"), temp_path(&dir, "phone"));
+        // Both captures land whole, whichever renames last.
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| run(&device(), "android", "phone", &dir, &json!({"action": "capture"})).expect("capture"));
+            }
+        });
+        assert!(load(&dir, "phone").is_ok());
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from("phone.json")], "no temporary file left");
+    }
+
+    #[test]
+    fn a_deleted_or_erased_devices_baselines_are_forgotten() {
+        let state = sim_core::scratch::Scratch::short("reset-forget");
+        let f = device();
+        for platform in ["android", "ios"] {
+            run(&f, platform, "phone", &state.join("baselines").join(platform), &json!({"action": "capture"})).expect("capture");
+        }
+        run(&f, "android", "other", &state.join("baselines/android"), &json!({"action": "capture"})).expect("capture");
+        forget_in(&state, "phone");
+        for platform in ["android", "ios"] {
+            assert!(load(&state.join("baselines").join(platform), "phone").is_err(), "{platform}");
+        }
+        assert!(load(&state.join("baselines/android"), "other").is_ok(), "another device's stays");
+        // Nothing recorded, or an id that can't name a record, is nothing to forget.
+        forget_in(&state, "phone");
+        forget_in(&state, "../x");
     }
 }

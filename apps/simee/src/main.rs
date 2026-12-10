@@ -566,6 +566,9 @@ enum Cmd {
         /// An app left alone (never uninstalled or cleared); repeat for more.
         #[arg(long)]
         keep: Vec<String>,
+        /// Reset the AutoMobile driver too (by default it is kept, with its accessibility service).
+        #[arg(long)]
+        no_keep_driver: bool,
     },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
@@ -2904,8 +2907,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
-        Cmd::Reset { device, action, keep } => {
-            let r = call("reset", json!({"device": device, "action": action, "keep": keep}))?;
+        Cmd::Reset { device, action, keep, no_keep_driver } => {
+            let keep_driver = no_keep_driver.then_some(false);
+            let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
@@ -6321,6 +6325,8 @@ mod tests {
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action == "apply" && keep.is_empty()));
         assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action == "capture"));
         assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
+        assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
+        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
         assert!(parse(&["device-lease", "a", "grab"]).is_err());
         assert_eq!(Cli::try_parse_from(["simee", "--owner", "ci", "devices"]).expect("arguments").owner.as_deref(), Some("ci"));
