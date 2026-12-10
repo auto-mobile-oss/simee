@@ -27,12 +27,16 @@
 //! `49` writes a node's input (`3` the node, `4` the input, `5` is 1 when the value changed) and
 //! `41` invalidates a node by observation (`4` is 1). A **skip** is a parent evaluation that wrote
 //! no new input for a child that already existed: SwiftUI keeps no count of its own. A **cause**
-//! is a class: `@self` (a write inside the parent's evaluation), an external input (a write outside
-//! any body; the trace has the attribute's id, not the property's name) or observation. Both are
-//! `None` or empty at level 1, which has no such events. A `43` comes before an external write and
-//! an observation's invalidation; it names the attribute again and is not needed. The external
-//! attribute is an `_External` node whose value type is `()`, so no type or property name can be
-//! read for it either: naming the property needs the app's code or Instruments (#735).
+//! is a class, read from the type of the input written (#735): a **dynamic property** when the
+//! input is an `_External` node (a `@State`, `@StateObject` or `@ObservedObject`: the three are
+//! written alike, so the trace can't say which), `@self` when it is any other input (one a parent
+//! passes, named when the write is inside the parent's evaluation; a `TimelineView` writes its
+//! child's from outside any body), and **observation** for a `41`. Both are `None` or empty at
+//! level 1, which has no such events. A `43` comes before a dynamic property's write and an
+//! observation's invalidation; it names the attribute again and is not needed. The `_External`
+//! node's value type is `()`, so no property name can be read for it: naming the property needs
+//! the app's code or Instruments. Each update's own cause, the classes it had joined by `+`, is
+//! counted in [`View::by_cause`].
 //!
 //! Type names carry no module. The tracer in the app (`crates/sim-api/native/uitrace.c`) lists, at
 //! `stop`, the nominal types its own images declare with their modules (read from each image's
@@ -81,9 +85,15 @@ pub struct View {
     /// 3 events).
     pub skips: Option<u64>,
     /// What set the updates off, most frequent first, where the source reports it: an Instruments
-    /// export names them; a level 3 trace gives their class (`@self (parent V)`, `external input
-    /// #id`, `observation`, `initial evaluation`), never the property, which it doesn't hold.
+    /// export names them; a level 3 trace gives their class (`@self (parent V)`, `@self`, `dynamic
+    /// property #id`, `observation`, `initial evaluation`), never the property, which it doesn't
+    /// hold.
     pub causes: Vec<String>,
+    /// Each update's cause, counted (`None`: not a level 3 trace): the classes it had, sorted and
+    /// joined by `+` (`parent`, `dynamic_property`, `observation`, `dynamic_property+parent`), or
+    /// `initial` (its first evaluation, nothing before it) or `unknown` (nothing seen: a node made
+    /// before the trace began, or a write the trace lost). The counts add up to `updates`.
+    pub by_cause: Option<std::collections::BTreeMap<String, u64>>,
     /// The module that declares the type, for the app's own types (`None`: a framework's view, or
     /// the app's modules are not known).
     pub module: Option<String>,
@@ -433,6 +443,8 @@ struct Names {
     bodies: HashMap<u64, String>,
     /// Their value types: what the body returns.
     values: HashMap<u64, String>,
+    /// The ids of the `_External` node type: a dynamic property's input.
+    externals: HashSet<u64>,
     /// The type of each node made before the trace began: from the first snapshot that holds it,
     /// unless the trace added a node of that id first (ids are reused; that snapshot then
     /// describes the newer node).
@@ -444,6 +456,7 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
     let mut bodies = HashMap::new();
     let mut values = HashMap::new();
     let mut earlier = HashMap::new();
+    let mut externals = HashSet::new();
     let mut added = HashSet::new();
     while let Some(number) = records.next()? {
         if number == 1 {
@@ -470,6 +483,9 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
                 _ => {}
             }
         }
+        if let (Some(id), Some("_External")) = (id, name) {
+            externals.insert(id);
+        }
         if let (Some(id), Some(view)) = (id, name.and_then(body_of)) {
             bodies.insert(id, view.to_owned());
             if let Some(value) = value {
@@ -477,7 +493,7 @@ fn names<R: Read>(reader: R) -> io::Result<Names> {
             }
         }
     }
-    Ok(Names { bodies, values, earlier })
+    Ok(Names { bodies, values, externals, earlier })
 }
 
 /// A node update that has begun.
@@ -492,18 +508,42 @@ struct Open {
     seq: u64,
     /// Nodes this evaluation wrote a new input for.
     written: HashSet<u64>,
+    /// The update's cause (level 3, a body): `View::by_cause`'s key.
+    cause: Option<String>,
 }
 
 /// What set a body node off.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Cause {
-    /// A parent's evaluation wrote its input (`@self`): the parent's body type.
-    Parent(u64),
-    /// An input written outside any body: the attribute.
-    External(u64),
+    /// An input that is no dynamic property was written (`@self`): the body type of the parent
+    /// whose evaluation wrote it (`None`: written outside any body, as a `TimelineView` does).
+    Parent(Option<u64>),
+    /// An `_External` input was written (`@State`, `@StateObject` or `@ObservedObject`): the
+    /// attribute.
+    DynamicProperty(u64),
     Observation,
     /// Its first evaluation, with nothing before it.
     Initial,
+}
+
+impl Cause {
+    /// The class `View::by_cause` counts.
+    fn class(&self) -> &'static str {
+        match self {
+            Self::Parent(_) => "parent",
+            Self::DynamicProperty(_) => "dynamic_property",
+            Self::Observation => "observation",
+            Self::Initial => "initial",
+        }
+    }
+}
+
+/// One update's `View::by_cause` key: its causes' classes, sorted and joined by `+`.
+fn cause_key(causes: &[Cause]) -> String {
+    let mut classes: Vec<&str> = causes.iter().map(Cause::class).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    if classes.is_empty() { "unknown".to_owned() } else { classes.join("+") }
 }
 
 #[derive(Default)]
@@ -513,6 +553,7 @@ struct Totals {
     nodes: HashSet<u64>,
     skips: u64,
     causes: HashMap<Cause, u64>,
+    by_cause: HashMap<String, u64>,
 }
 
 /// Reads a trace and sums the body evaluations that began inside `window` (`[from, to]` on the
@@ -538,7 +579,7 @@ pub fn summarize_with<R: Read + Seek>(
     level: u32,
     modules: Option<&Modules>,
 ) -> io::Result<Summary> {
-    let Names { bodies, values, earlier } = names(&mut reader)?;
+    let Names { bodies, values, externals, earlier } = names(&mut reader)?;
     let origin_of = modules.map(|m| origins(&bodies, &values, m)).unwrap_or_default();
     reader.seek(SeekFrom::Start(0))?;
     let inside = |t: f64| window.is_none_or(|(from, to)| t >= from && t <= to);
@@ -607,12 +648,17 @@ pub fn summarize_with<R: Read + Seek>(
                     }
                     continue;
                 };
-                let cause = match open.iter_mut().rev().find(|o| o.body.is_some() && o.node != e.a3) {
-                    Some(parent) => {
-                        parent.written.insert(e.a3);
-                        Cause::Parent(parent.body.unwrap_or(body))
-                    }
-                    None => Cause::External(e.a4),
+                let parent = open.iter_mut().rev().find(|o| o.body.is_some() && o.node != e.a3);
+                let parent_body = parent.map(|parent| {
+                    parent.written.insert(e.a3);
+                    parent.body.unwrap_or(body)
+                });
+                // The input's type says the class, not where the write happened (#735).
+                let input_type = node_type.get(&e.a4).or_else(|| earlier.get(&e.a4));
+                let cause = if input_type.is_some_and(|t| externals.contains(t)) {
+                    Cause::DynamicProperty(e.a4)
+                } else {
+                    Cause::Parent(parent_body)
                 };
                 if pending.len() >= MAX_PENDING {
                     pending.clear();
@@ -648,12 +694,16 @@ pub fn summarize_with<R: Read + Seek>(
                 let body = body_of_node(&node_type, e.a3);
                 open_bodies += usize::from(body.is_some());
                 let counted = body.is_some() && inside(clock);
+                let mut cause = None;
                 if let Some(body) = body {
                     let mut causes = pending.remove(&e.a3).unwrap_or_default();
                     if causes.is_empty() && born.contains_key(&e.a3) && !evaluated.contains(&e.a3) {
                         causes.push(Cause::Initial);
                     }
                     evaluated.insert(e.a3);
+                    if counted && detailed {
+                        cause = Some(cause_key(&causes));
+                    }
                     if counted {
                         causes.sort_by_key(|c| format!("{c:?}"));
                         causes.dedup();
@@ -663,7 +713,7 @@ pub fn summarize_with<R: Read + Seek>(
                         }
                     }
                 }
-                open.push(Open { node: e.a3, began_s: clock, body, counted, seq, written: HashSet::new() });
+                open.push(Open { node: e.a3, began_s: clock, body, counted, seq, written: HashSet::new(), cause });
             }
             END_NODE_UPDATE => {
                 // Updates end in the order they began on one thread; a search from the top keeps
@@ -689,6 +739,9 @@ pub fn summarize_with<R: Read + Seek>(
                 totals.updates += 1;
                 totals.seconds += seconds;
                 totals.nodes.insert(done.node);
+                if let Some(cause) = done.cause {
+                    *totals.by_cause.entry(cause).or_default() += 1;
+                }
                 summary.updates += 1;
                 let outermost = open_bodies == 0;
                 if outermost {
@@ -730,6 +783,7 @@ pub fn summarize_with<R: Read + Seek>(
             instances: 0,
             skips: detailed.then_some(0),
             causes: Vec::new(),
+            by_cause: detailed.then(Default::default),
             module: origin.0.clone(),
             app: origin.1,
         });
@@ -739,10 +793,16 @@ pub fn summarize_with<R: Read + Seek>(
         if let Some(skips) = view.skips.as_mut() {
             *skips += totals.skips;
         }
+        if let Some(by_cause) = view.by_cause.as_mut() {
+            for (cause, n) in &totals.by_cause {
+                *by_cause.entry(cause.clone()).or_default() += n;
+            }
+        }
         for (cause, n) in totals.causes.iter().filter(|_| detailed) {
             let label = match cause {
-                Cause::Parent(parent) => format!("@self (parent {})", bodies.get(parent).map_or("?", String::as_str)),
-                Cause::External(input) => format!("external input #{input}"),
+                Cause::Parent(Some(parent)) => format!("@self (parent {})", bodies.get(parent).map_or("?", String::as_str)),
+                Cause::Parent(None) => "@self".to_owned(),
+                Cause::DynamicProperty(input) => format!("dynamic property #{input}"),
                 Cause::Observation => "observation".to_owned(),
                 Cause::Initial => "initial evaluation".to_owned(),
             };
@@ -919,6 +979,8 @@ mod tests {
         let changed = (5, 1);
         ev(&mut t, 1, Some(10.0), &[]);
         ev(&mut t, NODE_ADDED, None, &[node(100), (5, 1)]);
+        // Root's `@State` input.
+        ev(&mut t, NODE_ADDED, None, &[node(9112), (5, 56)]);
         let mut at = 10.0;
         let mut tick = |t: &mut Vec<u8>, writes_child: bool, observed: bool, trigger: bool| {
             if trigger {
@@ -951,6 +1013,7 @@ mod tests {
         tick(&mut t, false, true, true);
         ty(&mut t, 1, "StaticBody<ViewBodyAccessor<Root>, MainThreadFlags>");
         ty(&mut t, 2, "StaticBody<ViewBodyAccessor<Child>, MainThreadFlags>");
+        ty(&mut t, 56, "_External");
         t
     }
 
@@ -965,19 +1028,23 @@ mod tests {
         assert_eq!((child.updates, child.skips), (3, Some(2)));
         assert_eq!(s.skips, Some(2));
         assert_eq!(child.causes, ["@self (parent Root)", "observation"]);
-        assert_eq!(root.causes, ["external input #9112", "initial evaluation"]);
+        assert_eq!(root.causes, ["dynamic property #9112", "initial evaluation"]);
+        let counts = |v: &View| v.by_cause.clone().unwrap_or_default().into_iter().collect::<Vec<_>>();
+        assert_eq!(counts(root), [("dynamic_property".to_owned(), 3), ("initial".to_owned(), 1)]);
+        assert_eq!(counts(child), [("observation".to_owned(), 1), ("parent".to_owned(), 2)]);
         // A window leaves out the parent evaluations that began before it.
         let late = summarize_at(Cursor::new(detailed()), Some((10.25, 11.0)), 3).expect("summary");
         assert_eq!((late.skips, late.views.iter().find(|v| v.name == "Child").map(|v| v.skips)), (Some(1), Some(Some(1))));
     }
 
     /// The research note's sample app as the #735 host check saw it at level 3, rebuilt event by
-    /// event (synthetic: no level 3 device trace is checked in). `RootView` (100) is re-run by its
-    /// `@State` box (`_External` attribute 9112) and passes `CounterLabel` (130) its input inside its
-    /// own evaluation; `PublishedLabel` (110) is re-run by its model's publisher (22752);
-    /// `ObservedLabel` (120) by Observation. A `43` precedes each external write and invalidation,
-    /// as in the device's trace. One external write lands while a layout node (900) is updating,
-    /// which is no body; one `RootView` update has an external and a parent cause at once.
+    /// event (synthetic; [`CAUSES`] is the device's). `RootView` (100) is re-run by a dynamic
+    /// property (`_External` attribute 9112, on the device its `@StateObject` `_model`; `__tick` is
+    /// 9056 and written alike) and passes `CounterLabel` (130) its input inside its own evaluation;
+    /// `PublishedLabel` (110) is re-run by its `@ObservedObject` (22752); `ObservedLabel` (120) by
+    /// Observation. A `43` precedes each dynamic property's write and invalidation, as in the
+    /// device's trace. One such write lands while a layout node (900) is updating, which is no
+    /// body; one `RootView` update has a dynamic property and a parent cause at once.
     fn sample_causes() -> Vec<u8> {
         const NAMED: u64 = 43;
         let mut t = Vec::new();
@@ -986,7 +1053,8 @@ mod tests {
             at += 0.001;
             Some(at)
         };
-        for (node, kind) in [(50, 5), (100, 1), (110, 2), (120, 3), (900, 9)] {
+        // RootView's `@State` box and PublishedLabel's model are `_External` nodes (type 56).
+        for (node, kind) in [(50, 5), (100, 1), (110, 2), (120, 3), (900, 9), (9112, 56), (22752, 56)] {
             ev(&mut t, NODE_ADDED, None, &[(3, node), (5, kind)]);
         }
         ev(&mut t, INDIRECT_ADDED, None, &[(3, 301), (5, 100)]);
@@ -1044,6 +1112,7 @@ mod tests {
             ty(&mut t, id, &format!("StaticBody<ViewBodyAccessor<{name}>, MainThreadFlags>"));
         }
         ty(&mut t, 9, "LayoutComputer");
+        ty(&mut t, 56, "_External");
         t
     }
 
@@ -1055,8 +1124,15 @@ mod tests {
         // RootView: 3 ticks, the write during layout and the mixed update are external (5); the
         // mixed one names its parent too; the first evaluation had nothing before it.
         assert_eq!(view("RootView").updates, 6);
-        assert_eq!(causes("RootView"), ["external input #9112", "@self (parent AppRoot)", "initial evaluation"]);
-        assert_eq!(causes("PublishedLabel"), ["external input #22752", "initial evaluation"]);
+        assert_eq!(causes("RootView"), ["dynamic property #9112", "@self (parent AppRoot)", "initial evaluation"]);
+        assert_eq!(causes("PublishedLabel"), ["dynamic property #22752", "initial evaluation"]);
+        // One cause per update; the mixed one is counted once, under both classes.
+        let root = view("RootView").by_cause.clone().unwrap_or_default();
+        assert_eq!(root.values().sum::<u64>(), view("RootView").updates);
+        assert_eq!(
+            root.into_iter().collect::<Vec<_>>(),
+            [("dynamic_property".to_owned(), 4), ("dynamic_property+parent".to_owned(), 1), ("initial".to_owned(), 1)]
+        );
         assert_eq!(causes("ObservedLabel"), ["observation", "initial evaluation"]);
         assert_eq!(causes("CounterLabel"), ["@self (parent RootView)", "initial evaluation"]);
         // Three of RootView's six evaluations left CounterLabel's input alone.
@@ -1070,7 +1146,45 @@ mod tests {
         assert_eq!(late.views.iter().find(|v| v.name == "ObservedLabel").map(|v| v.causes.clone()), Some(vec!["observation".to_owned()]));
         // The same file read at level 1 names no causes.
         let plain = summarize_at(Cursor::new(sample_causes()), None, 1).expect("summary");
-        assert!(plain.views.iter().all(|v| v.causes.is_empty()));
+        assert!(plain.views.iter().all(|v| v.causes.is_empty() && v.by_cause.is_none()));
+    }
+
+    /// The sample app's first 6 s on an iPhone 17 simulator, iOS 27.2 (24B8117), Xcode 27.2,
+    /// `AG_TRACE=3 -autodrive 1 -printChanges 1 -rows 200` (#735), reduced by
+    /// docs/research/swiftui-updates/reduce.py `--causes` to the body nodes' events, their input
+    /// writes and invalidations, and the `_External` nodes, bytes unchanged.
+    const CAUSES: &[u8] = include_bytes!("../testdata/agtrace-causes-sample-ios27.2.ag-trace");
+
+    #[test]
+    fn a_device_trace_classes_each_input_write_by_its_inputs_type() {
+        let s = summarize_at(Cursor::new(CAUSES), None, 3).expect("summary");
+        let view = |name: &str| s.views.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("{name}: {:?}", s.views));
+        let causes = |name: &str| view(name).causes.clone();
+        // RootView's `@State` and `@StateObject` inputs are `_External` nodes: dynamic properties,
+        // the trace can't say which (9112 is `_model`, 9056 `__tick`).
+        let root = causes("RootView");
+        assert!(root.iter().any(|c| c.starts_with("dynamic property #")), "{root:?}");
+        assert!(root.iter().all(|c| !c.starts_with("external")), "{root:?}");
+        // PublishedLabel's `@ObservedObject` is one too; ObservedLabel is invalidated by Observation.
+        assert_eq!(causes("PublishedLabel")[0], "dynamic property #22752");
+        assert_eq!(causes("ObservedLabel")[0], "observation");
+        // A parent-passed input is `@self`, as `_printChanges` says.
+        for name in ["CounterLabel", "EighthLabel", "Rows"] {
+            assert_eq!(causes(name)[0], "@self (parent RootView)", "{name}");
+        }
+        // PulseDot: its TimelineView writes its input outside any body; that input is no
+        // `_External` node, so it is `@self` too, never a dynamic property (`_printChanges`:
+        // `PulseDot: @self changed.`).
+        assert_eq!(causes("PulseDot"), ["@self", "initial evaluation"]);
+        // Each update has one cause, and they add up to the updates.
+        let counts = |name: &str| view(name).by_cause.clone().unwrap_or_default();
+        for v in &s.views {
+            assert_eq!(v.by_cause.as_ref().map(|c| c.values().sum::<u64>()), Some(v.updates), "{}", v.name);
+        }
+        let pulse = counts("PulseDot");
+        assert_eq!(pulse.keys().map(String::as_str).collect::<Vec<_>>(), ["initial", "parent"]);
+        assert_eq!(counts("ObservedLabel").get("dynamic_property"), None);
+        assert!(counts("PublishedLabel").get("dynamic_property").is_some_and(|n| *n >= 10));
     }
 
     #[test]

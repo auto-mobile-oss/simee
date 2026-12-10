@@ -892,7 +892,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{platform: string, framework: string, source: string, app: string, duration_ms: number, exact: boolean, frames: number|null,
             passes: number|null, updates: number, skips: number|null, update_ms: number|null,
             nodes: [{name: string, file: string|null, line: number|null, updates: number, skips: number|null, total_ms: number|null,
-            causes: [string]}], truncated: number, per_frame: [{t_ms: number, updates: number, update_ms: number}]|null,
+            causes: [string], cause?: {*: number}|null}], truncated: number, per_frame: [{t_ms: number, updates: number, update_ms: number}]|null,
             record: string|null, limits: [string]}",
     ),
     (
