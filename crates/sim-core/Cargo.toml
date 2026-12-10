@@ -35,7 +35,6 @@ serde.workspace = true
 # hashes the binary64 a number's text means (docs/observe.md "Hashing"), so a float must parse to
 # the nearest value, not within one ULP of it.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-serde-saphyr = { workspace = true }
 # `xctrace` and `plist`: an exported table and a property list are small read-only XML trees.
 roxmltree.workspace = true
 # `paste`: grapheme clusters, so typed and pasted runs never split one.

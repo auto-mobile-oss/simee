@@ -78,7 +78,7 @@ fn defaults() {
     assert!(!s.measures_noise());
     assert_eq!(s.engines, [Engine::Tree, Engine::Pixels]);
     assert_eq!(s.plan, PlanSource::Recording("r1".into()));
-    assert_eq!(s.cells[0].requirement.form_factor, crate::form_factor::FormFactor::Phone);
+    assert_eq!(s.cells[0].requirement.form_factor, sim_core::form_factor::FormFactor::Phone);
     assert!(s.baseline_for("a").is_none());
 }
 

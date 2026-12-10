@@ -2,7 +2,7 @@
 
 use super::*;
 
-const API36: &str = include_str!("../../../testdata/observe/android-settings-api36.json");
+const API36: &str = include_str!("../../../../sim-core/testdata/observe/android-settings-api36.json");
 
 fn solid(w: u32, h: u32, c: [u8; 4]) -> Frame {
     Frame { width: w, height: h, rgba: c.iter().copied().cycle().take((w * h * 4) as usize).collect() }

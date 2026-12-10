@@ -93,7 +93,7 @@ and MCP are fronts over `sim-api`'s method table.
 
 ### Task definition
 
-A task is a YAML file parsed by a pure `sim_core::gym::task` module (unit-tested on every host, as
+A task is a YAML file parsed by a pure `sim_plan::gym::task` module (unit-tested on every host, as
 AGENTS.md asks for pure logic). It extends the MCP evals task (`docs/mcp-evals.md`) from a fake
 world to a real device:
 
@@ -286,7 +286,7 @@ the stock emulator against emu, same host and day, both warm, median of at least
 1. **Adapter first.** Implement the gRPC methods AndroidEnv 1.2.3 needs in emu and run AndroidWorld
    unchanged against an emu AVD on Apple silicon. Measure parity and episodes per hour against the
    stock emulator.
-2. **Task format and checkers.** `sim_core::gym` task parsing, parameter generation, and the checker
+2. **Task format and checkers.** `sim_plan::gym` task parsing, parameter generation, and the checker
    vocabulary over existing read methods; a `gym_check` method; port ten AndroidWorld tasks as
    simee tasks with Android and iOS checks.
 3. **Episodes on the broker.** Once #2461, #2462, #2464 to #2466 land: a `gym_run` task method that
@@ -307,7 +307,7 @@ the stock emulator against emu, same host and day, both warm, median of at least
    #173.
 
 2. **`sim-core: gym task format — parameters, fixtures, success checks, budgets`**
-   A pure `sim_core::gym` module that parses task YAML (goal template, seeded parameters, fixture,
+   A pure `sim_plan::gym` module that parses task YAML (goal template, seeded parameters, fixture,
    budget, success and precondition checks, reset rung) with line and column errors, extending the
    MCP evals task shape (`docs/mcp-evals.md`). Fixture steps use the plan format. Depends on: #2467.
 

@@ -9,9 +9,9 @@
 
 use serde::Serialize;
 
-use crate::a11y::Bounds;
-use crate::a11y::wire::{Node, ObserveFrame};
-use crate::frame::Frame;
+use sim_a11y::Bounds;
+use sim_a11y::wire::{Node, ObserveFrame};
+use sim_core::frame::Frame;
 
 use super::tree::{NodeRef, ident, node_ref};
 

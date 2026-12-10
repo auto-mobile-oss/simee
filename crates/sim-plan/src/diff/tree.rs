@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::a11y::wire::{Node, ObserveFrame, Window};
+use sim_a11y::wire::{Node, ObserveFrame, Window};
 
 /// How far a matched node's box may move, as a fraction of its window, before it is `moved`.
 pub const DEFAULT_MOVE_TOLERANCE: f64 = 0.02;
