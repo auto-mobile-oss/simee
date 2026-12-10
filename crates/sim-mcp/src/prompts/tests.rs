@@ -187,7 +187,7 @@ fn the_list_pages_and_titles_follow_the_revision() {
 
 #[test]
 fn the_docs_name_every_prompt() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::docs_gen::repo_root();
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
         return;

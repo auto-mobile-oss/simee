@@ -61,29 +61,39 @@ fn blocks() -> Vec<(&'static str, &'static str, String)> {
     vec![("docs/api.md", "methods", methods_table()), ("docs/mcp.md", "toolsets", toolsets()), ("docs/mcp.md", "tasks", tasks())]
 }
 
-/// The checkout to check or bless: `SIMEE_REPO_ROOT` (`cargo xtask docs` sets it to the checkout it
-/// runs in), else the path this test was built at, which a moved worktree or a shared target
-/// directory can leave pointing at a different checkout (#3083).
-fn root_from(env: Option<std::ffi::OsString>) -> PathBuf {
-    env.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+/// The checkout whose docs a test reads or blesses: `SIMEE_REPO_ROOT` (`cargo xtask docs` sets it
+/// to the checkout it runs in), else the run-time `CARGO_MANIFEST_DIR` (cargo and nextest set it
+/// when they run a test), else the path this test was built at. A test binary reused from another
+/// checkout (a worktree seeded with its `target/`) bakes in that checkout's path, which would check
+/// or bless the wrong docs (#3083).
+pub(crate) fn repo_root() -> PathBuf {
+    root_from(std::env::var_os("SIMEE_REPO_ROOT"), std::env::var_os("CARGO_MANIFEST_DIR"))
 }
 
-fn root() -> PathBuf {
-    root_from(std::env::var_os("SIMEE_REPO_ROOT"))
+fn root_from(repo_root: Option<std::ffi::OsString>, manifest_dir: Option<std::ffi::OsString>) -> PathBuf {
+    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(repo_root)
+        .or_else(|| set(manifest_dir).map(|d| d.join("../..")))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 #[test]
 fn the_checkout_comes_from_the_environment_before_the_build_path() {
-    assert_eq!(root_from(Some("/work/tree".into())), PathBuf::from("/work/tree"));
-    assert!(root_from(Some("".into())).ends_with("../.."));
-    assert!(root_from(None).ends_with("../.."));
+    let some = |s: &str| Some(std::ffi::OsString::from(s));
+    // SIMEE_REPO_ROOT wins over the run-time manifest directory.
+    assert_eq!(root_from(some("/work/tree"), some("/other/crates/sim-mcp")), PathBuf::from("/work/tree"));
+    // Without it, the run-time manifest directory beats the build-time path.
+    assert_eq!(root_from(None, some("/other/crates/sim-mcp")), PathBuf::from("/other/crates/sim-mcp/../.."));
+    assert_eq!(root_from(some(""), some("/other/crates/sim-mcp")), PathBuf::from("/other/crates/sim-mcp/../.."));
+    // With neither, the build-time path.
+    assert!(root_from(None, None).ends_with("../.."));
 }
 
 /// The blocks regenerated into the docs, or the names of the ones that are stale. With
 /// `SIMEE_BLESS=1` the files are rewritten instead (`cargo xtask docs`).
 #[test]
 fn generated_docs_are_current() {
-    let root = root();
+    let root = repo_root();
     // docs/ lives outside the published crate: from an unpacked .crate there is nothing to check.
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/ isn't here");

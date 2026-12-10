@@ -470,7 +470,7 @@ fn a_scene_render_is_an_image_and_offers_no_path() {
 
 #[test]
 fn the_docs_list_every_destructive_tool() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::docs_gen::repo_root();
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
         return;
@@ -502,7 +502,7 @@ fn the_docs_list_every_destructive_tool() {
 fn the_docs_name_every_tool_and_resource() {
     // docs/mcp.md lives at the repository root, outside the published crate: in the
     // workspace a missing doc fails, from an unpacked .crate the test has nothing to check.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::docs_gen::repo_root();
     if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
         eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
         return;
