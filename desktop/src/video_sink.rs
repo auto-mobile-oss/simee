@@ -327,7 +327,8 @@ impl H264 {
 }
 
 /// A render's encoder settings: Main profile, the given bitrate with no ceiling, keyframes only
-/// when asked (every two seconds, or every frame with `--seekable`).
+/// when asked (every two seconds, or every frame with `--seekable`), and one encoder thread, so
+/// the file's bytes don't depend on the host's cores.
 #[cfg(any(target_os = "macos", target_os = "windows", all(target_os = "linux", feature = "openh264")))]
 fn config(fps: f64, bitrate_bps: u32) -> sim_encode::EncoderConfig {
     sim_encode::EncoderConfig {
@@ -338,6 +339,7 @@ fn config(fps: f64, bitrate_bps: u32) -> sim_encode::EncoderConfig {
         max_bitrate_bps: None,
         keyframe_interval: Duration::from_secs(3600),
         max_size: None,
+        deterministic: true,
     }
 }
 
