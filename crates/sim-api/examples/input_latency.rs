@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::touch_latency::{self, Gesture, Region, region_around};
+use sim_core::touch_latency::{self, ChangeWatch, Gesture, Region, region_around};
 
 fn parse_region(s: &str) -> Region {
     let v: Vec<u32> = s.split(',').map(|n| n.trim().parse().expect("--region X,Y,W,H")).collect();
@@ -200,32 +200,32 @@ fn drain(rx: &Receiver<Seen>, latest: &mut Seen) {
     }
 }
 
-/// Waits for the first frame whose region differs from `baseline` within `timeout` of `t0`:
-/// its time from `t0`, the unchanged frames before it, and its number.
+/// Waits for the first frame stamped at or after `t0` whose region differs from `baseline`, within
+/// `timeout` of `t0`: its time from `t0`, the unchanged frames before it, and its number. A frame
+/// stamped before `t0` becomes the baseline (`touch_latency::ChangeWatch`).
 fn first_change(
     rx: &Receiver<Seen>,
     latest: &mut Seen,
     region: Region,
-    baseline: &[u8],
+    baseline: Vec<u8>,
     t0: Instant,
     timeout: Duration,
 ) -> (Option<f64>, u32, u64) {
-    let mut unchanged = 0;
+    let mut watch = ChangeWatch::new(baseline);
     while t0.elapsed() < timeout {
         match rx.recv_timeout(timeout.saturating_sub(t0.elapsed())) {
             Ok(seen) => {
-                let changed = seen.crop(region) != baseline;
+                let changed = watch.frame(seen.crop(region), seen.at < t0);
                 let (at, frame) = (seen.at, seen.frame);
                 *latest = seen;
                 if changed {
-                    return (Some(ms(at.saturating_duration_since(t0))), unchanged, frame);
+                    return (Some(ms(at.saturating_duration_since(t0))), watch.unchanged(), frame);
                 }
-                unchanged += 1;
             }
             Err(_) => break,
         }
     }
-    (None, unchanged, 0)
+    (None, watch.unchanged(), 0)
 }
 
 /// The guest's touch-down timestamps (seconds, its CLOCK_MONOTONIC), each with when its line
@@ -383,7 +383,7 @@ fn main() {
         let t0 = Instant::now();
         api.call("touch", json!({"device": device, "x": x, "y": y, "phase": "down"}));
         let reply_ms = ms(t0.elapsed());
-        let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, region, &baseline, t0, timeout);
+        let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, region, baseline, t0, timeout);
         let mut taken = vec![Tap { step: 0, t0, noop_ms, reply_ms, frame_ms, unchanged, frame }];
         let (mut ux, mut uy) = (x, y);
         if gesture == Gesture::Swipe {
@@ -398,7 +398,7 @@ fn main() {
                 let t0 = Instant::now();
                 api.call("touch", json!({"device": device, "x": mx, "y": my, "phase": "move"}));
                 let reply_ms = ms(t0.elapsed());
-                let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, at, &baseline, t0, timeout);
+                let (frame_ms, unchanged, frame) = first_change(&rx, &mut latest, at, baseline, t0, timeout);
                 taken.push(Tap { step: n + 1, t0, noop_ms, reply_ms, frame_ms, unchanged, frame });
                 (ux, uy) = (mx, my);
             }

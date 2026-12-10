@@ -28,6 +28,12 @@
 # --gesture swipe (#2521) times swipes instead of taps: each of the --taps gestures is a touch down
 # then 10 moves 60 px right and down, 50 ms apart, each timed to the first frame changing the
 # 64x64 region around its own point (the example's --gesture swipe); no guest-side stages.
+# Swipes are Android only and start on a list screen (Settings), not the launcher, whose
+# workspace would page. iOS has no pointer location overlay and its arm touches a keyboard key, so
+# under --platform both a swipe run skips iOS with a note, and --platform ios refuses.
+#
+# $BENCH_BOOT_PREFIX (a command and its arguments, e.g. `boot-slot.sh --`) gates each Android
+# boot: it runs as `$BENCH_BOOT_PREFIX true` before every emu start.
 #
 # Defaults: --gesture tap, --platform both, --arms emu, --image system-images/android-36/google_apis/arm64-v8a,
 # --port 5720, --name bench-input-$$. --quick: one round, 10 taps, shorter settles.
@@ -98,7 +104,19 @@ while [ $# -gt 0 ]; do
 done
 case $platform in android | ios | both) ;; *) bench_die "--platform is android, ios or both" ;; esac
 case $gesture in tap | swipe) ;; *) bench_die "--gesture is tap or swipe" ;; esac
+if [ "$gesture" = swipe ]; then
+  case $platform in
+    ios) bench_die "--gesture swipe is Android only: iOS has no pointer location overlay to time a move by" ;;
+    both)
+      bench_log "--gesture swipe is Android only: skipping iOS"
+      platform=android
+      ;;
+    *) ;;
+  esac
+fi
 want() { [ "$platform" = both ] || [ "$platform" = "$1" ]; }
+gesture_metric="tap to changed frame"
+[ "$gesture" = swipe ] && gesture_metric="swipe move to changed frame"
 settle_android=60
 settle_ios=30
 if [ "$BENCH_QUICK" = 1 ]; then
@@ -145,7 +163,7 @@ run() {
   shift 2
   "$probe" --csv "$csv" --gesture "$gesture" "$@" >"$BENCH_WORK/probe.json" 2>"$BENCH_WORK/probe.log" || {
     tail -5 "$BENCH_WORK/probe.log" >&2
-    bench_sample "$arm" "tap to changed frame, median ms" failed
+    bench_sample "$arm" "$gesture_metric, median ms" failed
     return 1
   }
   python3 -I -c '
@@ -173,13 +191,16 @@ if want android; then
     case $arm in *:*) boot_arm="$arm,EMU_FRAME_STATS=1" ;; *) boot_arm="$arm:EMU_FRAME_STATS=1" ;; esac
     log="$BENCH_WORK/boot-${arm//[^A-Za-z0-9]/_}.log"
     BENCH_ROUND=0
+    ${BENCH_BOOT_PREFIX:-} true || bench_die "the boot gate refused $arm's boot (exit $?)"
     if ! android_boot "$boot_arm" "$name" "$port" "$log"; then
-      bench_sample "$arm" "tap to changed frame, median ms" no-boot
+      bench_sample "$arm" "$gesture_metric, median ms" no-boot
       android_stop "$BOOT_PID" "$port"
       continue
     fi
     sleep "$settle_android"
     adb_s shell 'settings put system pointer_location 1; settings put system screen_off_timeout 1800000; svc power stayon true; input keyevent KEYCODE_HOME' >/dev/null
+    # A swipe on the launcher would page its workspace: swipes scroll Settings' list instead.
+    [ "$gesture" = swipe ] && adb_s shell am start -W -a android.settings.SETTINGS >/dev/null
     sleep 3
     sock="$SOCK_DIR/a.sock"
     rm -f "$sock"

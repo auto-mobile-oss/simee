@@ -74,6 +74,42 @@ pub fn swipe_points(x: u32, y: u32, step: u32, moves: usize, width: u32, height:
     axis(x, width).into_iter().zip(axis(y, height)).collect()
 }
 
+/// Finds the frame an input changed: the first frame stamped at or after the input was sent whose
+/// region differs from the baseline. A frame stamped before the send (it arrived while the input
+/// was going out, so the caller's drain missed it) cannot be the input's doing: it becomes the new
+/// baseline instead, and is not counted as unchanged.
+#[derive(Clone, Debug)]
+pub struct ChangeWatch<P> {
+    baseline: P,
+    unchanged: u32,
+}
+
+impl<P: PartialEq> ChangeWatch<P> {
+    /// Watches for a change from `baseline`, the region's pixels when the input was sent.
+    pub fn new(baseline: P) -> Self {
+        ChangeWatch { baseline, unchanged: 0 }
+    }
+
+    /// Takes one frame's region, and whether the frame was stamped before the input was sent;
+    /// `true` when it is the change.
+    pub fn frame(&mut self, region: P, before_send: bool) -> bool {
+        if before_send {
+            self.baseline = region;
+            return false;
+        }
+        if region != self.baseline {
+            return true;
+        }
+        self.unchanged += 1;
+        false
+    }
+
+    /// Frames stamped after the send that left the region unchanged, so far.
+    pub fn unchanged(&self) -> u32 {
+        self.unchanged
+    }
+}
+
 /// The distribution of one gesture's samples, in milliseconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Latency {
@@ -81,14 +117,15 @@ pub struct Latency {
     pub n: usize,
     /// Samples with no changed frame within the timeout (left out of the quantiles).
     pub missed: usize,
-    /// Nearest-rank quantiles of the samples that saw a frame; `None` when none did.
+    /// Rounded-index quantiles (see `quantile`) of the samples that saw a frame; `None` when none did.
     pub median_ms: Option<f64>,
     pub p90_ms: Option<f64>,
     pub p99_ms: Option<f64>,
     pub max_ms: Option<f64>,
 }
 
-/// The nearest-rank `q` quantile (index `round((n - 1) * q)` of the sorted finite values).
+/// The rounded-index `q` quantile: the sorted finite values at index `round((n - 1) * q)` (not
+/// textbook nearest-rank, `ceil(q * n)`: the median of an even count is the upper middle value).
 pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
     let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
@@ -145,6 +182,27 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_stamped_before_the_send_rebaselines_instead_of_counting() {
+        let mut w = ChangeWatch::new(vec![0u8]);
+        // The previous move's trail lands just before this move goes out: not this move's change.
+        assert!(!w.frame(vec![1], true));
+        assert_eq!(w.unchanged(), 0);
+        // After the send, the trail's pixels are the baseline: no change yet.
+        assert!(!w.frame(vec![1], false));
+        assert_eq!(w.unchanged(), 1);
+        // The move's own change.
+        assert!(w.frame(vec![2], false));
+    }
+
+    #[test]
+    fn a_frame_after_the_send_that_differs_is_the_change() {
+        let mut w = ChangeWatch::new(vec![0u8]);
+        assert!(!w.frame(vec![0], false));
+        assert!(w.frame(vec![3], false));
+        assert_eq!(w.unchanged(), 1);
+    }
+
+    #[test]
     fn the_summary_leaves_missed_samples_out_of_the_quantiles() {
         let samples: Vec<Option<f64>> = (1..=10).map(|v| Some(f64::from(v))).chain([None, None]).collect();
         let l = summarize(&samples);
@@ -160,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn the_quantile_is_nearest_rank_and_ignores_non_finite_values() {
+    fn the_quantile_is_rounded_index_and_ignores_non_finite_values() {
         assert_eq!(quantile(&[3.0, 1.0, 2.0], 0.5), Some(2.0));
         assert_eq!(quantile(&[1.0, f64::NAN, 4.0, f64::INFINITY], 0.99), Some(4.0));
         assert_eq!(quantile(&[f64::NAN], 0.5), None);
