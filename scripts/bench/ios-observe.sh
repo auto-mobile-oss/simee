@@ -30,6 +30,11 @@
 #                AutoMobile can't start it, the run says why and keeps the simee arm.
 # --dry-run prints the plan and exits: no gate, no build, no simulator. --quick: one round,
 # --observes 10, --settle 5.
+# The two arms read different trees: simee reads every window of the simulator (18 windows and 388
+# nodes on the home screen), CtrlProxy only the key window (1 window and 69 nodes), so the latency
+# gap is not a like-for-like speed comparison; compare the trees (windows, nodes) beside the times.
+# The timings differ in one more way: simee's wall time includes parsing the reply's JSON, CtrlProxy's
+# stops at the last WebSocket frame, before its reply is parsed.
 # Reproduces docs/benchmarks.md "Observe on iOS" once it has rows; a run with --no-quiet-gate is a
 # smoke run and publishes nothing. Android's arms are scripts/bench/ui-observe.sh's.
 set -uo pipefail
@@ -46,7 +51,7 @@ app_id=dev.simee.research.updates
 while [ $# -gt 0 ]; do
   case $1 in
     --udid)
-      udid=$2
+      udid=$(printf %s "$2" | tr '[:lower:]' '[:upper:]')
       shift 2
       ;;
     --device-type)
@@ -144,7 +149,9 @@ simee_ready
     cat "$BENCH_WORK/build.out" >&2
     bench_die "building the sample app failed"
   }
+own_sim=0
 if [ -z "$udid" ]; then
+  own_sim=1
   ios_create "simee-bench-iosobs-$$" "$type" "$runtime"
   udid=$IOS_UDID
   SIMEE_IN_PROCESS=1 "$BENCH_SIMEE" boot "$udid" --timeout 600 >"$BENCH_WORK/boot.out" 2>&1 ||
@@ -153,8 +160,11 @@ if [ -z "$udid" ]; then
       bench_die "simee boot $udid failed"
     }
 fi
+# A --udid simulator is the user's: uninstall the sample app only when this run put it there.
+had_app=0
+xcrun simctl get_app_container "$udid" "$app_id" >/dev/null 2>&1 && had_app=1
 xcrun simctl install "$udid" "$BENCH_WORK/UpdatesSample-release.app" || bench_die "installing the sample app failed"
-bench_on_exit xcrun simctl uninstall "$udid" "$app_id"
+[ "$had_app" = 1 ] || bench_on_exit xcrun simctl uninstall "$udid" "$app_id"
 sock_dir
 sock="$SOCK_DIR/s.sock"
 serve_start "$BENCH_SIMEE" "$sock"
@@ -259,7 +269,9 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   done
 done
 xcrun simctl terminate "$udid" "$app_id" >/dev/null 2>&1
+# The in-device accessibility helper outlives the run on a simulator that stays booted.
+[ "$own_sim" = 1 ] || api observe_stop "{\"device\":\"$udid\"}" || bench_log "observe_stop failed"
 bench_stop_pid "$SERVE_PID" 5
 cp_note="AutoMobile's CtrlProxy from $am_dir ($(git -C "$am_dir" rev-parse --short HEAD 2>/dev/null)), its runner started once per run; its 'reader's own time' is its perfTiming root"
 [ "$cp" = 1 ] || cp_note="no ctrlproxy arm: ${cp_why:-left out with --no-ctrlproxy}"
-bench_finish "simee,ctrlproxy" "$type, $runtime, scenes home (Home button) and list (docs/research/swiftui-updates release, -autodrive 1), ${settle} s settle, $observes observes per arm and scene, one simee serve. Host wall times on the host's monotonic clock. $cp_note. Android arms: ui-observe.sh."
+bench_finish "simee,ctrlproxy" "$type, $runtime, scenes home (Home button) and list (docs/research/swiftui-updates release, -autodrive 1), ${settle} s settle, $observes observes per arm and scene, one simee serve. Host wall times on the host's monotonic clock. $cp_note. The arms read different trees (simee: every window, ctrlproxy: the key window), so the times are not a like-for-like speed comparison. simee's wall time includes parsing the reply's JSON; ctrlproxy's ends at the last WebSocket frame, before parsing. Android arms: ui-observe.sh."
