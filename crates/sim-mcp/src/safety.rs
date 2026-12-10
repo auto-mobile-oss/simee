@@ -21,6 +21,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -155,6 +156,28 @@ pub struct Safety {
     clients: Mutex<HashMap<String, Client>>,
     /// Keys the state of a confirmation to the call it was for.
     seal: RandomState,
+    /// Devices the policy has just resolved, so a limited client's next call doesn't ask again.
+    resolutions: Mutex<Resolutions>,
+}
+
+/// How long the policy keeps a resolution. A device's UDID never changes and its name changes only
+/// by a `rename` (or an `emu`/`simctl` rename outside this server), so this bounds how long a
+/// change this server didn't see can go unseen; a call it did see forgets at once ([`LIFECYCLE`]).
+const RESOLUTION_TTL: Duration = Duration::from_secs(1);
+
+/// Tools that create, remove, rename or reset a device, or change what a query names: each forgets
+/// every resolution before it runs (`check`, the guard), and after it ends (`done`, the guard).
+const LIFECYCLE: &[&str] =
+    &["boot", "boot_many", "shutdown", "delete", "rename", "clone", "create", "import", "erase", "reclaim", "tooling_cleanup"];
+
+/// What a resolution is for: the query, the device set and the platform, as the call wrote them.
+type ResolutionKey = (String, Option<String>, Option<String>);
+
+#[derive(Default)]
+struct Resolutions {
+    /// Bumped by every forgetting: a lookup that began before one never fills the cache after it.
+    generation: u64,
+    entries: HashMap<ResolutionKey, (Instant, Resolved)>,
 }
 
 /// What one client has done to the devices, which its policy and shutdowns are judged by.
@@ -181,7 +204,14 @@ static SHARED: OnceLock<Arc<Safety>> = OnceLock::new();
 impl Safety {
     pub fn new(policy: Policy, audit: Option<AuditLog>) -> Safety {
         let named = policy.client_names().map(|name| (name.to_owned(), Arc::new(policy.for_client(name)))).collect();
-        Safety { named, fallback: Arc::new(policy.default.clone()), audit, clients: Mutex::default(), seal: RandomState::new() }
+        Safety {
+            named,
+            fallback: Arc::new(policy.default.clone()),
+            audit,
+            clients: Mutex::default(),
+            seal: RandomState::new(),
+            resolutions: Mutex::default(),
+        }
     }
 
     /// Makes `safety` what every server made without one of its own uses, for the rest of the
@@ -230,6 +260,67 @@ impl Safety {
         Arc::new(Guard { inner: backend, safety: self.clone(), client: client.to_owned(), policy })
     }
 
+    fn resolutions(&self) -> std::sync::MutexGuard<'_, Resolutions> {
+        self.resolutions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Drops every cached resolution, and any lookup in flight from filling the cache.
+    fn forget_resolutions(&self) {
+        let mut cache = self.resolutions();
+        cache.generation += 1;
+        cache.entries.clear();
+    }
+
+    /// Makes every cached resolution `by` older (a test's clock).
+    #[cfg(test)]
+    fn age_resolutions(&self, by: Duration) {
+        for (at, _) in self.resolutions().entries.values_mut() {
+            *at -= by;
+        }
+    }
+
+    /// [`resolve_in`] for the policy's judgment, which needs only a device's UDID and name: the
+    /// answer of under [`RESOLUTION_TTL`] ago, unless a lifecycle call has run since. `booted` is
+    /// whichever device is running now, which any process starts or stops: never kept. A failure
+    /// isn't kept either.
+    fn resolve_for_policy(
+        &self,
+        backend: &dyn Backend,
+        query: &str,
+        set: Option<&Value>,
+        platform: Option<&Value>,
+    ) -> Result<Resolved, String> {
+        if query.eq_ignore_ascii_case("booted") {
+            return resolve_in(backend, query, set, platform);
+        }
+        let key = (query.to_owned(), set.map(Value::to_string), platform.map(Value::to_string));
+        let generation = {
+            let cache = self.resolutions();
+            if let Some((at, device)) = cache.entries.get(&key)
+                && at.elapsed() < RESOLUTION_TTL
+            {
+                return Ok(device.clone());
+            }
+            cache.generation
+        };
+        let device = resolve_in(backend, query, set, platform)?;
+        let mut cache = self.resolutions();
+        if cache.generation == generation {
+            if cache.entries.len() >= 256 {
+                cache.entries.retain(|_, (at, _)| at.elapsed() < RESOLUTION_TTL);
+            }
+            cache.entries.insert(key, (Instant::now(), device.clone()));
+        }
+        Ok(device)
+    }
+
+    /// Whether `query` is, as written, the UDID of a device `client` created: that device is its
+    /// own whatever its name, and a UDID selects before any name does, so it needs no lookup.
+    /// (Other sets have other UDIDs: a call naming one is looked up.)
+    fn is_created_udid(&self, client: &str, query: &str, set: Option<&Value>) -> bool {
+        set.is_none() && sim_core::device::is_udid(query) && self.clients().get(client).is_some_and(|c| c.created.contains(query))
+    }
+
     fn may_touch(&self, client: &str, policy: &ClientPolicy, device: &Resolved) -> bool {
         let clients = self.clients();
         let empty = BTreeSet::new();
@@ -250,6 +341,9 @@ impl Safety {
 
     /// Looks at a call before it runs.
     pub fn check(&self, backend: &dyn Backend, client: &str, tool: &str, args: &Value) -> Verdict {
+        if LIFECYCLE.contains(&tool) {
+            self.forget_resolutions();
+        }
         let policy = self.policy_for(client);
         if policy.read_only && !tools::read_only_call(tool, args) {
             return Verdict::Refuse(read_only_refusal(tool));
@@ -417,6 +511,9 @@ impl Safety {
 
     /// What a call that succeeded has changed about the client's devices.
     pub fn done(&self, client: &str, tool: &str, prepared: &Prepared, args: &Value, result: &Value) {
+        if LIFECYCLE.contains(&tool) {
+            self.forget_resolutions();
+        }
         let mut clients = self.clients();
         let state = clients.entry(client.to_owned()).or_default();
         match tool {
@@ -1239,19 +1336,31 @@ impl Guard {
                 // simulator answers: until then both are judged, so allowing the AVD alone never lets
                 // the simulator's screen through.
                 if resolve_in(&*self.inner, name, None, Some(&json!("ios"))).is_ok() {
-                    self.permit(method, name, None, Some(&json!("ios")))?;
+                    self.permit(method, name, None, Some(&json!("ios")), false)?;
                 }
                 "android"
             }
             None => "ios",
         };
-        self.permit(method, name, None, Some(&json!(platform)))
+        self.permit(method, name, None, Some(&json!(platform)), false)
     }
 
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
     /// the error that says why not.
-    fn permit(&self, method: &str, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<(), String> {
-        let device = resolve_in(&*self.inner, query, set, platform).map_err(|e| unresolved_refusal(method, &e))?;
+    fn permit(&self, method: &str, query: &str, set: Option<&Value>, platform: Option<&Value>, cached: bool) -> Result<(), String> {
+        // Allowed by the client's own say-so, which is read live, not cached.
+        if cached
+            && self.safety.is_created_udid(&self.client, query, set)
+            && self.safety.may_touch(&self.client, &self.policy, &Resolved { udid: query.to_owned(), name: String::new(), running: false })
+        {
+            return Ok(());
+        }
+        let device = if cached {
+            self.safety.resolve_for_policy(&*self.inner, query, set, platform)
+        } else {
+            resolve_in(&*self.inner, query, set, platform)
+        }
+        .map_err(|e| unresolved_refusal(method, &e))?;
         if self.safety.may_touch(&self.client, &self.policy, &device) {
             Ok(())
         } else {
@@ -1262,8 +1371,9 @@ impl Guard {
 
 impl Guard {
     /// What the policy says about a call, before it runs: the read-only rule and, for a client
-    /// limited to some devices, every device the call names.
-    fn authorize(&self, method: &str, params: &Value) -> Result<(), String> {
+    /// limited to some devices, every device the call names; `cached` lets a device be judged by a
+    /// resolution under [`RESOLUTION_TTL`] old.
+    fn authorize(&self, method: &str, params: &Value, cached: bool) -> Result<(), String> {
         if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
         }
@@ -1302,7 +1412,7 @@ impl Guard {
         }
         let set = call_set(params);
         for query in queries {
-            self.permit(method, &query, set, call_platform(params))?;
+            self.permit(method, &query, set, call_platform(params), cached)?;
         }
         for source in sources {
             self.permit_source(method, &source)?;
@@ -1326,7 +1436,7 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
-                self.permit(method, device, set, None)?;
+                self.permit(method, device, set, None, false)?;
             }
         }
         // A recording is named by its id too, and judged by the device it records, which its manifest
@@ -1348,7 +1458,7 @@ impl Guard {
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
-            self.permit(method, device, set, None)?;
+            self.permit(method, device, set, None, false)?;
         }
         Ok(())
     }
@@ -1357,14 +1467,22 @@ impl Guard {
 impl Backend for Guard {
     /// Watching a device is reading its screen: the policy decides as it would for `screenshot`.
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
-        self.authorize("screenshot", &json!({"device": device}))?;
+        self.authorize("screenshot", &json!({"device": device}), true)?;
         self.inner.video(device)
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
-        self.authorize(method, params)?;
+        self.authorize(method, params, true)?;
         let restricted = self.policy.devices.is_some();
-        let mut result = self.inner.call(method, params)?;
+        let lifecycle = LIFECYCLE.contains(&method);
+        if lifecycle {
+            self.safety.forget_resolutions();
+        }
+        let ran = self.inner.call(method, params);
+        if lifecycle {
+            self.safety.forget_resolutions();
+        }
+        let mut result = ran?;
         if restricted {
             match method {
                 "devices" => {
@@ -1404,8 +1522,10 @@ impl Backend for Guard {
         Ok(result)
     }
 
+    /// Judges a call again for a stored authority (a cursor's next page): from the host's answer
+    /// now, never from a resolution kept for the calls themselves.
     fn permits(&self, method: &str, params: &Value) -> Result<(), String> {
-        self.authorize(method, params)
+        self.authorize(method, params, false)
     }
 }
 
