@@ -57,6 +57,10 @@ pub struct Golden {
     /// The device set it lives in; `None` for the default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<String>,
+    /// The launchd profile its one boot ran with (`slim`; #2736), so its data is what that
+    /// profile's first boot leaves; `None` for none. Clones don't inherit the profile's disables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl Golden {
@@ -151,6 +155,12 @@ pub enum Validity {
         recorded: String,
         installed: String,
     },
+    /// `golden_ensure` asked for a golden built with another profile (#2736); only [`ensure`]
+    /// judges this, so a listing never shows it.
+    OtherProfile {
+        recorded: Option<String>,
+        asked: Option<String>,
+    },
 }
 
 impl Validity {
@@ -166,6 +176,10 @@ impl Validity {
             Validity::RuntimeGone => Some("its runtime isn't installed".into()),
             Validity::RuntimeChanged { recorded, installed } => {
                 Some(format!("its runtime was build {recorded} and is now {installed}: rebuild it with `golden_ensure`"))
+            }
+            Validity::OtherProfile { recorded, asked } => {
+                let name = |p: &Option<String>| p.as_deref().map_or_else(|| "no profile".to_owned(), |p| format!("profile {p}"));
+                Some(format!("it was built with {} and {} was asked for", name(recorded), name(asked)))
             }
         }
     }
@@ -195,18 +209,23 @@ pub enum Ensure {
 }
 
 /// What `golden_ensure` does, `judge` saying how each recorded golden stands; `rebuild` builds
-/// even when the golden is valid.
+/// even when the golden is valid. A valid golden built with another `profile` than the one asked
+/// for (`None`: none) is rebuilt with it (#2736): one golden per (set, device type, runtime).
 pub fn ensure(
     reg: &Registry,
     set: Option<&str>,
     device_type: &str,
     runtime: &str,
+    profile: Option<&str>,
     rebuild: bool,
     judge: impl Fn(&Golden) -> Validity,
 ) -> Ensure {
     match reg.find(set, device_type, runtime) {
         None => Ensure::Build { stale: None },
         Some(g) => match judge(g) {
+            Validity::Valid if g.profile.as_deref() != profile => Ensure::Build {
+                stale: Some((g.clone(), Validity::OtherProfile { recorded: g.profile.clone(), asked: profile.map(str::to_owned) })),
+            },
             Validity::Valid if !rebuild => Ensure::Use(g.clone()),
             v => Ensure::Build { stale: Some((g.clone(), v)) },
         },
@@ -389,6 +408,7 @@ mod tests {
             xcode: Some("27.2.0 (27B52)".into()),
             created_unix: 1_800_000_000,
             set: None,
+            profile: None,
         }
     }
 
@@ -483,18 +503,45 @@ mod tests {
     #[test]
     fn ensure_uses_a_valid_golden_and_rebuilds_a_stale_one() {
         let mut r = Registry::default();
-        assert_eq!(ensure(&r, None, PHONE, IOS, false, |_| Validity::Valid), Ensure::Build { stale: None });
+        assert_eq!(ensure(&r, None, PHONE, IOS, None, false, |_| Validity::Valid), Ensure::Build { stale: None });
         r.record(golden("U-1", "24B8117"));
         let installed = |build: &'static str| move |g: &Golden| validity(g, true, Some(build));
-        assert_eq!(ensure(&r, None, PHONE, IOS, false, installed("24B8117")), Ensure::Use(golden("U-1", "24B8117")));
+        assert_eq!(ensure(&r, None, PHONE, IOS, None, false, installed("24B8117")), Ensure::Use(golden("U-1", "24B8117")));
         assert_eq!(
-            ensure(&r, None, PHONE, IOS, false, installed("24C1")),
+            ensure(&r, None, PHONE, IOS, None, false, installed("24C1")),
             Ensure::Build {
                 stale: Some((golden("U-1", "24B8117"), Validity::RuntimeChanged { recorded: "24B8117".into(), installed: "24C1".into() }))
             }
         );
-        assert!(matches!(ensure(&r, None, PHONE, IOS, true, installed("24B8117")), Ensure::Build { stale: Some(_) }), "rebuild");
-        assert_eq!(ensure(&r, Some("/other"), PHONE, IOS, false, installed("24B8117")), Ensure::Build { stale: None }, "per set");
+        assert!(matches!(ensure(&r, None, PHONE, IOS, None, true, installed("24B8117")), Ensure::Build { stale: Some(_) }), "rebuild");
+        assert_eq!(ensure(&r, Some("/other"), PHONE, IOS, None, false, installed("24B8117")), Ensure::Build { stale: None }, "per set");
+    }
+
+    #[test]
+    fn a_golden_built_with_another_profile_is_rebuilt_with_the_one_asked_for() {
+        let valid = |_: &Golden| Validity::Valid;
+        let mut r = Registry::default();
+        r.record(golden("U-1", "1"));
+        let asked = ensure(&r, None, PHONE, IOS, Some("slim"), false, valid);
+        let other = Validity::OtherProfile { recorded: None, asked: Some("slim".into()) };
+        assert_eq!(asked, Ensure::Build { stale: Some((golden("U-1", "1"), other.clone())) });
+        assert_eq!(other.reason().as_deref(), Some("it was built with no profile and profile slim was asked for"));
+        let mut slim = golden("U-2", "1");
+        slim.profile = Some("slim".into());
+        r.record(slim.clone());
+        assert_eq!(ensure(&r, None, PHONE, IOS, Some("slim"), false, valid), Ensure::Use(slim.clone()));
+        assert!(matches!(
+            ensure(&r, None, PHONE, IOS, None, false, valid),
+            Ensure::Build { stale: Some((_, Validity::OtherProfile { .. })) }
+        ));
+        // A stale golden says why it is stale, not which profile it had.
+        let gone = ensure(&r, None, PHONE, IOS, None, false, |_| Validity::DeviceGone);
+        assert_eq!(gone, Ensure::Build { stale: Some((slim.clone(), Validity::DeviceGone)) });
+        // The record round-trips the profile, and an older record without one reads as none.
+        assert_eq!(Registry::parse(&r.to_bytes()).unwrap(), r);
+        let old = br#"{"schema_version": 1, "goldens": [{"udid": "U-3", "name": "g", "device_type": "t", "runtime": "r",
+            "runtime_build": "1", "created_unix": 1}]}"#;
+        assert_eq!(Registry::parse(old).unwrap().goldens[0].profile, None);
     }
 
     #[test]

@@ -163,6 +163,20 @@ until it settles, shuts it down and records it, deleting a stale one first. A bo
 settle deletes the device and fails (raise `settle_timeout_s` on a busy host): a golden is only
 useful once its first boot finished. One build runs at a time on a host.
 
+`golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
+(#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot
+leaves. Its clones inherit that data, not the profile's disables (those are kept on the host by
+UDID), so boot them with `profile` too. A golden built with another profile than the one asked for
+(none when `profile` is absent) is rebuilt. The cost is cosmetic: the wallpaper is black and the
+home-screen widgets are blank, because the poster and widget services never stored their state.
+A smoke run on iOS 27.2 (iPhone 17, 2026-12-09, host not quiet, 3 clones of each golden booted
+with `profile: "slim"`, medians): the golden's data was 0.50 GB against 1.79 GB (MobileAsset
+0.10 GB against 1.17 GB) and it built in 43 s against 96 s; each clone settled in 19.9 s against
+29.4 s, with 78 CPU-s to settle against 92, 91 processes against 101, a footprint of 702 MB
+against 814 MB 30 s after settling, and `clone_s` 1.9 s against 3.0 s. A booted clone's data was
+0.50 GB against 1.92 GB in logical size; APFS clones share the golden's blocks, so that is not new
+disk per clone. These are not rows for docs/benchmarks.md until a quiet-host run exists.
+
 `boot_many {clone_from, count}` (`simee boot-many --clone-from G --count N`) makes N clones of
 the golden, named `<golden> clone <n>`, and boots them as `boot_many` boots any devices (`cloned`
 lists each clone and its `clone_s`); a boot that fails as a whole deletes the clones again. Each
