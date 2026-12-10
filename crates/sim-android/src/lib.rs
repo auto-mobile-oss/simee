@@ -5732,7 +5732,7 @@ mod relaunch_tests {
     }
 
     /// Counts how often the host is asked about a process.
-    struct CountingHost(std::sync::atomic::AtomicUsize, &'static str);
+    struct CountingHost(std::sync::atomic::AtomicUsize, i32, &'static str);
 
     impl listing::Host for CountingHost {
         fn start(&self, _: i32) -> Option<u64> {
@@ -5741,7 +5741,7 @@ mod relaunch_tests {
         }
         fn args(&self, pid: i32) -> Option<String> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            (pid == 42).then(|| self.1.to_owned())
+            (pid == self.1).then(|| self.2.to_owned())
         }
         fn listening(&self, _: i32) -> Vec<u16> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5749,7 +5749,7 @@ mod relaunch_tests {
         }
         fn pids(&self) -> Vec<i32> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            vec![42]
+            vec![self.1]
         }
     }
 
@@ -5768,11 +5768,12 @@ mod relaunch_tests {
         stop(&root, kids);
         let (root, android, kids) = synthetic_home("matrix-idle", 3, 0);
         assert_eq!(booted_names(&android), (vec![], true));
+        let pid = std::process::id() as i32;
         // One stock emulator, found by its AVD's PID lock (no advertisement).
-        std::fs::write(root.join("avd/avd1.avd/hardware-qemu.ini.lock"), "42").expect("lock");
+        std::fs::write(root.join("avd/avd1.avd/hardware-qemu.ini.lock"), pid.to_string()).expect("lock");
         let mut stock = Android::with_host(
             Env { sdk_root: None, avd_home: android.env.avd_home.clone() },
-            std::sync::Arc::new(CountingHost(0.into(), "qemu-system-aarch64 -avd avd1 -ports 5560,5561")),
+            std::sync::Arc::new(CountingHost(0.into(), pid, "qemu-system-aarch64 -avd avd1 -ports 5560,5561")),
         );
         stock.running_dir = android.running_dir.clone();
         assert_eq!(booted_names(&stock), (vec!["avd1".to_owned()], true));
@@ -5796,10 +5797,11 @@ mod relaunch_tests {
     #[test]
     fn booted_with_a_simee_device_running_reads_no_other_avd() {
         let (root, android, kids) = synthetic_home("matrix-lazy", 20, 1);
+        let pid = std::process::id() as i32;
         for n in 1..20 {
-            std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), "42").expect("lock");
+            std::fs::write(root.join(format!("avd/avd{n}.avd/hardware-qemu.ini.lock")), pid.to_string()).expect("lock");
         }
-        let host = std::sync::Arc::new(CountingHost(0.into(), "qemu-system-aarch64 -avd avd3"));
+        let host = std::sync::Arc::new(CountingHost(0.into(), pid, "qemu-system-aarch64 -avd avd3"));
         let mut counted = Android::with_host(Env { sdk_root: None, avd_home: android.env.avd_home.clone() }, host.clone());
         counted.running_dir = android.running_dir.clone();
         assert_eq!(booted_names(&counted), (vec!["avd0".to_owned()], true));
