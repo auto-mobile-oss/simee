@@ -694,6 +694,56 @@ fn settle_spares(results: &mut [Value], n: usize, settle: impl Fn(&str) -> Resul
     });
 }
 
+/// `boot_many {park_spare}`'s work after the boot window: [`settle_spares`], then
+/// [`crate::park::park_spares`]; the number parked.
+/// Each settle and park is told to the caller as a step (`settling`, `parking`), and a caller that
+/// canceled gets no spare parked: a cancel before the settles skips them, one during them skips
+/// the parks (a settle already waiting finishes, it changes nothing), and each spare's entry says
+/// so in `park_error`.
+fn settle_and_park_spares(
+    devices: &mut [Value],
+    n: usize,
+    hook: &dyn crate::progress::BootHook,
+    settle: impl Fn(&str) -> Result<Value, String> + Sync,
+    mut park: impl FnMut(&str) -> Result<Value, String>,
+) -> usize {
+    const CANCELED: &str = "not parked: boot_many was canceled";
+    let first = devices.len().saturating_sub(n);
+    let canceled = |devices: &mut [Value]| {
+        for d in devices[first..].iter_mut().filter(|d| d.get("error").is_none()) {
+            d["park_error"] = json!(CANCELED);
+        }
+        0
+    };
+    if hook.canceled() {
+        return canceled(devices);
+    }
+    let booted = devices[first..].iter().filter(|d| d.get("error").is_none()).count();
+    hook.step("settling", format!("settling {booted} spares before parking them"));
+    settle_spares(devices, n, |avd| {
+        let r = settle(avd);
+        let message = match &r {
+            Ok(v) => format!("{avd} settled in {:.1} s", v["settle_s"].as_f64().unwrap_or(0.0)),
+            Err(e) => format!("{avd} didn't settle: {e}"),
+        };
+        hook.step("settling", message);
+        r
+    });
+    if hook.canceled() {
+        return canceled(devices);
+    }
+    let settled = devices[first..].iter().filter(|d| d["settled"] == json!(true)).count();
+    hook.step("parking", format!("parking {settled} settled spares"));
+    crate::park::park_spares(devices, n, |avd| {
+        if hook.canceled() {
+            return Err(CANCELED.into());
+        }
+        let r = park(avd);
+        hook.step("parking", if r.is_ok() { format!("{avd} parked") } else { format!("{avd} wasn't parked") });
+        r
+    })
+}
+
 /// `boot_many` for AVDs (`udids`, already resolved): [`Android::boot_many_hooked`], at most
 /// `concurrency` emulators starting at once, each on its own console port, with `hook` asked and
 /// told about each.
@@ -739,11 +789,14 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let mut parked = None;
     if spares > 0 {
         let android = s.backend().clone();
-        settle_spares(&mut devices, spares, |avd| settle(&android, &android.device(avd)?, &json!({})));
-        // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
-        parked = Some(crate::park::park_spares(&mut devices, spares, |avd| {
-            crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({})))
-        }));
+        parked = Some(settle_and_park_spares(
+            &mut devices,
+            spares,
+            hook,
+            |avd| settle(&android, &android.device(avd)?, &json!({})),
+            // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
+            |avd| crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({}))),
+        ));
     }
     let unsettled = devices.iter().filter(|d| d["settled"] == json!(false)).count();
     let mut r = json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
@@ -1013,6 +1066,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "boot" => {
             reject_ios_boot_params(method, p)?;
             reject_ios_ready(method, p)?;
+            if p.get("park_spare").is_some_and(|v| !v.is_null()) {
+                return Err("`boot` takes `park_spare` in `boot_many` only; to park one device, `park` it once `settle` says it has \
+                            settled"
+                    .into());
+            }
             let (timeout, audio) = boot_options(p)?;
             let balloon = balloon_options(p)?;
             // An emulator already running is waited on; only a launch needs a guest this host runs.
@@ -1755,6 +1813,87 @@ mod tests {
         let button_hold = |p: Value| crate::params::button(&p, super::BUTTON_HOLD).expect("button").1;
         assert_eq!(button_hold(json!({"button": "back"})), super::BUTTON_HOLD, "no hold_ms: the default");
         assert_eq!(button_hold(json!({"button": "back", "hold_ms": 500})), Duration::from_millis(500), "hold_ms wins");
+    }
+
+    /// A boot_many caller as the spare phase sees it: the steps it was told, and a cancel that
+    /// comes once `cancel_after` steps were told.
+    struct Caller {
+        steps: std::sync::Mutex<Vec<(String, String)>>,
+        cancel_after: usize,
+    }
+
+    impl crate::progress::BootHook for Caller {
+        fn start(&self, _: usize) -> Result<(), String> {
+            Ok(())
+        }
+        fn launching(&self, _: usize) -> Result<(), String> {
+            Ok(())
+        }
+        fn finished(&self, _: usize, _: &Value) {}
+        fn step(&self, phase: &str, message: String) {
+            self.steps.lock().expect("steps").push((phase.to_owned(), message));
+        }
+        fn canceled(&self) -> bool {
+            self.steps.lock().expect("steps").len() >= self.cancel_after
+        }
+    }
+
+    fn booted_spares() -> Vec<Value> {
+        vec![json!({"device": "a", "boot_s": 4.0}), json!({"device": "b", "boot_s": 4.1}), json!({"device": "c", "boot_s": 4.2})]
+    }
+
+    #[test]
+    fn the_spare_phase_tells_each_settle_and_park_to_the_caller() {
+        // #2717 review: boot_many's settle and park of spares told the caller nothing.
+        let caller = Caller { steps: Default::default(), cancel_after: usize::MAX };
+        let mut devices = booted_spares();
+        let mut parked = Vec::new();
+        let n = super::settle_and_park_spares(
+            &mut devices,
+            2,
+            &caller,
+            |_| Ok(json!({"settle_s": 9.0})),
+            |u| {
+                parked.push(u.to_owned());
+                Ok(json!({"frozen": true}))
+            },
+        );
+        assert_eq!((n, parked), (2, vec!["b".to_owned(), "c".to_owned()]));
+        let steps = caller.steps.into_inner().expect("steps");
+        let phases: Vec<&str> = steps.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(phases, ["settling", "settling", "settling", "parking", "parking", "parking"], "{steps:?}");
+        assert_eq!(steps[0].1, "settling 2 spares before parking them");
+        assert!(steps[1..3].iter().all(|s| s.1.ends_with("settled in 9.0 s")), "{steps:?}");
+        assert_eq!(steps[3].1, "parking 2 settled spares");
+        assert_eq!((steps[4].1.as_str(), steps[5].1.as_str()), ("b parked", "c parked"));
+    }
+
+    #[test]
+    fn a_canceled_spare_phase_parks_nothing() {
+        // #2717 review: a cancel while the spares settled still parked them after the caller left.
+        for cancel_after in [0, 1, 3] {
+            let caller = Caller { steps: Default::default(), cancel_after };
+            let mut devices = booted_spares();
+            let settled = std::sync::Mutex::new(0);
+            let n = super::settle_and_park_spares(
+                &mut devices,
+                2,
+                &caller,
+                |_| {
+                    *settled.lock().expect("settled") += 1;
+                    Ok(json!({"settle_s": 9.0}))
+                },
+                |u| panic!("{u} parked after a cancel"),
+            );
+            assert_eq!(n, 0);
+            for d in &devices[1..] {
+                assert!(d["park_error"].as_str().is_some_and(|e| e.contains("canceled")), "{cancel_after}: {d}");
+            }
+            if cancel_after == 0 {
+                assert_eq!(*settled.lock().expect("settled"), 0, "canceled before: nothing settles");
+            }
+            assert!(devices[0].get("park_error").is_none(), "not a spare");
+        }
     }
 
     #[test]
