@@ -1113,7 +1113,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "button",
         "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?",
         "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), \
-         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10)",
+         held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd)",
     ),
     (
         "type",

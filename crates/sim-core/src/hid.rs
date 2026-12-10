@@ -665,6 +665,16 @@ mod tests {
     }
 
     #[test]
+    fn siri_is_not_refused_on_watchos_or_visionos() {
+        // Only iOS (iPhone, iPad) crashes; watchOS and visionOS runtimes, whatever the version, are sent (#3130).
+        let watch = "com.apple.CoreSimulator.SimRuntime.watchOS-27-2";
+        let vision = "com.apple.CoreSimulator.SimRuntime.xrOS-27-2";
+        assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Watch), watch), None);
+        assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Vision), vision), None);
+        assert_eq!(apple_legacy_refusal(Button::Siri, None, "com.apple.CoreSimulator.SimRuntime.visionOS-26-5"), None);
+    }
+
+    #[test]
     fn crown_turns_split_into_bounded_steps() {
         assert_eq!(crown_steps(0.0), Vec::<f64>::new());
         assert_eq!(crown_steps(f64::NAN), Vec::<f64>::new());

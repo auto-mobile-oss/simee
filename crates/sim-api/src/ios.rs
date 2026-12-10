@@ -1159,6 +1159,8 @@ struct Input {
     dtuhidd: sim_core::dtuhidd::Probe,
     /// Whether the call in hand asked to repair a `dtuhidd` switch before its input (`repair`).
     repair: bool,
+    /// The button the call in hand presses (`button`), so a repair can be refused before it.
+    pressing: Option<Button>,
     /// Whether the call in hand's touches and keys go through `dtuhidd` (#2741): set by
     /// [`Input::guard`], applied to the HID client by [`Input::try_run`].
     via_dtuhidd: bool,
@@ -1389,6 +1391,15 @@ impl Input {
             // Repaired, but switched again at once (Device Hub may re-post it): send through
             // dtuhidd rather than into the path that drops input.
             Decision::Repair => {
+                // A press the legacy path refuses (Siri, #3130) is refused before the restart.
+                if let Some(button) = self.pressing {
+                    let Self { set, open, ctx, device, changes, watch, .. } = self;
+                    let (device, _) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+                    let info = device.info();
+                    if let Some(why) = dtuhidd::refuse_before_repair(decision, Some(button), info.form_factor, &info.runtime_id) {
+                        return Err(why);
+                    }
+                }
                 if let (_, Some(true), _) = self.repair(udid)? {
                     self.via_dtuhidd = true;
                 }
@@ -2880,12 +2891,15 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "button" => {
             crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
-            null(input.run(udid, false, |hid, _| {
+            input.pressing = Some(button);
+            let result = input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
                 hid.button(button, Direction::Down).map_err(err)?;
                 sleep(hold);
                 hid.button(button, Direction::Up).map_err(err)
-            }))
+            });
+            input.pressing = None;
+            null(result)
         }
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
         // `clear` empties the focused field first with Cmd+A and Backspace (#2435).
