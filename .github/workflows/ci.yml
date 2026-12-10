@@ -568,6 +568,14 @@ jobs:
           since=()
           if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
           scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
+      # The fixture and other debug APKs, for the harness and device lanes to install (#2487).
+      - name: Upload the APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ondevice-android-apks
+          path: ${{ runner.temp }}/ondevice/android/*.apk
+          if-no-files-found: error
+          retention-days: 14
       - name: Save the Gradle cache
         if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
