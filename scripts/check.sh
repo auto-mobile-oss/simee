@@ -177,9 +177,11 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
 done
 # shellcheck disable=SC2329 # run by `lane`, by name
 lint_lane() {
-  local tool
+  local tool lint_args=()
+  # Only the scripts the change can affect go to the shellcheck run, not all of them (CI checks them all).
+  [[ $mode == all || -z $changed ]] || lint_args=(--changed)
   for tool in ${linters[@]+"${linters[@]}"}; do
-    step "$tool" scripts/lint.sh "$tool"
+    step "$tool" scripts/lint.sh ${lint_args[@]+"${lint_args[@]}"} "$tool"
   done
 }
 lane lint lint_lane
@@ -359,6 +361,9 @@ if [[ $mode != quick ]]; then
   fi
 fi
 if scope_open "$host_scope" tests; then
+  # The tests run alone: timing-sensitive ones (adb handshakes, deadlines) fail when linters and
+  # python checks take the CPUs, and a red gate costs a rerun of the whole suite.
+  join_lanes
   if cargo nextest --version >/dev/null 2>&1; then
     step tests bash scripts/check-tmp-leaks.sh -- cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
   else

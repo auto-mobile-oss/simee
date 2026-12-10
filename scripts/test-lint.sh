@@ -133,6 +133,66 @@ have yamllint && check "yamllint fails bad indentation and trailing spaces" "$(
   echo $?
 )"
 
+# The gate's `lint.sh --changed shellcheck`: it reads the scripts the change touches and the
+# ones that name a changed file, and every script when the config changed. The skip never hides a
+# script whose inputs changed.
+if have shellcheck && have shfmt; then
+  cat >"$fixture/scripts/lib.sh" <<'SH'
+#!/usr/bin/env bash
+LIB_NAME=world
+SH
+  cat >"$fixture/scripts/user.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+echo "hello ${LIB_NAME}"
+SH
+  # Committed before the change, so `--changed` doesn't read it: only a full run finds it.
+  printf '%s' $'#!/usr/bin/env bash\nset -euo pipefail\nname=${1:-world}\necho $name\n' >"$fixture/scripts/old-bad.sh"
+  git -C "$fixture" add -A
+  git -C "$fixture" -c user.name=test -c user.email=test@example.com commit -q -m baseline
+  git -C "$fixture" update-ref refs/remotes/origin/main HEAD
+  # Whether lint.sh's output (stdout and stderr) has a word: the output is captured whole first,
+  # so grep -q's early exit can't break the pipe.
+  says() { # word, lint.sh arguments
+    local word=$1 captured
+    shift
+    captured=$(cd "$fixture" && bash scripts/lint.sh "$@" 2>&1)
+    grep -q -- "$word" <<<"$captured"
+  }
+
+  # A change that no script names: a doc. (With no change at all, git can't say, and every script is read.)
+  printf '\nmore\n' >>"$fixture/docs/a.md"
+  check "shellcheck --changed reads nothing when no script changed or names a changed file" "$(
+    says "no shell script changed" --changed shellcheck
+    echo $?
+  )"
+  check "a full shellcheck still finds the committed defect" "$(
+    not lint shellcheck
+    echo $?
+  )"
+  printf '%s' $'#!/usr/bin/env bash\nset -euo pipefail\nname=${1:-world}\necho $name\n' >"$fixture/scripts/new-bad.sh"
+  check "shellcheck --changed fails a changed script with a defect" "$(
+    says "new-bad.sh" --changed shellcheck
+    echo $?
+  )"
+  rm "$fixture/scripts/new-bad.sh"
+  # Removing what lib.sh defines makes user.sh, which is unchanged, read an unset name (SC2154).
+  printf '#!/usr/bin/env bash\n' >"$fixture/scripts/lib.sh"
+  check "shellcheck --changed also reads the script that sources a changed one" "$(
+    says "user.sh" --changed shellcheck
+    echo $?
+  )"
+  git -C "$fixture" checkout -q -- scripts/lib.sh
+  printf '# edited\n' >>"$fixture/.shellcheckrc"
+  check "shellcheck --changed reads every script when .shellcheckrc changed" "$(
+    says "old-bad.sh" --changed shellcheck
+    echo $?
+  )"
+  git -C "$fixture" checkout -q -- .shellcheckrc docs/a.md
+fi
+
 check "lint.sh refuses a linter it doesn't know" "$(
   not lint nonesuch
   echo $?

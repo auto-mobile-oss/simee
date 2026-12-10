@@ -135,6 +135,8 @@ pub fn schedule<T: Send>(
     let results: Mutex<HashMap<usize, Outcome<T>>> = Mutex::new(HashMap::new());
     let light: Vec<usize> = (0..steps.len()).filter(|&i| matches!(&steps[i], Planned::Run(s) if lane(s) == Lane::Light)).collect();
     let next = AtomicUsize::new(0);
+    // Light steps not yet finished: a step that runs `alone` waits for it to reach zero.
+    let light_left = AtomicUsize::new(light.len());
     let store = |i: usize, outcome: Outcome<T>| {
         results.lock().expect("results").insert(i, outcome);
     };
@@ -145,6 +147,8 @@ pub fn schedule<T: Send>(
                 loop {
                     let n = next.fetch_add(1, Ordering::SeqCst);
                     let Some(&i) = light.get(n) else { break };
+                    // Counted off even if the step panics, so a step waiting `alone` isn't left waiting.
+                    let _counted = CountOff(&light_left);
                     if let Planned::Run(step) = &steps[i] {
                         store(i, Outcome::Ran(run(step)));
                     }
@@ -158,12 +162,26 @@ pub fn schedule<T: Send>(
             }
             match step.gate.and_then(gate) {
                 Some(why) => store(i, Outcome::GateClosed(why)),
-                None => store(i, Outcome::Ran(run(step))),
+                None => {
+                    while step.alone && light_left.load(Ordering::SeqCst) > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    store(i, Outcome::Ran(run(step)));
+                }
             }
         }
     });
     let mut done = results.into_inner().expect("results");
     (0..steps.len()).map(|i| done.remove(&i).unwrap_or(Outcome::NotRun)).collect()
+}
+
+/// Counts one light step off when it ends, however it ends.
+struct CountOff<'a>(&'a AtomicUsize);
+
+impl Drop for CountOff<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A scope computed once, in the background, and waited for by the first step that needs it.
@@ -190,7 +208,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn run_step(label: &str, program: &str, gate: Option<Gate>) -> Planned {
-        Planned::Run(Step { label: label.into(), program: program.into(), args: vec![], dir: None, stream: false, gate })
+        Planned::Run(Step { label: label.into(), program: program.into(), args: vec![], dir: None, stream: false, gate, alone: false })
     }
 
     #[test]
@@ -224,6 +242,7 @@ mod tests {
             dir: None,
             stream: false,
             gate: None,
+            alone: false,
         };
         assert_eq!(lane(&step("cargo", &["clippy"])), Lane::Cargo);
         assert_eq!(lane(&step("bash", &["-c", "cargo build --release -p simee && scripts/check-imports.sh"])), Lane::Cargo);
@@ -292,6 +311,31 @@ mod tests {
         assert_eq!(cargo_order, ["build-1", "build-2"], "cargo steps keep plan order");
         // Serial would be 6 x 120 ms = 720 ms; two lanes (cargo 240 ms, light 4 over 2 workers 240 ms).
         assert!(wall < Duration::from_millis(560), "the lanes didn't overlap: {wall:?}");
+    }
+
+    #[test]
+    fn a_step_that_runs_alone_waits_for_every_light_step() {
+        let tests =
+            Step { label: "tests".into(), program: "cargo".into(), args: vec![], dir: None, stream: false, gate: None, alone: true };
+        let steps =
+            vec![run_step("lint-a", "bash", None), run_step("lint-b", "bash", None), run_step("fmt", "cargo", None), Planned::Run(tests)];
+        let light_running = AtomicUsize::new(0);
+        let light_done = AtomicUsize::new(0);
+        let seen_by_tests = Mutex::new(None);
+        let run = |s: &Step| match s.label.as_str() {
+            "tests" => {
+                *seen_by_tests.lock().expect("seen") = Some((light_running.load(Ordering::SeqCst), light_done.load(Ordering::SeqCst)));
+            }
+            "fmt" => {}
+            _ => {
+                light_running.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(150));
+                light_running.fetch_sub(1, Ordering::SeqCst);
+                light_done.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        schedule(&steps, 2, &run, &|_| None, || {});
+        assert_eq!(*seen_by_tests.lock().expect("seen"), Some((0, 2)), "the tests started while a light step ran");
     }
 
     #[test]

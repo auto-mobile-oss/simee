@@ -209,6 +209,9 @@ pub struct Step {
     /// The CI job this step stands for: skipped when the change can't reach it (`lanes::Scope`).
     /// Set by [`plan`] in `Mode::Changed` only, and only when git named the changed files.
     pub gate: Option<lanes::Gate>,
+    /// Run only when no light step is running or waiting: the tests have timing-sensitive cases (adb
+    /// handshakes, deadlines) that fail when linters and python checks take the CPUs.
+    pub alone: bool,
 }
 
 /// A step that is not run, and why (printed as `skipped: ...`).
@@ -234,6 +237,7 @@ fn step(label: &str, program: &str, args: &[&str]) -> Planned {
         dir: None,
         stream: false,
         gate: None,
+        alone: false,
     })
 }
 
@@ -342,9 +346,13 @@ const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
 /// The steps for `mode` on `host` with `have` installed and `changed` files since the merge base.
 pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Planned> {
     let mut steps = Vec::new();
+    // shellcheck reads the scripts the change can affect, not all of them (CI checks them all):
+    // `scripts/lint.sh --changed`. With --all, or when git can't name the change, it reads every one.
+    let lint_flags: &[&str] = if mode != Mode::All && !changed.is_empty() { &["--changed"] } else { &[] };
     for tool in LINTERS {
         if have.linters.contains(&tool) {
-            steps.push(step(tool, "bash", &["scripts/lint.sh", tool]));
+            let args: Vec<&str> = ["scripts/lint.sh"].into_iter().chain(lint_flags.iter().copied()).chain([tool]).collect();
+            steps.push(step(tool, "bash", &args));
         } else {
             let why = if !have.bash { format!("bash and {tool} not both installed") } else { format!("{tool} not installed") };
             steps.push(skip(tool, &why));
@@ -546,6 +554,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 dir: Some("desktop"),
                 stream: false,
                 gate: None,
+                alone: false,
             })
         };
         steps.push(desktop("desktop clippy", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
@@ -583,6 +592,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     }
     if mode == Mode::Changed && !changed.is_empty() {
         gate_steps(&mut steps, host);
+    }
+    for planned in &mut steps {
+        if let Planned::Run(step) = planned {
+            step.alone = matches!(step.label.as_str(), "tests" | "desktop tests");
+        }
     }
     steps
 }
@@ -1020,6 +1034,33 @@ mod tests {
         }
     }
 
+    fn linter_args(steps: &[Planned], label: &str) -> Vec<String> {
+        steps.iter().find_map(|p| if let Planned::Run(s) = p { (s.label == label).then(|| s.args.clone()) } else { None }).expect(label)
+    }
+
+    /// shellcheck reads only the scripts the change can affect when git named the change, and every
+    /// script otherwise (--all, or no list of changes): the skip never applies where CI's own run would differ.
+    #[test]
+    fn shellcheck_reads_the_changed_scripts_unless_all_or_git_could_not_say() {
+        let rust = files(&["crates/sim-core/src/lib.rs"]);
+        for mode in [Mode::Changed, Mode::Quick] {
+            assert_eq!(
+                linter_args(&plan(mode, &linux(), &all_tools(), &rust), "shellcheck"),
+                ["scripts/lint.sh", "--changed", "shellcheck"]
+            );
+        }
+        assert_eq!(linter_args(&plan(Mode::All, &linux(), &all_tools(), &rust), "shellcheck"), ["scripts/lint.sh", "shellcheck"]);
+        assert_eq!(linter_args(&plan(Mode::Changed, &linux(), &all_tools(), &[]), "shellcheck"), ["scripts/lint.sh", "shellcheck"]);
+    }
+
+    #[test]
+    fn the_tests_run_alone_after_the_light_steps() {
+        let steps = plan(Mode::All, &linux(), &all_tools(), &[]);
+        let alone: Vec<&str> =
+            steps.iter().filter_map(|p| if let Planned::Run(s) = p { s.alone.then_some(s.label.as_str()) } else { None }).collect();
+        assert_eq!(alone, ["tests", "desktop tests"]);
+    }
+
     #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
         let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
@@ -1312,7 +1353,8 @@ mod tests {
                 args: vec!["test".into()],
                 dir: Some("desktop"),
                 stream: false,
-                gate: None
+                gate: None,
+                alone: false
             }),
             "cd desktop && cargo test"
         );

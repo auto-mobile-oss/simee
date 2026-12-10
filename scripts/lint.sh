@@ -4,9 +4,14 @@
 #   scripts/lint.sh                 # every linter installed here; a missing one prints a skip line
 #   scripts/lint.sh --require       # every linter; a missing one fails (CI)
 #   scripts/lint.sh shfmt typos     # just these
+#   scripts/lint.sh --changed       # shellcheck only over the scripts this change can affect (the
+#                                   # pre-push gate's way; CI checks every script)
 #
 # Each tool, and what it reads:
-#   - shellcheck: every shell script in the tree (.shellcheckrc)
+#   - shellcheck: every shell script in the tree (.shellcheckrc). With --changed, the scripts
+#     changed since the merge base and those that name one of the changed files (so a changed
+#     library still checks its users); every script when .shellcheckrc, the shfmt-ignore list or
+#     this script changed, or when git can't say what changed
 #   - shfmt: the same scripts, as a diff against the style .editorconfig sets. When the local
 #     version differs from the one CI pins, only the scripts changed since the merge base
 #   - lychee: the Markdown's links to files in the tree and their anchors, offline (lychee.toml)
@@ -21,13 +26,15 @@ cd "$(dirname "$0")/.." || exit 1
 
 all=(shellcheck shfmt lychee typos actionlint yamllint)
 require=0
+changed_only=0
 tools=()
 for a in "$@"; do
   case $a in
     --require) require=1 ;;
+    --changed) changed_only=1 ;;
     shellcheck | shfmt | lychee | typos | actionlint | yamllint) tools+=("$a") ;;
     *)
-      echo "usage: scripts/lint.sh [--require] [${all[*]}]..." >&2
+      echo "usage: scripts/lint.sh [--require] [--changed] [${all[*]}]..." >&2
       exit 2
       ;;
   esac
@@ -53,9 +60,17 @@ shell_files() {
 # Each script is checked with its `source`d files followed (.shellcheckrc), about a second of CPU
 # apiece, so the scripts go to one shellcheck per CPU, a few files each.
 run_shellcheck() {
-  local jobs
+  local jobs files
   jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-  shell_files | xargs -P "$jobs" -n 4 shellcheck
+  files=$(shell_files)
+  if [[ $changed_only == 1 ]]; then
+    files=$(shellcheck_scope)
+    if [[ -z $files ]]; then
+      echo "lint: shellcheck: no shell script changed, and none names a changed file (CI checks them all)"
+      return 0
+    fi
+  fi
+  printf '%s\n' "$files" | xargs -P "$jobs" -n 4 shellcheck
 }
 
 # The shfmt version CI pins (.github/workflows/ci.yml's `checks` job). A different local one
@@ -64,17 +79,41 @@ run_shellcheck() {
 pinned_shfmt() {
   sed -n 's/.*shfmt@\([0-9][0-9.]*\).*/\1/p' .github/workflows/ci.yml | head -n 1
 }
+# Files changed since the merge base with origin/main, plus uncommitted and new ones; empty when
+# git can't say. No renames: a moved file is its old path and its new one.
+changed_paths() {
+  local base
+  base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || echo HEAD)
+  (
+    git diff --no-renames --name-only "$base"...HEAD
+    git diff --no-renames --name-only HEAD
+    git ls-files --others --exclude-standard
+  ) 2>/dev/null | sort -u
+}
 # Shell scripts changed since the merge base with origin/main, plus uncommitted and new ones.
 changed_shell_files() {
-  local base changed
-  base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || echo HEAD)
-  changed=$( (
-    git diff --name-only "$base"...HEAD
-    git diff --name-only HEAD
-    git ls-files --others --exclude-standard
-  ) 2>/dev/null | sort -u)
+  local changed
+  changed=$(changed_paths)
   shell_files | while IFS= read -r f; do
     grep -qxF "$f" <<<"$changed" && printf '%s\n' "$f"
+  done
+}
+# What shellcheck has to read for this change: the scripts it changed, and every script that
+# names a changed file (it may `source` it, or run it), in whatever way. All of them when
+# the config or the list of ignored scripts changed (they change what every script says), or
+# when git named no change.
+shellcheck_scope() {
+  local changed names
+  changed=$(changed_paths)
+  if [[ -z $changed ]] || grep -qxE '\.shellcheckrc|\.editorconfig|scripts/lint\.sh' <<<"$changed"; then
+    shell_files
+    return
+  fi
+  names=$(while IFS= read -r f; do basename "$f"; done <<<"$changed" | sort -u)
+  shell_files | while IFS= read -r f; do
+    if grep -qxF "$f" <<<"$changed" || grep -qFf <(printf '%s\n' "$names") "$f" 2>/dev/null; then
+      printf '%s\n' "$f"
+    fi
   done
 }
 run_shfmt() {
