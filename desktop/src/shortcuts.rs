@@ -135,11 +135,15 @@ impl Row {
     }
 }
 
-/// A rebindable shortcut's chord on `h` with `keymap` applied: the user's when it parses, else
-/// the default.
+/// Why Ctrl+Alt can't be a shortcut on Windows, in the editor's refusal and the sheet's report of
+/// a hand-edited chord alike.
+const ALTGR_REASON: &str = "Ctrl+Alt is AltGr on Windows";
+
+/// A rebindable shortcut's chord on `h` with `keymap` applied: the user's when it parses and `h`
+/// allows it (not AltGr), else the default.
 pub fn chord_of(keymap: &Keymap, r: &Rebindable, h: Host) -> String {
     match keymap.get(r.id) {
-        Some(c) if Chord::parse(c).is_ok() => canonical(c),
+        Some(c) if Chord::parse(c).is_ok_and(|ch| !sl::is_altgr_on(h, &ch)) => canonical(c),
         _ => r.shortcut.spelling_on(h).to_owned(),
     }
 }
@@ -245,6 +249,41 @@ pub fn conflicts_on(h: Host, keymap: &Keymap) -> Vec<Conflict> {
     out
 }
 
+/// A hand-edited keymap entry `h` doesn't take, so the default stays in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    /// The shortcut's id and name.
+    pub id: String,
+    pub name: String,
+    /// The chord the file has, in Rune's spelling.
+    pub chord: String,
+    /// Why, as the sheet says it.
+    pub why: String,
+}
+
+impl Dropped {
+    /// The sheet's line.
+    pub fn message(&self) -> String {
+        format!("dropped: {}", self.why)
+    }
+}
+
+/// Every keymap entry [`chord_of`] ignores on `h` though it parses: Ctrl+Alt on Windows.
+pub fn dropped_on(h: Host, keymap: &Keymap) -> Vec<Dropped> {
+    REBINDABLE
+        .iter()
+        .filter_map(|r| {
+            let chord = Chord::parse(keymap.get(r.id)?).ok()?;
+            sl::is_altgr_on(h, &chord).then(|| Dropped {
+                id: r.id.into(),
+                name: r.name.into(),
+                chord: chord.to_string(),
+                why: ALTGR_REASON.into(),
+            })
+        })
+        .collect()
+}
+
 /// Why a chord can't be bound.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -268,7 +307,7 @@ impl Refusal {
             Refusal::Unreadable(c) => format!("{c} isn't a key simee can bind"),
             Refusal::Types(c) => format!("{} types: add {} or Alt", label_on(h, c), sl::modifier_on(h, "mod")),
             Refusal::AltGr(c) => {
-                format!("{} is AltGr on Windows, which types characters: use Ctrl+Shift or Alt instead", label_on(h, c))
+                format!("{} can't be bound: {ALTGR_REASON}, which types characters; use Ctrl+Shift or Alt instead", label_on(h, c))
             }
             Refusal::Taken { by, chord } => format!("{} is already {by}'s", label_on(h, chord)),
         }
@@ -651,6 +690,9 @@ fn editor(s: &State, h: Host, t: Theme) -> El {
             &format!("shortcuts-conflict-{i}"),
             format!("{} and {} are both {}", x.names.0, x.names.1, label_on(h, &x.chord)),
         ));
+    }
+    for (i, d) in dropped_on(h, keymap).iter().enumerate() {
+        c = c.child(problem(&format!("shortcuts-dropped-{i}"), d.message()));
     }
     for r in rows_on(h, keymap).into_iter().filter(|r| r.rebindable) {
         c = c.child(editor_line(s, &r, h, t));
